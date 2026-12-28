@@ -423,6 +423,8 @@ class ComputeHost:
                 "transport": self._transport}
         session = server._sessions[sid]
         session["transport"] = self._transport
+        from agent.review_lifecycle import bind_host_review_status
+        bind_host_review_status(agent, sid, lambda: server._sessions.get(sid))
         # The host pipe names no login; the record carries the one the gateway stamped at creation.
         session["auth_user_id"] = frame.get("auth_user_id")
         session["profile_home"] = profile_home or session.get("profile_home")

@@ -550,6 +550,7 @@ auxiliary:
   background_review:
     defer: auto            # auto (default) | never
     defer_max_age_s: 1800  # run a queued review anyway after this long
+    shutdown_timeout_s: 120  # bounded grace for a finite run or reclaimed view
 ```
 
 | Value | Behaviour |
@@ -563,8 +564,17 @@ and a queued memory review and skill review become one review of both),
 a review preempted by a new prompt is re-queued instead of discarded, and a
 review that has waited longer than `defer_max_age_s` runs even if the machine
 never goes idle. Explicit `/refine` always runs immediately. The queue is
-in-memory: reviews still pending when the app exits are dropped, same as an
-in-flight fork would have been.
+in-memory and bounded. A finite run holds its review through the completion
+receipt; a detached Session that the runtime would otherwise reclaim receives
+a bounded grace. The `shutdown_timeout_s` setting defaults to 120 seconds
+(0 disables this grace, maximum 600). This never forces local review inference
+ahead of a foreground request. On timeout, queued and not-yet-admitted work
+is fenced; rejected automatic skill review admissions return their cadence.
+
+The skill review count survives reopening a chat and compression, not across
+unrelated chats. Short-lived Kanban workers share a profile-wide count across
+cards, but a due review still receives only the current card's snapshot.
+Separate profiles have separate clocks.
 
 ## Controlling skill writes (`skills.write_approval`)
 

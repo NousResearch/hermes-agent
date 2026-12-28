@@ -243,7 +243,9 @@ def test_wrapper_defers_managed_local_auto(monkeypatch):
     assert len(calls["enqueued"]) == 1
     assert calls["spawned"] == []
     key, kwargs = calls["enqueued"][0]
-    assert key == "sess-x"
+    from hermes_constants import hermes_home_key
+    import json
+    assert json.loads(key) == [hermes_home_key(), "automatic", "sess-x"]
     assert kwargs["review_memory"] is True
 
 
@@ -422,13 +424,16 @@ def test_dispatch_runs_under_the_enqueuing_profile_context(tmp_path, monkeypatch
         def clear(self):
             pass
 
+    agents = []  # Live sessions, not the queue, retain the review parent.
     ss.set_multiplex_active(True)
     try:
         for home in (on_home, off_home):
             tok = set_hermes_home_override(home)
             stok = ss.set_secret_scope({"REVIEW_PROBE_KEY": home.name}, profile_home=str(home))
             try:
-                q.enqueue(_Agent(), home.name, {"home": home, "task_cfg": {}})
+                agent = _Agent()
+                agents.append(agent)
+                q.enqueue(agent, home.name, {"home": home, "task_cfg": {}})
             finally:
                 ss.reset_secret_scope(stok)
                 reset_hermes_home_override(tok)
@@ -441,3 +446,22 @@ def test_dispatch_runs_under_the_enqueuing_profile_context(tmp_path, monkeypatch
 
     assert q.pending_count() == 0
     assert seen == [(on_home, on_home, "on")]
+
+
+def test_automatic_reviews_keep_same_session_id_in_separate_profiles(monkeypatch, tmp_path):
+    from run_agent import _review_queue_key
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+    queue, _clock = _make_queue()
+    parents = [_FakeAgent(), _FakeAgent()]
+    for index, parent in enumerate(parents):
+        parent.session_id = "same-session-id"
+        profile = tmp_path / f"profile-{index}"
+        profile.mkdir()
+        token = set_hermes_home_override(profile)
+        try:
+            queue.enqueue(parent, _review_queue_key(parent), {"messages_snapshot": [index]})
+        finally:
+            reset_hermes_home_override(token)
+    assert queue.pending_count() == 2
+    assert {item.kwargs["messages_snapshot"][0] for item in queue._pending.values()} == {0, 1}

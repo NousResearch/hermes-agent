@@ -141,6 +141,18 @@ def _relay_compute_host_rpc(message: dict) -> bool:
     """Relay host frames to the client while mirroring the server→client request the host has open, so a
     reconnecting client gets it back through ``open_requests``."""
     params = message.get("params") if isinstance(message, dict) else None
+    if isinstance(message, dict) and message.get("method") == "compute_host.review_status":
+        session = _sessions.get(str(params.get("session_id") or "")) if isinstance(params, dict) else None
+        if session is not None and isinstance(params, dict):
+            revision, pending = params.get("revision"), params.get("pending")
+            with _history_lock(session):
+                if (isinstance(revision, int) and not isinstance(revision, bool) and isinstance(pending, bool)
+                        and revision > session.get("_review_revision", -1)
+                        and (session.get("_compute_host_active") or session.get("_compute_host_turn_id"))):
+                    session["_review_revision"] = revision
+                    session["_review_pending"] = pending
+                    session["_review_shutdown_timeout_s"] = params.get("shutdown_timeout_s", 120)
+        return True
     if isinstance(message, dict) and message.get("method") == "compute_host.activity":
         if isinstance(params, dict):
             session = _sessions.get(str(params.get("session_id") or ""))

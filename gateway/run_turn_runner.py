@@ -1383,6 +1383,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     with capture_claude_code_refusal() as claude_refused:
                         result = hud_tab_result(agent, agent_history, kwargs) or agent.run_conversation(api_message, **kwargs)
                         _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
+                    if _finite_viewer_turn() and not turn_abandoned(ctx):
+                        from agent.review_lifecycle import drain_background_reviews
+                        drain_background_reviews(agent)
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

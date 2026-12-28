@@ -469,7 +469,7 @@ def test_managed_local_runtime_defers_and_a_newer_fork_supersedes(forks, consent
     first = _ctx(consented).fork_session(issue_side_question_token(parent, [], "turn-1"), "q1")
     second = _ctx(consented).fork_session(issue_side_question_token(parent, [], "turn-1"), "q2")
     assert first.outcome == "superseded" and first.done and second.outcome == "deferred"
-    assert [key for key, _ in queued] == [f"sess:plugin_fork:{PLUGIN}"] * 2 and forks.built == []
+    assert [key for key, _ in queued] == [review_idle_queue.profile_queue_key("sess", f"plugin_fork:{PLUGIN}")] * 2 and forks.built == []
 
     queued[-1][1]()  # the idle queue dispatches the newest
     assert _settled(second).outcome == "ok" and forks.built[0]["fork"].seen["prompt"] == "q2"
@@ -489,7 +489,7 @@ def test_next_live_turn_cancels_a_deferred_fork_that_then_never_launches(forks, 
     parent = _agent()
     handle = _ctx(consented).fork_session(issue_side_question_token(parent, [], "turn-1"), "q")
     assert handle.outcome == "deferred" and idle_queue.pending_count() == 1
-    dispatch = idle_queue._pending[f"sess:plugin_fork:{PLUGIN}"].dispatch
+    dispatch = idle_queue._pending[review_idle_queue.profile_queue_key("sess", f"plugin_fork:{PLUGIN}")].dispatch
 
     background_review.cancel_background_review_for_live_turn(parent)
     assert handle.done and handle.outcome == "cancelled" and handle.cancelled
@@ -743,3 +743,38 @@ def test_real_fork_never_reaches_a_delegate_worker(monkeypatch):
     denied = [m for m in run.requests[3]["messages"] if m.get("role") == "tool" and m.get("tool_call_id") == "call_d"]
     assert denied and "delegate_task was denied" in str(denied[0]["content"])
     assert run.handle.outcome == "ok" and run.handle.actions == ()
+
+
+def test_deferred_forks_isolated_by_captured_profile(forks, consented, idle_queue, tmp_path):
+    """Same session ids across profiles must not supersede each other's jobs."""
+    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
+
+    parents = [_agent(), _agent()]
+    # Each parent has its own granted token; no lease is redeemed across profiles.
+    handles = []
+    for index, parent in enumerate(parents):
+        home = tmp_path / f"profile-{index}"
+        home.mkdir()
+        (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": [PLUGIN],
+            "entries": {PLUGIN: {"granted_capabilities": [CAP]}}}}), encoding="utf-8")
+        import shutil
+        shutil.copytree(Path(os.environ["HERMES_HOME"]) / "plugins" / PLUGIN, home / "plugins" / PLUGIN)
+        token = set_hermes_home_override(home)
+        try:
+            # Exercise the existing verified lease/start boundary with a scoped plugin manager.
+            plugins_mod.discover_plugins(force=True)
+            manager = plugins_mod.get_plugin_manager()
+            ctx = _ctx(manager)
+            lease = issue_side_question_token(parent, [], "turn-1")
+            assert lease is not None
+            handles.append(ctx.fork_session(lease, f"q{index}"))
+        finally:
+            reset_hermes_home_override(token)
+
+    try:
+        assert all(handle is not None and not handle.done and handle.outcome == "deferred" for handle in handles)
+        assert idle_queue.pending_count() == 2
+    finally:
+        for handle in handles:
+            if handle is not None:
+                handle.cancel()

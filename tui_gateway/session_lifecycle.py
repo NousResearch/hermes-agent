@@ -669,6 +669,12 @@ def _teardown_session(session: dict | None, *, end_reason: str = "tui_close") ->
     slash-worker is closed in ``_finalize_session`` (the single chokepoint), NOT here. Idempotent via ``_finalized``."""
     if not session:
         return
+    # Automatic reaping also retires the isolated owner; do not spawn a stopped host just to close.
+    if end_reason in _RECLAIM_END_REASONS and session.get("_compute_host_active"):
+        with contextlib.suppress(Exception):
+            supervisor = _compute_host_supervisor
+            if supervisor is not None and supervisor.is_running():
+                supervisor.control(str(session.get("_sid") or ""), route_name="session.close", wait=False)
     _finalize_session(session, end_reason=end_reason)
     _announce_session_reclaimed(session, end_reason)
     with contextlib.suppress(Exception):
@@ -947,6 +953,21 @@ def _interrupt_session_turn(
     return use_compute_host
 
 
+def _session_review_keeps_alive(session: dict) -> bool:
+    from agent.review_lifecycle import has_pending_review, DEFAULT_SHUTDOWN_TIMEOUT_S
+    if not (has_pending_review(session.get("agent")) or session.get("_review_pending")):
+        session.pop("_review_reclaim_started", None)
+        return False
+    budget = getattr(session.get("agent"), "_review_shutdown_timeout_s", None)
+    if budget is None:
+        budget = session.get("_review_shutdown_timeout_s", DEFAULT_SHUTDOWN_TIMEOUT_S)
+    try:
+        budget = min(600., max(0., float(budget)))
+    except (TypeError, ValueError):
+        budget = DEFAULT_SHUTDOWN_TIMEOUT_S
+    return time.monotonic() - session.setdefault("_review_reclaim_started", time.monotonic()) < budget
+
+
 def _session_has_active_delegations(sid: str, session: dict | None = None) -> bool:
     """True when UI session ``sid`` still owns live background work — by live UI sid AND, when the TUI owns the durable
     lifecycle (never for gateway-viewer tabs), by session_key so a delegation from an earlier tab keeps it alive.
@@ -1019,6 +1040,7 @@ def _rebind_live_transport(sid: str, session: dict, transport: Transport) -> Non
                 _schedule_ws_orphan_reap(sid)
         return
     _attach_session_transport(session, transport)
+    session.pop("_review_reclaim_started", None)
     # Every transport that showed this session (pop-outs resume the same sid); on disconnect the last
     # viewer becomes the transport instead of the drop sentinel.
     session.setdefault("viewers", {})[transport] = time.time()
@@ -1113,7 +1135,7 @@ def _schedule_ws_orphan_reap(
                 current.pop("_client_gone_interrupt_polls", None)
                 _pending_ws_reaps.pop(sid, None)
                 return
-            if _session_has_active_delegations(sid, current) or (
+            if _session_review_keeps_alive(current) or _session_has_active_delegations(sid, current) or (
                     not current.get("running")
                     and not current.get("_client_gone_interrupt_requested")
                     and (_session_owns_live_wakeup_schedule(current)
@@ -1210,7 +1232,8 @@ def _close_sessions_for_transport(transport, *, end_reason: str = "ws_disconnect
             with _session_transport_lock:
                 if _session_has_live_transport(current, excluding=transport):
                     continue
-            if current.get("close_on_disconnect"):
+            if current.get("close_on_disconnect") and not (
+                    not current.get("running") and _session_review_keeps_alive(current)):
                 claimed_for_teardown = _pop_session_by_id(sid)
             else:
                 # Point at the drop sentinel (NOT real stdio) so _ws_session_is_orphaned recognizes it; standalone

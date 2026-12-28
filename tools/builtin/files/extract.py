@@ -172,14 +172,20 @@ def _hosted_ocr_config() -> tuple:
     return enabled, api_key, None
 
 
-def _needs_ocr_warning(path: str, pages, hosted_error: str = "") -> str:
+def _needs_ocr_warning(path: str, pages, hosted_error: str = "", layer_gaps: Optional[list[int]] = None) -> str:
     """NeedsOcrError result when hosted OCR is off/failed; hints at CHECKING for an OCR skill
-    (never names one) and never advertises the hosted_ocr knob."""
+    (never names one) and never advertises the hosted_ocr knob. ``layer_gaps`` (pages without text) means
+    a text layer follows."""
     page_list = ", ".join(str(p) for p in pages) if pages else "unknown"
     hosted = f"Hosted OCR was attempted and failed ({hosted_error}). " if hosted_error else ""
+    if layer_gaps is None:
+        verdict = f"pages {page_list} of this PDF are scanned images with no text layer — their content is MISSING below"
+    else:
+        gaps = f" Pages {', '.join(map(str, layer_gaps))} have no text and are MISSING." if layer_gaps else ""
+        verdict = (f"pages {page_list} of this PDF look like scans. Their embedded text follows; if it is garbled or only "
+                   f"headers and footers, ignore it and read those pages as images.{gaps}").rstrip(".")
     return (
-        f"[NEEDS OCR: pages {page_list} of this PDF are scanned images "
-        f"with no text layer — their content is MISSING below. {hosted}"
+        f"[NEEDS OCR: {verdict}. {hosted}"
         "If the missing pages matter: render just those pages with "
         f"`pdftoppm -jpeg -r 150 -f <first> -l <last> {shlex.quote(path)} $TMPDIR/page` "
         "and inspect via vision_analyze, or check whether an OCR skill is "
@@ -194,9 +200,11 @@ def _finalize_anydoc_text(text: Any, path: str, pdf_note: Callable[[], str]) -> 
     return (pdf_note() if Path(path).suffix.lower() == ".pdf" else "") + text.rstrip("\n") + "\n"
 
 
-def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException) -> str:
-    """anydoc >= 0.2 scanned-pages signal: hosted OCR when a route exists, else teach recovery."""
+def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException, display_path: Optional[str] = None) -> str:
+    """anydoc >= 0.2 scanned-pages signal: hosted OCR when a route exists, else whatever text layer pdftotext
+    reads under a note saying it may be wrong, else teach recovery."""
     pages = list(getattr(exc, "pages", []) or [])
+    shown_path = display_path or path
     enabled, api_key, api_url = _hosted_ocr_config()
     hosted_error = ""
     if enabled:
@@ -205,7 +213,14 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException) -> str:
             return mod.to_markdown(path, ocr="hosted", **extra).rstrip("\n") + "\n"
         except Exception as hosted_exc:
             hosted_error = f"{type(hosted_exc).__name__}: {hosted_exc}"
-    return _needs_ocr_warning(path, pages, hosted_error)  # whole doc is scans: the warning IS it
+    # anydoc also raises this for fonts it cannot decode (Chinese/Japanese/Korean fonts that are named but not
+    # embedded, some producers' encodings), which pdftotext reads. A bad earlier OCR pass looks the same from
+    # here, so the text never comes back without the note.
+    page_texts = _pdf_page_texts(path) or []
+    if any(page.strip() for page in page_texts):  # no length floor: a Chinese title page is a few characters
+        empty = [i + 1 for i, page in enumerate(page_texts) if not page.strip()]
+        return _needs_ocr_warning(shown_path, pages, hosted_error, layer_gaps=empty) + "\f".join(page_texts).rstrip("\n") + "\n"
+    return _needs_ocr_warning(shown_path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
 
 def _extract_anydoc(path: str) -> str:
@@ -236,6 +251,10 @@ def _extract_anydoc_bytes(data: bytes, path: str) -> str:
     try:
         text = mod.to_markdown_bytes(data)
     except Exception as exc:
+        needs_ocr = getattr(mod, "NeedsOcrError", None)
+        if needs_ocr is not None and isinstance(exc, needs_ocr):
+            with _temp_copy(data, ".pdf") as temp_path:
+                return _ocr_scanned_pdf(mod, temp_path, exc, display_path=path)
         raise ExtractionError(f"{type(exc).__name__}: {exc}") from exc
     return _finalize_anydoc_text(text, path, lambda: _pdf_coverage_note_from_bytes(data, path))
 

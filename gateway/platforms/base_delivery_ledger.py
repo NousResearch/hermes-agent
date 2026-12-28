@@ -8,9 +8,11 @@ methods so a subclass (the local session adapter) can opt out of ledgering.
 import asyncio
 import functools
 import logging
+import weakref
 from typing import Any, Awaitable, Callable, Optional
 
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
+from persistence.authority.coordination import is_peer_wait
 
 logger = logging.getLogger("gateway.platforms.base")
 
@@ -157,16 +159,23 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
         logger.debug("delivery ledger update failed", exc_info=True)
 
 
+# One release at a time per chat, so a cancelled one only ever gives back its own claim.
+_PEER_LOCKS: weakref.WeakValueDictionary[tuple, asyncio.Lock] = weakref.WeakValueDictionary()
+
+
 async def redeliver_after_peer_wrote(adapter: Any, chat_id: str, text: str) -> None:
     """Send what the platform refused until *chat_id*'s peer wrote again (``PEER_WAIT_ERROR`` rows), unless its
-    conversation is over. An adapter method: such a platform calls it once per accepted inbound message with
-    its *text*, after storing what the message renewed. A slash command releases nothing: ``/new`` has not
-    ended the conversation yet at that point, so the rows wait for the next ordinary message."""
+    conversation is over: oldest first, until one is not taken. An adapter method: such a platform calls it once
+    per accepted inbound message with its *text*, after storing what the message renewed. A slash command releases
+    nothing: ``/new`` has not ended the conversation yet at that point, so the rows wait for the next message."""
     from gateway.delivery_ledger import claim_after_peer_wrote
     runner = adapter.gateway_runner
     if runner is None or text.lstrip().startswith("/"):
         return
-    store = runner.session_store
+    if runner._early_peer_writes is not None:
+        runner._early_peer_writes.append((adapter, chat_id, text))  # the previous process's rows are not this one's yet
+        return
+    store, profile = runner.session_store, getattr(adapter, "_owner_profile", None)
 
     def still_wanted(session_key: str, held_at: float) -> bool:
         if store is None or session_key.startswith("cron:"):  # a cron run has no conversation to end
@@ -177,7 +186,7 @@ async def redeliver_after_peer_wrote(adapter: Any, chat_id: str, text: str) -> N
         answered, row = store._owned_row(entry.session_id, session_key)
         return not answered or row is not None  # deleted from another surface
 
-    await runner._redeliver_failed_obligations_for_platform(
-        adapter.platform, profile=getattr(adapter, "_owner_profile", None),
-        claim_rows=functools.partial(claim_after_peer_wrote, adapter.platform.value, chat_id,
-                                     profile=getattr(adapter, "_owner_profile", None), still_wanted=still_wanted))
+    claim = functools.partial(claim_after_peer_wrote, adapter.platform.value, chat_id, profile=profile, still_wanted=still_wanted)
+    async with _PEER_LOCKS.setdefault((id(runner), adapter.platform.value, profile, str(chat_id)), asyncio.Lock()):
+        while await runner._redeliver_failed_obligations_for_platform(adapter.platform, profile=profile, claim_rows=claim):
+            pass

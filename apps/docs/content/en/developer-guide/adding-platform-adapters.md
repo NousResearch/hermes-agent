@@ -1050,8 +1050,11 @@ When the gateway's reconnect watcher replaces a failed adapter with a new instan
 ### Platforms That Only Take Replies
 
 Some platforms refuse a bot's message until the contact has written again. If nothing of a send was accepted for that
-reason, put `gateway.delivery_ledger.PEER_WAIT_ERROR` in `SendResult.error` (and in the `error` of a standalone sender's
-result). Then call `await self.redeliver_after_peer_wrote(chat_id, text)` once for each accepted inbound message. Hermes keeps
+reason, start `SendResult.error` (and the `error` of a standalone sender's result) with
+`gateway.delivery_ledger.PEER_WAIT_ERROR`. Nothing else is needed: Hermes then neither retries nor resends as plain text.
+Do not use it once part of the message was accepted.
+
+Then call `await self.redeliver_after_peer_wrote(chat_id, text)` once for each accepted inbound message. Hermes keeps
 the text of a final reply or cron report for up to 24 hours and sends it once, marked as delayed, when that contact
 writes. It is dropped if the conversation was reset or deleted, and only the newest 20 per chat are sent. Attachments
 are not kept.

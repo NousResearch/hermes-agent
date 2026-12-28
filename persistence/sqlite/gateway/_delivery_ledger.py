@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Optional, TypeVar
 
 from persistence.authority.coordination import (
@@ -244,7 +244,8 @@ class DeliveryObligationVerbs:
                         claimed.append(ClaimedObligation(
                             obligation_id=oid, session_key=session_key, platform=platform, chat_id=chat_id,
                             thread_id=thread_id, content=content, profile=adapter_profile or "default",
-                            attempts=attempts, adopted=True, not_before=not_before))
+                            attempts=attempts, adopted=True, not_before=not_before,
+                            held_since=created_at if peer_wait else None))
                     continue
                 # Every claim starts a send, so the row leaves 'pending'/'failed' for 'attempting' in the same CAS; a
                 # claimed flood row also drops its stale refusal.
@@ -299,7 +300,7 @@ class DeliveryObligationVerbs:
                 if (updated_at, last_error, attempts) != (item.updated_at, item.last_error, item.attempts):
                     continue  # changed since the candidate read
                 owner_guard = (now, oid, owner_pid, owner_started_at)
-                if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
+                if item.drop or attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
                     conn.execute(
                         """UPDATE delivery_obligations
                            SET state='abandoned', updated_at=?
@@ -373,15 +374,17 @@ class DeliveryObligationVerbs:
                      if adapter_profile == expected_profile and owner_pid == pid and owner_started_at == started)
 
     # Non-creating probe read: sessions with an undelivered obligation, keeping the handle's own lock wait.
-    def list_pending_obligation_sessions(self) -> frozenset[str]:
+    def list_pending_obligation_sessions(self, *, turn_starts: Optional[Mapping[str, float]] = None) -> frozenset[str]:
         def _read(conn):
             if not conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='delivery_obligations'"
             ).fetchone():
                 return ()
             return conn.execute(
-                """SELECT DISTINCT session_key FROM delivery_obligations
+                """SELECT session_key, created_at, last_error FROM delivery_obligations
                    WHERE state IN ('pending', 'attempting', 'failed')""").fetchall()
         with translated():
             rows = self._ledger_probe_read(_read)
-        return frozenset(key for (key,) in rows)
+        starts = turn_starts or {}
+        return frozenset(key for key, created_at, last_error in rows
+                         if not (is_peer_wait(last_error) and created_at < starts.get(key, 0.0)))

@@ -104,6 +104,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
     if TYPE_CHECKING:
         config: GatewayConfig
         session_store: SessionStore
+    # Contacts' messages of the start, a list until this process owns the rows held for them.
+    _early_peer_writes: Optional[list[tuple]] = None
 
     @staticmethod
     def _log_agent_budget() -> None:
@@ -308,12 +310,15 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         if settle and (planned_restart_notification_pending or await boot_owes_a_message(self)):
             await asyncio.sleep(1.0)  # let fresh adapters settle first (helps Discord thread deliveries)
         claimed = await self._claim_pending_obligations()
+        early, self._early_peer_writes = self._early_peer_writes or [], None
 
         async def _boot_sends() -> None:
             await self._send_restart_notification()
             if planned_restart_notification_pending:
                 await self._replay_pending_planned_restart_notification()
             await self._redeliver_claimed_obligations(claimed)
+            for adapter, chat_id, text in early:  # wrote before the rows held for them were this process's
+                await adapter.redeliver_after_peer_wrote(chat_id, text)
 
         boot_task = asyncio.create_task(_boot_sends())
         timeout = _startup_restore_drain_timeout_secs()
@@ -333,11 +338,15 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         """Clear resume flags and return rows safe to redeliver. Startup recovery is best-effort;
         runtime reconnect recovery (``require_success``) is stricter: if the session-store write
         fails the response must not be sent, or the turn could be resumed too."""
+        from gateway.run_restored_delivery import answers_interrupted_turn
         sendable = []
         for row in claimed:
             session_key = row.get("session_key") or ""
             if not session_key:
                 sendable.append(row)
+                continue
+            if not answers_interrupted_turn(self.session_store, session_key, row.get("held_since")):
+                sendable.append(row)  # an older reply that waited for its contact: a newer turn still resumes
                 continue
             try:
                 await self.async_session_store.clear_resume_pending(session_key)
@@ -486,6 +495,8 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
+            if row.get("held_since"):
+                row["last_error"] = None  # dispatched: a cancelled send may have landed, so it is not held again
             try:
                 relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
                 send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
@@ -1682,6 +1693,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         self._startup_restore_in_progress = True
         self._startup_restore_queue = []
         self._startup_restore_tasks = []
+        self._early_peer_writes = []
         # Fresh boot: the gate opens while the turn machinery is still cold (skeleton prompts). Warm NOW
         # to overlap the connects; the inbound gate awaits it (bounded), the rest of the start does not.
         self._start_startup_warmup()

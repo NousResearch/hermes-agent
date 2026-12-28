@@ -69,8 +69,9 @@ FLOOD_ERROR_PREFIX = "flood_control:"
 
 # A platform that lets a bot send only for a while after the peer last wrote (WeChat's iLink) refuses
 # everything else until the peer writes again, so no timer or backoff can help. An adapter opts in by
-# putting this word in the error of a send of which nothing was accepted; the row then waits, within the
-# usual age and attempt limits, for ``BasePlatformAdapter.redeliver_after_peer_wrote``.
+# putting this word in the error of a send of which nothing was accepted (``is_peer_wait`` is the one
+# test for it: no send retry, no plain-text copy, no timer); the row then waits, within the usual age
+# and attempt limits, for ``BasePlatformAdapter.redeliver_after_peer_wrote``.
 PEER_WAIT_ERROR = OBLIGATION_PEER_WAIT_ERROR
 PEER_WAIT_MARKER = "♻️ Delayed message — it could not be delivered until you wrote again:\n\n"
 PEER_WAIT_MAX_PER_CHAT = 20  # a chat that was quiet all day gets the newest ones, not a flood
@@ -276,6 +277,8 @@ def mark_delivered(obligation_id: str) -> None:
 
 
 def mark_failed(obligation_id: str, error: str = "") -> None:
+    if is_peer_wait(error) and not error.startswith(PEER_WAIT_ERROR):
+        error = f"{PEER_WAIT_ERROR}: {error}"  # the store keeps only the start of a long error
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
 
@@ -331,7 +334,7 @@ def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
             "chat_id": row.chat_id, "thread_id": row.thread_id, "content": row.content}
     if row.adopted:
         return {**head, "profile": row.profile, "attempts": row.attempts, "adopted": True,
-                "not_before": row.not_before}
+                "not_before": row.not_before, **({"held_since": row.held_since} if row.held_since else {})}
     return {**head, "needs_marker": row.needs_marker, **({"marker": row.marker} if row.marker else {}),
             "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
             **({"last_error": row.last_error} if row.last_error else {}), "attempts": row.attempts,
@@ -408,35 +411,38 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
 
 def claim_after_peer_wrote(platform: str, chat_id: str, *, profile: Optional[str] = None,
                            still_wanted: Callable[[str, float], bool], now: Optional[float] = None) -> list[dict[str, Any]]:
-    """Claim this process's rows that waited for this chat's peer to write (``PEER_WAIT_ERROR``), oldest first,
-    marked as late. A row whose ``still_wanted(session_key, created_at)`` is False (its conversation was reset
-    or deleted) and all but the newest ``PEER_WAIT_MAX_PER_CHAT`` are abandoned instead. Same guards as
-    ``sweep_failed_for_runtime``: concurrent messages from the peer cannot claim one row twice."""
+    """Claim the oldest of this process's rows that waited for this chat's peer to write (``PEER_WAIT_ERROR``),
+    marked as late. One at a time: a row that is not sent yet keeps its error and its attempts. A row whose
+    ``still_wanted(session_key, created_at)`` is False (its conversation was reset or deleted) and all but the
+    newest ``PEER_WAIT_MAX_PER_CHAT`` are abandoned in the same write, each only while it is as this read saw it."""
     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
     if started is None:
         return []
     owner = OwnerStamp(pid=pid, started_at=started)
     with _DB_LOCK, _store() as store:
-        waiting = sorted((row for row in store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner)
-                          if row.chat_id == str(chat_id) and is_peer_wait(row.last_error)), key=lambda row: row.created_at)
+        waiting = {row.obligation_id: row for row in sorted(
+            store.coordination.list_runtime_retry_candidates(platform, profile=profile, owner=owner),
+            key=lambda row: row.created_at) if row.chat_id == str(chat_id) and is_peer_wait(row.last_error)}
     if not waiting:
         return []
-    wanted = [row for row in waiting if still_wanted(row.session_key, row.created_at)][-PEER_WAIT_MAX_PER_CHAT:]
+    wanted = [oid for oid, row in waiting.items()
+              if row.attempts < MAX_ATTEMPTS and now - row.created_at <= STALE_AFTER_SECONDS
+              and still_wanted(row.session_key, row.created_at)][-PEER_WAIT_MAX_PER_CHAT:]
     with _DB_LOCK, _store() as store:
-        for row in waiting:
-            if row not in wanted:
-                store.coordination.mark_obligation_abandoned(obligation_id=row.obligation_id, error=row.last_error or "")
-                logger.info("obligation %s: held text dropped, its conversation ended or newer ones filled the limit",
-                            row.obligation_id)
         claimed = store.coordination.sweep_failed_obligations_for_runtime(
             platform, now=now, profile=profile, owner=owner,
-            due=[RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at, last_error=row.last_error,
-                          attempts=row.attempts, not_before=now) for row in wanted])
-    return [{**_claimed_dict(row), "marker": PEER_WAIT_MARKER} for row in claimed]
+            due=[RetryDue(obligation_id=oid, updated_at=row.updated_at, last_error=row.last_error,
+                          attempts=row.attempts, not_before=now, drop=oid not in wanted)
+                 for oid, row in waiting.items() if oid not in wanted[1:]])
+    if dropped := len(waiting) - len(wanted):
+        logger.info("%s: dropped %d held text(s): too old, conversation ended or over the limit", platform, dropped)
+    return [{**_claimed_dict(row), "marker": PEER_WAIT_MARKER, "held_since": waiting[row.obligation_id].created_at}
+            for row in claimed]
 
 
-def pending_resume_sessions() -> set[str]:
-    """Sessions whose turn already has a saved reply that is not delivered yet.
+def pending_resume_sessions(turn_starts: Optional[dict[str, float]] = None) -> set[str]:
+    """Sessions whose turn already has a saved reply that is not delivered yet. A reply that waits for its peer
+    (``PEER_WAIT_ERROR``) can be older than the session's interrupted turn; ``turn_starts`` leaves those out.
 
     Auto-resume must leave these alone: resuming would generate a second answer while recovery
     still owes the first. Covers in-flight claims and flood waits as well as failed rows.
@@ -452,7 +458,7 @@ def pending_resume_sessions() -> set[str]:
     if not store_exists(scope):
         return set()
     with open_persistence_reader(scope.profile_dir, patience_s=0.0) as reader:
-        return set(reader.coordination.list_pending_obligation_sessions())
+        return set(reader.coordination.list_pending_obligation_sessions(turn_starts=turn_starts))
 
 
 def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:

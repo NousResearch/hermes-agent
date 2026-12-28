@@ -251,23 +251,53 @@ export function drawerShowsTabAcrossChats(tab: PreviewTab, view: SplitDrawerView
   })
 }
 
-/** Every visible split chat's tabs, with reference stability so unrelated layout edits do not re-mount panes. */
-export function createMountedPreviewTabs(tabsStore: ReadableAtom<PreviewTab[]>): ReadableAtom<PreviewTab[]> {
+/** Every visible split chat's ALREADY-SHOWN tabs, with reference stability so
+ *  unrelated layout edits do not re-mount panes. A brand-new preview opened by
+ *  an unfocused background chat stays parked until its owner is focused so it
+ *  cannot open a surprise column or take over a hidden tool panel. */
+export function createMountedPreviewTabs(
+  tabsStore: ReadableAtom<PreviewTab[]>,
+  focusedTabsStore: ReadableAtom<PreviewTab[]>
+): ReadableAtom<PreviewTab[]> {
   let shown: PreviewTab[] = []
+  const mountedIds = new Set<string>()
 
   return computed(
-    [tabsStore, $visibleChatSessions, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $primarySelectionIsListed],
-    (tabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed) => {
-      const next = tabs.filter(tab =>
-        drawerShowsTabAcrossChats(tab, {
-          activeRuntime,
-          pending,
-          primarySelectionIsListed,
-          primaryVisible: visibleChats.primaryVisible,
-          rotated,
-          visibleSessionIds: visibleChats.sessionIds
-        })
+    [
+      tabsStore,
+      focusedTabsStore,
+      $visibleChatSessions,
+      $rotatedSessionIds,
+      $pendingRuntimeByTab,
+      $activeSessionId,
+      $primarySelectionIsListed
+    ],
+    (tabs, focusedTabs, visibleChats, rotated, pending, activeRuntime, primarySelectionIsListed) => {
+      const focusedIds = new Set(focusedTabs.map(tab => tab.id))
+
+      for (const id of focusedIds) {
+        mountedIds.add(id)
+      }
+
+      const next = tabs.filter(
+        tab =>
+          focusedIds.has(tab.id) ||
+          (mountedIds.has(tab.id) &&
+            drawerShowsTabAcrossChats(tab, {
+              activeRuntime,
+              pending,
+              primarySelectionIsListed,
+              primaryVisible: visibleChats.primaryVisible,
+              rotated,
+              visibleSessionIds: visibleChats.sessionIds
+            }))
       )
+
+      mountedIds.clear()
+
+      for (const tab of next) {
+        mountedIds.add(tab.id)
+      }
 
       if (next.length === shown.length && next.every((tab, index) => tab === shown[index])) {
         return shown
@@ -278,6 +308,38 @@ export function createMountedPreviewTabs(tabsStore: ReadableAtom<PreviewTab[]>):
       return next
     }
   )
+}
+
+/** Composer target for flushing annotations from `tabId`: an unpinned tab owned
+ *  by a visible split chat routes back to its owner's composer even if the
+ *  pointer brushed across a sibling split on the way to the page; shared pins
+ *  stay on the active composer. */
+export function previewTabComposerTarget(tabs: readonly PreviewTab[], tabId: string | undefined): string {
+  if (!tabId) {
+    return 'active'
+  }
+
+  const tab = tabs.find(item => item.id === tabId)
+
+  if (!tab || tab.pinned || !tab.sessionId) {
+    return 'active'
+  }
+
+  const owner = currentSessionId(tab.sessionId)
+
+  if (!owner) {
+    return 'active'
+  }
+
+  const visible = $visibleChatSessions.get()
+
+  if (visible.primaryVisible && currentSessionId($selectedStoredSessionId.get()) === owner) {
+    return 'main'
+  }
+
+  const tileId = visible.sessionIds.find(id => id != null && currentSessionId(id) === owner)
+
+  return tileId ? `tile:${tileId}` : 'active'
 }
 export function setPendingRuntime(tabId: string, runtimeId: null | string): void {
   const current = $pendingRuntimeByTab.get()

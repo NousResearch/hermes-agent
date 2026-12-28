@@ -490,8 +490,8 @@ export const $visiblePreviewTabs = computed(
     )
 )
 
-/** Every chat on screen's tabs, kept mounted across split focus changes. */
-export const $mountedPreviewTabs = createMountedPreviewTabs($previewTabs)
+/** Every chat on screen's shown tabs, kept mounted across split focus changes. */
+export const $mountedPreviewTabs = createMountedPreviewTabs($previewTabs, $visiblePreviewTabs)
 
 // The tab each session last had in front, so switching back to a session
 // fronts what it was showing instead of its first tab. Memory-only.
@@ -751,8 +751,11 @@ selectRightRailTab(resolveActiveTab($previewTabs.get(), $rightRailActiveTabId.ge
 
 /** The target the rail is currently showing, or null when it has no tabs. */
 export const $previewTarget = computed(
-  [$visiblePreviewTabs, $rightRailActiveTabId],
-  (tabs, activeTabId) => resolveActiveTab(tabs, activeTabId)?.target ?? null
+  [$mountedPreviewTabs, $visiblePreviewTabs, $rightRailActiveTabId],
+  (mounted, visible, activeTabId) =>
+    (activeTabId ? mounted.find(tab => tab.id === activeTabId)?.target : undefined) ??
+    resolveActiveTab(visible, activeTabId)?.target ??
+    null
 )
 
 /** Raw `source` strings of every tab the active session sees, for the composer

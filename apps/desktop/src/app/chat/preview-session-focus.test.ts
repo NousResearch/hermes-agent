@@ -25,6 +25,7 @@ import {
   $mountedPreviewTabs,
   $previewTabs,
   $previewTabSources,
+  $previewTarget,
   $visiblePreviewTabs,
   closePreviewForSource,
   markBrowserTabPopped,
@@ -32,8 +33,10 @@ import {
   openBrowserTab,
   openPreview,
   previewTabsFor,
+  setPreviewTabPinned,
   toggleBrowserTab
 } from '@/store/preview'
+import { previewTabComposerTarget } from '@/store/preview-ownership'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $focusedStoredSessionId, $visibleChatSessions } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
@@ -449,31 +452,40 @@ it('excludes a minimized chat but keeps a chat painted under a hidden tool', () 
     { storedSessionId: 'tile-b' },
     { storedSessionId: 'tile-m' }
   ])
+  // First open A's preview while A is focused so it is on screen, then stack
+  // hidden Files as active over A and focus B: the zone still paints A under
+  // hidden Files, so A's preview stays mounted (minimized tile-m never counts).
+  $layoutTree.set(
+    split('row', [
+      group(['workspace'], { active: 'workspace', id: 'main' }),
+      group(['session-tile:tile-m'], { id: 'minimized', minimized: true }),
+      group(['session-tile:tile-a'], { id: 'files-chat' }),
+      group(['session-tile:tile-b'], { id: 'chat-b' })
+    ])
+  )
+  noteActiveTreeGroup('files-chat')
+  openPreview(htmlTarget('/work/under-files.html'))
+  const tabId = previewTabsFor('tile-a')[0]!.id
+
+  $hiddenTreePanes.set(new Set(['files']))
   $layoutTree.set(
     split('row', [
       group(['workspace'], { active: 'workspace', id: 'main' }),
       group(['session-tile:tile-m'], { id: 'minimized', minimized: true }),
       group(['files', 'session-tile:tile-a'], { active: 'files', id: 'files-chat' }),
-      group(['session-tile:tile-b'], { id: 'chat-b' })
+      group(['session-tile:tile-b'], { id: 'chat-b' }),
+      group([`preview-tile:${tabId}`], { id: 'preview-zone' })
     ])
   )
   noteActiveTreeGroup('chat-b')
-
-  // Files is hidden, so the zone paints the chat under it — that chat is
-  // still on screen and its preview must stay mounted. The minimized zone's
-  // chat is never counted.
-  $hiddenTreePanes.set(new Set(['files']))
   expect($visibleChatSessions.get().sessionIds).toContain('tile-a')
   expect($visibleChatSessions.get().sessionIds).toContain('tile-b')
   expect($visibleChatSessions.get().sessionIds).not.toContain('tile-m')
-
-  openPreview(htmlTarget('/work/under-files.html'), 'tile-a')
-  const tabId = previewTabsFor('tile-a')[0]!.id
   expect($mountedPreviewTabs.get().map(tab => tab.id)).toEqual([tabId])
   expect(treePanesWithPrefix('preview-tile:')).toEqual([`preview-tile:${tabId}`])
 })
 
-it("keeps Files in front when a visible split chat's background agent opens its first preview", () => {
+it("parks a background split chat's first preview until its owner is focused (redesign hidden panel and classic)", () => {
   $shellChoice.set(true)
   const wasNarrow = $narrowViewport.get()
   $narrowViewport.set(false)
@@ -506,16 +518,70 @@ it("keeps Files in front when a visible split chat's background agent opens its 
     )
     noteActiveTreeGroup('chat-b')
 
-    // A's agent runs in the background: its first preview registers a pane,
-    // but adoption must not front it over the panel's Files tab.
+    // A's agent opens its first preview while B is focused: stay parked (neither
+    // interrupting Files nor popping open a hidden panel / classic column).
     openPreview(htmlTarget('/work/background-a.html'), 'tile-a', 'runtime-a')
+    const bgTabId = previewTabsFor('tile-a')[0]!.id
+    const bgPane = `preview-tile:${bgTabId}`
 
     const panel = findGroupOfPane($layoutTree.get()!, 'files')!
-    expect(panel.id).toBe('panel')
     expect(panel.active).toBe('files')
-    expect(panel.panes.some(id => id.startsWith('preview-tile:'))).toBe(true)
+    expect(treePanesWithPrefix('preview-tile:')).toEqual([])
+    expect(isPaneVisible(bgPane)).toBe(false)
+
+    // Focusing A mounts and fronts its preview, and moving back to B keeps it mounted.
+    noteActiveTreeGroup('chat-a')
+    expect($mountedPreviewTabs.get().map(tab => tab.id)).toEqual([bgTabId])
+    expect(treePanesWithPrefix('preview-tile:')).toEqual([bgPane])
+    expect(isPaneVisible(bgPane)).toBe(true)
+
+    noteActiveTreeGroup('chat-b')
+    expect(treePanesWithPrefix('preview-tile:')).toEqual([bgPane])
+
+    // Classic shell: a fresh background chat's first preview also stays offscreen
+    // until its owner comes into focus.
+    $previewTabs.set([])
+    $shellChoice.set(false)
+    $layoutTree.set(
+      split('row', [group(['session-tile:tile-a'], { id: 'chat-a' }), group(['session-tile:tile-b'], { id: 'chat-b' })])
+    )
+    noteActiveTreeGroup('chat-b')
+    openPreview(htmlTarget('/work/classic-bg-a.html'), 'tile-a', 'runtime-a')
+    const classicBgId = previewTabsFor('tile-a')[0]!.id
+    const classicBgPane = `preview-tile:${classicBgId}`
+    expect(treePanesWithPrefix('preview-tile:')).toEqual([])
+    expect(isPaneVisible(classicBgPane)).toBe(false)
+
+    noteActiveTreeGroup('chat-a')
+    expect(treePanesWithPrefix('preview-tile:')).toEqual([classicBgPane])
+    expect(isPaneVisible(classicBgPane)).toBe(true)
   } finally {
     $narrowViewport.set(wasNarrow)
     $shellChoice.set(null)
   }
+})
+
+it('resolves $previewTarget for a selected sibling preview and routes unpinned annotations to its owner composer', () => {
+  declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'main' }))
+  $sessionTiles.set([{ storedSessionId: 'tile-a' }, { storedSessionId: 'tile-b' }])
+  $layoutTree.set(
+    split('row', [group(['session-tile:tile-a'], { id: 'chat-a' }), group(['session-tile:tile-b'], { id: 'chat-b' })])
+  )
+
+  noteActiveTreeGroup('chat-a')
+  openPreview(htmlTarget('/work/a1.html'))
+  const a1 = previewTabsFor('tile-a')[0]!.id
+
+  noteActiveTreeGroup('chat-b')
+  openPreview(htmlTarget('/work/b1.html'))
+
+  // With B focused, clicking A's mounted tab updates $previewTarget to A's file
+  // (so Cmd+L quotes A's filename) and unpinned annotations target A's composer.
+  selectRightRailTab(a1)
+  expect($previewTarget.get()?.path).toBe('/work/a1.html')
+  expect(previewTabComposerTarget($previewTabs.get(), a1)).toBe('tile:tile-a')
+
+  // Pinned shared tabs continue targeting the active composer.
+  setPreviewTabPinned(a1, true)
+  expect(previewTabComposerTarget($previewTabs.get(), a1)).toBe('active')
 })

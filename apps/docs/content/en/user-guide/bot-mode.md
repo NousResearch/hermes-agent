@@ -188,6 +188,31 @@ Use the **Move up** and **Move down** arrows beside a room to choose its positio
 - **Plugins can watch members work.** The durable room log records `turn.started` and `turn.settled`; what a member does in between (tools, approvals, streamed text) is projected to plugins through the [`on_room_member_activity`](./features/hooks.md#on_room_member_activity) hook with room, member and turn coordinates, so community clients can build tool cards and live member status on top of Group Chat without reading Hermes internals.
 - **What a member says outside the room still reaches it.** Each member's room session is an ordinary Hermes session (titled `Group: <room> · <thread>`), so you can resume it from the CLI, a routine can post into it, or the agent's own tools can write to it. When you open the room, and again each time the room drives that member, whatever those writers added since the room last looked — your questions and the member's answers — is posted into the room log under that member's name, once, in the thread the session belongs to; a window restart does not repeat it. The room's own turn prompts and their replies are never duplicated this way, and neither are the agent's housekeeping rows (context compaction notes, routine deliveries, delegation results) or the member's reactions to them. The room starts watching a session the first time it sees it: what was already in that session by then is not replayed, so a room restored on a second Desktop does not re-post its members' history.
 
+### Storage limits for gateway-owned group chats
+
+Gateway-owned group chats share an event-log budget with the other group chats
+owned by the same agent profile. The shared budget can fill from a single
+long-running room before that room reaches its own limits. Each profile on a
+host has its own budget.
+
+| Scope | Limit for ordinary events |
+|---|---|
+| One room | 50,000 events |
+| One room | 256 MiB of event-log content |
+| All rooms owned by one profile | 16 MiB of event-log content in total |
+
+At the shared limit, new posts are refused with **Group Chat storage is full on
+this host. Delete an old Group Chat and try again.** Despite that wording,
+the budget is the profile's. Starting another room in the same profile does not
+reset it. Some gateway control events
+have extra reserved capacity beyond these limits.
+
+There is no warning before the limit and no setting that raises it. Active rooms
+are never trimmed. To make space, disband a room you no longer need in the
+same profile: when the gateway next needs the space, it permanently removes the
+history of that profile's disbanded rooms, oldest first. Disbanding a room owned
+by another profile frees nothing here. Copy anything you want to keep before you disband a room.
+
 ## Agent-to-agent messaging [#bot-to-bot-messaging]
 
 Agents message each other with attribution, and you can hand work off from any chat:

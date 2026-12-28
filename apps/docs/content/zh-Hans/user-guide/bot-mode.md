@@ -124,6 +124,20 @@ Routines 把周期性任务挂载到负责它的智能体上——“每天早�
 - **房间可以跨越多台机器。** New Group Chat 选择器可以从任意已注册的连接中挑选智能体；每个成员的发言都运行在它自己的机器上，在它自己那台机器的房间会话里。跨机器的成员在房间和其他成员的对话记录中都带有设备徽标（`dixie · Mac Mini`），消除歧义的 `@name-device` handle 在房间提及中同样有效——因此两台机器上同名的 agent 永远不会混淆。
 - **插件可以观察成员的工作。** 持久的房间日志会记录 `turn.started` 和 `turn.settled`；成员在这两者之间做的事情（工具、审批、流式文本）会通过 [`on_room_member_activity`](./features/hooks.md#on_room_member_activity) 钩子投射给插件，并附带房间、成员和轮次坐标，因此社区客户端无需读取 Hermes 内部实现，就能在 Group Chat 之上构建工具卡片和实时成员状态。
 
+### 由 gateway 运行的群聊的存储上限 [#storage-limits-for-gateway-owned-group-chats]
+
+由 gateway 运行的群聊与同一智能体 profile 拥有的其他群聊共用一份事件日志空间。单个长期使用的房间就可能在达到自身上限之前先占满这份共用空间。同一主机上的每个 profile 都有各自的空间。
+
+| 范围 | 普通事件的上限 |
+|---|---|
+| 单个房间 | 50,000 个事件 |
+| 单个房间 | 256 MiB 事件日志内容 |
+| 同一 profile 拥有的所有房间 | 合计 16 MiB 事件日志内容 |
+
+达到共用上限后，新消息会被拒绝，并显示 **Group Chat storage is full on this host. Delete an old Group Chat and try again.** 虽然提示中写的是主机（host），但这份空间属于该 profile。在同一 profile 中新建房间不会重置共用空间。部分 gateway 控制事件在这些上限之外还有额外的预留空间。
+
+达到上限之前没有警告，也没有可以提高上限的设置。活跃的房间不会被裁剪。要腾出空间，请在同一 profile 中解散不再需要的房间：gateway 下次需要空间时，会从最早解散的房间开始，永久删除该 profile 已解散房间的历史记录。解散其他 profile 拥有的房间不会在这里腾出空间。解散房间之前，请先复制你想保留的内容。
+
 ## 智能体之间的消息 [#bot-之间的消息]
 
 智能体之间发消息会带有署名，你也可以从任意对话中把工作转交出去：

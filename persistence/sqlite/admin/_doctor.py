@@ -53,7 +53,7 @@ def _refusal(target: str, current: str, *, on_cross_vm_fs: bool) -> Optional[str
         return (f"its file header reads {current}, so it is not a Hermes SQLite store this command can convert "
                 "(pass --db PATH to point at one).")
     if target == "wal" and on_cross_vm_fs:
-        return ("WAL shared memory silently corrupts on cross-VM filesystems (virtiofs/9p — Docker Desktop, "
+        return ("WAL shared memory silently corrupts on cross-VM filesystems (virtiofs/9p/fakeowner — Docker Desktop, "
                 "OrbStack, Lima bind mounts). Keep this store on journal_mode=delete or move it to a native "
                 "filesystem.")
     return None

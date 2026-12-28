@@ -208,7 +208,12 @@ class WalUnsupportedError(sqlite3.OperationalError):
 # Detection is Linux ``/proc/self/mountinfo`` only (statvfs carries no fstype); elsewhere, or when the table is
 # unreadable, the answer is False and behaviour is unchanged. Nothing else (ext4/btrfs/xfs/zfs/tmpfs/overlay/nfs)
 # is ever flagged here — those keep the existing reactive paths.
-_CROSS_VM_FSTYPES = frozenset({"virtiofs", "fuse.virtiofs", "9p", "9p2000", "9p2000.l", "9p2000.u"})
+# Docker Desktop for Mac stacks its ownership layer ``fakeowner`` on the virtiofs share, so that is the type a
+# container sees; its gRPC FUSE mode shows ``fuse.grpcfuse`` and releases before 4.80 could use ``fuse.osxfs``.
+_CROSS_VM_FSTYPES = frozenset({
+    "virtiofs", "fuse.virtiofs", "9p", "9p2000", "9p2000.l", "9p2000.u",
+    "fakeowner", "fuse.grpcfuse", "fuse.osxfs",
+})
 _cross_vm_fs_cache: dict[str, bool] = {}  # per DB directory; kanban_db.connect() opens per operation
 _cross_vm_fs_cache_lock = threading.Lock()
 _cross_vm_warned_paths: set[str] = set()
@@ -282,14 +287,14 @@ def _mountinfo_fstype(directory: str, mountinfo_path: str = "/proc/self/mountinf
 
 
 def _detect_cross_vm_fs(directory: str, mountinfo_path: str = "/proc/self/mountinfo") -> bool:
-    """True only when ``directory`` sits on a virtiofs/9p mount per ``mountinfo_path``."""
+    """True only when ``directory`` sits on one of ``_CROSS_VM_FSTYPES`` per ``mountinfo_path``."""
     if sys.platform != "linux":
         return False
     return _mountinfo_fstype(directory, mountinfo_path) in _CROSS_VM_FSTYPES
 
 
 def path_on_cross_vm_fs(path: str) -> bool:
-    """True when ``path`` resides on a virtiofs/9p (cross-VM) filesystem; cached per resolved directory."""
+    """True when ``path`` resides on a cross-VM filesystem (``_CROSS_VM_FSTYPES``); cached per resolved directory."""
     try:
         directory = os.path.dirname(os.path.realpath(path)) or "/"
     except (OSError, ValueError):
@@ -419,12 +424,12 @@ def apply_wal_with_fallback(conn: sqlite3.Connection, *, db_label: str = "state.
                                       "concurrent openers); cannot guarantee WAL")
         _log_once("wal_probe_unknown", db_label)
         return "wal"
-    # Cross-VM bind mount (virtiofs/9p): WAL corrupts silently there, so refuse to ENABLE it. On-disk WAL
+    # Cross-VM bind mount: WAL corrupts silently there, so refuse to ENABLE it. On-disk WAL
     # databases were returned above (never live-downgrade); a 0-page / DELETE file just stays DELETE.
     db_file = _connection_db_file(conn)
     if db_file and path_on_cross_vm_fs(db_file):
         if require_wal:
-            raise WalUnsupportedError("journal_mode=WAL refused: database is on a cross-VM filesystem (virtiofs/9p) "
+            raise WalUnsupportedError("journal_mode=WAL refused: database is on a cross-VM filesystem (virtiofs/9p/fakeowner) "
                                       "where WAL shared-memory silently corrupts")
         _log_once("cross_vm_fs", db_label)
         return _set_journal_mode_no_wait(conn, "DELETE") or "delete"
@@ -658,7 +663,7 @@ _ONCE_LOGS = {
         "connection still uses). Leaving the file untouched; this connection inherits the on-disk mode. This message fires once per process per database."),
     "cross_vm_fs": (_cross_vm_warned_lock, "_cross_vm_warned_paths", logging.WARNING,
         # The DB keeps working in DELETE mode; the loss is concurrency, so WARNING with the actionable fix.
-        "%s: database directory is on a cross-VM filesystem (virtiofs/9p — typical for Docker Desktop / OrbStack / "
+        "%s: database directory is on a cross-VM filesystem (virtiofs/9p/fakeowner — typical for Docker Desktop / OrbStack / "
         "Podman host bind mounts). SQLite WAL shared-memory is not coherent across the VM boundary and can silently "
         "corrupt the database, so journal_mode=DELETE is used instead. To restore WAL concurrency, move the database "
         "onto a native volume (e.g. a named Docker volume) instead of a host bind mount. This message fires once per "
@@ -666,7 +671,7 @@ _ONCE_LOGS = {
     "cross_vm_fs_existing_wal": (_cross_vm_existing_wal_warned_lock, "_cross_vm_existing_wal_warned_paths", logging.ERROR,
         # ERROR, unlike the fresh-DB refusal: this database IS running WAL on the corrupting filesystem and only the
         # operator can fix it (a live downgrade under other openers would destroy their uncheckpointed commits).
-        "%s: existing WAL-mode database is on a cross-VM filesystem (virtiofs/9p — typical for Docker Desktop / "
+        "%s: existing WAL-mode database is on a cross-VM filesystem (virtiofs/9p/fakeowner — typical for Docker Desktop / "
         "OrbStack / Podman host bind mounts). SQLite WAL shared-memory is not coherent across the VM boundary and "
         "concurrent writers can silently corrupt the database. Hermes does not live-downgrade an on-disk WAL database. "
         "Fix one of two ways: stop every Hermes process using this database and run `hermes sessions "

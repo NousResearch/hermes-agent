@@ -944,7 +944,8 @@ cannot see a process in another container or VM sharing the volume. If the
 scan itself fails the command refuses because it cannot prove the store is
 quiet; `--force` waives only that case after you have stopped every Hermes
 process yourself — a process the scan does find is always refused. Enabling
-WAL is also refused when the store sits on a cross-VM filesystem (virtiofs/9p),
+WAL is also refused when the store sits on a cross-VM filesystem (virtiofs, 9p, or
+Docker Desktop for Mac file sharing),
 where WAL shared memory corrupts silently.
 
 

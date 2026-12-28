@@ -170,7 +170,7 @@ The `database:` section controls how Hermes opens its SQLite state database
 database:
   # Journal mode for state.db: wal (default) or delete.
   # Use delete on filesystems where WAL is unsafe (network mounts). On
-  # virtiofs/9p bind mounts (Docker Desktop, Podman on macOS, OrbStack)
+  # bind mounts shared from a VM host (Docker Desktop, Podman on macOS, OrbStack)
   # Hermes detects the mount and creates fresh databases in delete mode
   # automatically. On Linux NFS/CIFS/SMB/sshfs mounts, a fresh database
   # also starts in delete mode unless this key is set (set `wal` to force

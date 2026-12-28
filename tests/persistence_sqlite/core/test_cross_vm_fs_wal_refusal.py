@@ -41,6 +41,20 @@ class TestDetectCrossVmFs:
         mi = _mountinfo(tmp_path, [ROOT_EXT4, BIND_VIRTIOFS, BIND_9P, NESTED_EXT4, SPACE_VIRTIOFS])
         assert _detect_cross_vm_fs(path, mountinfo_path=mi) is expected
 
+    @pytest.mark.parametrize("mount", [
+        "fakeowner /run/host_mark/Users rw,fakeowner",  # VirtioFS sharing, seen through Docker's ownership layer
+        "fuse.grpcfuse grpcfuse rw,user_id=0,group_id=0,allow_other,max_read=1048576",
+        "fuse.osxfs osxfs rw,user_id=0,group_id=0,allow_other,max_read=1048576",
+    ])
+    def test_docker_desktop_for_mac_bind_mounts_are_flagged_but_named_volumes_are_not(self, tmp_path, mount):
+        mi = _mountinfo(tmp_path, [
+            "201 116 0:65 / / rw,relatime - overlay overlay rw",
+            f"210 201 0:46 /me/hermes /opt/data rw,nosuid,nodev,relatime - {mount}",
+            "211 201 254:1 /docker/volumes/hermes/_data /opt/volume rw,relatime - ext4 /dev/vda1 rw",
+        ])
+        assert _detect_cross_vm_fs("/opt/data", mountinfo_path=mi) is True
+        assert _detect_cross_vm_fs("/opt/volume", mountinfo_path=mi) is False
+
     @pytest.mark.parametrize("fstype", [
         "ext4", "overlay", "nfs", "fuse.sshfs",
     ])

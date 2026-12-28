@@ -171,12 +171,12 @@ def _report_database_journal_modes(hermes_home: Path | None = None, version_info
             else:
                 check_info(f"{name}: journal mode could not be read ({error})")
         elif mode == "wal" and path_on_cross_vm_fs(str(path)):
-            # #110848: WAL shared-memory is not coherent across a virtiofs/9p bind mount; startup only refuses WAL
+            # #110848: WAL shared-memory is not coherent across a cross-VM bind mount; startup only refuses WAL
             # for FRESH databases, so an existing WAL file here keeps corrupting until the operator converts it.
             # Checked before the WAL-reset exposure: active cross-VM corruption outranks a latent bug class.
             if vulnerable:
                 exposed.append(name)
-            check_warn(f"{name} is in WAL mode on a cross-VM filesystem (virtiofs/9p, {size})",
+            check_warn(f"{name} is in WAL mode on a cross-VM filesystem (virtiofs/9p/fakeowner, {size})",
                        "(WAL can silently corrupt across the VM boundary; stop every Hermes process and run "
                        f"`hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`, then "
                        "set `database.journal_mode: delete` — or move the database onto a native/named volume)")

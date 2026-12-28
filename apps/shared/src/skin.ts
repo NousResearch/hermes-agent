@@ -113,4 +113,7 @@ export interface HermesSkin {
    *  Persists across updates because it lives in ~/.hermes/skins/,
    *  not inside app.asar.  Clipped to 32 KiB by the Python normaliser. */
   customCSS?: string
+  /** True when `display.prompt_symbol` overrode `branding.prompt_symbol`:
+   *  surfaces must not prepend the implicit profile name to the prompt. */
+  prompt_override?: boolean
 }

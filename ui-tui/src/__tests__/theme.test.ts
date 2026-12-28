@@ -246,6 +246,13 @@ describe('fromSkin', () => {
     expect(fromSkin({}, { prompt_symbol: '\n\t' }).brand.prompt).toBe(DEFAULT_THEME.brand.prompt)
   })
 
+  it('marks display.prompt_symbol overrides so the profile prefix is not prepended', async () => {
+    const { fromSkin } = await importThemeWithCleanEnv()
+
+    expect(fromSkin({}, { prompt_symbol: '@box >' }, '', '', '', '', true).brand.promptOverride).toBe(true)
+    expect(fromSkin({}, { prompt_symbol: '@box >' }).brand.promptOverride).toBe(false)
+  })
+
   it('normalizes non-banner foregrounds on light Apple Terminal', async () => {
     const { fromSkin } = await importThemeWithEnv({ TERM_PROGRAM: 'Apple_Terminal' })
 

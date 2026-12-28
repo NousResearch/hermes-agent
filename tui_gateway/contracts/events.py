@@ -51,6 +51,9 @@ class SkinPayload(OpenPayload):
     help_header: str = ""
     #: Owning profile name stamped on multiplexed host-scoped broadcasts.
     profile: str | None = None
+    #: ``display.prompt_symbol`` override was applied to ``branding.prompt_symbol``; surfaces that
+    #: implicitly prepend the profile name must not do so on top of an explicit prompt.
+    prompt_override: bool = False
 
 
 class GatewayReadyPayload(Payload):

@@ -45,7 +45,7 @@ def skin_payload(config: dict) -> dict:
     """The ``skin.changed`` / ``gateway.ready`` skin for ``config``'s ``display.skin`` (``{}`` when the
     skin engine fails). Pure of server state: the shared owner calls it under the profile's scope."""
     try:
-        from hermes_cli.skin_engine import init_skin_from_config, get_active_skin
+        from hermes_cli.skin_engine import configured_prompt_symbol, init_skin_from_config, get_active_skin
         init_skin_from_config(config)
         skin = get_active_skin()
         # light/dark are paired palettes: the TUI prefers the block matching terminal polarity.
@@ -55,6 +55,7 @@ def skin_payload(config: dict) -> dict:
             "branding": skin.branding, "banner_logo": skin.banner_logo,
             "banner_hero": skin.banner_hero, "tool_prefix": skin.tool_prefix,
             "help_header": (skin.branding or {}).get("help_header", ""),
+            "prompt_override": bool(configured_prompt_symbol(config)),
             # Raw user CSS for the desktop GUI's <style> tag (32 KiB cap in the skin engine).
             "customCSS": skin.custom_css}
     except Exception:  # health: allow BLE001 -- moved unchanged from resolve_skin (main keeps the same handler): a broken skin file boots the default theme

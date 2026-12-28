@@ -5,7 +5,8 @@ export function composerPromptText(
   profileName?: null | string,
   shellMode = false,
   termuxMode = false,
-  totalCols?: number
+  totalCols?: number,
+  promptOverride = false
 ): string {
   if (shellMode) {
     return '$'
@@ -21,14 +22,14 @@ export function composerPromptText(
     // panes this burns precious columns and increases wrap/clipping risk.
     const wideEnoughForProfile = (totalCols ?? 0) >= 90
 
-    if (wideEnoughForProfile && profileName && !['default', 'custom'].includes(profileName)) {
+    if (!promptOverride && wideEnoughForProfile && profileName && !['default', 'custom'].includes(profileName)) {
       return `${profileName} ${basePrompt}`
     }
 
     return basePrompt
   }
 
-  if (profileName && !['default', 'custom'].includes(profileName)) {
+  if (!promptOverride && profileName && !['default', 'custom'].includes(profileName)) {
     return `${profileName} ${prompt}`
   }
 

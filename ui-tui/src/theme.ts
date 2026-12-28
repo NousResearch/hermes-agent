@@ -54,6 +54,8 @@ export interface ThemeBrand {
   name: string
   icon: string
   prompt: string
+  /** `display.prompt_symbol` override active: do not prepend the profile name. */
+  promptOverride?: boolean
   welcome: string
   goodbye: string
   tool: string
@@ -843,7 +845,8 @@ export function fromSkin(
   bannerLogo = '',
   bannerHero = '',
   toolPrefix = '',
-  helpHeader = ''
+  helpHeader = '',
+  promptOverride = false
 ): Theme {
   // Polarity: the skin's own canvas when it authors one (see skinIsLight);
   // otherwise live host detection (not the module-load snapshot — by the time
@@ -956,6 +959,7 @@ export function fromSkin(
         name: branding.agent_name ?? d.brand.name,
         icon: d.brand.icon,
         prompt: cleanPromptSymbol(branding.prompt_symbol, d.brand.prompt),
+        promptOverride,
         welcome: branding.welcome ?? d.brand.welcome,
         goodbye: branding.goodbye ?? d.brand.goodbye,
         tool: toolPrefix || d.brand.tool,

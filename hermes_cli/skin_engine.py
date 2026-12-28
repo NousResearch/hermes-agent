@@ -1,6 +1,7 @@
 """Hermes skin/theme engine — the theme SDK for every surface."""
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -427,7 +428,8 @@ def load_skin(name: str) -> SkinConfig:
     data = _load_skin_from_yaml(user_file) if user_file.is_file() else None
     if not data and name not in _BUILTIN_SKINS:
         logger.warning("Skin '%s' not found, using default", name)
-    return _build_skin_config(data or _BUILTIN_SKINS.get(name) or _BUILTIN_SKINS["default"])
+    skin = _build_skin_config(data or _BUILTIN_SKINS.get(name) or _BUILTIN_SKINS["default"])
+    return _apply_prompt_symbol_override(skin, _profile_config())
 
 
 def get_active_skin() -> SkinConfig:
@@ -474,9 +476,63 @@ def configured_skin_name(config: object) -> str:
     return skin_name.strip() if isinstance(skin_name, str) and skin_name.strip() else "default"
 
 
+# ``{name}`` tokens expanded in a configured display.prompt_symbol.
+_PROMPT_PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
+
+
+def configured_prompt_symbol(config: object) -> str:
+    """Normalized ``display.prompt_symbol`` override (``""`` when unset or malformed).
+
+    Whitespace is collapsed to single spaces so a stray newline/tab can never break the
+    single-line prompt (same normalization the TUI applies to skin prompt symbols).
+    """
+    display = config.get("display") if isinstance(config, dict) else None
+    raw = display.get("prompt_symbol", "") if isinstance(display, dict) else ""
+    return " ".join(raw.split()) if isinstance(raw, str) else ""
+
+
+def expand_prompt_placeholders(template: str) -> str:
+    """Expand ``{user}``, ``{host}`` (short hostname) and ``{profile}`` in a prompt template.
+
+    Unknown placeholders are left untouched. Each value is resolved once here so a user
+    name containing ``{host}`` can never expand recursively.
+    """
+    values: dict[str, str] = {"user": "", "host": "", "profile": ""}
+    try:
+        import getpass
+        values["user"] = getpass.getuser()
+    except (ImportError, KeyError, OSError):
+        pass
+    try:
+        import socket
+        values["host"] = socket.gethostname().split(".")[0]
+    except (ImportError, OSError):
+        pass
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+        values["profile"] = get_active_profile_name() or ""
+    except ImportError:
+        pass
+
+    def _replace(match: "re.Match[str]") -> str:
+        key = match.group(1)
+        return values[key] if key in values else match.group(0)
+
+    return _PROMPT_PLACEHOLDER.sub(_replace, template)
+
+
+def _apply_prompt_symbol_override(skin: SkinConfig, config: object) -> SkinConfig:
+    """Lay ``display.prompt_symbol`` over a skin's ``branding.prompt_symbol`` when set."""
+    override = configured_prompt_symbol(config)
+    if override:
+        skin.branding = {**skin.branding, "prompt_symbol": expand_prompt_placeholders(override)}
+    return skin
+
+
 def init_skin_from_config(config: dict) -> None:
     """Initialize the active skin from CLI config at startup."""
-    set_active_skin(configured_skin_name(config))
+    skin = set_active_skin(configured_skin_name(config))
+    _apply_prompt_symbol_override(skin, config)
 
 
 def _active_branding(key: str, fallback: str) -> str:

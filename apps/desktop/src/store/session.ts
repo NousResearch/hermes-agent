@@ -1592,13 +1592,6 @@ export const $unreadFinishedSessionIds = atom<string[]>([])
 // explicit gesture from the same transient reset during a gateway switch.
 export const $markAllReadVersion = atom(0)
 
-export function markAllSessionsRead() {
-  $markAllReadVersion.set($markAllReadVersion.get() + 1)
-  if ($unreadFinishedSessionIds.get().length > 0) {
-    $unreadFinishedSessionIds.set([])
-  }
-}
-
 // Last time the user actually viewed a session. A finished turn should only
 // re-arm the unread marker if it settles AFTER this baseline; otherwise an
 // already-viewed completion keeps re-lighting the row.

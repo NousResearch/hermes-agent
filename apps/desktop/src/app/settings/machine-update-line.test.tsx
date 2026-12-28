@@ -4,13 +4,14 @@ import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MachineUpdateRun } from '@/lib/machine-update-rules'
-import { $machineUpdateRuns } from '@/store/machine-update-progress'
+import { $machineUpdateMessages, $machineUpdateRuns } from '@/store/machine-update-progress'
 
 import { machineUpdateCopy, type MachineUpdateFacts, machineUpdateView } from './machine-update-copy'
 import { MachineUpdateAnnouncer, MachineUpdateLine } from './machine-update-line'
 
 // The store hands out a read-only view; these tests put a run in it directly.
 const runs = $machineUpdateRuns as WritableAtom<Record<string, MachineUpdateRun>>
+const messages = $machineUpdateMessages as WritableAtom<Record<string, string>>
 const NOW = Date.parse('2026-12-27T10:00:00Z')
 
 const run = (over: Partial<MachineUpdateRun> = {}): MachineUpdateRun => ({
@@ -112,6 +113,24 @@ describe('a finished update', () => {
     await act(async () => undefined)
 
     expect(Object.keys(runs.get())).toEqual(['studio'])
+  })
+})
+
+it('says a failure once, not again with another machine’s next step', () => {
+  const machine = (id: string, label: string) => ({ id, kind: 'remote', label }) as never
+  const studio = run({ connectionId: 'studio', runId: 'r2', step: 2 })
+  render(<MachineUpdateAnnouncer connections={[machine('homelab', 'Homelab'), machine('studio', 'Studio')]} />)
+  act(() => {
+    messages.set({ r1: 'busy' })
+    runs.set({ homelab: run({ phase: 'failed' }), studio })
+  })
+  expect(screen.getByRole('status').textContent).toContain('Homelab: Update failed: busy')
+
+  act(() => runs.set({ ...runs.get(), studio: { ...studio, step: 3 } }))
+  expect(screen.getByRole('status').textContent).toBe('Studio: Installing…')
+  act(() => {
+    messages.set({})
+    runs.set({})
   })
 })
 

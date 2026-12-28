@@ -20,7 +20,8 @@ export type MachineUpdatePhase =
 
 export type MachineUpdateStep = 1 | 2 | 3 | 4 | 5
 
-export type MachineUpdateReason = 'exit' | 'not-sent' | 'refused' | 'superseded' | 'timeout'
+/** `recheck` is the one reason a live run carries: the user asked to look at it again. */
+export type MachineUpdateReason = 'exit' | 'not-sent' | 'recheck' | 'refused' | 'superseded' | 'timeout'
 
 /** One machine's update, as saved: no address, credential, log line or machine-written text. */
 export interface MachineUpdateRun {
@@ -33,7 +34,7 @@ export interface MachineUpdateRun {
   connectionId: string
   /** Watched time, without waiting for work to finish or this computer's sleep. */
   observedMs: number
-  /** Watched time with our receipt still open but no process behind it. */
+  /** Watched time with an update still open but no process behind it. */
   orphanMs: number
   /** The update is in, and one step after it is left to the user. */
   owed: boolean
@@ -142,10 +143,10 @@ function turnedAwayByAnotherUpdate({ status }: SeenStatus): boolean {
 
 function judgeRunning(run: MachineUpdateRun, seen: SeenStatus): MachineUpdateRun {
   if (seen.status.waiting_for_idle) {
-    return { ...run, phase: 'waiting', waitingCount: seen.status.active_work?.length ?? 0 }
+    return { ...run, phase: 'waiting', reason: null, waitingCount: seen.status.active_work?.length ?? 0 }
   }
 
-  return { ...run, phase: 'updating', step: laterStep(run, seen.receipt) }
+  return { ...run, phase: 'updating', reason: null, step: laterStep(run, seen.receipt) }
 }
 
 /** Steps only move forward, and only this run's own receipt moves them. */
@@ -161,13 +162,23 @@ function laterStep(run: MachineUpdateRun, receipt: null | UpdateReceiptDetail): 
   return seen === null || (run.step ?? 0) > seen ? run.step : seen
 }
 
+/** Still open with nothing behind it: only so much more patience. */
+function orphaned(run: MachineUpdateRun, watchedMs: number): MachineUpdateRun {
+  const orphanMs = run.orphanMs + watchedMs
+
+  return orphanMs >= ORPHAN_LIMIT_MS ? settle({ ...run, orphanMs }, 'unknown', 'timeout') : { ...run, orphanMs }
+}
+
 function judgeStopped(run: MachineUpdateRun, seen: SeenStatus, watchedMs: number): MachineUpdateRun {
   const { status } = seen
   const receipt = status.receipt
   const ourReceiptOpen = Boolean(run.actionId) && receipt?.action_id === run.actionId && receipt?.outcome === 'running'
 
-  if (turnedAwayByAnotherUpdate(seen) && receipt?.started_at) {
-    return { ...run, borrowedReceipt: receipt.started_at, phase: 'updating', step: null }
+  if (turnedAwayByAnotherUpdate(seen)) {
+    // It holds the machine before it opens its receipt: a closed one is of an update before it.
+    return receipt?.started_at && receipt.outcome === 'running'
+      ? { ...run, borrowedReceipt: receipt.started_at, phase: 'updating', step: null }
+      : orphaned({ ...run, phase: 'updating', step: null }, watchedMs)
   }
 
   if (status.exit_code) {
@@ -176,10 +187,9 @@ function judgeStopped(run: MachineUpdateRun, seen: SeenStatus, watchedMs: number
 
   if (ourReceiptOpen) {
     // "Update complete" prints before the last restart, so exit 0 alone is not the end.
-    const orphanMs = status.exit_code === null ? run.orphanMs + watchedMs : 0
-    const open = { ...run, orphanMs, step: laterStep(run, seen.receipt) }
+    const open = { ...run, step: laterStep(run, seen.receipt) }
 
-    return orphanMs >= ORPHAN_LIMIT_MS ? settle(open, 'unknown', 'timeout') : open
+    return status.exit_code === null ? orphaned(open, watchedMs) : { ...open, orphanMs: 0 }
   }
 
   // An older Hermes: its exit code or completion line, then its own version check, are all it has.

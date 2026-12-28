@@ -179,11 +179,29 @@ const CASES: Case[] = [
     seen: answered({ ...stopped, receipt: running }),
     watchedMs: 2_000
   },
+  {
+    expected: { phase: 'updating', reason: null },
+    from: { reason: 'recheck' },
+    name: 'looked at again, and it is under way',
+    seen: answered()
+  },
   // Another update already holds that machine.
   {
     expected: { borrowedReceipt: 'T1', phase: 'updating', step: null },
     name: 'another update holds the machine',
     seen: answered({ ...stopped, exit_code: 2, lines: [START, LOCKED], receipt: otherRunning })
+  },
+  {
+    expected: { borrowedReceipt: null, phase: 'updating' },
+    name: 'another update holds the machine, and the receipt is still of the one before it',
+    seen: answered({ ...stopped, exit_code: 2, lines: [START, LOCKED], receipt: receipt({ action_id: 'old' }) })
+  },
+  {
+    expected: { phase: 'unknown' },
+    from: { orphanMs: 599_000 },
+    name: 'the update that held the machine never leaves a receipt',
+    seen: answered({ ...stopped, exit_code: 2, lines: [START, LOCKED], receipt: receipt({ action_id: 'old' }) }),
+    watchedMs: 2_000
   },
   {
     expected: { phase: 'failed' },

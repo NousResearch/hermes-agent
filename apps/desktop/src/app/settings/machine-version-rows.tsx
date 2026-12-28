@@ -124,6 +124,7 @@ function MachineVersionRow({ connection, liveBackend, thisWindow }: MachineVersi
     live && saved?.state === 'known' ? { ...live, current: live.current ?? saved.current } : (live ?? saved)
   const reach = STATUS_KEY[useMachineState(connection.id)]
   const updateRun = useMachineUpdateRun(connection.id)
+
   return (
     <ListRow
       action={

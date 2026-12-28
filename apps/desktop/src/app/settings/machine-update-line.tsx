@@ -70,10 +70,15 @@ export function MachineUpdateAnnouncer({ connections }: { connections: readonly 
         const news = connections.flatMap(({ id, label }) => {
           const run = runs[id]
           const before = previous[id]
-          const message = run && $machineUpdateMessages.get()[run.runId]
-          const text = run && machineUpdateView(run, copy, { message }).text
 
-          return text && (!before || text !== machineUpdateView(before, copy).text) ? [`${label}: ${text}`] : []
+          if (!run || run === before) {
+            return []
+          }
+
+          const message = $machineUpdateMessages.get()[run.runId]
+          const text = machineUpdateView(run, copy, { message }).text
+
+          return !before || text !== machineUpdateView(before, copy).text ? [`${label}: ${text}`] : []
         })
 
         if (news.length) {

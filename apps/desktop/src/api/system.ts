@@ -16,7 +16,7 @@ import type {
   PendingMemoryApproveResponse,
   PendingMemoryDiscardResponse,
   PendingMemoryResponse,
-  UpdateActiveWorkResponse,
+  UpdateActiveWorkResponse
 } from '@/types/hermes'
 
 import {

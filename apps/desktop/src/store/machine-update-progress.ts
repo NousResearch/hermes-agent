@@ -42,6 +42,8 @@ const ANSWER_TIMEOUT_MS = 20_000
 // Two answers further apart than this were not a wait: the computer slept.
 const SLEEP_GAP_MS = 60_000
 const SAVE_WATCHED_EVERY_MS = 30_000
+// An older Hermes looks its version up online each time: every 15th look, so about every 30 s.
+const VERSION_EVERY_POLLS = 15
 const VERSION_WAIT_MS = 5 * 60_000
 const MESSAGE_MAX = 200
 // A silence this long shows on the row, so the other windows need to know of it.
@@ -51,7 +53,9 @@ const QUIET_MS = 60_000
 const NEVER_SENT_RE =
   /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|EHOSTDOWN|ENETUNREACH|ERR_(?:CONNECTION_REFUSED|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED)/i
 
-const HTTP_REFUSAL_RE = /(?:^|Error:\s*)[45]\d\d(?::|\s|$)/
+// The machine itself said no. A 5xx can come from a proxy in front of a machine that did start, and
+// a 408 is no answer at all: those are asked about.
+const HTTP_REFUSAL_RE = /(?:^|Error:\s*)(?:4(?!08)\d\d|501)(?::|\s|$)/
 
 const $runs = atom<Runs>({})
 const $messages = atom<Readonly<Record<string, string>>>({})
@@ -247,7 +251,8 @@ async function look(run: MachineUpdateRun, row: DesktopRegistryConnection, poll:
     const status = await askStatus(run)
     const receipt = poll % 2 === 0 || !status.running ? await askReceipt(run) : null
     // An older Hermes names no action and forgets it on its own restart: only its version is left to ask.
-    const versionDecides = !run.actionId && !status.running && status.exit_code === null
+    const versionDecides =
+      !run.actionId && !status.running && status.exit_code === null && poll % VERSION_EVERY_POLLS === 0
 
     const version = versionDecides ? await refreshMachineVersion(row, { force: true, interactive: true }) : null
     const current = version?.state === 'known' && version.checked ? !version.behind : null
@@ -279,6 +284,8 @@ function keepMessage(run: MachineUpdateRun, seen: MachineUpdateSeen): void {
 let session = 0
 let unsubs: (() => void)[] = []
 const following = new Set<string>()
+// Runs that ended here whose machine has not yet answered with its new version.
+const notSeenCurrent = new Set<string>()
 // The followed machines whose lock this window holds: it is the one counting for them.
 const leading = new Set<string>()
 // Runs this window is sending the start of: their answer comes from `follow`/`fail`/`adopt`.
@@ -289,6 +296,22 @@ async function holdingLock(connectionId: string, work: () => Promise<void>): Pro
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
 
   await (locks ? locks.request(`hermes:machine-update:${connectionId}`, {}, work) : work())
+}
+
+/** The user asked again, and the machine answers that nothing is going on there. */
+function foundNothing(run: MachineUpdateRun, seen: MachineUpdateSeen): boolean {
+  return (
+    seen.kind === 'status' &&
+    !seen.status.running &&
+    (run.phase === 'unknown' || (isLive(run) && seen.status.receipt?.outcome !== 'running'))
+  )
+}
+
+/** Nothing is left to follow, so the row shows the machine's version again, with Update if it is
+ *  still behind: an update that left no trace must not keep the user from starting one. */
+function giveRowBack(run: MachineUpdateRun, row: DesktopRegistryConnection): void {
+  publish(run.connectionId, undefined)
+  void refreshMachineVersion(row, { force: true, interactive: true })
 }
 
 async function followToEnd(connectionId: string, mySession: number): Promise<void> {
@@ -334,6 +357,12 @@ async function followToEnd(connectionId: string, mySession: number): Promise<voi
     }
 
     const next = decideMachineUpdate(current, seen, gap > SLEEP_GAP_MS ? 0 : gap)
+
+    if (current.reason === 'recheck' && foundNothing(next, seen)) {
+      giveRowBack(next, row)
+
+      return
+    }
 
     keepMessage(next, seen)
     publish(connectionId, next)
@@ -399,6 +428,7 @@ function onRunsChanged(runs: Runs, previous: Runs): void {
     const before = previous[id]
 
     if (before?.runId === run.runId && isLive(before) && (run.phase === 'done' || run.phase === 'unknown')) {
+      notSeenCurrent.add(run.runId)
       void refreshVersionAfter(run)
     }
   }
@@ -418,17 +448,25 @@ function dropRunsWithoutTheirMachine(): void {
   }
 }
 
-/** A failure stops mattering once the machine is up to date, however it got there. */
-function forgetProblemsOfCurrentMachines(): void {
+/** A failure stops mattering once the machine is up to date, however it got there, and "Updated"
+ *  once a newer update waits. Right after an update the machine can still answer with the version
+ *  before it, so what this window saw finish first has to read as current. */
+function forgetOutdatedResults(): void {
   for (const run of Object.values($runs.get())) {
     const version = $machineVersions.get()[run.connectionId]
 
-    if (
-      (run.phase === 'failed' || run.phase === 'unknown') &&
-      version?.state === 'known' &&
-      version.checked &&
-      !version.behind
-    ) {
+    if (version?.state !== 'known' || !version.checked) {
+      continue
+    }
+
+    if (!version.behind) {
+      notSeenCurrent.delete(run.runId)
+    }
+
+    const problemGone = (run.phase === 'failed' || run.phase === 'unknown') && !version.behind
+    const newerWaits = run.phase === 'done' && version.behind && !notSeenCurrent.has(run.runId)
+
+    if (problemGone || newerWaits) {
       publish(run.connectionId, undefined)
     }
   }
@@ -462,7 +500,7 @@ export function startMachineUpdateFollowing(): void {
   unsubs = [
     () => window.removeEventListener('storage', onStorage),
     $runs.listen(onRunsChanged),
-    $machineVersions.listen(forgetProblemsOfCurrentMachines),
+    $machineVersions.listen(forgetOutdatedResults),
     $connectionsRegistry.subscribe(() => {
       dropRunsWithoutTheirMachine()
       followLiveRuns()
@@ -476,6 +514,7 @@ export function stopMachineUpdateFollowing(): void {
   unsubs = []
   following.clear()
   leading.clear()
+  notSeenCurrent.clear()
   sending.forEach(({ settle }) => settle())
   sending.clear()
   $runs.set({})
@@ -556,12 +595,16 @@ export async function adoptMachineUpdate(runId: string, error: string): Promise<
     return failMachineUpdate(runId, 'refused', error)
   }
 
+  const row = rowOf(run)
   const status = await askStatus(run).catch(() => null)
   const started = status && (status.running || receiptProvesOutcome(status, run.startedAt, undefined))
   const actionId = status?.action_id ?? status?.receipt?.action_id
 
   if (started && actionId) {
     followMachineUpdate(runId, { actionId })
+  } else if (status && !status.running && run.reason === 'recheck' && row) {
+    giveRowBack(run, row)
+    answered(runId, {})
   } else {
     answered(runId, { phase: 'unknown', reason: 'timeout' })
   }
@@ -578,12 +621,12 @@ export function dropMachineUpdate(runId: string): void {
   answered(runId, {})
 }
 
-/** Look at the same run again, with its patience restored. */
+/** Look at the same run again, with its patience restored, except for an update nothing is behind. */
 export function checkMachineUpdateAgain(connectionId: string): void {
   const run = $runs.get()[connectionId]
 
   if (run) {
-    patch(run.runId, { observedMs: 0, orphanMs: 0, phase: 'starting', reason: null, silentMs: 0 })
+    patch(run.runId, { observedMs: 0, phase: 'starting', reason: 'recheck', silentMs: 0 })
   }
 }
 

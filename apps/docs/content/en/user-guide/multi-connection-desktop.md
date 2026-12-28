@@ -407,7 +407,7 @@ machine is doing, with how long it has taken, in place of its description:
 | **Updated to v1.0.3** | The update finished |
 | **Updated, but one step is left** | The update is in, and the machine names something for you to do |
 | **Update failed** | The machine said the update failed, with its reason when it gave one. **Retry** starts another |
-| **Couldn't confirm this update** | Hermes lost track of it, which does not mean it failed. **Check again** asks the machine without starting another update |
+| **Couldn't confirm this update** | Hermes lost track of it, which does not mean it failed. **Check again** asks the machine without starting another update; if nothing is running there, the row shows its version again, with **Update** if it is still behind |
 | **Sign in to see this update** | The machine no longer accepts this app's sign-in |
 
 The update runs on the machine, so closing Settings, reloading the window or

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { UpdateReceiptDetail } from '@/api/system'
 import type { DesktopRegistryConnection } from '@/global'
@@ -226,11 +226,14 @@ it('resumes a saved run after a relaunch', async () => {
 
 it('asks once before any limit after hours away', async () => {
   getActionStatus.mockResolvedValue(status())
-  await relaunch({ observedMs: 3_599_000 })
+  await relaunch({ observedMs: 3_590_000 })
+  await pass(50)
   vi.setSystemTime(NOW + 8 * 3_600_000)
+  await pass(2_100)
+  expect(run()?.phase).toBe('updating')
+
   getActionStatus.mockResolvedValue(finished())
   await pass(2_100)
-
   expect(run()?.phase).toBe('done')
 })
 
@@ -419,4 +422,107 @@ it('starts clean from a damaged saved record', () => {
   startMachineUpdateFollowing()
 
   expect($machineUpdateRuns.get()).toEqual({})
+})
+
+it.each(['502', '503', '504', '524'])('asks the machine when a proxy answered the start with %s', async code => {
+  getActionStatus.mockResolvedValue(status({ action_id: 'a9' }))
+  const runId = beginMachineUpdate(HOMELAB)
+  await adoptMachineUpdate(runId, `Error: ${code}: <html>Gateway</html>`)
+  await pass(100)
+
+  expect(run()).toMatchObject({ actionId: 'a9', phase: 'updating' })
+})
+
+describe('checking an unconfirmed update again', () => {
+  const idle = () => status({ exit_code: null, pid: null, running: false })
+
+  async function unanswered() {
+    getActionStatus.mockResolvedValue(idle())
+    await adoptMachineUpdate(beginMachineUpdate(HOMELAB), 'Timed out connecting to Hermes backend after 15000ms')
+    expect(run()?.phase).toBe('unknown')
+  }
+
+  it('gives the row back when the machine is idle, with its version asked again', async () => {
+    checkHermesUpdate.mockResolvedValue(version(true))
+    await unanswered()
+    checkMachineUpdateAgain('homelab')
+    await pass(100)
+
+    expect(run()).toBeUndefined()
+    expect($machineVersions.get().homelab).toMatchObject({ behind: true, state: 'known' })
+  })
+
+  it('stays unconfirmed while the machine cannot be reached', async () => {
+    await unanswered()
+    getActionStatus.mockRejectedValue(new Error('ETIMEDOUT'))
+    checkMachineUpdateAgain('homelab')
+    await pass(100)
+
+    expect(run()?.phase).toBe('unknown')
+  })
+
+  it('gives the row back when an update the machine accepted left no trace', async () => {
+    checkHermesUpdate.mockResolvedValue(version(true))
+    getActionStatus.mockRejectedValue(new Error('ETIMEDOUT'))
+    start()
+    await pass(17 * 60_000)
+    expect(run()?.phase).toBe('unknown')
+
+    getActionStatus.mockResolvedValue(idle())
+    checkMachineUpdateAgain('homelab')
+    await pass(100)
+    expect(run()).toBeUndefined()
+  })
+
+  it('gives the row back when the machine lost power in the middle', async () => {
+    checkHermesUpdate.mockResolvedValue(version(true))
+    getActionStatus.mockResolvedValue({ ...idle(), receipt: receipt({ finished_at: null, outcome: 'running' }) })
+    start()
+    await pass(11 * 60_000)
+    expect(run()?.phase).toBe('unknown')
+
+    checkMachineUpdateAgain('homelab')
+    await pass(100)
+    expect(run()).toBeUndefined()
+  })
+})
+
+describe('a finished update and a later one', () => {
+  const known = { checked: true, cloud: false, current: '1', state: 'known', target: null, updatable: true } as const
+
+  it('makes way for a newer update', async () => {
+    getActionStatus.mockResolvedValue(finished())
+    start()
+    await pass(3_000)
+    expect(run()?.phase).toBe('done')
+
+    $machineVersions.setKey('homelab', { ...known, behind: true })
+    expect(run()).toBeUndefined()
+  })
+
+  it('makes way after a relaunch too', async () => {
+    await relaunch({ phase: 'done' })
+    $machineVersions.setKey('homelab', { ...known, behind: true })
+
+    expect(run()).toBeUndefined()
+  })
+
+  it('is not undone by a machine that has not noticed its new version yet', async () => {
+    checkHermesUpdate.mockResolvedValue(version(true))
+    getActionStatus.mockResolvedValue(finished())
+    start()
+    await pass(3_000)
+
+    expect($machineVersions.get().homelab).toMatchObject({ behind: true })
+    expect(run()?.phase).toBe('done')
+  })
+})
+
+it('does not ask an older Hermes to check for updates at every look', async () => {
+  checkHermesUpdate.mockResolvedValue(version(true))
+  getActionStatus.mockResolvedValue(status({ running: false }))
+  start(HOMELAB, null)
+  await pass(60_000)
+
+  expect(checkHermesUpdate.mock.calls.length).toBeLessThanOrEqual(3)
 })

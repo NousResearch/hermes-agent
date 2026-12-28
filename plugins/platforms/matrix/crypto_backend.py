@@ -16,8 +16,8 @@ to connect). The choice is process-wide by construction -- the backend is regist
 
 The selection must happen before anything imports ``mautrix.crypto`` (including
 ``mautrix.crypto.attachments``), because mautrix binds ``import olm`` at import time.
-:func:`select_backend` is idempotent and cheap; the adapter calls it at import time and again
-before every E2EE entry point (the ``matrix-e2ee`` extra may be lazily installed in between).
+:func:`select_backend` is idempotent and cheap; the adapter calls it at every E2EE entry point,
+never at import (the ``matrix-e2ee`` extra may be lazily installed in between).
 
 Rollback after a crypto store was migrated to vodozemac (``crypto_migration``): libolm can no
 longer read it, so switching to ``libolm`` also needs a new access token, which starts the bot as
@@ -47,6 +47,27 @@ _selected: str | None = None
 def requested_backend() -> str:
     """The configured backend (lower-cased), ``auto`` when unset. Not validated."""
     return os.environ.get(ENV_VAR, "").strip().lower() or AUTO
+
+
+def e2ee_extra() -> str:
+    """The pm extra holding the requested backend."""
+    return "matrix-libolm" if requested_backend() == LIBOLM else "matrix-e2ee"
+
+
+def unsupported_reason() -> str:
+    """Why pm cannot install the requested backend on this host."""
+    if requested_backend() == LIBOLM:
+        return f"{ENV_VAR}=libolm installs on Linux only; unset it to use vodozemac"
+    return "E2EE needs vodozemac, which has no build for this platform"
+
+
+def install_command() -> str:
+    """The pm command, plus the escape hatch for a venv Hermes does not manage."""
+    from pm import install_hint
+
+    library = "python-olm" if requested_backend() == LIBOLM else "vodozemac"
+    return (f"`{install_hint(e2ee_extra())}` (a venv Hermes does not manage: pip install mautrix {library} "
+            "unpaddedbase64 pycryptodome base58 asyncpg aiosqlite)")
 
 
 def _real_python_olm_available() -> bool:

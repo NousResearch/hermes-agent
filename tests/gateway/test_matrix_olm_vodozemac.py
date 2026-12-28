@@ -279,11 +279,13 @@ def test_failed_migration_leaves_the_libolm_store_untouched(tmp_path, monkeypatc
     assert _rows(db_path) == before
 
 
-def test_connect_leaves_the_store_alone_when_the_migration_fails(tmp_path, monkeypatch):
-    """Recording the device ID first changed a store the failed migration promised to leave alone."""
+@pytest.mark.parametrize("failing", ["open", "migrate"])
+def test_a_failed_connect_leaves_the_libolm_store_and_no_backup(tmp_path, monkeypatch, failing):
+    """Any failure before the store is converted: a retry would write another copy of the private keys."""
     pytest.importorskip("mautrix")
     pytest.importorskip("aiosqlite")
     import sqlite3
+    import threading
     from contextlib import closing
     from unittest.mock import AsyncMock, MagicMock
 
@@ -306,12 +308,25 @@ def test_connect_leaves_the_store_alone_when_the_migration_fails(tmp_path, monke
         conn.execute("UPDATE crypto_account SET device_id=''")  # a store from before device IDs were kept
         conn.commit()
     before = account()
-    monkeypatch.setattr(crypto_migration, "migrate_store_to_vodozemac", AsyncMock(side_effect=OSError("disk full")))
+    copied_on: list[threading.Thread] = []
+    create = crypto_migration._create_private_file
+    monkeypatch.setattr(crypto_migration, "_create_private_file",
+                        lambda path: (copied_on.append(threading.current_thread()), create(path))[1])
+    failure = AsyncMock(side_effect=OSError("disk full"))
+    if failing == "open":
+        vz.install()
+        from mautrix.crypto.store.asyncpg import PgCryptoStore
+        monkeypatch.setattr(PgCryptoStore, "open", failure)
+    else:
+        from plugins.platforms.matrix import crypto_store
+        monkeypatch.setattr(crypto_store, "migrate_store_to_vodozemac", failure)
     api = MagicMock(session=MagicMock(close=AsyncMock()))
     assert asyncio.run(bot._connect_setup_e2ee(MagicMock(device_id="HERMESDEV"), api, MagicMock())) is False
-    crypto_migration.migrate_store_to_vodozemac.assert_awaited_once()
+    failure.assert_awaited_once()
     assert account() == before
     assert not list(tmp_path.glob("*backup*"))
+    # The copy can be large: made on the event loop, it would stall every other adapter.
+    assert copied_on and copied_on[0] is not threading.main_thread()
 
 
 def test_accounts_that_cannot_migrate_write_no_backup(tmp_path):
@@ -369,9 +384,8 @@ def test_explicit_vodozemac_never_falls_back_to_libolm(monkeypatch):
 def test_explicit_libolm_never_installs_the_vodozemac_layer(monkeypatch):
     backend = _fresh_backend(monkeypatch, "libolm", vodozemac=True, python_olm=True)
     assert backend.select_backend() == backend.LIBOLM
-    from plugins.platforms.matrix import adapter
-    assert adapter._e2ee_extra() == "matrix-libolm"  # what connect, setup and update install
-    assert "pip install mautrix python-olm" in adapter._e2ee_install_command()
+    assert backend.e2ee_extra() == "matrix-libolm"  # what connect, setup and update install
+    assert "pip install mautrix python-olm" in backend.install_command()
     assert "olm" not in sys.modules  # the real python-olm is imported by mautrix later, not us
 
 
@@ -383,7 +397,7 @@ def test_auto_falls_back_to_libolm_only_without_vodozemac(monkeypatch):
 
 
 def test_a_vodozemac_that_does_not_load_leaves_plain_matrix_running(monkeypatch):
-    """The adapter selects a backend when it is imported, with E2EE off too."""
+    """Optional mode and encrypted media reach the selection; it must report, not raise."""
     import plugins.platforms.matrix as package
 
     backend = _fresh_backend(monkeypatch, None, vodozemac=True, python_olm=False)
@@ -391,6 +405,14 @@ def test_a_vodozemac_that_does_not_load_leaves_plain_matrix_running(monkeypatch)
     monkeypatch.delitem(sys.modules, "plugins.platforms.matrix.olm_vodozemac")
     monkeypatch.setitem(sys.modules, "vodozemac", None)  # importing it raises ImportError
     assert backend.select_backend() == backend.NONE
+
+
+def test_importing_the_adapter_loads_no_crypto():
+    """Plain Matrix must not depend on a native library it never uses."""
+    code = "import sys, plugins.platforms.matrix.adapter; sys.exit('vodozemac' in sys.modules or 'olm' in sys.modules)"
+    root = Path(__file__).resolve().parents[2]
+    proc = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120, check=False)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_unknown_backend_selects_nothing(monkeypatch):

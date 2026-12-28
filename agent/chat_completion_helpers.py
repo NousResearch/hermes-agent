@@ -2947,9 +2947,9 @@ class _StreamingCall(StreamingWaitMonitor):
             return self._open_chat_stream({**next_api_kwargs, "stream": True, "timeout": timeout})
 
         def _flush_pending_stream_text():
-            pending_parts = list(pending_text_parts)
-            pending_text_parts.clear()
-            for text in pending_parts:
+            pending_parts, pending_text_parts[:] = pending_text_parts[:], []
+            # Blank text alone delivers nothing: a drop after it is a failed request, not a partial reply.
+            for text in pending_parts if self.deltas_were_sent["yes"] or "".join(pending_parts).strip() else ():
                 (self._route_suppressed_text if tool_calls_acc else self._emit_text)(text)
 
         from agent import relay_llm

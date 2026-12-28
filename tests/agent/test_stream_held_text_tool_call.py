@@ -12,6 +12,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 
@@ -74,3 +75,37 @@ def test_tool_call_in_held_text_chunk_keeps_its_name(_close, create, chunks):
     assert calls[0].function.name == "terminal"
     assert json.loads(calls[0].function.arguments) == {"command": "ls"}
     assert response.choices[0].finish_reason == "tool_calls"
+
+
+@pytest.mark.parametrize("opening", [
+    [_chunk(content="\n\n", tool_calls=[_tc("call_00_a", "web_search", "")])],
+    [_chunk(content="\n\n"), _chunk(tool_calls=[_tc("call_00_a", "web_search", "")])],
+], ids=["same_chunk", "chunk_before"])
+@patch("run_agent.AIAgent._create_request_openai_client")
+@patch("run_agent.AIAgent._close_request_openai_client")
+def test_fallback_answers_when_a_tool_call_keeps_dropping_after_blank_text(_close, create, opening, monkeypatch):
+    """Blank text is not a partial reply: the drop is a failed request, which the fallback model takes over."""
+    from run_agent import AIAgent
+    monkeypatch.setattr("time.sleep", lambda _s: None)  # retry backoff
+
+    def _stream(*_a, **kw):
+        if kw["model"] == "fallback/model":
+            yield from [_chunk(content="Found it."), _chunk(finish_reason="stop")]
+            return
+        yield from opening
+        raise httpx.ReadError("connection reset")
+
+    client = create.return_value = MagicMock()
+    client.chat.completions.create.side_effect = _stream
+    tool = {"type": "function", "function": {"name": "web_search", "description": "", "parameters": {"type": "object"}}}
+    with (patch("tools.schemas.get_tool_definitions", return_value=[tool]),
+          patch("agent.process_bootstrap.OpenAI", return_value=client)):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://example.com/v1", provider="custom",
+                        model="primary/model", quiet_mode=True, skip_context_files=True, skip_memory=True,
+                        fallback_model=[{"provider": "custom", "model": "fallback/model", "api_key": "test-key-1234567890",
+                                         "base_url": "https://fallback.example.com/v1"}])
+        shown: list[str] = []
+        result = agent.run_conversation("find it", stream_callback=lambda text: shown.append(text or ""))
+
+    assert result["final_response"] == "Found it." and result["completed"] is True
+    assert "".join(shown) == "Found it."  # no "action was not executed" warning either

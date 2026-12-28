@@ -377,6 +377,15 @@ def _claim_result(result: dict, lock: threading.Lock, **values: Any) -> bool:
         return True
 
 
+def _state_mismatch(expected: str | None, got: str | None) -> bool:
+    """True when this flow knows its ``state`` and *got* is not it. Applies to error-shaped callbacks
+    too: a stray ``?error=x`` with a foreign state must not end the login. Bytes compare, so a
+    non-ASCII value misses instead of raising (``compare_digest`` on str refuses non-ASCII)."""
+    if expected is None:
+        return False
+    return got is None or not secrets.compare_digest(expected.encode(), got.encode())
+
+
 class _OAuthCallbackHandler(BaseHTTPRequestHandler):
     result_lock: threading.Lock
 
@@ -468,45 +477,54 @@ def release_stdin() -> None:
         reader.join(timeout=2.0)
 
 
-def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None) -> None:
-    """Read one stdin line as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
+def _paste_callback_reader(result: dict, lock: threading.Lock | None = None, stop: threading.Event | None = None,
+                           expected_state: str | None = None) -> None:
+    """Read stdin lines as an OAuth redirect (full URL, bare query, or a ``_SKIP_TOKENS`` word that
     exits without auth) into *result*. Parse failures, EOF and interrupts are swallowed — best-effort
     fallback racing the HTTP listener, which stays primary. *lock* is the flow's handler ``result_lock``;
-    *stop* ends the wait once the flow is over."""
+    *stop* ends the wait once the flow is over. When *expected_state* is known (this flow's authorization
+    URL), a pasted callback of another login is refused and the reader keeps waiting for the matching
+    one instead of claiming success (#134964)."""
     lock, stop = lock or threading.Lock(), stop or threading.Event()
-    try:
-        while not _stdin_ready(0.1) and not stop.is_set():
-            pass
-        if stop.is_set():
+    while True:
+        try:
+            while not _stdin_ready(0.1) and not stop.is_set():
+                pass
+            if stop.is_set():
+                return
+            line = sys.stdin.readline()
+        except (KeyboardInterrupt, OSError, ValueError):
             return
-        line = sys.stdin.readline()
-    except (KeyboardInterrupt, OSError, ValueError):
-        return
-    line = (line or "").strip()
-    if not line or _result_taken(result):
-        return
-    if line.lower() in _SKIP_TOKENS:
-        if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
+        line = (line or "").strip()
+        if not line or _result_taken(result):
             return
-        print(
-            "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
-            "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
-            file=sys.stderr)
+        if line.lower() in _SKIP_TOKENS:
+            if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
+                return
+            print(
+                "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
+                "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
+                file=sys.stderr)
+            return
+        query = line.split("?", 1)[1] if "?" in line else line
+        try:
+            parsed = _parse_redirect_query(query.removeprefix("?"))
+        except (ValueError, TypeError):
+            print("  Could not parse pasted input as an OAuth redirect — ignoring.", file=sys.stderr)
+            continue
+        if not parsed["code"] and not parsed["error"]:
+            print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
+            continue
+        if _state_mismatch(expected_state, parsed["state"]):
+            print("  This redirect belongs to a different or expired login, so it was ignored. "
+                  "Paste the one from the sign-in page opened above.", file=sys.stderr)
+            continue
+        if not _claim_result(result, lock, auth_code=parsed["code"], state=parsed["state"], error=parsed["error"],
+                             iss=parsed["iss"]):
+            return
+        if parsed["code"]:
+            print("  Got authorization code from paste — completing flow.", file=sys.stderr)
         return
-    query = line.split("?", 1)[1] if "?" in line else line
-    try:
-        parsed = _parse_redirect_query(query.removeprefix("?"))
-    except (ValueError, TypeError):
-        print("  Could not parse pasted input as an OAuth redirect — ignoring.", file=sys.stderr)
-        return
-    if not parsed["code"] and not parsed["error"]:
-        print("  Pasted input did not contain ``code=`` or ``error=`` — ignoring.", file=sys.stderr)
-        return
-    if not _claim_result(result, lock, auth_code=parsed["code"], state=parsed["state"], error=parsed["error"],
-                         iss=parsed["iss"]):
-        return
-    if parsed["code"]:
-        print("  Got authorization code from paste — completing flow.", file=sys.stderr)
 
 
 _SSH_HINT_PROXY = (
@@ -550,16 +568,20 @@ def _announce_authorization_url(
     print(f"  ({note})\n", file=sys.stderr)
 
 
-def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None):
+def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_host: str | None = None,
+                           state_sink: dict | None = None):
     """Redirect handler closing over this flow's port (a closure keeps concurrent flows isolated).
     ``redirect_uri`` is a configured proxy callback (None for loopback) and only tailors the hint;
     ``redirect_host`` is the loopback hostname the provider will actually redirect to (see
     :func:`_resolve_redirect_uri`).
 
     Using a closure instead of a module-level port avoids cross-server state pollution
-    when multiple MCP servers run OAuth concurrently (fixes #44588).
+    when multiple MCP servers run OAuth concurrently (fixes #44588). ``state_sink``, shared with the
+    callback waiter, receives this flow's ``state`` from the authorization URL (#134964).
     """
     async def _redirect_handler(authorization_url: str) -> None:
+        if state_sink is not None:
+            state_sink["expected"] = _parse_redirect_query(urlparse(authorization_url).query)["state"]
         dashboard_flow = get_dashboard_oauth_flow()
         if dashboard_flow is not None:
             await dashboard_flow.publish_authorization_url(authorization_url)
@@ -651,7 +673,8 @@ async def _close_callback_server(server: HTTPServer) -> None:
         raise cancelled
 
 
-def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0):
+def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float = 300.0,
+                          expected_state: dict | None = None):
     """Callback waiter bound to one flow's port. ``timeout`` is where ``oauth.timeout`` applies (mcp 2.0
     dropped the provider's own). ``cimd_url`` only tailors the timeout message: a server refusing the
     document aborts at the authorization endpoint, so no redirect arrives and a bare "timed out" would
@@ -668,6 +691,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
         _raise_if_non_interactive(
             "OAuth callback requires an interactive session but none is available (non-interactive/background "
             "context); skipping browser authorization without binding a callback listener.")
+        flow_state = expected_state.get("expected") if expected_state else None
         handler_cls, result = _make_callback_handler()
         server = _start_callback_server(port, handler_cls)
         # serve_forever/shutdown, not a bare handle_request thread: a thread parked in handle_request's
@@ -682,7 +706,7 @@ def _make_callback_waiter(port: int, cimd_url: str | None = None, timeout: float
                 "Type ``skip`` + Enter to continue without this server:",
                 file=sys.stderr, flush=True)
             reader = threading.Thread(
-                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done), daemon=True)
+                target=_paste_callback_reader, args=(result, handler_cls.result_lock, paste_done, flow_state), daemon=True)
             _paste_readers[reader] = paste_done
             reader.start()
         elapsed = 0.0

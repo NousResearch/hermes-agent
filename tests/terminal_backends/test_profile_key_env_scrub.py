@@ -328,9 +328,12 @@ def test_managed_config_credential_refs_never_reach_children(managed_config, iso
     assert observed == {**dict.fromkeys(MANAGED_REFS), **dict.fromkeys(passing, SECRET)}
 
 
-def test_managed_config_names_follow_edits_and_survive_a_broken_file(managed_config, monkeypatch):
+def test_managed_config_names_follow_edits_and_survive_a_broken_file(managed_config, monkeypatch, caplog):
     """An administrator's edit takes effect on the next spawn, and a managed file that stops
-    parsing keeps what it had already withheld."""
+    parsing keeps what it had already withheld, also once the config caches are dropped. One
+    broken version is parsed and reported once, not per command."""
+    from hermes_cli import managed_scope
+
     for name in MANAGED_REFS:
         monkeypatch.setenv(name, SECRET)
 
@@ -344,9 +347,14 @@ def test_managed_config_names_follow_edits_and_survive_a_broken_file(managed_con
     assert kept() == set()
     _write_managed(managed_config, "providers: [unclosed\n", 3)
     assert kept() == set()
+    assert kept() == set()
+    assert len([r for r in caplog.records if r.name == local_env_policy.logger.name]) == 1
+    managed_scope.invalidate_managed_cache()
+    _write_managed(managed_config, "providers: {unclosed\n", 4)
+    assert kept() == set()
     # A pointer written as a reference names the variable its value expands to.
     monkeypatch.setenv("MANAGED_KEY_SLOT", MANAGED_REFS[1])
-    _write_managed(managed_config, 'providers:\n  pointer:\n    key_env: "${MANAGED_KEY_SLOT}"\n', 4)
+    _write_managed(managed_config, 'providers:\n  pointer:\n    key_env: "${MANAGED_KEY_SLOT}"\n', 5)
     assert kept() == {MANAGED_REFS[0], MANAGED_REFS[2]}
 
 
@@ -451,3 +459,44 @@ def test_stdio_mcp_child_withholds_the_managed_names_a_terminal_child_does(manag
     assert kept() == (set(), set())
     _write_managed(managed_config, "providers: [unclosed\n", 2)
     assert kept() == (set(), set())
+
+
+def test_managed_file_that_could_not_be_read_is_read_again(managed_config, monkeypatch):
+    """A read that fails for a reason outside the file (an I/O error) is not taken as the file's
+    content: the next command reads it again and sees the names the edit added."""
+    from hermes_cli import managed_scope
+
+    for name in MANAGED_REFS[:2]:
+        monkeypatch.setenv(name, SECRET)
+
+    def kept() -> set:
+        return set(MANAGED_REFS[:2]) & set(local._sanitize_subprocess_env(dict(os.environ)))
+
+    one = f"providers:\n  corp:\n    api_key: ${{{MANAGED_REFS[0]}}}\n"
+    _write_managed(managed_config, one, 1)
+    assert kept() == {MANAGED_REFS[1]}
+    _write_managed(managed_config, one + f"    key_env: {MANAGED_REFS[1]}\n", 2)
+    real_parse = managed_scope._parse_managed_config
+
+    def failing_parse(path):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(managed_scope, "_parse_managed_config", failing_parse)
+    assert kept() == {MANAGED_REFS[1]}  # the earlier name stays withheld, the new one is not known yet
+    monkeypatch.setattr(managed_scope, "_parse_managed_config", real_parse)
+    assert kept() == set()
+
+
+@pytest.mark.parametrize("broken", ["providers: [unclosed\n", "- not\n- a mapping\n"])
+def test_first_child_after_the_managed_file_broke_withholds_the_names_hermes_loaded(managed_config, monkeypatch,
+                                                                                    broken):
+    """Hermes loaded its config from a good managed file, which stops being a readable config
+    before any command ran: the first child is still refused the names that loaded config uses."""
+    from hermes_cli.config import load_config
+
+    for name in MANAGED_REFS:
+        monkeypatch.setenv(name, SECRET)
+    _write_managed(managed_config, _MANAGED_BODY, 1)
+    assert load_config()["providers"]["corp"]["api_key"] == SECRET
+    _write_managed(managed_config, broken, 2)
+    assert not set(MANAGED_REFS) & set(local._sanitize_subprocess_env(dict(os.environ)))

@@ -314,7 +314,9 @@ def _managed_declared_key_env() -> tuple[frozenset, frozenset]:
     ``api_key: ${VAR}``, ``key_env`` or remote MCP header is merged into every profile's config, so
     its variable is a Hermes credential in every profile. Nothing under a config backend that does
     not apply the managed file. Re-read when the file changes; a file that then yields nothing
-    (unreadable, unparseable, emptied) keeps the names it already declared withheld."""
+    (unreadable, unparseable, emptied) keeps the names it already declared withheld, and those of
+    the last good version this process parsed: Hermes may have loaded its config from that file
+    before any child ran. A read that failed on I/O is not recorded, so the next call reads again."""
     managed_dir = managed_scope.get_managed_dir()
     if managed_dir is None or not get_config_backend().honors_managed_config():
         return frozenset(), frozenset()
@@ -325,14 +327,21 @@ def _managed_declared_key_env() -> tuple[frozenset, frozenset]:
         except OSError:  # absent or unreadable
             version = None
         cached = _MANAGED_DECLARED_KEY_ENV_CACHE.get(str(path))
-        if cached is None or cached[0] != version:
-            source = managed_scope.load_managed_config()  # {} for a file it cannot read or parse
+        if cached is None or cached[0] != (True, version):
+            try:
+                source, settled = managed_scope.load_managed_config(strict=True), True
+            except OSError:  # may read fine later with the file unchanged
+                source, settled = {}, False
+            except Exception:  # malformed content: only an edit, which changes the version, repairs it
+                logger.warning("managed scope: cannot parse %s; child processes are still refused the "
+                               "variables it named before", path, exc_info=True)
+                source, settled = {}, True
+            known_names, known_templates = cached[1:] if cached and not source else (frozenset(), frozenset())
+            source = source or managed_scope.last_good_managed_config()
             pointers = _config_declared_key_envs({k: v for k, v in source.items() if k != "mcp_servers"})
-            names = frozenset(n.upper() for n in pointers | _config_credential_env_refs(source))
-            templates = frozenset(p for p in pointers if "${" in p)
-            if not source and cached is not None:
-                names, templates = names | cached[1], templates | cached[2]
-            cached = _MANAGED_DECLARED_KEY_ENV_CACHE[str(path)] = (version, names, templates)
+            names = known_names | {n.upper() for n in pointers | _config_credential_env_refs(source)}
+            templates = known_templates | {p for p in pointers if "${" in p}
+            cached = _MANAGED_DECLARED_KEY_ENV_CACHE[str(path)] = ((settled, version), names, templates)
     return cached[1], cached[2]
 
 

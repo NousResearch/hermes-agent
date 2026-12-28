@@ -43,6 +43,8 @@ _CACHE_LOCK = threading.Lock()
 # path_key -> (*file_cache_version, parsed)
 _CONFIG_CACHE: dict[str, tuple] = {}
 _ENV_CACHE: dict[str, tuple] = {}
+# path_key -> the newest non-empty mapping config.yaml parsed to; a malformed file never replaces it
+_LAST_GOOD_CONFIG: dict[str, dict] = {}
 
 
 def _under_pytest() -> bool:
@@ -86,6 +88,7 @@ def invalidate_managed_cache() -> None:
     """Drop cached managed config/env. For tests and post-edit reloads."""
     with _CACHE_LOCK:
         _CONFIG_CACHE.clear()
+        _LAST_GOOD_CONFIG.clear()
         _ENV_CACHE.clear()
 
 
@@ -153,8 +156,21 @@ def load_managed_config(*, strict: bool = False) -> dict:
     return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
 
 
+def last_good_managed_config() -> dict:
+    """The last managed config.yaml with content this process parsed, {} when there was none. For a
+    caller that must keep honouring what a running Hermes loaded after the file went bad."""
+    managed_dir = get_managed_dir()
+    if managed_dir is None:
+        return {}
+    with _CACHE_LOCK:
+        return copy.deepcopy(_LAST_GOOD_CONFIG.get(str(managed_dir / "config.yaml"), {}))
+
+
 def _parse_managed_config(path: Path):
     doc = fast_safe_load(path.read_text(encoding="utf-8-sig"))
+    if doc and isinstance(doc, dict):
+        with _CACHE_LOCK:
+            _LAST_GOOD_CONFIG[str(path)] = copy.deepcopy(doc)
     return {} if doc is None else doc  # an empty file is an empty layer; `[]` or `false` is malformed
 
 

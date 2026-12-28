@@ -23,6 +23,7 @@ from gateway.control_socket import GatewayControlServer
 import hermes_cli
 from hermes_cli import gateway_lock_repair
 from hermes_cli import gateway_runtime_discovery as discovery
+from hermes_cli import gateway_runtime_replace as replacement
 from hermes_cli import gateway_service_owner as owner
 from tests.gateway.test_control_resolve import _descriptor
 
@@ -41,6 +42,10 @@ PREVIOUS_DISCOVERY = (
     "DiscoveryError", "_may_have_access_acl", "home_mode_unsafe", "_private_node", "_open_mode", "socket_peer_uid",
     "connect_private", "resolve_private_socket_path", "_pointer_socket_path", "query_identify",
     "_identify_response")
+PREVIOUS_REPLACEMENT = (
+    "REFUSAL_DETAIL", "_install_root", "_identify", "_same", "_within_install", "_verified_owner",
+    "_write_planned_stop", "_wait_gone", "sessions_only_owner_replaceable", "retire_sessions_only_owner",
+    "replace_incompatible_owner")
 
 
 def _previous(monkeypatch, current: types.ModuleType, names, **behaviour) -> None:
@@ -73,11 +78,19 @@ def _previous_handler(monkeypatch):
     monkeypatch.setattr(gateway_lock_repair, "lock_decision", holds_nothing)
 
 
+def _previous_replacement(monkeypatch):
+    # ``hermes gateway run`` imports this one as it starts, and ``gateway_runtime`` only for its first request.
+    _previous(monkeypatch, replacement, PREVIOUS_REPLACEMENT)
+    monkeypatch.delitem(sys.modules, "hermes_cli.gateway_runtime")
+    monkeypatch.delattr(hermes_cli, "gateway_runtime")
+
+
 PAIRINGS = {
     "current": [],
     "previous-owner": [_previous_handler, _previous_owner],
     "previous-discovery": [_previous_handler, _previous_discovery],
     "previous-handler": [_previous_handler],
+    "previous-replacement": [_previous_handler, _previous_replacement],
 }
 
 

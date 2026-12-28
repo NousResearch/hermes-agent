@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   type GatewayEvent,
   isGatewayReauthRequired,
   isGatewayWebSocketUrl,
@@ -346,13 +347,13 @@ export function useGatewayBoot({
     // publish overlays it; a descriptor minted later already carries it.
     let latestWindowState: HermesWindowState | null = null
 
-    const publish = (next: HermesConnection | null) => {
+    const publish = (next: HermesConnection | null, shown?: string) => {
       if (next && latestWindowState) {
         next = { ...next, ...latestWindowState }
       }
 
       callbacksRef.current.onConnectionReady(next)
-      setConnection(next)
+      setConnection(next, shown)
       desktop?.setActiveConnectionRoute?.(
         next
           ? {
@@ -559,7 +560,7 @@ export function useGatewayBoot({
         // Otherwise a background-profile view would inherit the primary's
         // mode/baseUrl and break image.attach / fs / media routing (#46651).
         if (isActivePrimary()) {
-          publish(conn)
+          publish(conn, $activeGatewayProfile.get())
         }
 
         // Re-mint the WS URL before reconnecting. OAuth tickets are single-use
@@ -594,7 +595,7 @@ export function useGatewayBoot({
             recordPrimaryConnection(refreshed)
             dialRevision = primaryRouteRevision
             if (isActivePrimary()) {
-              publish(refreshed)
+              publish(refreshed, $activeGatewayProfile.get())
             }
           },
           wsUrl
@@ -1053,7 +1054,7 @@ export function useGatewayBoot({
           !cancelled && (switchToken === null ? !$gatewaySwitching.get() : isCurrentGatewaySwitch(switchToken))
 
         if (mayPublishFailure) {
-          const message = err instanceof Error ? err.message : String(err)
+          const message = errorMessageOf(err)
           bootFailed = true
           failDesktopBoot(message, sshGatewayAttachErrorKind(err))
 
@@ -1583,7 +1584,7 @@ export function useGatewayBoot({
       const current = $connection.get()
 
       if (current) {
-        publish(current)
+        publish(current, $activeGatewayProfile.get())
       }
     })
 
@@ -1820,7 +1821,7 @@ export function useGatewayBoot({
           return
         }
 
-        const message = err instanceof Error ? err.message : String(err)
+        const message = errorMessageOf(err)
 
         // Main's classification (#82679) still decides every failure it can
         // see. The one it cannot see is the renderer-owned WebSocket dial:

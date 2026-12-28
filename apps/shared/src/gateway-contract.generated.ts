@@ -3095,6 +3095,7 @@ export interface ProjectTreeSession {
   _lineage_ids?: string[] | null
   continuation_kind?: string | null
   profile?: string | null
+  is_running?: boolean | null
   [key: string]: unknown
 }
 export interface ProjectsProjectSessionsParams {
@@ -6564,6 +6565,18 @@ export interface ReadRangeRequestParams {
   session_id: string
   start?: number | null
   count?: number | null
+  room_id?: string | null
+  profile?: string | null
+}
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+export interface PreviewTabRequestParams {
+  session_id: string
+  action: 'open' | 'close' | 'claim'
+  room_id: string
+  profile: string
+  cwd?: string
+  url?: string
+  label?: string
 }
 export interface EmptyRequestParams {
   session_id: string
@@ -6582,6 +6595,8 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  room_id?: string | null
+  profile?: string | null
   vault?: PreviewVaultOperation | null
 }
 /** Internal vault transport, never arguments exposed to the model. */
@@ -8336,6 +8351,8 @@ export interface ServerRequestMap {
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
   'preview.read': { params: ReadRangeRequestParams; result: ValueResult }
+  /** Open or close a preview tab in the window showing the member's group chat (JSON text answer). */
+  'preview.tab': { params: PreviewTabRequestParams; result: ValueResult }
   /** Masked value for a named env var (skills / setup flows). */
   secret: { params: SecretRequestParams; result: ValueResult }
   /** The onboarding chat's card for one beat; blocks setup_beat until answered (300 s). */
@@ -8371,6 +8388,7 @@ export const SERVER_REQUEST_METHODS = [
   'plugin.request',
   'preview.act',
   'preview.read',
+  'preview.tab',
   'secret',
   'setup_beat',
   'sudo',

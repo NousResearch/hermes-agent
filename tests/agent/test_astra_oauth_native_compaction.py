@@ -975,7 +975,8 @@ def test_prefix_rollback_loses_generation(tmp_path, monkeypatch, handoff):
     from copy import deepcopy
 
     import httpx
-    from agent import context_compressor, conversation_compression
+    from agent import context_compressor
+    from agent.compaction import conversation_compression
     from agent.compaction.attempt import _working_attempt_is_current
     from agent.compaction.persistence import store
     from persistence_assembly import open_persistence, profile_scope

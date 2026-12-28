@@ -1790,7 +1790,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     )
     _bind_session_state = getattr(agent.context_compressor, "bind_session_state", None)
     if callable(_bind_session_state):
-        from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+        from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
         with suppress(Exception):
             _bind_session_state(session_db=context_engine_session_db(agent, session_db), session_id=agent.session_id,
                                 **context_engine_persistence(_bind_session_state, persistence))

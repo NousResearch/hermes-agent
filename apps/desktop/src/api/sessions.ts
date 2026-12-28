@@ -1,6 +1,7 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
+import { gatewayReauthAsError } from '@/lib/with-timeout'
 import {
   pageHonorsLatestOrder,
   recordTranscriptTail,
@@ -748,6 +749,8 @@ export function getSessionMessages(
     ...sessionScope,
     path: `/api/sessions/${encodeURIComponent(id)}/messages${suffix}`,
     ...(options.passive ? { passive: true } : {})
+  }).catch(error => {
+    throw gatewayReauthAsError(error)
   })
 }
 

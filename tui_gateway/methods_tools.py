@@ -918,7 +918,7 @@ def _cmd_compress(rid, params, session, name, arg):
     except SessionNotOwned as exc:
         return _session_not_owned_err(rid, exc)
     except Exception as exc:
-        _tools_mod("agent.conversation_compression").finalize_context_engine_compression_notification(
+        _tools_mod("agent.compaction.conversation_compression").finalize_context_engine_compression_notification(
             session["agent"], committed=False)
         return _err(rid, 5009, f"compress failed: {exc}")
 

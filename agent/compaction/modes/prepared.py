@@ -318,6 +318,21 @@ def defer_for_running_prepared(
     tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
+    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
+
+    # The request fits with its reserve (checked above) and a matching pass is running: the shared
+    # verdict owner decides whether that is a benign wait for it (``prepare_bg``) or a sync pass.
+    decision = evaluate_compaction_decision(
+        CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=int(getattr(compressor, "threshold_tokens", 0) or 0),
+            context_window=int(getattr(compressor, "context_length", 0) or 0), strategy="prepared",
+            prepared_enabled=True, lock_held=False, turn_fits_window=True, has_pending_prepared=True,
+            is_overflow=provider_overflow, new_messages_since_last_compaction=0,
+        ),
+        CompactionGuard(),
+    )
+    if decision.action != "prepare_bg":
+        return False
 
     agent._deferred_prepared_pass = (session_id, pending)
     return True
@@ -742,17 +757,14 @@ class PreparedCompaction:
         return entry, None
 
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
-        from agent.compaction.modes.native import native_compaction_enabled
         from agent.compaction.turn.grace import spent
+        from agent.compaction.route_plan import route_plan_for_agent
 
-        if not getattr(agent, "compression_enabled", False) or getattr(agent, "_persist_disabled", False):
-            return True  # compression off, or a background-review fork of the live session
-        if (
-            getattr(agent, "api_mode", None) == "codex_app_server"
-            or native_compaction_enabled(agent)
-            or spent(agent)
-        ):
-            return True  # another path owns compaction
+        plan = route_plan_for_agent(agent, compressor=compressor)
+        if not plan.prepared_enabled or spent(agent):
+            return True  # compression off, or another path (Codex app-server, server-side) owns compaction
+        if getattr(agent, "_persist_disabled", False):
+            return True  # a background-review fork of the live session
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
         if (
@@ -762,9 +774,10 @@ class PreparedCompaction:
         ):
             return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
-        band_floor = int(compressor.threshold_tokens * (1 - PREPARE_BAND_RATIO))
+        threshold = plan.threshold_tokens
+        band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
         # A due pass only fills a missed band; never relaunch work declined inside it.
-        if tokens <= 0 or compressor.threshold_tokens <= 0 or (tokens < band_floor) != (origin == "post-tool"):
+        if tokens <= 0 or threshold <= 0 or (tokens < band_floor) != (origin == "post-tool"):
             return True
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after

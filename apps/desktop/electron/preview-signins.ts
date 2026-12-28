@@ -23,6 +23,7 @@ import { previewPartitionForProfile } from './preview-guest-throttle'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 const EXPORT_TIMEOUT_MS = 90_000
+const EXPORT_KILL_GRACE_MS = 1000
 const EXPORT_STDOUT_LIMIT = 32 * 1024 * 1024
 export const PREVIEW_SIGNINS_RECORD_FILE = 'preview-signins.json'
 
@@ -98,18 +99,32 @@ export function runSigninExport(
     let size = 0
     let stderr = ''
     let failure = ''
+    let forceTimer: ReturnType<typeof setTimeout> | undefined
 
-    const timer = setTimeout(() => {
-      failure = 'timed out reading sign-ins from the real-profile browser'
+    // `close` may never come: the child can ignore SIGTERM, or a descendant can hold its pipes open.
+    // Not a tree kill: on Windows that would also take the browser, which other sessions may share.
+    const abort = (reason: string) => {
+      if (failure) {
+        return
+      }
+
+      failure = reason
       child.kill()
-    }, EXPORT_TIMEOUT_MS)
+      forceTimer = setTimeout(() => {
+        child.kill('SIGKILL')
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        resolve({ status: 'error', error: failure })
+      }, EXPORT_KILL_GRACE_MS)
+    }
+
+    const timer = setTimeout(() => abort('timed out reading sign-ins from the real-profile browser'), EXPORT_TIMEOUT_MS)
 
     child.stdout?.on('data', (data: Buffer) => {
       size += data.length
 
       if (size > EXPORT_STDOUT_LIMIT) {
-        failure = 'sign-in export exceeded its size limit'
-        child.kill()
+        abort('sign-in export exceeded its size limit')
 
         return
       }
@@ -121,10 +136,12 @@ export function runSigninExport(
     })
     child.on('error', () => {
       clearTimeout(timer)
+      clearTimeout(forceTimer)
       resolve({ status: 'error', error: 'could not run the Hermes sign-in export' })
     })
     child.on('close', code => {
       clearTimeout(timer)
+      clearTimeout(forceTimer)
 
       if (failure) {
         resolve({ status: 'error', error: failure })

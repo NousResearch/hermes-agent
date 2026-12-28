@@ -9,7 +9,7 @@ import copy
 import logging
 from threading import Event
 
-from agent.compaction.turn.grace import automatic, fits, wire_tokens
+from agent.compaction.turn.grace import automatic_plan, fits, wire_tokens
 from agent.compaction.turn.provider import capabilities
 from agent.message_metadata import current_turn_token
 from agent.route_verdicts import route_visit
@@ -119,8 +119,8 @@ def _eligible(agent, seed, pressure):
     from agent.compaction.context_accounting import is_fallback_context_length
     from hermes_cli.middleware import llm_execution_middleware_active
 
-    compressor = agent.context_compressor
-    if not automatic(agent, compressor) or not agent.session_id:
+    plan = automatic_plan(agent)
+    if plan is None or not agent.session_id:
         return False
     reason = seed.get("trigger_source")
     if reason == "overflow":
@@ -130,7 +130,7 @@ def _eligible(agent, seed, pressure):
     elif (reason not in ("turn_start_threshold", "pre_api", "post_tool")
           or type(pressure) is not int or pressure <= 0 or fits(agent, pressure)):
         return False
-    window = compressor.context_length
+    window = plan.context_window
     return (type(window) is int and window > 0 and not llm_execution_middleware_active()
             and not is_fallback_context_length(window, model=agent.model, base_url=agent.base_url))
 
@@ -188,7 +188,7 @@ class PrefixProof:
         agent._prefix_result_token = self.token
 
 
-def _attempt(agent, rows, root, factory, system, check, generation):
+def _attempt(agent, rows, root, factory, system, check, generation, token):
     from agent.compaction.turn.replay import recovery_projection
     from agent.prompt_cache_lifecycle.miss import sent_body
 
@@ -221,7 +221,7 @@ def _attempt(agent, rows, root, factory, system, check, generation):
     replay_cost = wire_tokens(sent_body(replay))
     if not 0 < replay_cost < original_cost:
         return None  # fitting alone is not progress (not even without SQLite)
-    return PrefixProof(generation, current_turn_token(), candidate, copy.deepcopy(candidate),
+    return PrefixProof(generation, token, candidate, copy.deepcopy(candidate),
                        original_cost, replay_cost, adapter.discard)
 
 
@@ -266,7 +266,7 @@ def try_prefix(agent, rows, system, attempt, pressure):
     agent._prefix_attempt_token = token
     check()
     try:
-        result = _attempt(agent, rows, root, compact, system, check, attempt.generation)
+        result = _attempt(agent, rows, root, compact, system, check, attempt.generation, token)
     except AuxiliaryExplicitCancellation:
         raise
     except Exception as exc:  # health: allow BLE001 -- SDK errors can embed private request bodies; log type only

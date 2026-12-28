@@ -460,7 +460,8 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
 
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
-    from agent import conversation_compression, sleep_clock
+    from agent import sleep_clock
+    from agent.compaction import conversation_compression
     from agent.compaction.persistence import locks
     from agent.compaction.persistence.locks import CompressionCommitFence, compression_call_clock, compression_deadline_scope
 
@@ -520,7 +521,8 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
     import importlib.util
     import sys
 
-    from agent import conversation_compression, sleep_clock
+    from agent import sleep_clock
+    from agent.compaction import conversation_compression
     from agent.compaction.persistence import locks as new_mod
     old_spec = importlib.util.spec_from_file_location(
         "agent.conversation_compression_deadline", new_mod.__file__,

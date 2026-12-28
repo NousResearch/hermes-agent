@@ -115,7 +115,7 @@ def test_growth_exemption_is_scoped_to_verified_selection():
     from copy import deepcopy
     from dataclasses import replace
     from agent.compaction.turn.prefix import PrefixProof, prefix_aborted, provider_rejection
-    from agent.conversation_compression import _salvage_or_refuse_grown_transcript
+    from agent.compaction.conversation_compression import _salvage_or_refuse_grown_transcript
     from agent.message_metadata import begin_turn_token, current_turn_token, turn_token_scope
 
     compressor = SimpleNamespace(_compression_working_attempt_generation=17)

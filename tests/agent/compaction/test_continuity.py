@@ -380,6 +380,13 @@ def test_single_snapshot_source_and_legacy_footer_are_not_repeated(monkeypatch, 
     assert not after or text.count("cache/pruned/log.txt") == 1
     assert text.count(_LEAN_USER_MESSAGES_HEADING) == 1
 
+    # A route can lose session_search between compactions. The old footer
+    # still has to be recognized, not reclassified as a historical quote.
+    limited = compressor()
+    limited.available_tool_names = frozenset()
+    restricted = carrier(limited.compress([old] + rows, force=True))
+    assert "old ban" in restricted and "session_search(" not in restricted
+
 
 def test_stale_identities_cannot_suppress_a_different_quote(monkeypatch):
     calls = []

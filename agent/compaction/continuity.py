@@ -303,13 +303,15 @@ def _select(rows: list[dict], prior: list[Quote], exclude: set[int]) -> list[Quo
     return selected
 
 
-def _history_parts(rows: list[dict], session_id: str, carriers=(), exclude=()) -> tuple[list[Quote], str]:
+def _history_parts(rows: list[dict], session_id: str, carriers=(), exclude=(), *, searchable=True) -> tuple[list[Quote], str]:
     """Render only historical evidence. Input carriers are newest first, from this transcript."""
     prior = []
-    recovery = _redact_compaction_text(_build_recovery_footer(session_id, len(rows)))
+    recovery = _redact_compaction_text(_build_recovery_footer(session_id, len(rows))) if searchable else ""
     for row in carriers:
         older, pointer = _read_carrier(row, session_id)
         prior.extend(older)
+        if not searchable:
+            continue  # Recognize a prior footer even when the tool is now unavailable.
         for footer in pointer.split("\n\n" + _LEAN_RECOVERY_HEADING + "\n"):
             if not footer:
                 continue
@@ -427,6 +429,7 @@ def plan_history(compressor, messages: list[dict], scan) -> HistoryPlan:
         getattr(compressor, "_session_id", "") or "",
         carriers,
         exclude,
+        searchable=compressor._session_search_available(),
     )
     parts = []
     if quotes:

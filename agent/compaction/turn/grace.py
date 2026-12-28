@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from agent.compaction.persistence.locks import configured_output_reserve, request_exceeds_model_window
+from agent.compaction.route_plan import RouteCompactionPlan, route_plan_for_agent
 from agent.compaction.turn.provider import capabilities
 from agent.route_verdicts import route_visit
 
@@ -31,7 +32,7 @@ class NativeGrace:
         policy = capabilities(agent)
         if (agent.session_id != self.session or route_visit(agent) != self.visit
                 or self.anchor is not None and self.anchor != getattr(agent, "_usage_anchor", None)
-                or not automatic(agent, agent.context_compressor) or agent.model != self.model
+                or automatic_plan(agent) is None or agent.model != self.model
                 or policy.threshold != self.server_trigger or not policy.accepts or not policy.accepts(body)):
             return False
         wire = wire_tokens(body)
@@ -50,52 +51,57 @@ def wire_tokens(body: dict) -> int:
     return estimate_messages_tokens_rough(rows) + estimate_tokens_rough(json.dumps(fixed, ensure_ascii=False, default=str))
 
 
-def automatic(agent: Any, compressor: Any) -> bool:
+def automatic_plan(agent: Any, plan: RouteCompactionPlan | None = None) -> RouteCompactionPlan | None:
+    """Transport assistance only on routes with the stock local safety net."""
     from agent.context_compressor import ContextCompressor
 
-    return (type(compressor) is ContextCompressor and agent.compression_enabled
-            and not compressor.threshold_tokens_cap and not getattr(compressor, "_aux_context_ceiling", None)
-            and not getattr(agent, "compression_checkpoint_required", False)
-            and not getattr(agent, "_interrupt_requested", False))
+    compressor = getattr(agent, "context_compressor", None)
+    if (type(compressor) is not ContextCompressor or compressor.threshold_tokens_cap
+            or getattr(compressor, "_aux_context_ceiling", None)
+            or getattr(agent, "compression_checkpoint_required", False)
+            or getattr(agent, "_interrupt_requested", False)):
+        return None
+    plan = plan or route_plan_for_agent(agent, compressor=compressor)
+    return plan if plan.compacts_locally else None
 
 
 def guard_wire(agent: Any) -> bool:
     """Late middleware and output changes can overflow even below the trigger."""
     from agent.compaction.context_accounting import is_fallback_context_length
 
-    compressor = getattr(agent, "context_compressor", None)
-    return (automatic(agent, compressor) and capabilities(agent).prefix is not None
-            and not is_fallback_context_length(compressor.context_length, model=agent.model, base_url=agent.base_url))
+    plan = automatic_plan(agent)
+    return (plan is not None and capabilities(agent).prefix is not None
+            and not is_fallback_context_length(plan.context_window, model=agent.model, base_url=agent.base_url))
 
 
-def proposal(agent: Any, pressure: int, messages: list) -> NativeGrace | None:
+def proposal(agent: Any, pressure: int, messages: list, plan: RouteCompactionPlan | None = None) -> NativeGrace | None:
     """Prologue and tool gates only nominate. The assembled request gate spends the chance."""
     if not getattr(agent, "session_id", None):
         return None
-    compressor = agent.context_compressor
-    if not automatic(agent, compressor) or type(pressure) is not int or pressure < compressor.threshold_tokens:
+    plan = automatic_plan(agent, plan)
+    if plan is None or type(pressure) is not int or pressure < plan.threshold_tokens:
         return None
     policy = capabilities(agent)
     if not policy.accepts or not policy.threshold or spent(agent) or not fits(agent, pressure):
         return None
     from agent.compaction.context_accounting import is_fallback_context_length, anchored_reading
 
-    if is_fallback_context_length(compressor.context_length, model=agent.model, base_url=agent.base_url):
+    if is_fallback_context_length(plan.context_window, model=agent.model, base_url=agent.base_url):
         return None
     from hermes_cli.middleware import llm_execution_middleware_active
     if llm_execution_middleware_active():
         return None
-    trigger = compressor.threshold_tokens
+    trigger = plan.threshold_tokens
     # Only an unverified estimate needs a percentage ceiling. Even a
     # small delta can cross it when the previous prompt was already high.
     anchor = getattr(agent, "_usage_anchor", None)
     reading = anchored_reading(messages, anchor)
     priced = reading is not None and reading[0] == pressure
-    limit = compressor.context_length if priced else trigger + trigger // 10
+    limit = plan.context_window if priced else trigger + trigger // 10
     if pressure > limit:
         return None
     return NativeGrace(agent.session_id, route_visit(agent), agent.model, pressure, limit,
-                       policy.threshold, dict(anchor) if priced else None)
+                       policy.threshold, dict(anchor) if priced and anchor is not None else None)
 
 
 def spent(agent: Any) -> bool:
@@ -106,17 +112,17 @@ def spent(agent: Any) -> bool:
     return type(agent.context_compressor) is ContextCompressor
 
 
-def admit(agent: Any, guard: Any, verdict: Any, pressure: int, forced: bool) -> bool:
+def admit(agent: Any, guard: Any, verdict: Any, pressure: int, forced: bool, plan: RouteCompactionPlan) -> bool:
     if guard is None:
         return False
     guard.grace = None
     if forced or verdict._preflight_compression_blocked or verdict.compression_attempts:
         return False
-    candidate = proposal(agent, pressure, verdict.messages)
+    candidate = proposal(agent, pressure, verdict.messages, plan)
     if candidate is None:
         # Don't let the generic unanchored-estimate deferral reopen a
         # declined attempt (large unpriced history or insufficient room).
-        if automatic(agent, agent.context_compressor) and pressure >= agent.context_compressor.threshold_tokens:
+        if pressure >= plan.threshold_tokens and automatic_plan(agent, plan) is not None:
             policy = capabilities(agent)
             if policy.accepts or (policy.prefix and not fits(agent, pressure)):
                 agent._native_grace_spent = agent.session_id

@@ -161,6 +161,11 @@ export function useTerminalSession({
     }
 
     return observeActiveTerminalResize(host, {
+      // Activation *is* the first resize, and the helper already runs it on
+      // the activation frame. Calling back directly (instead of a scheduler)
+      // is what keeps that fit on frame 1 and inside the helper's cancellation
+      // when the tab is switched away before the frame runs.
+      fitOnActivate: false,
       onActivate: () => resizeRef.current?.(),
       onFit: () => resizeRef.current?.()
     })
@@ -609,47 +614,34 @@ export function useTerminalSession({
       scheduleWebgl()
     }
 
-    // Coalesce resize bursts through rAF — running fit.fit() synchronously
-    // while siblings are mid-transition (e.g. the file browser collapsing to
-    // 0px) crashes the WebGL renderer during an atlas rebuild. Only the ACTIVE
-    // tab observes its box (see observeActiveTerminalResize below): a background
-    // tab's fit would just send an identical SIGWINCH to every hidden shell on
-    // each sash drag, and its grid is refitted when the user fronts it anyway.
-    let resizeFrame = 0
-
-    const scheduleResize = () => {
-      if (resizeFrame) {
+    // Start-or-fit the active tab's box. observeActiveTerminalResize owns the
+    // frame and its cancellation, so this does the work NOW: queueing another
+    // frame here fitted one frame late and let a stale fit fire after the tab
+    // was switched away. Running fit.fit() inside the helper's frame still
+    // keeps siblings mid-transition (e.g. the file browser collapsing to 0px)
+    // from crashing the WebGL renderer during an atlas rebuild, and only the
+    // ACTIVE tab observes its box at all (see observeActiveTerminalResize).
+    const resizeNow = () => {
+      if (disposed) {
         return
       }
 
-      resizeFrame = window.requestAnimationFrame(() => {
-        resizeFrame = 0
-
-        if (disposed) {
-          return
-        }
-
-        if (!shellStarted) {
-          startShell()
-        } else {
-          fitAndResize()
-        }
-
-        if (webglPending && webglFrame === null && host.clientWidth > 0 && host.clientHeight > 0) {
-          scheduleWebgl()
-        }
-      })
-    }
-
-    resizeRef.current = scheduleResize
-
-    cleanup.push(() => {
-      if (resizeRef.current === scheduleResize) {
-        resizeRef.current = null
+      if (!shellStarted) {
+        startShell()
+      } else {
+        fitAndResize()
       }
 
-      if (resizeFrame) {
-        window.cancelAnimationFrame(resizeFrame)
+      if (webglPending && webglFrame === null && host.clientWidth > 0 && host.clientHeight > 0) {
+        scheduleWebgl()
+      }
+    }
+
+    resizeRef.current = resizeNow
+
+    cleanup.push(() => {
+      if (resizeRef.current === resizeNow) {
+        resizeRef.current = null
       }
     })
 

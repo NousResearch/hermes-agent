@@ -788,6 +788,61 @@ it('leaves a background terminal unobserved until it is fronted', async () => {
   await waitFor(() => expect(observed).toBe(1))
 })
 
+it('fits on the activation frame itself and drops a pending fit once the tab is hidden', async () => {
+  const frames = installManualFrames()
+  const resizeCallbacks: Array<() => void> = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resizeCallbacks.push(callback)
+      }
+      disconnect() {}
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'zsh' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness active id={id} />)
+
+  await waitFor(() => {
+    act(() => frames.flush())
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  act(() => {
+    for (let frame = 0; frame < 8 && frames.pending() > 0; frame += 1) {
+      frames.flush()
+    }
+  })
+  expect(frames.pending()).toBe(0)
+
+  // Hide, then return: the activation frame itself must fit, and nothing may
+  // be left queued behind it (the old code fitted one frame late).
+  view.rerender(<Harness active={false} id={id} />)
+  expect(frames.pending()).toBe(0)
+  emulator.fits = 0
+  view.rerender(<Harness active id={id} />)
+  expect(frames.pending()).toBeGreaterThan(0)
+
+  act(() => frames.flush())
+  expect(emulator.fits).toBeGreaterThan(0)
+  expect(frames.pending()).toBe(0)
+
+  // A resize burst already waiting on its frame dies with deactivation.
+  const observer = resizeCallbacks.at(-1)!
+  observer() // ResizeObserver's initial delivery: absorbed by the activation fit.
+  observer() // A real burst: exactly one frame is pending.
+  expect(frames.pending()).toBe(1)
+  emulator.fits = 0
+  view.rerender(<Harness active={false} id={id} />)
+  expect(frames.pending()).toBe(0)
+
+  act(() => frames.flush())
+  expect(emulator.fits).toBe(0)
+})
+
 it('starts neither the shell nor WebGL before the terminal opens, even when the pane is sized first', async () => {
   const { flush } = installManualFrames()
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)

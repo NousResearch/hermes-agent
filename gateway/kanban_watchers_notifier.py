@@ -408,6 +408,12 @@ def _first_line(text: str, limit: int) -> str:
     return lines[0][:limit] if lines else text[:limit]
 
 
+def _missing_files(ev: Any) -> str:
+    """One line naming declared files that were not found, or ``""``."""
+    missing = _payload(ev, "missing_artifacts")
+    return "\n" + t("gateway.kanban.ping.missing_files", files=", ".join(missing)[:300]) if missing else ""
+
+
 def _fmt_completed(ev, n) -> tuple:
     # Prefer the run summary from the event payload; fall back to task.result for legacy rows.
     wake_handoff = None
@@ -417,7 +423,8 @@ def _fmt_completed(ev, n) -> tuple:
     elif n.task and n.task.result:
         wake_handoff = _first_line(n.task.result, 160)
     handoff = f"\n{wake_handoff}" if wake_handoff is not None else ""
-    return t("gateway.kanban.ping.completed", head=n.head, title=n.title, handoff=handoff), wake_handoff, None
+    msg = t("gateway.kanban.ping.completed", head=n.head, title=n.title, handoff=handoff)
+    return msg + _missing_files(ev), wake_handoff, None
 
 
 def _fmt_review_requested(ev, n) -> tuple:
@@ -430,7 +437,8 @@ def _fmt_review_requested(ev, n) -> tuple:
         summary = str(summary)
         handoff = f"\n{summary[:200]}"
         wake_handoff = _first_line(summary, 200)
-    return t("gateway.kanban.ping.review_requested", head=n.head, title=n.title, handoff=handoff), wake_handoff, None
+    msg = t("gateway.kanban.ping.review_requested", head=n.head, title=n.title, handoff=handoff)
+    return msg + _missing_files(ev), wake_handoff, None
 
 
 def _fmt_changes_requested(ev, n) -> tuple:
@@ -688,7 +696,8 @@ class _KanbanNotification:
                 raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
         async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
             await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
-                               notification_category="diagnostic" if self.wake_diagnostic else "result")
+                               notification_category="diagnostic" if self.wake_diagnostic else "result",
+                               display_text=self.synth.partition("\n")[0])
         self._log_woke()
 
     async def _send_event(self, ev: Any, msg: str) -> bool:

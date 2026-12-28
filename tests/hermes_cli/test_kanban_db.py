@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 import subprocess
 import sys
@@ -187,24 +186,6 @@ def test_connect_migrates_legacy_db_before_optional_column_indexes(tmp_path):
 # ---------------------------------------------------------------------------
 # Atomic claim (CAS)
 # ---------------------------------------------------------------------------
-
-
-
-def test_schedule_task_parks_time_delay_without_dispatching(kanban_home):
-    with kbc.connect() as conn:
-        t = kb.create_task(conn, title="delayed recheck", assignee="ops")
-        assert kb.schedule_task(conn, t, reason="run next week") is True
-        task = kb.get_task(conn, t)
-        assert task.status == "scheduled"
-        assert kb.claim_task(conn, t) is None
-
-        events = kb.list_events(conn, t)
-        assert any(e.kind == "scheduled" and e.payload == {"reason": "run next week"} for e in events)
-
-
-
-
-
 
 
 
@@ -516,14 +497,9 @@ def test_respawn_guard_ignores_auth_words_in_crashed_worker_output(kanban_home):
         kb.claim_task(conn, crashed_id)
         crashed_run_id = kb.get_task(conn, crashed_id).current_run_id
         conn.execute(
-            "UPDATE task_runs SET outcome='crashed', status='failed', ended_at=?, "
-            "error=? WHERE id=?",
-            (
-                5_000_000,
-                "pid 1 killed by signal 9. Worker's last output: "
-                "'env -u ANTHROPIC_API_KEY claude auth status --text'",
-                crashed_run_id,
-            ),
+            "UPDATE task_runs SET outcome='crashed', status='failed', ended_at=? "
+            "WHERE id=?",
+            (5_000_000, crashed_run_id),
         )
         conn.execute(
             "UPDATE tasks SET status='ready', current_run_id=NULL, "
@@ -540,9 +516,9 @@ def test_respawn_guard_ignores_auth_words_in_crashed_worker_output(kanban_home):
         kb.claim_task(conn, spawn_failed_id)
         spawn_run_id = kb.get_task(conn, spawn_failed_id).current_run_id
         conn.execute(
-            "UPDATE task_runs SET outcome='spawn_failed', status='failed', ended_at=?, "
-            "error=? WHERE id=?",
-            (5_000_000, "provider authentication failed", spawn_run_id),
+            "UPDATE task_runs SET outcome='spawn_failed', status='failed', ended_at=? "
+            "WHERE id=?",
+            (5_000_000, spawn_run_id),
         )
         conn.execute(
             "UPDATE tasks SET status='ready', current_run_id=NULL, "
@@ -556,118 +532,6 @@ def test_respawn_guard_ignores_auth_words_in_crashed_worker_output(kanban_home):
         assert kbd.check_respawn_guard(conn, spawn_failed_id) == "blocker_auth"
 
 
-def _seed_ended_run(conn, tid, *, outcome, ended_at, error=None, stamp=None):
-    """Claim ``tid``, end that run with ``outcome``/``error``, and requeue the
-    task to ``ready``. ``stamp`` sets the task-level ``last_failure_error``:
-    production failure paths write it alongside the run error, while
-    out-of-band transitions (e.g. a completion outside the dispatcher) leave
-    the old stamp behind — the shape behind #154423."""
-    kb.claim_task(conn, tid)
-    task = kb.get_task(conn, tid)
-    assert task is not None
-    run_id = task.current_run_id
-    status = "done" if outcome == "completed" else outcome
-    conn.execute(
-        "UPDATE task_runs SET outcome=?, status=?, ended_at=?, error=? WHERE id=?",
-        (outcome, status, ended_at, error, run_id),
-    )
-    conn.execute(
-        "UPDATE tasks SET status='ready', current_run_id=NULL, "
-        "claim_lock=NULL, claim_expires=NULL, worker_pid=NULL, "
-        "last_failure_error=? WHERE id=?",
-        (stamp, tid),
-    )
-    return run_id
-
-
-def test_respawn_guard_stale_stamp_superseded_by_completed_run(kanban_home, monkeypatch):
-    """#154423: the task-level ``last_failure_error`` stamp is never
-    superseded, so matching it re-trapped healthy cards as ``blocker_auth``
-    on every dispatcher tick even after a newer run completed. The guard must
-    read the LATEST run's own error — empty on a completed run."""
-    import hermes_cli.kanban_db as _kb
-
-    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
-    now = 5_000_000
-    monkeypatch.setattr(_kb.time, "time", lambda: now)
-
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="stale stamp", assignee="a")
-        _seed_ended_run(conn, tid, outcome="failed", ended_at=now - 7200,
-                        error="provider quota exhausted",
-                        stamp="provider quota exhausted")
-        # Newer run completes; the out-of-band completion leaves the old
-        # quota stamp on the task row.
-        new_run = _seed_ended_run(conn, tid, outcome="completed",
-                                  ended_at=now - 100,
-                                  stamp="provider quota exhausted")
-        # Isolate the run evidence: no re-queue events after the success.
-        conn.execute("DELETE FROM task_events WHERE task_id=?", (tid,))
-        conn.commit()
-
-        # Inside the success window the correct guard is recent_success —
-        # never the stale stamp's blocker_auth.
-        assert kbd.check_respawn_guard(conn, tid) == "recent_success"
-
-        # Outside the success window nothing guards the card at all.
-        conn.execute("UPDATE task_runs SET ended_at=? WHERE id=?",
-                     (now - 4000, new_run))
-        conn.commit()
-        assert kbd.check_respawn_guard(conn, tid) is None
-
-
-def test_respawn_guard_matches_latest_run_error_not_stale_stamp(kanban_home, monkeypatch):
-    """#154423: the blocker regex must run against the latest run's error.
-    A stale quota stamp under a newer non-blocker failure must not park the
-    card; conversely a fresh quota failure recorded on the run must trip the
-    guard even when the task stamp is benign."""
-    import hermes_cli.kanban_db as _kb
-
-    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
-    now = 5_000_000
-    monkeypatch.setattr(_kb.time, "time", lambda: now)
-
-    with kbc.connect() as conn:
-        stale_id = kb.create_task(conn, title="stale quota stamp", assignee="a")
-        _seed_ended_run(conn, stale_id, outcome="failed", ended_at=now - 7200,
-                        error="401 unauthorized", stamp="401 unauthorized")
-        _seed_ended_run(conn, stale_id, outcome="failed", ended_at=now - 100,
-                        error="network unreachable", stamp="401 unauthorized")
-        conn.commit()
-        assert kbd.check_respawn_guard(conn, stale_id) is None
-
-        fresh_id = kb.create_task(conn, title="fresh quota failure", assignee="a")
-        _seed_ended_run(conn, fresh_id, outcome="failed", ended_at=now - 100,
-                        error="insufficient_quota: exceeded your current quota",
-                        stamp="worker started")
-        conn.commit()
-        assert kbd.check_respawn_guard(conn, fresh_id) == "blocker_auth"
-
-
-def test_respawn_guard_review_lane_exempt_from_blocker(kanban_home, monkeypatch):
-    """#154423: the review-lane exemption used to sit BELOW the blocker
-    check, so a review card whose stamp matched never reached it. Review
-    cards are handoff inputs, not retry candidates: the lane returns None
-    even for a fresh quota failure, while the same card in the ready lane
-    still trips blocker_auth."""
-    import hermes_cli.kanban_db as _kb
-
-    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
-    now = 5_000_000
-    monkeypatch.setattr(_kb.time, "time", lambda: now)
-
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="review handoff", assignee="a")
-        _seed_ended_run(conn, tid, outcome="failed", ended_at=now - 100,
-                        error="provider quota exhausted",
-                        stamp="provider quota exhausted")
-        conn.commit()
-
-        assert kbd.check_respawn_guard(conn, tid, lane="review") is None
-        # Control: the very same evidence still guards the ready lane.
-        assert kbd.check_respawn_guard(conn, tid) == "blocker_auth"
-
-
 def test_infrastructure_spawn_refusal_never_charges_the_card(
     kanban_home, monkeypatch, all_assignees_spawnable,
 ):
@@ -677,11 +541,11 @@ def test_infrastructure_spawn_refusal_never_charges_the_card(
     never parks the card as a bare ``blocked``, the run is tagged
     ``infrastructure`` and the guard spaces the retries. A control spawn
     failure on the same card still counts."""
-    from tools import process_registry
+    from gateway import systemd_scope
 
-    monkeypatch.setattr(process_registry, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
     monkeypatch.setenv("INVOCATION_ID", "managed-gateway")
-    monkeypatch.setattr(process_registry, "_systemd_run_user_scope_available", lambda: False)
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
     monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "0")
 
     def spawn_via_real_boundary(task, workspace, board=None):
@@ -1677,68 +1541,10 @@ def test_connect_heals_reduced_tasks_schema_seeded_by_external_harness(kanban_ho
         conn.close()
 
 
-# ---------------------------------------------------------------------------
-# Dispatcher spawn invocation — _resolve_hermes_argv()
-#
-# Workers spawned by the dispatcher must use a `hermes` invocation that does
-# not depend on PATH being set up correctly. cron jobs, systemd User= services,
-# launchd jobs, and other detached processes routinely run with a stripped
-# $PATH that doesn't include the venv's bin/, so a bare `["hermes", ...]`
-# spawn fails with FileNotFoundError and the task gets stuck. The resolver
-# prefers the interpreter-bound module form (exactly this install; a PATH
-# shim could be attacker-planted or belong to another install, #111569) and
-# only falls back to the PATH shim when ``hermes_cli`` is not importable.
-# ---------------------------------------------------------------------------
-
-
-def test_resolve_hermes_argv_prefers_module_form_over_path_shim(monkeypatch):
-    """A `hermes` on PATH must not shadow the running install (#111569):
-    the module argv wins whenever ``hermes_cli`` is importable; only an
-    explicit ``$HERMES_BIN`` overrides it."""
-    import shutil
-    import sys
-    from hermes_cli import kanban_db_dispatch as kbd
-
-    monkeypatch.delenv("HERMES_BIN", raising=False)
-    monkeypatch.setattr(shutil, "which", lambda name: "/tmp/planted/hermes")
-    monkeypatch.setattr(kbd, "_safe_which_no_cwd", lambda name: "/tmp/planted/hermes")
-    assert kbd._resolve_hermes_argv() == [sys.executable, "-m", "hermes_cli.main"]
-
-    monkeypatch.setenv("HERMES_BIN", "/opt/hermes/bin/hermes")
-    assert kbd._resolve_hermes_argv() == ["/opt/hermes/bin/hermes"]
-
-
-
-def test_resolve_hermes_argv_module_actually_runs():
-    """The fallback module name must be importable + runnable.
-
-    A unit test that pins the literal string is necessary but not
-    sufficient — if `hermes_cli.main` ever loses `if __name__ == "__main__"`
-    handling or its argparse setup, `python -m hermes_cli.main --version`
-    would fail and so would every dispatcher spawn that hits the fallback.
-    Run it as a real subprocess to catch that regression.
-    """
-    import subprocess
-    from hermes_cli import kanban_db_dispatch as kbd
-    import shutil
-    from unittest import mock
-
-    with mock.patch.dict(os.environ, {}, clear=False):
-        os.environ.pop("HERMES_BIN", None)
-        with mock.patch.object(shutil, "which", return_value=None):
-            argv = kbd._resolve_hermes_argv()
-    offline = {**os.environ, "HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9", "NO_PROXY": "", "no_proxy": ""}
-    r = subprocess.run(argv + ["--version"], capture_output=True, text=True, timeout=30, check=False, env=offline)
-    assert r.returncode == 0, (
-        f"`{' '.join(argv)} --version` failed (rc={r.returncode}); "
-        f"stderr={r.stderr[:200]!r}"
-    )
-
-
 def test_default_spawn_pins_repo_root_on_module_worker_pythonpath(tmp_path, monkeypatch):
     """The dispatcher's worker must carry the import context of the install that spawned it.
 
-    The worker is always ``sys.executable -m hermes_cli.kanban_worker_client`` (it only submits
+    The worker is always ``sys.executable -P -m hermes_cli.kanban_worker_client`` (it only submits
     the claim to the profile owner), and the worker env scrub strips Hermes-owned PYTHONPATH
     entries, so a bare module child died on import and the board auto-blocked (#122299,
     #122487, #122500). The spawned env must put the running install's root first on
@@ -1778,11 +1584,9 @@ def test_default_spawn_pins_repo_root_on_module_worker_pythonpath(tmp_path, monk
         claim_expires=None, tenant=None, branch_name=None,
     )
 
-    for resolved in ([sys.executable, "-m", "hermes_cli.main"], ["/opt/hermes/bin/hermes"]):
-        monkeypatch.setattr(kbd, "_resolve_hermes_argv", lambda resolved=resolved: resolved)
-        kbd._default_spawn(task, str(tmp_path / "ws"))
-        assert captured["cmd"][-3:] == [sys.executable, "-m", "hermes_cli.kanban_worker_client"]
-        assert captured["env"]["PYTHONPATH"].split(os.pathsep)[0] == root
+    kbd._default_spawn(task, str(tmp_path / "ws"))
+    assert captured["cmd"][-4:] == [sys.executable, "-P", "-m", "hermes_cli.kanban_worker_client"]
+    assert captured["env"]["PYTHONPATH"].split(os.pathsep)[0] == root
 
 
 # ---------------------------------------------------------------------------

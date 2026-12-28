@@ -194,7 +194,7 @@ function allowedUninstallModes(kind: InstallKind): string[] {
  * result (the .app bundle on macOS, the AppImage path on Linux), used only to
  * name the exact bundle or file.
  */
-function nativeRemovalInstructions(kind, platform, appPath = null) {
+function nativeRemovalInstructions(kind, platform, appPath: string | null = null) {
   if (kind === 'nix') {
     return (
       'This Hermes desktop app was installed by Nix. Uninstall it the same way you installed it: ' +

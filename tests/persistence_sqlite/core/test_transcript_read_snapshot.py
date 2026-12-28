@@ -70,3 +70,21 @@ def test_a_delete_journal_store_is_not_pinned_and_any_write_makes_it_inconsisten
         other.close()
     finally:
         store.close()
+
+
+def test_a_pinned_only_snapshot_without_a_free_reader_never_waits_on_the_writer(tmp_path, monkeypatch):
+    """No pooled reader free: ``pinned_only`` yields an unpinned, never-consistent check without taking the
+    writer mutex (the default samples the write generation under it)."""
+    from tests.fixtures.storage_holder import while_writer_mutex_held
+
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        seed_session(store, "s1", "cli")
+
+        def enter():
+            with store.messages.read_snapshot(pinned_only=True) as consistent:
+                return consistent.pinned, consistent()
+        assert enter() == (True, True)  # a free reader: pinned, as by default
+        assert while_writer_mutex_held(store, monkeypatch, enter) == (False, False)
+    finally:
+        store.close()

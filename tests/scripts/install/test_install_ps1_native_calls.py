@@ -37,6 +37,94 @@ def test_native_stderr_under_stop_leaves_the_exit_code_to_the_caller():
     assert "exit=3 preference=Stop" in result.stdout
 
 
+def test_repository_url_reaches_git_but_not_stage_messages(tmp_path, monkeypatch):
+    url = "https://example.invalid/private-source.git"
+    monkeypatch.setenv("HERMES_REPO_URL", url)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    result = _dot_sourced(r'''
+        function Ensure-Git { $true }
+        function Test-QuietOutput { $false }
+        function git {
+            $global:LASTEXITCODE = 0
+            if ($args[0] -eq 'clone' -and $args[-2] -eq $env:HERMES_REPO_URL) {
+                New-Item -ItemType Directory -Path (Join-Path $args[-1] '.git') -Force | Out-Null
+            }
+            if ($args -contains 'set-url' -and $args[-1] -eq $env:HERMES_REPO_URL) {
+                $global:LASTEXITCODE = 3
+            }
+        }
+        $Channel = 'main'
+        Stage-Repository
+        try { Stage-Repository } catch { Write-Host "$script:FailureClass $_" }
+    ''')
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert url not in output
+    assert "Cloning repository (main) into" in output
+    assert "git_fetch_failed cannot update origin URL" in output
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_relative_quiet_log_follows_powershell_location(tmp_path, monkeypatch, existing):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HERMES_HOME", "relative-home")
+    relative = Path("relative-home/logs/install.log")
+    other = tmp_path / relative
+    other.parent.mkdir(parents=True)
+    log = tmp_path / "checkout" / relative
+    log.parent.mkdir(parents=True)
+    if existing:
+        other.write_bytes(b"untouched")
+        log.write_bytes(b"earlier\n")
+    result = _dot_sourced(r'''
+        function Test-QuietOutput { $true }
+        Push-Location checkout
+        Invoke-Logged 'step' { cmd /c echo child-output }
+    ''')
+    assert result.returncode == 0, result.stdout + result.stderr
+    if existing:
+        assert other.read_bytes() == b"untouched"
+    else:
+        assert not other.exists()
+    assert "child-output" in log.read_text(encoding="utf-8")
+
+
+def test_quiet_log_fallback_streams_and_preserves_failure(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "logs" / "install.log").mkdir(parents=True)
+    result = _dot_sourced(r'''
+        function Test-QuietOutput { $true }
+        Invoke-Logged 'step' { cmd /c "echo from-child & exit 3" }
+        Write-Host "exit=$LASTEXITCODE"
+    ''')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "from-child" in result.stdout and "exit=3" in result.stdout
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_quiet_log_is_private_before_child_output(tmp_path, monkeypatch, existing):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    log = tmp_path / "logs" / "install.log"
+    if existing:
+        log.parent.mkdir()
+        log.write_bytes(b"earlier\n")
+    result = _dot_sourced(r'''
+        function Test-QuietOutput { $true }
+        Invoke-Logged 'step' {
+            $acl = Get-Acl -LiteralPath (Join-Path $HermesHome 'logs\install.log')
+            $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+            if ($acl.AreAccessRulesProtected -and $rules.Count -eq 1 -and
+                $rules[0].IdentityReference -eq [System.Security.Principal.WindowsIdentity]::GetCurrent().User) {
+                cmd /c echo private-output
+            }
+        }
+    ''')
+    assert result.returncode == 0, result.stdout + result.stderr
+    text = log.read_text(encoding="utf-8")
+    assert "private-output" in text
+    assert not existing or text.startswith("earlier\n")
+
+
 def test_path_uv_must_run_and_meet_the_pin(tmp_path):
     for name, body in {"old": "@echo uv 0.6.17", "new": "@echo uv 99.0.0 (abc 2099-01-01)",
                        "broken": "@echo boom 1>&2 & exit /b 1"}.items():

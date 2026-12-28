@@ -64,9 +64,9 @@ type ResolveHeadFn = (activeRoot: string | null | undefined) => string | null
  */
 function resolveCheckoutHead(
   activeRoot: string | null | undefined,
-  opts: { execGit?: ExecGitFn; gitBinary?: string } = {}
+  opts: { execGit?: ExecGitFn; gitBinary?: string | null } = {}
 ): string | null {
-  if (!activeRoot) {
+  if (!activeRoot || opts.gitBinary === null) {
     return null
   }
 
@@ -76,11 +76,11 @@ function resolveCheckoutHead(
     opts.execGit ||
     ((args, cwd) =>
       execFileSync(opts.gitBinary || 'git', args, {
+        ...hiddenWindowsChildOptions(),
         cwd,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: 15_000,
-        ...hiddenWindowsChildOptions()
+        timeout: 15_000
       }).trim())
 
   try {
@@ -128,7 +128,7 @@ function resolveMarkerPinnedCommit(
     return head
   }
 
-  if (installStamp && isPinnedCommit(installStamp.commit)) {
+  if (installStamp?.commit && isPinnedCommit(installStamp.commit)) {
     return installStamp.commit
   }
 
@@ -237,17 +237,18 @@ function downloadInstallScript(ref, destPath) {
     const out = fs.createWriteStream(tmpPath)
     https
       .get(url, res => {
-        if (res.statusCode === 301 || res.statusCode === 302) {
+        if ((res.statusCode === 301 || res.statusCode === 302) && res.headers.location) {
           // GitHub raw shouldn't redirect for a SHA URL, but follow once
           // defensively.
+          const redirectUrl = res.headers.location
           out.close()
           fs.unlinkSync(tmpPath)
           https
-            .get(res.headers.location, res2 => {
+            .get(redirectUrl, res2 => {
               if (res2.statusCode !== 200) {
                 reject(
                   new Error(
-                    `Failed to download ${scriptName}: HTTP ${res2.statusCode} from redirect ${res.headers.location}`
+                    `Failed to download ${scriptName}: HTTP ${res2.statusCode} from redirect ${redirectUrl}`
                   )
                 )
 
@@ -476,12 +477,12 @@ function spawnPowerShell(scriptPath, args, { emit, stageName, abortSignal, herme
       }
     }
 
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
 
     // Stream stdout line-by-line so the renderer sees progress in real time.
     let stdoutBuf = ''
-    child.stdout.on('data', chunk => {
+    child.stdout?.on('data', chunk => {
       stdout += chunk
       stdoutBuf += chunk
       let nl
@@ -497,7 +498,7 @@ function spawnPowerShell(scriptPath, args, { emit, stageName, abortSignal, herme
     })
 
     let stderrBuf = ''
-    child.stderr.on('data', chunk => {
+    child.stderr?.on('data', chunk => {
       stderr += chunk
       stderrBuf += chunk
       let nl
@@ -645,9 +646,9 @@ function spawnBash(scriptPath, args, { emit, stageName, abortSignal, hermesHome 
 // back to the commit baked into that app. All-zero fallback stamps are never
 // passed as -Commit/--commit — only the branch is used (#50823 / #50864 review).
 function buildPinArgs(installStamp, { pinCommit = true } = {}) {
-  const args = []
+  const args: string[] = []
 
-  if (pinCommit && installStamp && isPinnedCommit(installStamp.commit)) {
+  if (pinCommit && installStamp?.commit && isPinnedCommit(installStamp.commit)) {
     args.push('-Commit', installStamp.commit)
   }
 
@@ -898,7 +899,7 @@ async function runBootstrap(opts) {
       }
     } catch (err) {
       // Don't let a subscriber bug crash the bootstrap
-      runLog.stream.write(`emit error: ${err && err.message}\n`)
+      runLog.stream.write(`emit error: ${err instanceof Error ? err.message : String(err)}\n`)
     }
   }
 
@@ -1018,9 +1019,10 @@ async function runBootstrap(opts) {
       return { ok: false, cancelled: true }
     }
 
-    emit({ type: 'failed', error: err.message || String(err) })
+    const errMsg = err instanceof Error ? err.message : String(err)
+    emit({ type: 'failed', error: errMsg })
 
-    return { ok: false, error: err.message || String(err) }
+    return { ok: false, error: errMsg }
   } finally {
     try {
       await new Promise<void>(resolve => runLog.stream.end(resolve))

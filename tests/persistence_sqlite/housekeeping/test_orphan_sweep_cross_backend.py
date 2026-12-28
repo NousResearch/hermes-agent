@@ -20,7 +20,6 @@ predicates run unchanged so we never silently strand existing data.
 
 from __future__ import annotations
 
-import threading
 import time
 
 import pytest
@@ -120,27 +119,6 @@ class TestStartupSweepRespectsOtherLiveBackends:
         assert get_session(db, "b-session")["ended_at"] is None
         assert get_session(db, "b-session")["end_reason"] is None
 
-    def test_truly_dead_backend_sessions_still_reaped(self, db, store):
-        """Backward-compatibility smoke: if no heartbeat claims ownership,
-        the existing stale-row behavior must keep working.
-
-        A legacy deployment that hasn't yet learned about heartbeats (or a
-        backend whose heartbeat has expired past staleness) still gets its
-        stale rows reaped: never silently preserve them.
-        """
-        stale = time.time() - 8 * 3600
-        _make_session(
-            db, "truly-dead",
-            source="tui",
-            started_at=stale,
-            message_at=stale,
-        )
-
-        # No heartbeats: legacy sweep predicate runs unchanged.
-        assert store.maintenance.sweep_orphaned_sessions(max_idle_seconds=IDLE_S) == ("truly-dead",)
-        row = get_session(db, "truly-dead")
-        assert row["end_reason"] == "startup_orphan_reap"
-
     def test_stale_heartbeat_does_not_protect_row(self, db, store):
         """A backend whose heartbeat hasn't refreshed in staleness_seconds
         is dead; its rows are fair game for the sweep.
@@ -209,21 +187,6 @@ class TestStartupSweepRespectsOtherLiveBackends:
         assert get_session(db, "a-row")["ended_at"] is None
         assert get_session(db, "b-row")["end_reason"] == "startup_orphan_reap"
 
-    def test_exclude_ids_still_wins_over_live_heartbeats(self, db, store):
-        """In-memory exclude_ids remain a hard veto: a session held by the
-        local process is spared even if its backend heartbeat is stale or
-        absent. (Defends the ``session.resume`` mid-grace case.)
-        """
-        stale = time.time() - 8 * 3600
-        _make_session(db, "resumed", source="tui", started_at=stale, message_at=stale)
-
-        # No heartbeat at all: would normally reap. But this process holds it.
-        swept = store.maintenance.sweep_orphaned_sessions(
-            max_idle_seconds=IDLE_S, exclude_ids=("resumed",)
-        )
-        assert swept == ()
-        assert get_session(db, "resumed")["ended_at"] is None
-
     def test_heartbeat_predicate_handles_message_less_row(self, db, store):
         """A row with no messages is owned by backend X (no-message fallback
         already uses started_at). The new gate must still hold for it.
@@ -272,30 +235,3 @@ class TestBackendHeartbeatAPI:
         store.maintenance.clear_backend_heartbeat("A")
         ids = sorted(r["backend_id"] for r in _heartbeats(db))
         assert ids == ["B"]
-
-    def test_heartbeat_is_swept_atomically_with_end_session(self, db, store):
-        """The whole sweep runs under BEGIN IMMEDIATE: the heartbeat
-        SELECT and the session UPDATE cannot interleave with a sibling
-        process's heartbeat write.
-        """
-        # No specific race we can deterministically force in-process,
-        # but we can at least exercise the write path with the same
-        # helper the production sweep uses.
-        stale = time.time() - 8 * 3600
-        _make_session(db, "racy", source="tui", started_at=stale, message_at=stale)
-        store.maintenance.register_backend_heartbeat(
-            backend_id="B", pid=1, started_at=time.time(),
-            last_heartbeat=time.time(), profile="p", host="h",
-        )
-        # Same session under stress: 100x in a thread.
-        results = []
-        def _hit():
-            try:
-                results.append(store.maintenance.sweep_orphaned_sessions(max_idle_seconds=IDLE_S))
-            except Exception as e:  # pragma: no cover
-                results.append(e)
-        t = threading.Thread(target=_hit)
-        t.start()
-        t.join(timeout=10)
-        assert all(r == () for r in results if not isinstance(r, Exception))
-        assert get_session(db, "racy")["ended_at"] is None

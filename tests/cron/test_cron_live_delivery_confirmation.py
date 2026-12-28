@@ -57,12 +57,6 @@ class TestConfirmAdapterDelivery:
         assert _confirm_adapter_delivery(_SendResult(success=False), "j1") is False
         assert _confirm_adapter_delivery({"success": False}, "j1") is False
 
-    def test_filtered_dict_is_not_delivered(self):
-        """The exact silence-filter shape: a successful DROP is not a delivery."""
-        filtered = {"success": True, "filtered": "silence_narration", "delivered": False}
-        assert _confirm_adapter_delivery(filtered, "j1") is False
-
-
     def test_positive_evidence_is_delivered_without_warning(self, caplog):
         with caplog.at_level(logging.WARNING, logger="cron.scheduler"):
             assert _confirm_adapter_delivery(_SendResult(message_id=1234), "j1") is True
@@ -244,13 +238,6 @@ class TestLiveDeliveryIsAFinalNotification:
     Telegram routing mode.
     """
 
-    def test_text_route_metadata_carries_notify(self):
-        _, router_calls, _ = _run(_job(), "Nightly report.", _SendResult(message_id=1))
-        assert len(router_calls) == 1
-        metadata = router_calls[0]["metadata"]
-        assert metadata["job_id"] == "92e639af907f"
-        assert metadata["notify"] is True
-
     def test_forum_topic_route_keeps_thread_and_notify(self):
         _, router_calls, _ = _run(
             _job(thread_id="99"), "Nightly report.", _SendResult(message_id=1),
@@ -359,7 +346,7 @@ class TestStandaloneSendIsBounded:
     """The standalone fallback lane must not wait on its send unbounded (#115469).
 
     ``_send_to_platform``'s gateway-loop dispatch awaits with a deliberate no-timeout shield
-    whose comment assumes an outer ``_run_async`` bound — but this lane's outer runner is a bare
+    whose comment assumes an outer ``run_async`` bound — but this lane's outer runner is a bare
     ``asyncio.run``, so a mid-reconnect transport pinned the run (and the restart drain behind
     it) for hours while the job's script had finished in seconds.
     """

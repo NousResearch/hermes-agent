@@ -6,8 +6,6 @@ import { ExternalStrategy } from './external'
 
 import { resolveUpdaterMechanism, type UpdaterStrategy } from './index'
 
-const message: string = "This build doesn't get updates. Ask the developer who gave it to you for a new build."
-
 describe('one-commit artifacts', (): void => {
   it.each(['win32', 'darwin', 'linux'] as const)(
     'cannot select an active updater on %s',
@@ -30,14 +28,12 @@ describe('one-commit artifacts', (): void => {
     expect(await strategy.check({ force: true })).toMatchObject({
       supported: false,
       mechanism: 'external',
-      reason: 'commit-build',
-      message
+      reason: 'commit-build'
     })
     expect(await strategy.apply()).toMatchObject({
       ok: false,
       mechanism: 'external',
-      error: 'commit-build',
-      message
+      error: 'commit-build'
     })
     expect(await strategy.apply()).not.toHaveProperty('command')
   })

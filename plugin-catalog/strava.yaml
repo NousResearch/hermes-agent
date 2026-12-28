@@ -1,0 +1,35 @@
+# Catalog entry for the Hermes plugin catalog.
+# Schema: plugin-catalog/README.md in NousResearch/hermes-agent
+# (mirrored at https://hermes-agent.nousresearch.com/docs/developer-guide/plugins/catalog-submission)
+#
+# 2026-12-15: re-pinned after teknium1's review of PR #168729 — the plugin is
+# now a native Hermes plugin (flat root) using Hermes-managed OAuth
+# (`hermes auth add strava:strava`); the portable package and the unversioned
+# uvx launch are gone. See docs/decisions/0007 in the repo.
+
+name: strava
+title: "Strava"
+repo: https://github.com/estoult/strava-mcp
+sha: 9f62f35658ce17a51addc54ed3e5121e0dce2f4f
+version: "0.2.0"
+description: "Read-only Strava for Hermes as a native plugin: athlete profile, training stats, recent activities, activity detail, and per-activity stream summaries. Disclosure — every tool call issues a GET to www.strava.com through Hermes-managed OAuth: the user signs in with `hermes auth add strava:strava` (their own Strava API app), Hermes stores the grant in the active profile's auth.json and refreshes/rotates the token itself; plugin code never holds a token and reaches the API through the public credentialed request API. All five tools are read-only; nothing is written to Strava; no telemetry."
+maintainer: estoult
+tier: community
+category: tools
+docs_url: https://github.com/estoult/strava-mcp
+requires_hermes: ">=0.23.5"
+readme: true
+platforms: []
+known_issues:
+  - "Needs your own Strava API application: set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET in the Hermes profile's .env (Authorization Callback Domain `localhost`), then run `hermes auth add strava:strava` in your own terminal."
+  - "Single athlete per profile sign-in; the Strava API exposes no cross-athlete data (ADR-0006 in the repo)."
+capabilities:
+  provides_tools:
+    - strava_get_athlete_profile
+    - strava_get_athlete_stats
+    - strava_list_activities
+    - strava_get_activity
+    - strava_get_activity_streams
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

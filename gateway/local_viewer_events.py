@@ -16,11 +16,13 @@ import logging
 import time
 
 from gateway import local_desktop_ui
+from utils import safe_json_loads
 
 logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
 _TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
+               "tool_result_metadata_callback",
                *local_desktop_ui.CALLBACK_ATTRS)
 # Private key in ``wire``'s return value: the desktop window bridge registration ``restore`` releases.
 _DESKTOP_UI_TOKEN = "__desktop_ui_token__"
@@ -43,6 +45,8 @@ def wire(turn, agent) -> dict:
     # Kawaii spinner text ("" clears it) and hearts; neither changes what the provider is sent.
     agent.thinking_callback = lambda text: publish("thinking.delta", {"text": str(text or "")})
     agent.reaction_callback = lambda kind: publish("reaction", {"kind": str(kind or "")})
+    agent.tool_result_metadata_callback = lambda call_id, name, args, result: stored_result_metadata(
+        turn, call_id, name, args, result)
     owner = getattr(turn, "_approval_owner", None)
     if owner is not None:
         from gateway.session_usage import seed_compression_count
@@ -67,7 +71,7 @@ def show_reasoning(turn) -> bool:
     owner = getattr(turn, "_approval_owner", None)
     live = owner[0].sessions.get(owner[1]) if owner is not None else None
     flag = getattr(live, "show_reasoning", None)
-    if flag is not None or live is None:
+    if flag is not None or live is None or owner is None:
         return flag is True
     from gateway.session_policy import active_policy
     return launch_shows_reasoning(active_policy(), owner[0])
@@ -92,7 +96,7 @@ def _is_active_session_subagent(turn, payload: dict, event_type: str = "") -> bo
     if not isinstance(subagent_id, str) or not subagent_id:
         return False
     import sys
-    registry = sys.modules.get("tools.delegate_tool_registry")
+    registry = sys.modules.get("agent.subagents.registry")
     holder = getattr(getattr(turn, "_ctx", None), "agent_holder", None)
     turn_agent = holder[0] if isinstance(holder, list) and holder else None
     if registry is None or turn_agent is None:
@@ -136,7 +140,7 @@ def publish_progress(turn, event_type, name, preview, kwargs) -> None:
             event_type, name, preview, kwargs, show_reasoning=show_reasoning(turn)))
         return
     if event_type == "tool.progress":
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         turn._publish_execution(event_type, tool_progress_payload(name, preview, kwargs))
         return
     if event_type != "reasoning.available" and event_type not in _MOA_KEYS:
@@ -191,6 +195,7 @@ def note_tool_start(turn, call_id, tool_name=None, args=None) -> None:
     writes, so the gateway owns the snapshot the classic CLI used to take in process."""
     key = str(call_id or "")
     turn.__dict__.setdefault("_local_tool_starts", {})[key] = time.monotonic()
+    turn.__dict__.setdefault("_local_edit_diffs", {}).pop(key, None)  # call ids can repeat within a turn
     if tool_name is None:
         return
     try:
@@ -204,6 +209,33 @@ def note_tool_start(turn, call_id, tool_name=None, args=None) -> None:
         turn.__dict__.setdefault("_local_edit_snapshots", {})[key] = snapshot
 
 
+def _render_edit_diff(turn, key, tool_name, args, result) -> str | None:
+    """The call's rendered edit diff, consuming its before-state; ``None`` when there is none."""
+    snapshot = turn.__dict__.setdefault("_local_edit_snapshots", {}).pop(key, None)
+    rendered: list[str] = []
+    try:
+        from agent.display import render_edit_diff_with_delta
+        render_edit_diff_with_delta(tool_name, result, function_args=args if isinstance(args, dict) else {},
+                                    snapshot=snapshot, print_fn=rendered.append)
+    except Exception:  # health: allow BLE001 -- display-only preview, as main's CLI _on_tool_complete
+        logger.debug("Edit diff preview failed for %s", tool_name, exc_info=True)
+        return None
+    return "\n".join(rendered) or None
+
+
+def stored_result_metadata(turn, call_id, tool_name, args, result) -> dict:
+    """``display_metadata`` for the tool row about to be stored: the edit diff ``tool.complete`` is about to
+    show, so a viewer re-reading the chat still has it. Runs before that event, which reuses this render. A
+    result carrying its own full ``diff`` (``patch``) stores none: the render is capped and would replace it."""
+    key = str(call_id or "")
+    diff = _render_edit_diff(turn, key, tool_name, args, result)
+    turn.__dict__.setdefault("_local_edit_diffs", {})[key] = diff
+    data = safe_json_loads(result) if diff and isinstance(result, str) else None
+    if not diff or (isinstance(data, dict) and data.get("diff")):
+        return {}
+    return {"tool_result_metadata": {"inline_diff": diff}}
+
+
 def complete_fields(turn, call_id, tool_name=None, args=None, result=None, *, is_error=False) -> dict:
     """``duration_s``, ``inline_diff`` (the rendered edit diff main's CLI printed after a write,
     ``None`` when there is none), ``image_path`` (the local image the call produced or looked at,
@@ -214,16 +246,8 @@ def complete_fields(turn, call_id, tool_name=None, args=None, result=None, *, is
     fields = {"duration_s": (time.monotonic() - started) if started is not None else None}
     if tool_name is None:
         return fields
-    snapshot = turn.__dict__.setdefault("_local_edit_snapshots", {}).pop(key, None)
-    rendered: list[str] = []
-    try:
-        from agent.display import render_edit_diff_with_delta
-        render_edit_diff_with_delta(tool_name, result, function_args=args if isinstance(args, dict) else {},
-                                    snapshot=snapshot, print_fn=rendered.append)
-    except Exception:  # health: allow BLE001 -- display-only preview, as main's CLI _on_tool_complete
-        logger.debug("Edit diff preview failed for %s", tool_name, exc_info=True)
-        rendered = []
-    fields["inline_diff"] = "\n".join(rendered) if rendered else None
+    diffs = turn.__dict__.setdefault("_local_edit_diffs", {})
+    fields["inline_diff"] = diffs.pop(key) if key in diffs else _render_edit_diff(turn, key, tool_name, args, result)
     from agent.terminal_image import tool_image_path
     fields["image_path"] = tool_image_path(tool_name, args, result, is_error=is_error)
     todo = todo_state(tool_name, result)
@@ -255,9 +279,9 @@ def prompt_timeout_s(turn, kind) -> int | None:
         return None
     # Both readers fall back to their defaults themselves; they never raise.
     if kind == "approval":
-        from tools.approval_context import _get_approval_timeout
+        from approval.context import _get_approval_timeout
         seconds = int(_get_approval_timeout())
     else:
-        from tools.clarify_gateway import get_clarify_timeout
+        from approval.clarify_gateway import get_clarify_timeout
         seconds = int(get_clarify_timeout())
     return seconds if seconds > 0 else None

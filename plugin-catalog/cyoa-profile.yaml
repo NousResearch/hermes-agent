@@ -1,0 +1,18 @@
+name: cyoa-profile
+title: CYOA Profile
+repo: https://github.com/benohanlon/profile-md-template
+sha: eb3741e66fa2139d95fff80c5942e7b60ef16a55
+subdir: hermes
+version: "1.0.0"
+description: "Build a Choose Your Own Adventure profile.md to share alongside your CV or in a follow-up. Give people a prompt they can paste into their own AI to ask their own questions and explore your work. Portable Agent Plugins v1 package with one Markdown skill and no executable plugin code. Disclosure — one Markdown skill, no code; the bundled worked example is the author's own public profile; the optional website workflow runs the starter project's Node build and writes preview files in your copy of the starter only when you ask for a site, and publishing or sending anything asks first."
+maintainer: Ben O’Hanlon
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/benohanlon/profile-md-template/tree/eb3741e66fa2139d95fff80c5942e7b60ef16a55/hermes
+image: https://raw.githubusercontent.com/benohanlon/profile-md-template/eb3741e66fa2139d95fff80c5942e7b60ef16a55/hermes/marketplace-cover.jpg
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -109,10 +109,15 @@ def test_skin_persists_and_repaints_every_attached_tui_of_the_profile(tmp_path):
 
 @pytest.mark.platforms("linux")
 def test_fast_is_session_scoped_validated_and_read_back(tmp_path):
-    with owner(tmp_path) as (home, peer, desc):
+    # The one turn below builds the session's agent; its request dies at once on a refused proxy,
+    # never leaving the host.
+    no_egress = {'HTTPS_PROXY': 'http://127.0.0.1:9', 'https_proxy': 'http://127.0.0.1:9',
+                 'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'}
+    fail_fast = {'agent': {'api_max_retries': 1, 'auto_recovery_cycles': 0, 'offline_wait_minutes': 0}}
+    with owner(tmp_path, fail_fast, env_extra=no_egress) as (home, peer, desc):
         async def probe():
             async with websocket(home, desc) as ws:
-                # A route that bills Priority Processing (never called: no turn runs).
+                # A route that bills Priority Processing.
                 sid = (await rpc(ws, 'session.create', request_id='fast', source='tui', toolsets=[],
                                  model='gpt-5.4', provider='openai',
                                  base_url='https://api.openai.com/v1'))['result']['session_id']
@@ -135,6 +140,11 @@ def test_fast_is_session_scoped_validated_and_read_back(tmp_path):
                 # Session-scoped like main: config.yaml is untouched.
                 assert (home / 'config.yaml').read_bytes() == before
                 assert not admissions(home) and not peer.requests
+                # After a turn the session's cached agent answers for its route: still OpenAI, still fast.
+                await rpc(ws, 'prompt.submit', session_id=sid, input_id='turn', text='hi')
+                await settled(home)
+                result = await rpc(ws, 'config.set', key='fast', value='fast', session_id=sid)
+                assert result.get('result') == {'key': 'fast', 'value': 'fast'}, result
         asyncio.run(probe())
 
 
@@ -197,3 +207,28 @@ def test_daybreak_is_a_profile_switch_read_back_and_validated(tmp_path):
                 assert (await rpc(ws, 'config.get', key='daybreak'))['result'] == {'value': False}
                 assert not admissions(home) and not peer.requests
         asyncio.run(probe())
+
+
+# Every key ``gateway/session_config.py::config_get`` answers; the session controls answer only for a
+# live session, so the sweep reads every key both without one and with one.
+_PROFILE_GET_KEYS = ('full', 'mtime', 'reasoning', 'fast', 'daybreak', 'skin', 'theme', 'indicator',
+                     'details_mode', 'approvals.mode', 'approval_mode', 'project', 'profile')
+_SESSION_GET_KEYS = ('busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'voice')
+
+
+@pytest.mark.platforms("linux")
+def test_every_config_get_reply_satisfies_the_contract_under_strict_checks(tmp_path):
+    # The marker turns the owner's contract checks strict: a reply the contract does not admit
+    # answers -32603 instead of a logged error.
+    with owner(tmp_path, {'agent': {'daybreak': True}}, env_extra={'HERMES_TEST_ISOLATION': '1'}) as (home, _peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                profile = {key: await rpc(ws, 'config.get', key=key) for key in _PROFILE_GET_KEYS}
+                sid = (await rpc(ws, 'session.create', request_id='sweep', source='tui', toolsets=[]))['result']['session_id']
+                session = {key: await rpc(ws, 'config.get', key=key, session_id=sid)
+                           for key in _PROFILE_GET_KEYS + _SESSION_GET_KEYS}
+                return profile, session
+        profile, session = asyncio.run(probe())
+    for replies in (profile, session):  # separately: the session sweep repeats every profile key
+        assert {key: reply['error'] for key, reply in replies.items() if 'error' in reply} == {}
+    assert profile['daybreak']['result'] == session['daybreak']['result'] == {'value': True}

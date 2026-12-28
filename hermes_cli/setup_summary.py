@@ -19,7 +19,7 @@ _TTS_SUMMARY_DEFAULT = ("Edge TTS", ())
 _STT_SUMMARY_ROWS = {
     "openai": ("OpenAI", ("VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY")), "groq": ("Groq Whisper", ("GROQ_API_KEY",)),
     "elevenlabs": ("ElevenLabs Scribe", ("ELEVENLABS_API_KEY",)), "xai": ("xAI", ()),
-    "deepinfra": ("DeepInfra", ("DEEPINFRA_API_KEY",))}
+    "deepinfra": ("DeepInfra", ("DEEPINFRA_API_KEY",)), "gemini": ("Google Gemini", ("GEMINI_API_KEY", "GOOGLE_API_KEY"))}
 _STT_SUMMARY_DEFAULT = ("Local Whisper", "faster_whisper", "run 'hermes tools' → Speech-to-Text")
 
 # Browser "missing" hint keyed by the configured provider; anything else gets the generic hint.
@@ -166,7 +166,12 @@ def _modal_row(config, feats):
 
 
 def _skills_hub_row(config, feats):
-    ok = bool(_setup.get_env_value("GITHUB_TOKEN"))
+    # Late import: hermes_cli.setup is imported by many commands and this pulls in httpx + the
+    # skills guard. The .env read keeps a token saved earlier in this wizard run counted; the
+    # runtime chain adds GH_TOKEN, `gh auth login` and GitHub App credentials (#121131).
+    from tools.skills_hub_github import GitHubAuth
+
+    ok = bool(_setup.get_env_value("GITHUB_TOKEN")) or GitHubAuth().is_authenticated()
     return ("Skills Hub (GitHub)", ok, None if ok else "GITHUB_TOKEN")
 
 

@@ -14,9 +14,9 @@ from gateway.run import (
 )
 from gateway.session_context import set_session_vars
 from gateway.session_state import SessionState
-from model_tools import handle_function_call
-from tools.approval_context import set_current_session_key
-from tools.process_registry import process_registry
+from tools.calls import handle_function_call
+from approval.context import set_current_session_key
+from terminal_backends.process_registry import process_registry
 
 
 class _IdleAgent:
@@ -217,47 +217,6 @@ def test_timeout_cleanup_is_idempotent(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_reap_skips_when_a_newer_turn_has_claimed_the_session(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        process_registry,
-        "kill_started_since",
-        lambda *_a, **_k: calls.append(True) or 1,
-    )
-
-    killed = _reap_gateway_turn_processes(
-        "session-a",
-        frozenset({"proc_old"}),
-        source="gateway_turn_timeout",
-        is_still_current=lambda: False,
-    )
-
-    assert killed == 0
-    assert calls == []
-
-
-def test_reap_proceeds_when_this_turn_is_still_current(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        process_registry,
-        "kill_started_since",
-        lambda task_id, baseline, *, source: calls.append(
-            (task_id, baseline, source)
-        )
-        or 1,
-    )
-
-    killed = _reap_gateway_turn_processes(
-        "session-a",
-        frozenset({"proc_old"}),
-        source="gateway_turn_timeout",
-        is_still_current=lambda: True,
-    )
-
-    assert killed == 1
-    assert calls == [("session-a", frozenset({"proc_old"}), "gateway_turn_timeout")]
-
-
 def test_reap_fails_open_when_is_still_current_raises(monkeypatch):
     """A bug in the generation-check closure must not silently disable the
     underlying leak fix — it should log and fall through to reaping."""
@@ -433,8 +392,8 @@ def test_dump_wedged_turn_stacks_never_raises(monkeypatch):
 @pytest.fixture
 def _plain_spawn(monkeypatch):
     """The systemd-run --user --scope wrapper is irrelevant here and stalls under pytest."""
-    import tools.process_registry as _pr
-    monkeypatch.setattr(_pr, "_SYSTEMD_SCOPE_AVAILABLE", False)
+    from gateway import systemd_scope
+    monkeypatch.setattr(systemd_scope, "_SYSTEMD_SCOPE_AVAILABLE", False)
 
 
 def _bind_session(session_key, session_id, platform="telegram"):

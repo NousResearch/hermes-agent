@@ -8,6 +8,7 @@ from typing import Optional
 from persistence.core.errors import AuthorityRefusal
 
 from ._runtime import _epoch, _text
+from .state_compat import activate_for_running_build
 
 
 def _profile_home_of(holder) -> Optional[Path]:
@@ -58,10 +59,15 @@ def begin_runtime_epoch(holder, *, instance_id: str) -> int:
     The bump is the takeover of the store, and the owner captures the epoch once at boot:
     a bump from a process that does not own the profile leaves the live owner permanently
     behind the fence, and every write on that store then fails with ``stale_epoch`` until
-    the owner restarts (#142330). The ownership is therefore verified here, not assumed."""
+    the owner restarts (#142330). The ownership is therefore verified here, not assumed.
+
+    The takeover is also the activation of the store's saved state: inside the same write, before the bump, this
+    build must read every saved-state feature the store declares (``state_compat.activate_for_running_build``), else
+    ``IncompatibleSavedState`` rolls the write back with the epoch and the store unchanged."""
     _text(instance_id)
     _assert_profile_unowned(holder)
     def write(conn):
+        activate_for_running_build(conn)
         conn.execute('''INSERT INTO runtime_epoch(singleton,epoch,instance_id) VALUES(1,1,?)
             ON CONFLICT(singleton) DO UPDATE SET epoch=runtime_epoch.epoch+1, instance_id=excluded.instance_id''', (instance_id,))
         return conn.execute('SELECT epoch FROM runtime_epoch WHERE singleton=1').fetchone()[0]
@@ -97,6 +103,33 @@ def forget_persisted_close(holder, *, epoch, session_id, record):
         return conn.execute('DELETE FROM state_meta WHERE key=? AND value=?',
                             (CLOSE_PREFIX + session_id, record)).rowcount
     return bool(holder._execute_write(write))
+
+
+# The stored closes boot would restore a session for only to forget them: the receipt's target row
+# is ended (not by compression) and nothing is pending on the session (``end_idle_local_session``'s
+# idle check). A receipt that does not decode names no row, so its close stays.
+_FINISHED_CLOSES_SQL = (
+    "DELETE FROM state_meta WHERE key IN (SELECT c.key FROM state_meta c "
+    "JOIN state_meta r ON r.key = ? || substr(c.key, ?) "
+    "JOIN sessions s ON s.id = CASE WHEN json_valid(r.value) THEN json_extract(r.value, '$.entry.session_id') END "
+    "WHERE c.key LIKE ? AND s.ended_at IS NOT NULL AND COALESCE(s.end_reason, '') != 'compression' "
+    "AND NOT EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(c.key, ?) "
+    "AND a.status IN ('queued','started','unknown')) "
+    "AND NOT EXISTS (SELECT 1 FROM worker_executions w WHERE w.session_id IN (substr(c.key, ?), s.id) "
+    "AND w.status IN ('registered','running','unknown')))")
+
+
+def forget_finished_closes(holder, *, epoch):
+    """Blocking: drop every stored close with nothing left to finish, in one owner write; returns
+    how many went."""
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.retirement import VIEWER_CLOSE_PREFIX as CLOSE_PREFIX
+    start = len(CLOSE_PREFIX) + 1
+
+    def write(conn):
+        _epoch(conn, epoch)
+        return conn.execute(_FINISHED_CLOSES_SQL, (POLICY_PREFIX, start, CLOSE_PREFIX + '%', start, start)).rowcount
+    return holder._execute_write(write)
 
 
 def stored_close(holder, session_id):

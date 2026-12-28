@@ -106,7 +106,7 @@ const trailAllHidden = (ctx: DetailsCtx): boolean =>
  * Whether a settled transcript block paints anything. A trail renders nothing
  * when it has no reasoning/tools/todos to show (e.g. the finalDetails segment
  * that carries only a token tally) or when every section it does have is hidden
- * (`/details hidden`); every other block draws at least one row. A block that
+ * (`/verbose details hidden`); every other block draws at least one row. A block that
  * renders nothing is *transparent* to grouping: the block below it draws its
  * boundary against the nearest visible block instead (see prevRenderedMsg), so
  * a hidden or content-less trail never leaves a floating blank line, doubles

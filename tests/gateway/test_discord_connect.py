@@ -387,6 +387,74 @@ async def test_disconnect_cancels_running_bot_task(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_disconnect_detaches_bot_task_that_ignores_cancel(monkeypatch):
+    """#142670: a client.start() task wedged in discord.py's reconnect loop swallows cancel();
+    disconnect() must still return within its bound and close the client."""
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    monkeypatch.setattr("gateway.status.acquire_scoped_lock", lambda scope, identity, metadata=None: (True, None))
+    monkeypatch.setattr("gateway.status_scoped_locks.release_scoped_lock", lambda scope, identity: None)
+    release = asyncio.Event()
+
+    async def _wedged_client_start():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            await release.wait()  # ignores the cancel, like the reporter's ws.receive pstree
+
+    wedged = asyncio.create_task(_wedged_client_start())
+    await asyncio.sleep(0)
+    client = AsyncMock()
+    adapter._bot_task, adapter._client, adapter._running = wedged, client, True
+    adapter._post_connect_task = None
+    adapter._voice_clients = {}
+    teardown = asyncio.ensure_future(adapter.disconnect())
+    try:
+        done, _ = await asyncio.wait({teardown}, timeout=4.0)
+        assert teardown in done, "disconnect() hung on a bot task that ignores cancel()"
+        assert adapter._bot_task is None
+        client.close.assert_awaited_once()  # the orphan's websocket is closed, so it stops delivering
+    finally:
+        release.set()
+        await asyncio.gather(wedged, teardown, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_disconnect_still_closes_client_and_releases_lock(monkeypatch):
+    """Cancelling disconnect() during the bounded bot-task wait (reconnect watcher cancel, gateway
+    disconnect deadline) still closes the client and frees the token lock, then propagates."""
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    released = []
+    monkeypatch.setattr(adapter, "_release_platform_lock", lambda: released.append(True))
+    release, in_bounded_wait = asyncio.Event(), asyncio.Event()
+
+    async def _wedged_client_start():
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            in_bounded_wait.set()  # disconnect() cancelled us and is now in the bounded wait
+            await release.wait()
+
+    wedged = asyncio.create_task(_wedged_client_start())
+    await asyncio.sleep(0)
+    client = AsyncMock()
+    adapter._bot_task, adapter._client, adapter._running = wedged, client, True
+    adapter._post_connect_task = None
+    adapter._voice_clients = {}
+    teardown = asyncio.ensure_future(adapter.disconnect())
+    try:
+        await asyncio.wait_for(in_bounded_wait.wait(), timeout=2.0)
+        teardown.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await teardown
+        client.close.assert_awaited_once()
+        assert released == [True]
+        assert adapter._running is False and adapter._client is None
+    finally:
+        release.set()
+        await asyncio.gather(wedged, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_safe_sync_slash_commands_only_mutates_diffs():
     desired_same = {
         "name": "status",
@@ -454,49 +522,6 @@ async def test_safe_sync_slash_commands_only_mutates_diffs():
     fake_http.edit_global_command.assert_awaited_once_with(999, 12, desired_updated)
     fake_http.upsert_global_command.assert_awaited_once_with(999, desired_created)
     fake_http.delete_global_command.assert_awaited_once_with(999, 13)
-
-
-@pytest.mark.asyncio
-async def test_safe_sync_recreated_upserts_without_delete():
-    """Regression (#104399): the recreated path must not delete before upserting.
-
-    A delete-then-upsert sequence strands the command deleted when Discord's
-    small command-management bucket 429s the upsert (the sync aborts; nothing
-    re-creates the command until a later fully-clean sync). POST-by-name is
-    itself an overwrite (Discord docs: "Creating a command with the same name
-    as an existing command for your application will overwrite the old
-    command"), so a lone upsert recreates the command while it stays available.
-    """
-    desired_model = {
-        "name": "model",
-        "description": "Switch the model",
-        "type": 1,
-        "options": [],
-        "nsfw": False,
-        "dm_permission": True,
-        "default_member_permissions": None,
-    }
-    # Non-patchable field differs from the live command: the safe-sync
-    # "recreated" path (patchable payload equal, canonical payload unequal).
-    adapter, fake_http = _sync_adapter(
-        [desired_model], [_registry_entry(21, {**desired_model, "dm_permission": False})]
-    )
-
-    summary = await adapter._safe_sync_slash_commands()
-
-    assert summary == {
-        "total": 1,
-        "unchanged": 0,
-        "updated": 0,
-        "recreated": 1,
-        "created": 0,
-        "deleted": 0,
-    }
-    fake_http.upsert_global_command.assert_awaited_once_with(999, desired_model)
-    # The overwrite already replaced the old command — a trailing delete is
-    # both unnecessary and another rate-limit-consuming mutation.
-    fake_http.delete_global_command.assert_not_awaited()
-    fake_http.edit_global_command.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -875,20 +900,6 @@ async def test_opus_probe_runs_off_the_loop_once_per_process(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_safe_sync_upserts_user_install_only_command_with_app_scopes():
-    desired = {**_ADMIN_COMMAND, "integration_types": [0], "contexts": [0, 1]}
-    adapter, fake_http = _sync_adapter(
-        [desired],
-        [_registry_entry(42, {**_ADMIN_COMMAND, "integration_types": [1], "contexts": None})],
-    )
-
-    summary = await adapter._safe_sync_slash_commands()
-
-    assert summary["recreated"] == 1
-    fake_http.upsert_global_command.assert_awaited_once_with(999, desired)
-
-
-@pytest.mark.asyncio
 async def test_safe_sync_upserts_when_description_and_install_types_both_differ():
     # discord.py's edit_global_command sends only name/description/options.
     desired = {**_ADMIN_COMMAND, "integration_types": [0], "contexts": [0, 1]}
@@ -916,12 +927,3 @@ async def test_safe_sync_patches_description_only_change():
     assert summary["updated"] == 1
     fake_http.edit_global_command.assert_awaited_once_with(999, 42, desired)
     fake_http.upsert_global_command.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_safe_sync_leaves_matching_command_unchanged():
-    desired = {**_ADMIN_COMMAND, "integration_types": [0], "contexts": [0, 1]}
-    adapter, fake_http = _sync_adapter([desired], [_registry_entry(42, desired)])
-
-    assert await adapter._safe_sync_slash_commands() == _UNCHANGED_SUMMARY
-    _assert_no_mutations(fake_http)

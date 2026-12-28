@@ -11,6 +11,9 @@ import threading
 from dataclasses import replace
 from datetime import datetime
 from gateway.config import Platform
+from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
+from gateway.session_persistence import OWNER_HAND_BACK_RESET
+from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
@@ -30,8 +33,64 @@ def _origin_json(source) -> Optional[str]:
         return None
 
 
-class SessionRecoveryMixin:
+class SessionRecoveryMixin(SessionStoreHost):
     """SessionStore durable-row recovery and the SQLite side of routing transitions."""
+
+    def _poisoned_route_owner(self, session_key: str, session_id: str) -> Optional[str]:
+        """The chat session a delegate child took *session_key*'s route from, or None. Read-only.
+
+        Before #136225 a child's completion re-pinned the chat route onto the child with
+        ``switch_session``, which ended the chat's own session ``session_switch``. The route self-heal
+        now moves the chat off the child (``_is_session_ended_in_db``), but peer recovery refuses that
+        ended row and the user got a fresh conversation. The owner is proven only when: the child's
+        ``_delegate_from`` chain reaches a non-delegate row on this same route key; that row is live or
+        ended ``session_switch`` after the child started (the takeover's own stamp, not an earlier
+        boundary); and the route sat on no other chat row of the key after it: none is live, started
+        after it, or ended after it (a /new, or a /resume to another conversation, makes that one the
+        chat's, so the chat gets a fresh session as before). Every read raises on a store failure, which
+        the callers take before touching the route, so the next message retries the proof rather than
+        forking the chat. The adopting caller reopens the owner; the child's row is never touched.
+        """
+        from gateway.run_notifications_ownership import _MAX_DELEGATE_PROVENANCE_HOPS
+        from persistence.conversation.sessions import SessionQuery, SessionWindow
+        store = self._persistence_for_key(session_key)
+        if store is None:
+            return None
+        child = store.sessions.get(session_id)
+        if child is None or not is_delegate_child_row(child.as_session_row()):
+            return None
+        chain, row = {session_id}, child
+        while row is not None and is_delegate_child_row(row.as_session_row()):
+            parent = row.model_config.get("_delegate_from")
+            if not isinstance(parent, str) or parent in chain or len(chain) > _MAX_DELEGATE_PROVENANCE_HOPS:
+                return None
+            chain.add(parent)
+            row = store.sessions.get(parent)
+        if row is None or row.session_key != session_key or row.started_at > child.started_at:
+            return None
+        if row.ended_at is not None and (row.end_reason != "session_switch" or row.ended_at < child.started_at):
+            return None
+        on_key = store.sessions.list_sessions(
+            SessionQuery(session_key=session_key, include_children=True, project_compression_tips=False,
+                         include_archived=True, include_hidden=True),
+            SessionWindow(limit=None), compact_rows=True)
+        owner_end = row.ended_at
+        for other in (entry.session for entry in on_key):
+            if (other.session_id in chain or other.session_key != session_key
+                    or is_delegate_child_row(other.as_session_row())):
+                continue
+            if (other.ended_at is None or other.started_at > row.started_at
+                    or (owner_end is not None and other.ended_at > owner_end)):
+                return None
+        return row.session_id
+
+    @staticmethod
+    def _owner_route_entry(entry, owner: str):
+        """*entry*, a route a delegate child took over, handed back to its chat session *owner*: the
+        route's own settings (model override, /yolo, name, origin) and none of the child's turn state.
+        The child's crash-left active-turn marker would resume the chat at startup, and a /stop
+        suspension taken while the route named the child would end the chat's reopened row."""
+        return replace(entry, session_id=owner, **OWNER_HAND_BACK_RESET)
 
     def _resolve_profile_for_key(self, source: Optional[SessionSource] = None) -> Optional[str]:
         """Profile namespace for session keys: None when multiplexing is off (legacy
@@ -227,7 +286,8 @@ class SessionRecoveryMixin:
         # No scope/profile fences here, unlike _query_recoverable_row: with no chat tuple the finder
         # runs only the `s.session_key = ?` branch in the store _persistence_for_key picked for this key, so a
         # hit carries this very key — same profile namespace and (for scoped Slack) same scope_id slot.
-        row = self._peer_row(store, source=platform, session_key=session_key)
+        # A failed read raises: None is a confirmed miss, and the flush recovery then tries another key.
+        row = self._peer_row(store, source=platform, session_key=session_key, raise_on_lookup_error=True)
         if not isinstance(row, dict) or not row.get("id"):
             return None
         started_at = row.get("started_at")
@@ -328,7 +388,6 @@ class SessionRecoveryMixin:
         chat's conversation: mark it adopted so the route guard (``is_delegate_child_row``, #138210) does
         not read the session the user chose as a stale capture and move the chat off it. ``_delegate_from``
         is kept: compression lineage and the still-running worker's publish check both read it."""
-        from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
         store = self._persistence_for_key(session_key)
         record = store.sessions.get(session_id)
         if not (record and is_delegate_child_row(record.as_session_row())):
@@ -372,8 +431,9 @@ class SessionRecoveryMixin:
         if not legacy_key:
             return
         migrated: Optional[SessionEntry] = None
+        save = None
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             legacy_entry = self._entries.get(legacy_key)
             if session_key not in self._entries and legacy_entry is not None:
                 origin_scope = getattr(legacy_entry.origin, "scope_id", None)
@@ -382,14 +442,17 @@ class SessionRecoveryMixin:
                 else:
                     adopt = source.chat_type == "dm"
                 if adopt and self._claim_legacy_slack_key(legacy_key):
-                    migrated = self._entries.pop(legacy_key)
+                    migrated = legacy_entry
+                    # Drops the legacy key's revision too: a fast save still running for it is superseded.
+                    self._state.drop_routes_locked([legacy_key])
                     migrated.session_key = session_key
                     migrated.origin = source
                     migrated.platform = source.platform
                     migrated.chat_type = source.chat_type
                     self._entries[session_key] = migrated
-        if migrated is not None:
-            self._save_entries()
+                    save = self._routing_save_locked(session_key)
+        if migrated is not None and save is not None:
+            self._persist_routing_data(*save)
             self._record_gateway_session_peer(
                 migrated.session_id, session_key, source, display_name=migrated.display_name)
 

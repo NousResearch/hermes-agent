@@ -5,8 +5,9 @@ import path from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
+import { createInstalledRuntimeGate, resolvePublishedLauncherInstall } from './backend-resolution'
 import { resolveSourceInstallationBackend } from './source-backend'
-import { userLauncherInstallRoot } from './updater-process'
+import { discoverUserLauncherInstall, userLauncherInstallRoot } from './updater-process'
 
 afterEach((): void => {
   vi.unstubAllEnvs()
@@ -87,3 +88,78 @@ test('a user-bin launcher is ignored when it reports no Hermes source tree', ():
     fs.rmSync(base, { recursive: true, force: true })
   }
 })
+
+// #79087: a published launcher whose `--version` outlasts the probe budget is an
+// install Desktop could not confirm, not a missing one; boot shows Retry for it
+// instead of the first-run install card. A launcher that answers with no source
+// tree stays "no install".
+test.skipIf(process.platform === 'win32')(
+  'a user-bin launcher that times out is reported as unknown, not absent',
+  (): void => {
+    const base: string = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'user-launcher-')))
+
+    try {
+      const home: string = path.join(base, 'home')
+      const hermesHome: string = path.join(home, '.hermes')
+      const launcher: string = path.join(hermesHome, 'bin', 'hermes')
+      fs.mkdirSync(path.dirname(launcher), { recursive: true })
+      fs.writeFileSync(launcher, '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 })
+      vi.stubEnv('HOME', home)
+      vi.stubEnv('HERMES_PROBE_TIMEOUT_MS', '200')
+
+      const discovery = discoverUserLauncherInstall(false, hermesHome)
+      assert.deepEqual(discovery, { found: null, timedOut: launcher })
+      // The boot rung refuses to read this as "not installed"; --ignore-existing still may.
+      assert.throws(() => createInstalledRuntimeGate({}, () => {}).refuseUnconfirmed(discovery.timedOut), /Retry/)
+      createInstalledRuntimeGate({ HERMES_DESKTOP_IGNORE_EXISTING: '1' }, () => {}).refuseUnconfirmed(discovery.timedOut)
+
+      publishLauncher(path.dirname(launcher), path.join(base, 'elsewhere'))
+      assert.deepEqual(discoverUserLauncherInstall(false, hermesHome), { found: null, timedOut: null })
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  },
+  15_000
+)
+
+// #79087 review: discovery proves a historical user-bin launcher reports the
+// install, then the rung's identity probe asks the same launcher again. When that
+// second `--version` times out, the boot rung must refuse (Retry), not report
+// "not usable" and fall through to bootstrap-needed and the installer.
+test.skipIf(process.platform === 'win32')(
+  'a published launcher that times out on the identity probe is refused, not reinstalled over',
+  async (): Promise<void> => {
+    const base: string = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'user-launcher-')))
+
+    try {
+      const home: string = path.join(base, 'home')
+      const hermesHome: string = path.join(home, '.hermes')
+      const root: string = path.join(base, 'clone', 'hermes-agent')
+      const runs: string = path.join(base, 'runs')
+      const launcher: string = path.join(hermesHome, 'bin', 'hermes')
+      sourceTree(root)
+      fs.mkdirSync(path.dirname(launcher), { recursive: true })
+      // Answers discovery, then stalls on every later run (a machine that froze mid-boot).
+      fs.writeFileSync(
+        launcher,
+        `#!/bin/sh\nif [ -e '${runs}' ]; then exec sleep 30; fi\ntouch '${runs}'\nprintf '%s\\n' 'Install directory: ${root}'\n`,
+        { mode: 0o755 }
+      )
+      vi.stubEnv('HOME', home)
+      vi.stubEnv('HERMES_PROBE_TIMEOUT_MS', '200')
+
+      await assert.rejects(
+        resolvePublishedLauncherInstall(createInstalledRuntimeGate({}, () => {}), ['serve'], {
+          activeRoot: path.join(hermesHome, 'hermes-agent'),
+          hermesHome,
+          isWindows: false,
+          log: () => {}
+        }),
+        /did not answer in time/
+      )
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  },
+  15_000
+)

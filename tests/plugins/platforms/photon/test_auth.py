@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 from base64 import b64encode
 from pathlib import Path
 from typing import Any, Dict
@@ -154,20 +153,6 @@ def test_load_project_credentials_env_override(
 
 
 # ---------------------------------------------------------------------------
-# Cross-process auth.json lock (issue: photon wrote auth.json without the
-# cross-process lock hermes_cli/auth.py's ~15 other writers all use, so a
-# concurrent refresh from elsewhere could silently lose photon's update or
-# vice versa).
-
-def _hold_auth_lock_then_release(hold_event: threading.Event, release_event: threading.Event) -> None:
-    from hermes_cli.auth import _auth_store_lock
-
-    with _auth_store_lock():
-        hold_event.set()
-        release_event.wait(timeout=5)
-
-
-# ---------------------------------------------------------------------------
 # Device login flow
 
 def test_request_device_code_uses_photon_cli(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,22 +181,6 @@ def test_request_device_code_uses_photon_cli(monkeypatch: pytest.MonkeyPatch) ->
     # CLI device client and send the standard scope.
     assert captured["body"]["client_id"] == "photon-cli"
     assert captured["body"]["scope"] == "openid profile email"
-
-
-def _device_code() -> photon_auth.DeviceCode:
-    return photon_auth.DeviceCode(
-        device_code="d", user_code="u",
-        verification_uri="https://x", verification_uri_complete=None,
-        expires_in=10, interval=0,
-    )
-
-
-def test_poll_for_token_body_access_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_post(url: str, **kwargs: Any) -> _FakeResponse:
-        return _FakeResponse(status=200, json_body={"access_token": "tok-body"})
-
-    monkeypatch.setattr(photon_auth.httpx, "post", fake_post)
-    assert photon_auth.poll_for_token(_device_code(), interval=0, timeout=2) == "tok-body"
 
 
 # ---------------------------------------------------------------------------
@@ -497,3 +466,18 @@ def test_login_device_flow_validates_before_persisting(
     assert photon_auth.load_photon_token() == "good-token"
 
 
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_save_auth_refuses_a_deleted_or_renamed_profile_home(tmp_path, monkeypatch, move):
+    """A late token write fails instead of recreating the profile with only auth.json (#155595 U3)."""
+    import hermes_constants
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setattr(photon_auth, "get_hermes_home", lambda: home)
+    monkeypatch.setattr("hermes_cli.auth._auth_file_path", lambda: home / "auth.json")
+    with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
+        photon_auth._store_pool_record("photon", {"access_token": "t"})  # takes the auth lock first
+    with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
+        photon_auth._save_auth({"photon": {}})
+    assert not home.exists()

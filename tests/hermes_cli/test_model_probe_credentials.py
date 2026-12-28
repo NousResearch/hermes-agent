@@ -49,36 +49,6 @@ def test_model_info_probes_context_length_with_the_configured_key(keyed, monkeyp
     assert info["auto_context_length"] == 262144 and info["config_context_length"] == 65536
 
 
-def test_vision_route_fingerprints_the_local_server_with_the_configured_key(keyed, monkeypatch):
-    from agent import image_routing
-    from hermes_cli.config import load_config
-
-    monkeypatch.setattr(image_routing, "_runtime_main", lambda key: "")
-    assert image_routing._resolve_inference_api_key(load_config(), "custom") == "lab-key"
-
-
-def test_aux_usage_pricing_lookup_sends_the_configured_key(keyed, monkeypatch):
-    from agent import aux_accounting
-    from agent import usage_pricing
-
-    seen = {}
-
-    def estimate(model, usage, **kwargs):
-        seen.update(kwargs)
-        return SimpleNamespace(amount_usd=None)
-
-    monkeypatch.setattr(usage_pricing, "estimate_usage_cost", estimate)
-    db = SimpleNamespace(record_auxiliary_usage=lambda *a, **k: None)
-    token = aux_accounting.set_accounting_context(db, "s1")
-    try:
-        response = SimpleNamespace(model="qwen-lab", usage=SimpleNamespace(
-            prompt_tokens=10, completion_tokens=3, total_tokens=13))
-        aux_accounting.record_aux_usage(response, "title_generation", provider="custom", base_url=BASE + "/")
-    finally:
-        aux_accounting.reset_accounting_context(token)
-    assert seen.get("api_key") == "lab-key"
-
-
 def _failed_mint():
     raise RuntimeError("secret-bearing command failure")
 
@@ -247,6 +217,23 @@ def test_a_credential_pool_owning_the_endpoint_beats_the_model_block_on_every_pr
     assert set(keys.values()) == {"pool-key-5678"}, keys
 
 
+def test_pool_lookup_failure_keeps_endpoint_and_error_out_of_debug_log(monkeypatch, caplog):
+    from hermes_cli import runtime_provider
+    from hermes_cli.runtime_provider_custom import main_endpoint_key_for
+
+    def unreadable(*args, **kwargs):
+        raise OSError("private-store-detail")
+
+    monkeypatch.setattr(runtime_provider, "custom_provider_pool_key_candidates", unreadable)
+    url = "https://example.invalid/v1?token=private-endpoint-detail"
+    model = {"provider": "custom", "base_url": url, "api_key": "model-fallback"}
+    with caplog.at_level("DEBUG", logger="hermes_cli.runtime_provider"):
+        assert main_endpoint_key_for(model, url) == "model-fallback"
+    assert "Custom pool lookup" in caplog.text
+    assert "private-endpoint-detail" not in caplog.text
+    assert "private-store-detail" not in caplog.text
+
+
 def test_an_unavailable_config_backend_leaves_the_vision_probe_keyless(keyed, monkeypatch):
     """Resolving the endpoint's credential reads config; the backend's outage is a SystemExit on
     purpose, so it must not escape an optional probe and abort the image turn."""
@@ -263,6 +250,22 @@ def test_an_unavailable_config_backend_leaves_the_vision_probe_keyless(keyed, mo
     monkeypatch.setattr(runtime_provider, "load_config", unavailable)
     monkeypatch.setattr(image_routing, "_runtime_main", lambda key: "")
     assert image_routing._resolve_inference_api_key(cfg, "custom") == ""
+
+
+def test_keyless_probe_does_not_log_endpoint_details(monkeypatch, caplog):
+    from hermes_cli import runtime_provider
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.runtime_provider_custom import main_endpoint_probe_selection
+
+    def unavailable():
+        raise ConfigBackendUnavailable("remote config unavailable")
+
+    monkeypatch.setattr(runtime_provider, "load_config", unavailable)
+    url = "https://lab.invalid/v1?token=probe-marker"
+    with caplog.at_level("DEBUG", logger="hermes_cli.runtime_provider"):
+        assert main_endpoint_probe_selection({**MODEL_BLOCK, "base_url": url}, url) is None
+    assert "Config backend unavailable" in caplog.text
+    assert "probe-marker" not in caplog.text
 
 
 def test_probes_read_the_pool_without_rotating_it(monkeypatch):

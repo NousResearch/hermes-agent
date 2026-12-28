@@ -75,6 +75,11 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
     body: provider =>
       `Your ${provider} privacy settings exclude every endpoint for this model. Change them on ${provider}, or choose another model.`
   },
+  data_policy_denied: {
+    title: "This chat needs a model that doesn't train on your data",
+    body: (provider, model) =>
+      `This chat holds a result from a connected app. ${model || 'This model'} on ${provider} may train on your data, so Hermes didn't send it. Choose a model that doesn't, or start a new chat.`
+  },
   content_policy_blocked: {
     title: provider => `${provider} declined this message`,
     body: provider => `${provider}'s safety filter refused it. Edit the message and send it again.`
@@ -125,7 +130,7 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
     title: "Can't reach the local model server",
     body: "The local model server isn't serving yet: it may still be starting. Retry in a moment, or switch to another model.",
     bodyNoRetry:
-      'The local model server is turned off. Start it from the Hermes desktop app or `hermes model` in a terminal, or switch to another model.'
+      'In the Hermes desktop app, choose Install runtime if it’s missing, or Turn on if it’s installed. You can also run `hermes model` in a terminal or switch models.'
   },
   SESSION_OWNER_UNCONFIRMED: {
     title: 'Your message may already be queued',
@@ -152,7 +157,7 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   free_tier_rate_limited: {
     title: 'Free allowance used up',
-    body: "It refreshes shortly. Sign in with a Nous account for a bigger allowance, it's free."
+    body: 'Sign in or sign up for Nous Portal to keep going, or connect a different provider.'
   },
   free_tier_at_capacity: {
     title: 'Free tier is busy',
@@ -176,6 +181,6 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
   },
   usage_window: {
     title: 'Included usage used up',
-    body: "Your plan's included usage is used up until it resets. Add credits in /topup to keep going."
+    body: "Your plan's included usage is used up until it resets. Add credits in /billing topup to keep going."
   }
 }

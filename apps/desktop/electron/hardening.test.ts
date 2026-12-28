@@ -17,9 +17,11 @@ import {
   homeRelativeAttachmentCandidates,
   isMissingFileError,
   missingFileResult,
+  openTextPreviewForIpc,
   readFileDataUrlForIpc,
   resolveDirectoryForIpc,
   resolvePersistedRemoteToken,
+  resolvePreviewFilePath,
   resolveReadableFileForIpc,
   resolveRemoteTokenPlainText,
   resolveRequestedPathForIpc,
@@ -531,7 +533,8 @@ test('writeSecretFileAtomic cannot be redirected through a symlink planted at th
     try {
       fs.symlinkSync(victim, `${target}.tmp`, 'file')
     } catch (error: any) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
@@ -637,14 +640,15 @@ test('tightenSecretFileMode never changes a symlink target', context => {
     try {
       fs.symlinkSync(victim, target, 'file')
     } catch (error: any) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         context.skip('creating a file symlink requires host permission')
       }
 
       throw error
     }
 
-    assert.equal(tightenSecretFileMode(target), process.platform === 'win32')
+    assert.equal(tightenSecretFileMode(target), false, 'a symlink is never followed or rewritten')
     assert.equal(modeOf(victim), victimMode, 'the symlink target keeps its own mode')
   })
 })
@@ -685,29 +689,155 @@ test.runIf(process.platform !== 'win32')(
   }
 )
 
-test('tightenSecretFileMode leaves Windows alone rather than flipping the read-only bit', () => {
-  const chmods: string[] = []
+type ExecCall = { args: readonly string[]; file: string; options?: object }
 
-  const fakeFs = {
-    chmodSync: (filePath: string) => void chmods.push(filePath),
-    lstatSync: () => ({
-      isFile: () => true,
-      isSymbolicLink: () => false,
-      mode: 0o644,
-      uid: typeof process.getuid === 'function' ? process.getuid() : 0
-    }),
-    renameSync: () => void 0,
-    rmSync: () => void 0,
-    writeFileSync: () => void 0
-  } as any
+function windowsExec(
+  calls: ExecCall[],
+  {
+    sid = 'S-1-5-21-100-200-300-400',
+    failIcacls = false,
+    failWhoami = false
+  }: { failIcacls?: boolean; failWhoami?: boolean; sid?: string } = {}
+) {
+  return (file: string, args: readonly string[], options?: object): Buffer | string => {
+    calls.push({ args, file, options })
 
-  assert.equal(tightenSecretFileMode('C:\\Users\\me\\connection.json', { fs: fakeFs, platform: 'win32' }), true)
-  assert.deepEqual(chmods, [], 'no chmod on win32')
+    if (file === 'whoami') {
+      if (failWhoami) {
+        throw new Error('whoami unavailable')
+      }
 
-  // Same fs, POSIX: the chmod does happen, proving the platform gate is what
-  // suppressed it above.
-  assert.equal(tightenSecretFileMode('/home/me/connection.json', { fs: fakeFs, platform: 'linux' }), true)
-  assert.ok(chmods.includes('/home/me/connection.json'), 'the POSIX path was tightened')
+      return `"CORP\\me","${sid}"\r\n`
+    }
+
+    if (failIcacls) {
+      throw new Error('icacls failed')
+    }
+
+    return ''
+  }
+}
+
+test('tightenSecretFileMode on win32 replaces inherited access with an owner-only DACL', () => {
+  withTempDir(dir => {
+    const target = path.join(dir, 'connection.json')
+    fs.writeFileSync(target, '{}')
+    const calls: ExecCall[] = []
+
+    assert.equal(tightenSecretFileMode(target, { env: {}, execFileSync: windowsExec(calls), platform: 'win32' }), true)
+
+    const whoami = calls.find(call => call.file === 'whoami')
+    assert.deepEqual(whoami?.args, ['/user', '/fo', 'csv', '/nh'], 'the SID is read from the token, not an env name')
+    assert.equal(whoami?.options && 'windowsHide' in whoami.options ? whoami.options.windowsHide : null, true)
+
+    const acl = calls.find(call => call.file === 'icacls')
+    assert.deepEqual(
+      acl?.args,
+      [
+        target,
+        '/inheritance:r',
+        '/grant:r',
+        '*S-1-5-21-100-200-300-400:F',
+        '/grant:r',
+        '*S-1-5-18:F',
+        '/grant:r',
+        '*S-1-5-32-544:F',
+        '/L',
+        '/Q'
+      ],
+      'each principal gets its own /grant:r flag alongside /inheritance:r, /L, and /Q'
+    )
+    assert.equal(acl?.options && 'windowsHide' in acl.options ? acl.options.windowsHide : null, true)
+  })
+})
+
+test('tightenSecretFileMode on win32 falls back to DOMAIN\\USER when whoami fails', () => {
+  withTempDir(dir => {
+    const target = path.join(dir, 'connection.json')
+    fs.writeFileSync(target, '{}')
+    const calls: ExecCall[] = []
+
+    const ok = tightenSecretFileMode(target, {
+      env: { USERDOMAIN: 'CORP', USERNAME: 'Jane Doe' },
+      execFileSync: windowsExec(calls, { failWhoami: true }),
+      platform: 'win32'
+    })
+
+    assert.equal(ok, true)
+    const acl = calls.find(call => call.file === 'icacls')
+    assert.ok(acl?.args.includes('CORP\\Jane Doe:F'), 'spaces in the account name survive argv, no shell quoting')
+  })
+})
+
+test('tightenSecretFileMode on win32 never runs icacls for a symlink or a directory', () => {
+  withTempDir(dir => {
+    const calls: ExecCall[] = []
+    const execFileSync = windowsExec(calls)
+    const options = { env: {}, execFileSync, platform: 'win32' }
+
+    assert.equal(tightenSecretFileMode(dir, options), false, 'a directory is not a credential file')
+
+    const target = path.join(dir, 'connection.json')
+    const victim = path.join(dir, 'victim.txt')
+    fs.writeFileSync(victim, 'not mine')
+
+    try {
+      fs.symlinkSync(victim, target, 'file')
+    } catch {
+      assert.deepEqual(calls, [], 'nothing was executed for the directory')
+
+      return
+    }
+
+    assert.equal(tightenSecretFileMode(target, options), false, 'a symlink is never followed')
+    assert.equal(fs.readFileSync(victim, 'utf8'), 'not mine')
+    assert.deepEqual(calls, [], 'no whoami/icacls ran')
+  })
+})
+
+test('tightenSecretFileMode on win32 reports failure instead of throwing when icacls fails', () => {
+  withTempDir(dir => {
+    const target = path.join(dir, 'connection.json')
+    fs.writeFileSync(target, '{}')
+
+    assert.equal(
+      tightenSecretFileMode(target, {
+        env: {},
+        execFileSync: windowsExec([], { failIcacls: true }),
+        platform: 'win32'
+      }),
+      false
+    )
+  })
+})
+
+test('writeSecretFileAtomic tightens the temp file before it is renamed on win32', () => {
+  withTempDir(dir => {
+    const target = path.join(dir, 'gateway-connections.json')
+    const aclTargets: string[] = []
+    let tempExisted = false
+    let targetExisted = true
+
+    const execFileSync = (file: string, args: readonly string[]): Buffer | string => {
+      if (file === 'whoami') {
+        return '"CORP\\me","S-1-5-21-100-200-300-400"\r\n'
+      }
+
+      const aclTarget = String(args[0])
+      aclTargets.push(aclTarget)
+      tempExisted = fs.existsSync(aclTarget)
+      targetExisted = fs.existsSync(target)
+
+      return ''
+    }
+
+    writeSecretFileAtomic(target, 'token', { env: {}, execFileSync, platform: 'win32' })
+
+    assert.deepEqual(aclTargets, [`${target}.tmp`], 'the DACL is applied to the staging file')
+    assert.equal(tempExisted, true, 'the staging file existed when icacls ran')
+    assert.equal(targetExisted, false, 'the destination was not visible yet')
+    assert.equal(fs.readFileSync(target, 'utf8'), 'token')
+  })
 })
 
 test('a token is never persisted in plaintext when safeStorage is unavailable', () => {
@@ -975,13 +1105,77 @@ function trySymlink(target: string, link: string, type?: 'dir' | 'file' | 'junct
 
     return true
   } catch (error) {
-    if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+    const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
       return false
     }
 
     throw error
   }
 }
+
+test('automatic text previews respect a home-relative workspace', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-home-'))
+  const homeDir = vi.spyOn(os, 'homedir').mockReturnValue(home)
+  try {
+    const page = path.join(home, 'project', 'card.html')
+    fs.mkdirSync(path.dirname(page))
+    fs.writeFileSync(page, 'inside')
+    fs.writeFileSync(path.join(home, 'other.html'), 'outside')
+
+    const options = { workspaceRoot: '~/project' }
+    const file = await resolveReadableFileForIpc('~/project/card.html', options)
+    assert.equal(file.realPath, await fs.promises.realpath(page))
+    await rejectsWithCode(resolveReadableFileForIpc('~/other.html', options), 'EACCES')
+  } finally {
+    homeDir.mockRestore()
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('automatic text previews follow links only within the resolved workspace', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'preview-workspace-'))
+  const root = path.join(dir, 'work')
+  const sibling = path.join(dir, 'work-other')
+  const workspaceRoot = path.join(dir, 'alias')
+  const type = process.platform === 'win32' ? 'junction' : 'dir'
+
+  try {
+    fs.mkdirSync(root)
+    fs.mkdirSync(sibling)
+    fs.writeFileSync(path.join(root, 'card.html'), 'inside')
+    fs.writeFileSync(path.join(sibling, 'card.html'), 'outside')
+    fs.symlinkSync(root, workspaceRoot, type)
+    fs.symlinkSync(root, path.join(root, 'local'), type)
+    fs.symlinkSync(sibling, path.join(root, 'other'), type)
+
+    const outside = path.join(workspaceRoot, 'other', 'card.html')
+    await rejectsWithCode(resolveReadableFileForIpc(outside, { workspaceRoot }), 'EACCES')
+    await rejectsWithCode(openTextPreviewForIpc(outside, workspaceRoot), 'EACCES')
+    const local = path.join(workspaceRoot, 'local', 'card.html')
+    for (const [file, scope, expected] of [[outside, undefined, 'outside'], [local, workspaceRoot, 'inside']] as const) {
+      const { handle } = await openTextPreviewForIpc(file, scope)
+      try {
+        assert.equal(await handle.readFile('utf8'), expected)
+      } finally {
+        await handle.close()
+      }
+    }
+
+    const open = fs.promises.open
+    const spy = vi.spyOn(fs.promises, 'open').mockImplementationOnce(async target => {
+      assert.equal(target, fs.realpathSync(path.join(root, 'card.html')))
+      return open(outside, 'r')
+    })
+    try {
+      await rejectsWithCode(openTextPreviewForIpc(local, workspaceRoot), 'EACCES')
+    } finally {
+      spy.mockRestore()
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test('resolveReadableFileForIpc blocks a link outside the home that resolves to a Hermes store', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-creds-link-'))
@@ -1106,7 +1300,8 @@ test('resolveReadableFileForIpc blocks symlinks whose realpath is sensitive', as
     try {
       fs.symlinkSync(envPath, linkPath, 'file')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         // symlink creation is not permitted on this platform — skip
         return
       }
@@ -1152,7 +1347,8 @@ test('resolveDirectoryForIpc accepts directory symlinks or junctions', async () 
     try {
       fs.symlinkSync(directory, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
     } catch (error) {
-      if (error?.code === 'EPERM' || error?.code === 'EACCES') {
+      const code = error instanceof Object && 'code' in error ? error.code : undefined
+    if (code === 'EPERM' || code === 'EACCES') {
         // directory symlink creation is not permitted on this platform — skip
         return
       }
@@ -1279,4 +1475,207 @@ test('missingFileResult builds the structured missing-file IPC answer', () => {
   // match it back to the tab that probed it.
   const url = 'file:///tmp/gone.txt'
   assert.equal(missingFileResult(url, { code: 'ENOTDIR' }).path, url)
+})
+
+test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leading separator', () => {
+  const stat = vi.spyOn(fs, 'statSync').mockImplementation(() => {
+    throw new Error('missing')
+  })
+
+  try {
+    const raw = '/%2Fnas/share/notes.txt'
+    resolvePreviewFilePath(raw, raw, '/', '/', '/', true)
+    assert.ok(stat.mock.calls.length > 0)
+    assert.ok(stat.mock.calls.every(([name]) => name === raw))
+  } finally {
+    stat.mockRestore()
+  }
+})
+
+test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-decode-'))
+
+  try {
+    const spaced = path.join(tempDir, 'Screenshot 2026-12-07.png')
+    const pngBytes = Buffer.from('fake-png-bytes')
+    fs.writeFileSync(spaced, pngBytes)
+
+    const encodedPath = path.join(tempDir, 'Screenshot%202026-12-07.png')
+    const dataUrl = await readFileDataUrlForIpc(encodedPath, {
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+
+    assert.equal(dataUrl, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // An exact literal filename with %20 on disk still wins over the decoded form.
+    const literalBytes = Buffer.from('literal-percent-bytes')
+    fs.writeFileSync(encodedPath, literalBytes)
+    const literalDataUrl = await readFileDataUrlForIpc(encodedPath, {
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(literalDataUrl, `data:image/png;base64,${literalBytes.toString('base64')}`)
+
+    // Encoded path separators or traversal segments must never be decoded.
+    const nested = path.join(tempDir, 'sub')
+    fs.mkdirSync(nested)
+    await rejectsWithCode(
+      readFileDataUrlForIpc(`${nested}${path.sep}%2e%2e%2fScreenshot%202026-12-07.png`, {
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+
+    // A1: a path whose percent-decoding introduces a scheme (`file://`) without
+    // changing separator count must never be re-resolved as fresh IPC input.
+    const schemePrefixed = `file%3A//${spaced}`
+    await rejectsWithCode(
+      readFileDataUrlForIpc(schemePrefixed, {
+        baseDir: tempDir,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+
+    // A2: ENOTDIR (encoded parent is a regular file while decoded parent is a
+    // directory) must preserve ENOTDIR instead of retrying the decoded sibling.
+    const encodedParentFile = path.join(tempDir, 'dir%20one')
+    const decodedParentDir = path.join(tempDir, 'dir one')
+    fs.writeFileSync(encodedParentFile, 'not a dir')
+    fs.mkdirSync(decodedParentDir)
+    fs.writeFileSync(path.join(decodedParentDir, 'shot.png'), pngBytes)
+    await rejectsWithCode(
+      readFileDataUrlForIpc(path.join(encodedParentFile, 'shot.png'), {
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOTDIR'
+    )
+
+    // A8: decoded candidates must still pass rejectUnsafePathSyntax before any stat.
+    const statCalls: string[] = []
+    const spyFs = {
+      promises: {
+        ...fs.promises,
+        stat: (async (target: fs.PathLike) => {
+          statCalls.push(String(target))
+
+          return fs.promises.stat(target)
+        }) as typeof fs.promises.stat
+      }
+    } as typeof fs
+    await rejectsWithCode(
+      readFileDataUrlForIpc(path.join(tempDir, 'globalroot', 'dev%69ce', 'shot.png'), {
+        fs: spyFs,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'device-path'
+    )
+    assert.equal(
+      statCalls.some(entry => entry.toLowerCase().includes('/globalroot/device/')),
+      false,
+      'decoded device path must be blocked before stat'
+    )
+
+    // A9: resolver-supplied baseDir prefixes stay literal; only caller-supplied
+    // path segments are percent-decoded.
+    const encodedBase = path.join(tempDir, 'run%201')
+    const decodedBase = path.join(tempDir, 'run 1')
+    fs.mkdirSync(encodedBase)
+    fs.mkdirSync(decodedBase)
+    fs.writeFileSync(path.join(decodedBase, 'shot.png'), pngBytes)
+    fs.writeFileSync(path.join(decodedBase, 'shot 2.png'), pngBytes)
+    fs.writeFileSync(path.join(encodedBase, 'local shot.png'), pngBytes)
+
+    await rejectsWithCode(
+      readFileDataUrlForIpc('shot.png', {
+        baseDir: encodedBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+    await rejectsWithCode(
+      readFileDataUrlForIpc('shot%202.png', {
+        baseDir: encodedBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+    const relativeDecoded = await readFileDataUrlForIpc('local%20shot.png', {
+      baseDir: encodedBase,
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(relativeDecoded, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // A10: a relative path with literal `..` escaping baseDir still decodes the
+    // caller-supplied tail while keeping any shared resolver prefix literal.
+    const siblingShared = path.join(tempDir, 'shared')
+    fs.mkdirSync(siblingShared)
+    fs.writeFileSync(path.join(siblingShared, 'shot 1.png'), pngBytes)
+    const escapedRelative = await readFileDataUrlForIpc('../shared/shot%201.png', {
+      baseDir: encodedBase,
+      maxBytes: 1024,
+      mimeType: 'image/png',
+      purpose: 'Chat image'
+    })
+    assert.equal(escapedRelative, `data:image/png;base64,${pngBytes.toString('base64')}`)
+
+    // Walking up into an ancestor of baseDir (all segments came from baseDir)
+    // must never decode baseDir's own segments.
+    const nestedBase = path.join(encodedBase, 'nested')
+    fs.mkdirSync(nestedBase)
+    await rejectsWithCode(
+      readFileDataUrlForIpc('sub%201/../..', {
+        baseDir: nestedBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'EISDIR'
+    )
+    const missingEncodedParent = path.join(tempDir, 'ghost%20dir')
+    fs.writeFileSync(path.join(tempDir, 'ghost dir'), pngBytes)
+    await rejectsWithCode(
+      readFileDataUrlForIpc('sub%201/../..', {
+        baseDir: path.join(missingEncodedParent, 'nested'),
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      }),
+      'ENOENT'
+    )
+
+    // A11: on POSIX, a backslash inside baseDir is a literal filename character,
+    // not a separator, so commonDirectoryPrefix splits on path.sep.
+    if (process.platform !== 'win32') {
+      const backslashBase = path.join(tempDir, 'team\\captures')
+      fs.mkdirSync(backslashBase)
+      fs.writeFileSync(path.join(backslashBase, 'shot 1.png'), pngBytes)
+      const fromBackslashBase = await readFileDataUrlForIpc('shot%201.png', {
+        baseDir: backslashBase,
+        maxBytes: 1024,
+        mimeType: 'image/png',
+        purpose: 'Chat image'
+      })
+      assert.equal(fromBackslashBase, `data:image/png;base64,${pngBytes.toString('base64')}`)
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true })
+  }
 })

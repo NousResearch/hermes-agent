@@ -7,6 +7,11 @@ an explicit post-update run). The one exception is a config migration that
 stopped at a failing step: the steps before it are kept, and the rest is
 retried on every start until it succeeds (one warning per start). PM owns
 runtime diagnosis, not this record.
+
+A home whose profile a plugin runs elsewhere (``hermes_cli.profiles_run_elsewhere``)
+is written by the backend the plugin runs, so no host process maintains it:
+nothing is run and nothing is recorded, and the first start after the marker
+is gone does this revision's maintenance.
 """
 from __future__ import annotations
 
@@ -15,6 +20,7 @@ import json
 import logging
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -40,8 +46,10 @@ def read_git_head(root: Path) -> str | None:
 
     Cost: one ~10ms subprocess. Only checkouts pay it — a sealed tree
     reads its stamp and never gets here — and it happens once per boot.
+    Off Windows the pm lookup is skipped: pm ships no git there (``pm.packages.Git.gaps``),
+    and any usable git reads a SHA the same.
     """
-    git = _git_binary()
+    git = _git_binary() if sys.platform == "win32" else _system_git()
     if git is None:
         return None
     try:
@@ -77,9 +85,19 @@ def _git_binary() -> str | None:
             return str(installed.binary)
     except Exception as exc:
         logger.debug("pm git lookup failed: %s", exc)
-    import shutil
+    return _system_git()
 
-    return shutil.which("git")
+
+def _system_git() -> str | None:
+    """The usable git on this machine outside pm, or None."""
+    try:
+        from hermes_platform.resolver.git import resolve_usable_git
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".", 1)[0] == "hermes_platform":
+            return None
+        raise
+
+    return resolve_usable_git()
 
 
 def current_install_identity(project_root: Path) -> str | None:
@@ -103,6 +121,16 @@ def current_install_identity(project_root: Path) -> str | None:
 # ---------------------------------------------------------------------------
 # the per-install state folder: installs/<SHA16>/ under the DEFAULT home
 # ---------------------------------------------------------------------------
+
+def _argv_ignores_config(argv: list[str]) -> bool:
+    """Whether *argv* carries ``--ignore-user-config`` or ``--safe-mode``: boot maintenance runs before
+    the parser applies them. Abbreviations count (argparse takes a unique prefix); words after ``--``
+    do not. A false match only defers maintenance to the next start."""
+    from hermes_cli.program_resume import _BYPASS_FLAGS
+
+    words = argv[:argv.index("--")] if "--" in argv else argv
+    return any(len(word) > 2 and flag.startswith(word) for word in words for flag in _BYPASS_FLAGS)
+
 
 def record_path(project_root: Path) -> Path:
     """Each profile completes its own home maintenance for this installation."""
@@ -224,17 +252,54 @@ class _RecordLock:
 # the boot entry point
 # ---------------------------------------------------------------------------
 
-def run_boot_bootstrap(project_root: Path) -> dict:
-    """Bound home maintenance to one attempt per installed revision."""
-    from hermes_cli import post_update
+def _home_runs_elsewhere() -> bool:
+    """Whether a plugin runs this process's profile elsewhere, with one log line when it does.
 
+    Asked only when maintenance is due (a new revision, or a step still owed), before the lock:
+    the usual start, whose record says this revision is done, never gets here. The backend the
+    plugin runs cannot list the marker folder and is answered False, like every reader of it.
+    """
+    from hermes_constants import get_hermes_home
+    from hermes_cli import profiles_run_elsewhere
+
+    entry = profiles_run_elsewhere.run_elsewhere_for_home(get_hermes_home())
+    if entry is None:
+        return False
+    if entry.folder_error is not None:
+        why = f"{entry.path.parent} cannot be read, so a plugin may run profile '{entry.profile}' elsewhere"
+    else:
+        owner = f"the '{entry.plugin}' plugin" if entry.plugin is not None else "a plugin"
+        why = f"{owner} runs profile '{entry.profile}' elsewhere"
+    logger.info("home maintenance: %s, so this host leaves its home alone; it is owed until the profile "
+                "runs here", why)
+    return True
+
+
+def run_boot_bootstrap(project_root: Path) -> dict:
+    """Bound home maintenance to one attempt per installed revision. A home whose profile a
+    plugin runs elsewhere, or whose config.yaml this run ignores, gets none and no record: it stays owed."""
+    from hermes_cli import post_update
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.venv_sync import forget_launch_currency
+
+    # Its config writes are refused, so a migration here would be recorded as spent.
+    if user_config_ignored() or _argv_ignores_config(sys.argv[1:]):
+        return {"home": "config-ignored"}
     identity = current_install_identity(project_root)
     if not identity:
         return {"home": "skipped"}
     record = record_path(project_root)
     known = read_last_known(record)
     if known.get("identity") == identity:
-        return {"home": _retry_owed_migration(record, identity, known)}
+        outcome = _retry_owed_migration(record, identity, known)
+        if outcome == "skipped":
+            _recheck_default_plugins(post_update)
+        return {"home": outcome}
+    if _home_runs_elsewhere():
+        return {"home": "runs-elsewhere"}
+    # This revision's maintenance is not on record yet: whoever runs it (here, or a launch that wins
+    # the lock) can change a selection after this launch's currency verdict.
+    forget_launch_currency()
     lock = _RecordLock(record)
     if not lock.acquire():
         return {"home": "lost-race"}
@@ -250,6 +315,20 @@ def run_boot_bootstrap(project_root: Path) -> dict:
         lock.release()
 
 
+def _recheck_default_plugins(post_update) -> None:
+    """Every start of an already-maintained revision re-asks the default-plugin step: the live catalog
+    can add a default without a new revision. The step is cheap when this revision and catalog are
+    settled and only starts a detached child otherwise, so a start never waits on the network. It is
+    not recorded: the revision's maintenance record stays as it was."""
+    step = dict(post_update.BOOT_HOME_STEPS).get("install_default_plugins")
+    if step is None or _home_runs_elsewhere():
+        return
+    try:
+        step()
+    except (Exception, SystemExit):  # health: allow BLE001 -- a recheck never stops a start (ConfigBackendUnavailable is a SystemExit)
+        logger.debug("default plugin recheck failed", exc_info=True)
+
+
 def _owed_steps(known: dict) -> list[str]:
     """Steps of this revision still owed: a config migration that stopped at a failing step, and any
     step whose result says ``owed`` (default plugins a failed fetch left uninstalled)."""
@@ -258,15 +337,35 @@ def _owed_steps(known: dict) -> list[str]:
     return owed + (["migrate_config"] if owed_config_migration(known) is not None else [])
 
 
+def maintenance_settled(project_root: Path, home: Path, identity: str) -> bool:
+    """Whether a start of *identity* on *home* has no home maintenance to run or retry, and no default
+    plugin the live catalog added since (:func:`_recheck_default_plugins`). Only reads; a home that is
+    neither the default nor a named profile is answered False."""
+    from hermes_cli.default_plugins import recheck_settled
+    from hermes_constants import get_default_hermes_root, named_profile_home
+
+    named = named_profile_home(home)
+    if home != (named or get_default_hermes_root()):
+        return False
+    known = read_last_known(install_state_dir(project_root) / "bootstrap" / f"{named.name if named else 'default'}.json")
+    return known.get("identity") == identity and not _owed_steps(known) and recheck_settled()
+
+
 def _retry_owed_migration(record: Path, identity: str, known: dict):
     """This revision's maintenance is done, but a step is still owed (:func:`_owed_steps`): rerun those
     steps on every start until they succeed. A config migration warns once per start; the default-plugin
     step backs off itself, on one failure stamp for every home and plugin. The other steps stay bounded
     to one attempt per revision."""
     from hermes_cli import post_update
+    from hermes_cli.venv_sync import forget_launch_currency
 
     if not _owed_steps(known):
         return "skipped"
+    if _home_runs_elsewhere():
+        return "runs-elsewhere"
+    # Whoever retries the owed steps (here, or a launch that wins the lock) can change a selection
+    # after this launch's currency verdict.
+    forget_launch_currency()
     lock = _RecordLock(record)
     if not lock.acquire():
         return "lost-race"

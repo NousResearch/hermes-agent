@@ -10,9 +10,9 @@ import builderConfig from '../electron-builder.config.cjs'
 
 import {
   batchSignAppTree,
-  chunk,
   customSign,
-  getBinaries
+  getBinaries,
+  getUpdaterScripts
 } from './batch-sign-binaries.mjs'
 
 const tmpDirs = []
@@ -29,14 +29,17 @@ function tmpTree() {
   return dir
 }
 
-test('getBinaries collects .exe and .dll recursively, case-insensitive, sorted', () => {
+test('getBinaries collects .exe, .dll, .pyd, and .node recursively, case-insensitive, sorted', () => {
   const root = tmpTree()
-  fs.mkdirSync(path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'bin'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'DLLs'), { recursive: true })
   fs.mkdirSync(path.join(root, 'resources', 'agent-payload', 'tools', 'chromium-1', 'meep'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty'), { recursive: true })
   fs.writeFileSync(path.join(root, 'Hermes.exe'), 'x')
   fs.writeFileSync(path.join(root, 'FFMPEG.DLL'), 'x')
-  fs.writeFileSync(path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'bin', 'node.exe'), 'x')
+  fs.writeFileSync(path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'DLLs', '_ctypes.PYD'), 'x')
   fs.writeFileSync(path.join(root, 'resources', 'agent-payload', 'tools', 'chromium-1', 'meep', 'chrome.dll'), 'x')
+  fs.writeFileSync(path.join(root, 'resources', 'app.asar.unpacked', 'node_modules', 'node-pty', 'conpty.node'), 'x')
+  fs.writeFileSync(path.join(root, 'resources', 'stage-msix-update.ps1'), 'x')
   fs.writeFileSync(path.join(root, 'resources', 'README.md'), 'x')
 
   const files = getBinaries(root).map(f => path.relative(root, f))
@@ -45,8 +48,35 @@ test('getBinaries collects .exe and .dll recursively, case-insensitive, sorted',
     path.join('FFMPEG.DLL'),
     path.join('Hermes.exe'),
     path.join('resources', 'agent-payload', 'tools', 'chromium-1', 'meep', 'chrome.dll'),
-    path.join('resources', 'agent-payload', 'tools', 'python', 'bin', 'node.exe')
+    path.join('resources', 'agent-payload', 'tools', 'python', 'DLLs', '_ctypes.PYD'),
+    path.join('resources', 'app.asar.unpacked', 'node_modules', 'node-pty', 'conpty.node')
   ])
+})
+
+test('getUpdaterScripts collects only top-level resources/*.ps1, excluding nested payload templates', () => {
+  const root = tmpTree()
+  const resources = path.join(root, 'resources')
+  const nested = path.join(resources, 'agent-payload', 'tools', 'python', 'Lib', 'venv', 'scripts', 'common')
+  fs.mkdirSync(nested, { recursive: true })
+  const stage = path.join(resources, 'stage-msix-update.ps1')
+  const waiter = path.join(resources, 'update-relaunch-waiter.PS1')
+  fs.writeFileSync(stage, 'Write-Output "stage"\n')
+  fs.writeFileSync(waiter, 'Write-Output "waiter"\n')
+  fs.writeFileSync(path.join(resources, 'Update.appinstaller'), '<AppInstaller />')
+  fs.writeFileSync(path.join(nested, 'Activate.ps1'), '__VENV_PROMPT__')
+  const link = path.join(resources, 'link.ps1')
+  try {
+    fs.symlinkSync(stage, link)
+  } catch {
+    // Windows without symlink privilege.
+  }
+
+  const files = getUpdaterScripts(root).map(f => path.relative(root, f))
+  assert.deepEqual(files, [
+    path.join('resources', 'stage-msix-update.ps1'),
+    path.join('resources', 'update-relaunch-waiter.PS1')
+  ])
+  assert.deepEqual(getUpdaterScripts(path.join(tmpTree(), 'nope')), [])
 })
 
 test('getBinaries skips symlinks and honors the skip predicate (product exe)', () => {
@@ -75,18 +105,6 @@ test('getBinaries skips symlinks and honors the skip predicate (product exe)', (
 
 test('getBinaries tolerates a missing directory', () => {
   assert.deepEqual(getBinaries(path.join(tmpTree(), 'nope')), [])
-})
-
-test('chunk splits into ~100-file batches with no leftovers', () => {
-  assert.deepEqual(chunk([], 100), [])
-  const two50 = Array.from({ length: 250 }, (_, i) => `f${i}.exe`)
-  const batches = chunk(two50)
-  assert.equal(batches.length, 3)
-  assert.deepEqual(batches.map(b => b.length), [100, 100, 50])
-  assert.deepEqual(batches.flat(), two50)
-
-  const exact = Array.from({ length: 200 }, (_, i) => `f${i}.exe`)
-  assert.deepEqual(chunk(exact).map(b => b.length), [100, 100])
 })
 
 test('customSign skips Store- submission packages (Partner Center signs)', async () => {
@@ -311,6 +329,47 @@ test.each([false, true])('timestamp retry is bounded; permanent failure=%s', asy
 
   if (permanent) await assert.rejects(signing, /Invalid Time Stamp/); else await signing
   assert.equal(calls, 3, 'timestamp pass retried until the server succeeded')
+})
+
+test('batchSignAppTree signs .pyd, .node, and top-level updater .ps1 scripts while skipping nested payload .ps1 templates', async () => {
+  const root = tmpTree()
+  fs.mkdirSync(path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'DLLs'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'Lib', 'venv', 'scripts', 'common'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'resources', 'app.asar.unpacked', 'node-pty'), { recursive: true })
+  const exe = path.join(root, 'Hermes.exe')
+  const pyd = path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'DLLs', '_ctypes.pyd')
+  const nodeAddon = path.join(root, 'resources', 'app.asar.unpacked', 'node-pty', 'conpty.node')
+  const stageScript = path.join(root, 'resources', 'stage-msix-update.ps1')
+  const waiterScript = path.join(root, 'resources', 'update-relaunch-waiter.ps1')
+  const venvTemplate = path.join(root, 'resources', 'agent-payload', 'tools', 'python', 'Lib', 'venv', 'scripts', 'common', 'Activate.ps1')
+  for (const file of [exe, pyd, nodeAddon, stageScript, waiterScript, venvTemplate]) {
+    fs.writeFileSync(file, 'x')
+  }
+
+  const invocations = []
+  const result = await batchSignAppTree(root, exe, {
+    env: {
+      AZURE_SIGN_ENDPOINT: 'https://cus.codesigning.azure.net',
+      AZURE_SIGN_ACCOUNT: 'codesign2',
+      AZURE_SIGN_PROFILE: 'hermesagent'
+    },
+    exec: (tool, args) => { invocations.push({ tool, args }) },
+    mkdtemp: () => root,
+    signtool: 'signtool.exe',
+    dlib: 'azure.codesigning.dlib.dll',
+    cache: null
+  })
+
+  assert.deepEqual(result, { signed: 4, chunks: 1, skipped: false })
+  const [signInv, tsInv] = invocations
+  for (const args of [signInv.args, tsInv.args]) {
+    assert.equal(args.includes(pyd), true)
+    assert.equal(args.includes(nodeAddon), true)
+    assert.equal(args.includes(stageScript), true)
+    assert.equal(args.includes(waiterScript), true)
+    assert.equal(args.includes(exe), false)
+    assert.equal(args.includes(venvTemplate), false)
+  }
 })
 
 test('batch signing passes its paired toolchain and runtime to both child phases', async () => {

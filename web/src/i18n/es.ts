@@ -799,4 +799,23 @@ export const es: Translations = {
     logTruncated: "(mostrando los últimos 100 KB — registro completo en ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Tu sesión anterior en ${name} sigue en uso.`,
+    keep: "Mantener",
+    signOut: "Cerrar sesión",
+    signedOut: (name: string) => `Sesión cerrada en ${name}.`,
+  },
+  channelsCatalog: {
+    title: "Disponible para instalar",
+    hint: "Plataformas de mensajería del catálogo de plugins de Hermes. Al instalar una se añade y activa su plugin, y luego se abre su configuración.",
+    badgeOfficial: "Oficial",
+    badgeVerified: "Verificado",
+    disclosure: "Aviso:",
+    lazyInstallsOff: "Las instalaciones automáticas de plugins están desactivadas (security.allow_lazy_installs).",
+    run: "Ejecuta:",
+    install: "Instalar",
+    installing: "Instalando…",
+    installed: (title: string) => `${title} instalado. Introduce sus credenciales para conectarlo.`,
+    installFailed: (title: string) => `No se pudo instalar ${title}`,
+  },
 };

@@ -24,7 +24,7 @@ const fs = require('node:fs')
 const { _electron } = require(require.resolve('@playwright/test', { paths: [path.join(__dirname, '../../../tests-js')] }))
 const { prepareWindowForInput } = require('./window-input.cjs')
 const { observeProcessClose, recordProcessOutput } = require('./process-close.cjs')
-const { pickAppWindow, openAbout, readManualUpdateCommand, waitForUpdate } = require('./update-ui.cjs')
+const { clickUpdate, pickAppWindow, openAbout, readManualUpdateCommand, waitForUpdate } = require('./update-ui.cjs')
 const { installSourceBranchProbe, prepareSourceBranchEnvironment } = require('./source-branch-probe.cjs')
 
 const exePath = process.argv[2]
@@ -127,7 +127,7 @@ async function main() {
   })
 
   // ── The click under test ──────────────────────────────────────────────
-  await updateNow.click()
+  await clickUpdate(page, updateNow, { log, shot })
   log('clicked: Update now')
 
   // The "Updating Hermes — this window will close" overlay should appear,

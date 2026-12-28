@@ -18,18 +18,27 @@ from urllib.parse import unquote_plus
 from agent.file_safety import _BLOCKED_PROJECT_ENV_BASENAMES as _ENV_FILE_BASENAMES
 from agent.redact_approval_display import sanitize_command_for_display  # re-exported: callers import it from agent.redact
 from agent.redact_command_segments import _command_segments
-from agent.redact_connstr import _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
+from agent.redact_connstr import _CONNSTR_SECRET_KEY_RE, _KV_CONNSTR_GATE_RE, _redact_kv_connection_strings
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redaction.as_read import as_read
+from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
+from agent.redaction.gates import (
+    BASIC_PAIR_NAME_LITERALS, CLI_FLAG_LITERALS, CONNSTR_LITERALS, CONTAINER_CLI_LITERALS, COOKIE_LITERALS,
+    DB_SCHEME_LITERALS, DISCORD_GATE_RE, FIELD_KEY_LITERALS, KV_PASSWORD_LITERALS, NETWORK_PATH_GATE_RE,
+    PHONE_GATE_RE, SECRET_HEADER_LITERALS, TELEGRAM_GATE_RE, URL_BARE_TOKEN_GATE_RE, WEBHOOK_LITERALS,
+    ZHIPU_GATE_RE, FoldedText, compile_literal_gates,
+)
+from agent.redaction.prefix_matcher import _compile_prefix_matcher, _compile_prefix_sub_matcher
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
-    redact_credential_store_lines,
+    may_have_assignment_key, redact_credential_store_lines,
 )
 from agent.redact_headers import (
     _COOKIE_HEADER_JSON_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE, _SECRET_HEADER_JSON_RE,
-    _SECRET_HEADER_JSON_UNTERMINATED_RE, json_header_value_is_credential, redact_cookie_assignments,
-    redact_header_credentials,
+    _SECRET_HEADER_JSON_UNTERMINATED_RE, is_reference_value, json_header_value_is_credential,
+    redact_authorization_headers, redact_cookie_assignments, redact_header_credentials,
 )
 from agent.redact_partial_keys import _redact_partial_private_keys
 from agent.redact_hermes_home import _is_under_hermes_home
@@ -131,15 +140,17 @@ def _redact_enabled() -> bool:
 # Known API key prefixes -- match the prefix + contiguous token chars.
 # Every pattern MUST start with a literal prefix: _PREFIX_SUBSTRINGS (the cheap
 # pre-screen gate) is derived from these literals and must stay false-negative-free.
+# Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
+# ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
+# a single dot, so the body ends on its last non-dot char (sentence punctuation
+# is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
+# mask is left alone by a second redaction pass instead of collapsing to
+# ``***``. Kept free of nested unbounded repeats so the pattern passes the
+# same structural gate plugins must. Named because the URL guard
+# (agent/redaction/url.py) exempts word slugs from this one pattern only.
+_GENERIC_SK_PATTERN = r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}+"
 _PREFIX_PATTERNS = [
-    # Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
-    # ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
-    # a single dot, so the body ends on its last non-dot char (sentence punctuation
-    # is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
-    # mask is left alone by a second redaction pass instead of collapsing to
-    # ``***``. Kept free of nested unbounded repeats so the pattern passes the
-    # same structural gate plugins must.
-    r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}",
+    _GENERIC_SK_PATTERN,
     # Context7 API keys: a fixed vendor prefix (``ctx7sk-``) plus an opaque body.
     # The generic ``sk-`` family cannot catch it: the matcher's lookbehind
     # rejects a prefix preceded by a word char, and here the ``sk-`` sits inside
@@ -152,7 +163,8 @@ _PREFIX_PATTERNS = [
     r"ghs_[A-Za-z0-9]{10,}",            # GitHub server-to-server token
     r"ghr_[A-Za-z0-9]{10,}",            # GitHub refresh token
     r"xapp-\d+-[A-Za-z0-9-]{10,}",      # Slack app-Level token
-    r"xox[baprs]-[A-Za-z0-9-]{10,}",    # Slack bot/app/user tokens
+    r"xoxd-[A-Za-z0-9%+/=-]{10,}",      # Slack browser cookie d: URL-encoded body; before the family line
+    r"xox[a-eprs]-[A-Za-z0-9-]{10,}",    # Slack bot/user/app/refresh/session, client c, rotation e
     r"AIza[A-Za-z0-9_-]{30,}",          # Google API keys
     r"GOCSPX-[A-Za-z0-9_-]{8,}",        # Google OAuth client secret (pasted client_secret.json, #64351)
     r"ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}",  # Google OAuth access token: user a0…, service-account c., STS d. (#64351)
@@ -167,7 +179,11 @@ _PREFIX_PATTERNS = [
     r"sk_live_[A-Za-z0-9]{10,}",        # Stripe secret key (live)
     r"sk_test_[A-Za-z0-9]{10,}",        # Stripe secret key (test)
     r"rk_live_[A-Za-z0-9]{10,}",        # Stripe restricted key
-    r"SG\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]{10,})?",  # SendGrid API key (2- or 3-part)
+    # SendGrid API key: ``SG.`` + key id (22 chars; 22+ masks) + ``.`` + secret (43; 10+ masks). A bare
+    # key id still masks, unless it reads as code: a snake_case or UPPER_SNAKE name, or a call
+    # (``SG.rebound_binding_fields(``, #161417). Shorter ``SG.attr`` names are never a key.
+    r"SG\.(?:[A-Za-z0-9_-]{22,}\.[A-Za-z0-9_-]{10,}|(?![a-z0-9_]{22,}(?![A-Za-z0-9_-]))"
+    r"(?![A-Z0-9_]{22,}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{22,}(?!\())",
     r"hf_[A-Za-z0-9]{10,}",             # HuggingFace token
     r"r8_[A-Za-z0-9]{10,}",             # Replicate API token
     r"npm_[A-Za-z0-9]{10,}",            # npm access token
@@ -179,7 +195,7 @@ _PREFIX_PATTERNS = [
     # prefix, so the charset stays broad and the length floor does the discriminating.
     r"am_(?:org_)?[A-Za-z0-9]{20,}",
     r"sk_[A-Za-z0-9_]{10,}",            # ElevenLabs TTS key (sk_ underscore, not sk- dash)
-    r"tvly-(?:(?:dev|prod)-)?[A-Za-z0-9]{10,}",  # Tavily search API key (incl. tvly-dev-/tvly-prod-, #72925)
+    r"tvly-(?:[A-Za-z0-9]{1,8}-){0,3}[A-Za-z0-9]{10,}",  # Tavily key: short segments, long final body (#156299)
     r"exa_[A-Za-z0-9]{10,}",            # Exa search API key
     r"gsk_[A-Za-z0-9]{10,}",            # Groq Cloud API key
     r"syt_[A-Za-z0-9]{10,}",            # Matrix access token
@@ -236,10 +252,13 @@ _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0
 # first word, and never rescans the rest of the text from every flag.
 _QUOTED_FLAG_VALUE = (r"\"(?:\\[\s\S]|[^\"\\]){1,512}+\"|'(?:'\\''|[^']){1,512}+'"
                       r"|[\"'][^\n]*+|\S+")
+_CLI_SECRET_FLAG_NAMES = (r"(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
+                          r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token"
+                          r"|secret|bearer|credential)s?")
 _CLI_SECRET_FLAG_RE = re.compile(
-    r"(?P<flag>(?<![\w-])--?(?:password|passwd|passphrase|pass|token|api[-_]?key|apikey"
-    r"|client[-_]?secret|access[-_]?key|account[-_]?key|auth[-_]?token|session[-_]?token|secret|bearer"
-    r"|credential)s?)"
+    # Right after a closer a single dash is code: ``(\d+)-token``, ``${n}-token`` (#153484). ``--`` stays
+    # a flag there (``run(a)--token=x``), and either form does after ``,;/`` (``a,-token x``).
+    rf"(?P<flag>(?:(?<![\w-])--|(?<![\w\-)}}\]])-){_CLI_SECRET_FLAG_NAMES})"
     r"(?P<sep>\s*=|\s+)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})",
     re.IGNORECASE,
@@ -248,27 +267,21 @@ _CLI_LOGIN_P_RE = re.compile(
     r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
-# Azure connection-string keys. They are ``Name=value`` inside a quoted string, so
-# every ENV pass declines them: the name is mixed case and carries no underscore boundary.
-# The key must open a connection-string segment (start, ``;``, ``,``, a URL ``?``/``&``, a quote or whitespace before
-# it, no space around ``=``): ``this.accountKey = x`` / ``dt.PrimaryKey = new …`` in source
-# read through read_file or a terminal stays byte-identical, or the agent cannot patch it.
-# A spaced ``AccountKey = …`` (ini files, PowerShell) only counts when the value is a
-# 16+ char base64 run carrying a digit, which an identifier like ``config.Key`` or
-# ``StorageAccountKeyFromVault`` is not.
-_CONNSTR_SECRET_KEY_RE = re.compile(
-    r"(?P<flag>(?<![^;,?&'\"\s])(?:AccountKey|SharedAccessKey|(?P<sas>SharedAccessSignature))"
-    r"(?:=|[ \t]*+=[ \t]*+(?=[A-Za-z+/]*[0-9])(?=[A-Za-z0-9+/]{16,}={0,2}(?![\w.(]))))"
-    # A SAS value is itself a query string (``sv=…&sig=…``): it runs through the ``sig=``
-    # parameter and stops there, or at a ``;`` / ``)`` / ``,`` / ``|`` / backtick delimiter.
-    r"(?P<value>(?(sas)(?:(?!sig=)[^;\s'\"&),`|]++&)*+(?:sig=)?[^;\s'\"&),`|]*+|[^;\s'\"&]+))",
+# The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
+# where neither rule above sees a separator. The value is one word that is not the next flag (``"-c"``), a dict
+# key (``{"api_key": "--api-key", "base_url": …}``) or a word/metavar (``@click.option("--token", "token")``).
+_ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
+_CLI_SECRET_ARGV_RE = re.compile(
+    rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
+    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
+    r"(?P<sep>\s*,\s*)"
+    rf"(?P<value>{_ARGV_ITEM_VALUE})(?!\s*:)",
     re.IGNORECASE,
 )
 
 # Cheap pre-gates: every flag the regexes above can match contains one of these.
 _CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
 _CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
-_CONNSTR_GATE = re.compile(r"(?:AccountKey|SharedAccessKey|SharedAccessSignature)", re.IGNORECASE)
 
 # Lowercase env names: only underscore-boundary forms (``openai_key=``) — NOT
 # bare ``password=``/``token=``, which appear in prose, URLs, and form bodies.
@@ -327,14 +340,11 @@ _CFG_ANCHORED_RE = re.compile(
 # Match escaped double quotes, doubled single quotes, or an unquoted token.
 # An unterminated quote masks to end-of-line; no branch crosses LF or CRLF.
 # NOTE(perf): possessive where the successor is disjoint; the leading class
-# stays backtrackable (see _CFG_DOTTED_RE).
-_YAML_CFG_NAMES = (
-    r"(?:api[ _.\-]?key|token|secret|passwd|password|credential"
-    r"|client[ _.\-]?key[ _.\-]?data|(?:private|signing|encryption|master|hmac)[ _.\-]?key)"
-)
+# stays backtrackable (see _CFG_DOTTED_RE). The single-quoted loop may give back
+# a '' pair: the first of the two then ends the value.
 _YAML_ASSIGN_RE = re.compile(
     rf"(^[ \t]*+{_LINE_NUMBER_GUTTER}[A-Za-z0-9_.\-]*{_YAML_CFG_NAMES}[A-Za-z0-9_.\-]*+)(:[ \t]*+)"
-    r"(\"(?:\\[^\r\n]|[^\"\\\r\n])*\"|'(?:''|[^'\r\n])*'|['\"][^\r\n]*|[^\s&]++)",
+    r"(\"(?:\\[^\r\n]|[^\"\\\r\n])*+\"|'(?:[^'\r\n]++|'')*'|['\"][^\r\n]*|[^\s&]++)",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -385,7 +395,9 @@ _PASSWORD_KEY_RE = re.compile(r"passwd|password|pass|pw", re.IGNORECASE)
 # A leading ``$(`` is a command substitution (``SSH_AUTH_SOCK=$(gpgconf --list-dirs
 # agent-ssh-socket)``): the value token stops at whitespace, so only ``$(gpgconf`` is seen.
 _SHELL_VAR_REF = r"\$(?:\{[A-Za-z_]\w*[^}]*\}|[A-Za-z_]\w*)"
-_PATH_OR_VAR_VALUE_RE = re.compile(rf"^(?:{_SHELL_VAR_REF}|\$\(|~|/)(?:[\w./:-]|{_SHELL_VAR_REF})*$")
+# Only the plain run is possessive: CPython 3.11.3 lets a possessive group end inside ``${V``, and the value then
+# passed as a harmless reference.
+_PATH_OR_VAR_VALUE_RE = re.compile(rf"^(?:{_SHELL_VAR_REF}|\$\(|~|/)(?:[\w./:-]++|{_SHELL_VAR_REF})*$")
 # ``$VAR`` / ``$(cmd`` are unambiguous references. A ``/``- or ``~``-led value is a path only
 # while every segment reads like one: a 16+ char segment mixing case and digits with no ``.``
 # (``/wJalrXUtnFEMIK7MDENG/bPxRf…``) is a secret that happens to start with a path character,
@@ -581,13 +593,22 @@ _PYTHON_REPR_CREDENTIAL_SUFFIXES = (
     "credential",
     "credentials",
 )
+# Possessive value loops avoid storing a backtracking frame per character on
+# large repr payloads (e.g. inline base64 audio); the two branches are disjoint
+# and cannot match the closing quote.
 _PYTHON_REPR_FIELD_RE = re.compile(
     r"'(?P<key>[A-Za-z_][A-Za-z0-9_]*)'(?P<sep>\s*:\s*)"
     r"(?:"
-    r"(?P<single_prefix>[bB]?)'(?P<single_value>(?:\\.|[^'\\])+)'"
-    r"|(?P<double_prefix>[bB]?)\"(?P<double_value>(?:\\.|[^\"\\])+)\""
+    r"(?P<single_prefix>[bB]?)'(?P<single_value>(?:\\.|[^'\\])++)'"
+    r"|(?P<double_prefix>[bB]?)\"(?P<double_value>(?:\\.|[^\"\\])++)\""
     r")"
 )
+# A bare number under a JSON/repr key (``"api_key": 918273645546372819``, escaped forms too): YAML
+# loads an all-digit credential as int and json.dumps/repr print it unquoted, past every rule above.
+# A match starts only at the first backslash of a run: a start inside it rescans the run (quadratic).
+# The closing run is captured on its own: an opening run longer than it (``\\\"api_key\": n``, a
+# literal backslash before an escaped quote) is the same key at the closing run's depth.
+_NUMERIC_FIELD_RE = re.compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)(\\*+)\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
 
 # Terminal/process output normally uses ``code_file=True`` to preserve source.
 # Add repr masking only to high-confidence diagnostic lines: pytest assertion
@@ -597,21 +618,6 @@ _PYTHON_EXCEPTION_LINE_RE = re.compile(
     r"^(?P<prefix>(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*"
     r"(?:Error|Exception|Warning):[ \t]*)(?P<body>.*)$"
 )
-
-# Authorization / Proxy-Authorization, any scheme or bare credential; header
-# name and scheme word preserved. The credential class excludes quotes: pulling
-# a closing quote into the mask turns value corruption into SYNTAX corruption
-# (unterminated quote → shell EOF / SyntaxError). A scheme word with no token after it
-# (``"authorization: bearer "``, ``(Authorization: Basic)``) is not a credential: the optional
-# scheme group backs off and would otherwise mask the scheme word itself (#142574).
-_AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
-_AUTH_HEADER_RE = re.compile(
-    rf"((?:Proxy-)?Authorization:\s*)([A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)", re.IGNORECASE)
-
-# Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
-# name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
-# plain substring checks would never reach the IGNORECASE regex (issue #108807).
-_AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
 
 # Telegram bot tokens: [bot]<digits>:<token>, token >= 30 chars. Start at an
 # identifier boundary, never inside a digit run (quadratic retries on dumps).
@@ -768,7 +774,7 @@ _URL_USERINFO_RE = re.compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
 # separately for classification. Values stop at ``&``/``;`` (both valid). An apostrophe
 # followed by a token character is part of the value (``?token=abc'tail``); one followed by
 # anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays.
-_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
+_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*+)")
 
 # Userinfo in absolute and network-path (``//user:pass@host``) references; the
 # authority stops at path/query/fragment delimiters. Anchored on the mandatory
@@ -835,75 +841,16 @@ def _is_basic_pair_password(password: str) -> bool:
 _FORM_BODY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*(?:&[A-Za-z_][A-Za-z0-9_.-]*=[^&\s]*)+$")
 
 
-def _last_char_class(pattern: str) -> "str | None":
-    """Text of the last ``[...]`` class in ``pattern`` (escape-aware), or None.
-
-    For the built-in shape ``<literal prefix><body class><quantifier>`` this is the
-    pattern's body class.
-    """
-    last = None
-    i = 0
-    while i < len(pattern):
-        if pattern[i] == "\\":
-            i += 2
-            continue
-        if pattern[i] == "[":
-            j = i + 1
-            if pattern[j:j + 1] == "^":
-                j += 1
-            if pattern[j:j + 1] == "]":  # a leading "]" is literal
-                j += 1
-            while j < len(pattern) and pattern[j] != "]":
-                j += 2 if pattern[j] == "\\" else 1
-            last = pattern[i:j + 1]
-            i = j + 1
-            continue
-        i += 1
-    return last
-
-
-def _trailing_guard(pattern: str) -> str:
-    """Lookahead ending ``pattern``: reject a following alphanumeric (word boundary), and ``_``/``-``
-    only when the pattern's body class admits them. Never stricter than the shared guard, so a
-    plugin pattern whose last class is a delimiter check (``(?=[\\s.,])``) still matches."""
-    body_class = _last_char_class(pattern)
-    try:  # a "[" inside a (?#...) comment is no class: fall back to the shared guard
-        seps = "".join(c for c in "_-" if re.fullmatch(body_class, c)) if body_class else None
-    except re.error:
-        seps = None
-    return r"(?![A-Za-z0-9_-])" if seps is None else f"(?![A-Za-z0-9{seps}])"
-
-
-def _compile_prefix_matcher(patterns: list) -> re.Pattern[str]:
-    # Each branch gets its own guard (_trailing_guard): a following alphanumeric always
-    # blocks, ``_``/``-`` only when the body class admits them. The old shared
-    # ``(?![A-Za-z0-9_-])`` failed ``ghp_…[A-Za-z0-9]{10,}`` at the body's end and at every
-    # backtrack step, so a token followed by ``_``/``-`` was missed and shipped in cleartext
-    # (#142852). A pattern without a ``[...]`` class falls back to the shared class.
-    return re.compile(r"(?<![A-Za-z0-9_-])(" + "|".join(f"(?:{p}){_trailing_guard(p)}" for p in patterns) + r")")
-
-
-def _compile_prefix_sub_matcher(patterns: list) -> re.Pattern[str]:
-    """_PREFIX_RE for the masking pass, also admitting a key glued to an identifier by ``-``/``_``
-    (``backup-sk-…``, ``x-ghp_…``), which _PREFIX_RE rejects so ``scikit-learn`` stays whole. One
-    fixed-width lookbehind keeps main's single scan; _is_glued_identifier keeps a glued match unless
-    its body is opaque, so ``backup-sk-learn`` stays whole too (#147240)."""
-    # Branches grouped by their literal first char (every pattern opens on one, see
-    # register_redaction_patterns): admitting ``-``/``_`` before a key makes every separator a
-    # candidate, and a flat 60-way alternation per candidate doubled the cost of a ``_ghp_`` flood.
-    # Groups are disjoint by first char, so leftmost-first match order is unchanged.
-    by_first: dict = {}
-    for pattern in patterns:
-        by_first.setdefault(pattern[0], []).append(f"(?:{pattern[1:]}){_trailing_guard(pattern)}")
-    body = "|".join(f"{re.escape(c)}(?:{'|'.join(rest)})" for c, rest in by_first.items())
-    return re.compile(r"(?<![A-Za-z0-9])(" + body + r")")
-
-
 _PREFIX_RE = _compile_prefix_matcher(_PREFIX_PATTERNS)
 _PREFIX_SUB_RE = _compile_prefix_sub_matcher(_PREFIX_PATTERNS)
 # A real key body has a 16+ char run with no separator mixing two of lower/upper/digit;
 # ``sk-prod-deployment-01`` and ``fc-feature-flags-v2`` do not.
 _LONG_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}+")
+
+
+def contains_secret_prefix(text: str) -> bool:
+    """Match built-in and registered token patterns without returning matched values."""
+    return _PREFIX_RE.search(text) is not None
 
 
 def _is_opaque_prefixed_token(token: str) -> bool:
@@ -978,8 +925,9 @@ def _mask_flag_value(match: "re.Match[str]", mask=None) -> str:
         return match.group(0)
     if stripped.isdigit():
         return match.group(0)  # ``--token 60`` is a timeout, not a credential
-    if match.re is _CLI_SECRET_FLAG_RE:
-        if "=" not in match.group("sep") and _is_flag_placeholder(value):
+    if match.re is _CLI_SECRET_FLAG_RE or match.re is _CLI_SECRET_ARGV_RE:
+        word = stripped if match.re is _CLI_SECRET_ARGV_RE else value
+        if "=" not in match.group("sep") and _is_flag_placeholder(word):
             return match.group(0)
         if _is_flag_path_reference(match.group("flag"), stripped):
             return match.group(0)
@@ -1018,17 +966,20 @@ def _is_flag_path_reference(flag: str, value: str) -> bool:
     return not any(_OPAQUE_PATH_SEGMENT_RE.fullmatch(seg) for seg in value.split("/"))
 
 
-def _redact_cli_secrets(text: str, mask=None) -> str:
+def _redact_cli_secrets(text: str, folded: FoldedText, mask=None) -> str:
     """Mask credentials written as command-line flags and connection-string keys."""
     def sub(m: "re.Match[str]") -> str:
         return _mask_flag_value(m, mask)
 
     if "=" in text or " " in text:
-        if _CLI_SECRET_FLAG_GATE.search(text):
+        if folded.contains(text, CLI_FLAG_LITERALS) and _CLI_SECRET_FLAG_GATE.search(text):
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
-        if _CLI_LOGIN_GATE.search(text):
+        if folded.contains(text, CONTAINER_CLI_LITERALS) and _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
-    if _CONNSTR_GATE.search(text):
+    if ("," in text and folded.contains(text, CLI_FLAG_LITERALS + CONTAINER_CLI_LITERALS)
+            and _CLI_SECRET_FLAG_GATE.search(text)):
+        text = _CLI_SECRET_ARGV_RE.sub(sub, text)
+    if folded.contains(text, CONNSTR_LITERALS):
         text = _CONNSTR_SECRET_KEY_RE.sub(sub, text)
     return text
 
@@ -1151,8 +1102,22 @@ def _redact_python_repr_fields(text: str) -> str:
     return _PYTHON_REPR_FIELD_RE.sub(_sub, text)
 
 
+def _redact_numeric_field(m: re.Match) -> str:
+    """Quote-and-mask a bare number whose key passes the shared JSON/repr credential-key policy."""
+    opening, quote, key, esc, sep = m.groups()
+    if len(esc) > len(opening) or not _is_numeric_secret_key(key):
+        return m.group(0)
+    return f"{opening}{quote}{key}{esc}{quote}{sep}{esc}{quote}***{esc}{quote}"
+
+
+def _is_numeric_secret_key(key: str) -> bool:
+    """The key policy ``_NUMERIC_FIELD_RE`` masks under; redact_structured checks it before a text pass."""
+    return bool(_JSON_KEY_NAMES_FULL_RE.fullmatch(key) or _is_python_repr_secret_key(_JSON_VALUE_SUFFIX_RE.sub("", key)))
+
+
+@as_read
 def _redact_python_diagnostic_repr_fields(text: str) -> str:
-    """Mask repr fields only on pytest/error lines in source-preserving output."""
+    """Mask repr fields and bare numeric credentials only on pytest/error lines in source-preserving output."""
     lines = text.splitlines(keepends=True)
     for index, line in enumerate(lines):
         ending = ""
@@ -1166,7 +1131,8 @@ def _redact_python_diagnostic_repr_fields(text: str) -> str:
         if match is None:
             match = _PYTHON_EXCEPTION_LINE_RE.match(body_line)
         if match is not None:
-            lines[index] = match.group("prefix") + _redact_python_repr_fields(match.group("body")) + ending
+            body = _redact_python_repr_fields(match.group("body"))
+            lines[index] = match.group("prefix") + _NUMERIC_FIELD_RE.sub(_redact_numeric_field, body) + ending
     return "".join(lines)
 
 
@@ -1235,23 +1201,6 @@ def redact_log_urls(text: str) -> str:
     if not text or "://" not in text or not _redact_enabled():
         return text
     return _redact_strict_url_credentials(text)
-
-
-def redact_cdp_url(value: object) -> str:
-    """Mask secrets in a CDP/browser endpoint URL before it is logged.
-
-    Unlike ``redact_sensitive_text`` (which passes web-URL query params and
-    ``user:pass@`` through for OAuth callbacks / magic links), CDP discovery
-    tokens are pure credentials, so this opts INTO both URL redactors.
-    """
-    text = redact_sensitive_text("" if value is None else str(value))
-    if not text:
-        return text
-    text = _URL_WITH_QUERY_RE.sub(
-        lambda m: f"{m.group(1)}://{m.group(2)}{m.group(3)}?{_redact_query_string(m.group(4))}{m.group(5) or ''}",
-        text,
-    )
-    return _URL_USERINFO_RE.sub(lambda m: f"{m.group(1)}://{m.group(2)}:***@", text)
 
 
 def _redact_form_body(text: str) -> str:
@@ -1341,7 +1290,7 @@ def _redact_json_affixed_key_escaped(m: "re.Match[str]", mask) -> str:
     return f'{m.group(1)}: {m.group(2)}"{mask(m.group(4))}{m.group(2)}"'
 
 
-def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
+def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool = False) -> str:
     """ENV / config / JSON / YAML assignment passes (skipped for code files). Passes
     that would match ``token=``/``key=`` URL params skip ``://`` text (web-URL query
     params are intentionally passed through, see redact_sensitive_text).
@@ -1351,8 +1300,9 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
     that read a secret-bearing file would hold a head/tail mask shaped like a real but
     truncated key and could write it back as a dead credential (#35519)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
-    if "=" in text:
-        text = redact_cookie_assignments(text, mask)
+    if "=" in text and may_have_assignment_key(text):
+        if folded.contains(text, COOKIE_LITERALS):
+            text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
@@ -1377,7 +1327,10 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
             text = _CFG_ANCHORED_RE.sub(_redact_env, text)
             text = redact_spaced_cfg_assignments(text, mask)
 
-    if ":" in text and '"' in text:
+    # Every pass below masks a ``key: value`` field whose key names a credential.
+    if ":" not in text or not folded.contains(text, FIELD_KEY_LITERALS + COOKIE_LITERALS):
+        return text
+    if '"' in text:
         for pattern in (_SECRET_HEADER_JSON_RE, _COOKIE_HEADER_JSON_RE):
             text = pattern.sub(lambda m: _redact_json_string_value(m, mask=mask), text)
         for pattern in (_SECRET_HEADER_JSON_UNTERMINATED_RE, _COOKIE_HEADER_JSON_UNTERMINATED_RE):
@@ -1394,20 +1347,26 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
 
     # Python mapping repr fields ({'API_KEY': '…'}): single-quoted, so the JSON rule
     # above never sees them — the traceback / pytest-introspection leak shape.
-    if ":" in text and "'" in text:
+    if "'" in text:
         text = _redact_python_repr_fields(text)
+    text = _NUMERIC_FIELD_RE.sub(_redact_numeric_field, text)
 
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.
-    if ":" in text and "://" not in text:
+    if "://" not in text:
         def _redact_yaml(m):
             key, sep, value = m.groups()
             quote = value[0] if len(value) >= 2 and value[0] in "\"'" and value[-1] == value[0] else ""
             inner = value[1:-1] if quote else value
             # An empty or docs-placeholder scalar (``""``, ``"<your key>"``, ``"${API_KEY}"``) is not
             # a credential; masking it hides what the config expects, as _redact_db already rules.
-            if quote and (not inner or _DSN_PW_PLACEHOLDER_RE.fullmatch(inner)
-                          or (inner.startswith("{{") and inner.endswith("}}"))):  # Helm/Jinja template
+            # A bare ``<token>`` / ``{{ secrets.KEY }}`` is read to the line end (the scalar stops at a
+            # space); unquoted, a hyphen or literal-looking run (``<ab-cd-ef>``) reads as a value.
+            eol = m.string.find("\n", m.start(3))
+            rest = inner if quote else m.string[m.start(3):eol if eol >= 0 else None].rstrip()
+            named = quote or ("-" not in rest and is_reference_value(rest))
+            if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
+                                                   or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja
                 return m.group(0)
             if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)
@@ -1439,7 +1398,7 @@ def _redact_credential_store_lines(text: str, *, mask_nonreusable: bool) -> str:
     return redact_credential_store_lines(text, mask, lambda k, v: _should_redact_assignment(k, v, check_keyword=True))
 
 
-def _redact_url_credentials(text: str, code_file: bool, *, file_read: bool = False) -> str:
+def _redact_url_credentials(text: str, code_file: bool, folded: FoldedText, *, file_read: bool = False) -> str:
     """DB connection-string passwords, incoming-webhook secrets, bare-token and ``user:pass`` URL
     userinfo (``://`` text only)."""
     def _redact_db(m):
@@ -1462,10 +1421,13 @@ def _redact_url_credentials(text: str, code_file: bool, *, file_read: bool = Fal
                 return f"{prefix}{mask(secret)}"
         return m.group(0)
 
-    text = _DB_CONNSTR_RE.sub(_redact_db, text)
-    text = redact_db_url_query_passwords(text)
-    text = _WEBHOOK_URL_RE.sub(_redact_webhook, text)
-    text = _URL_BARE_TOKEN_RE.sub(lambda m: f"{m.group(1)}{_mask_token(m.group(2))}{m.group(3)}", text)
+    if folded.contains(text, DB_SCHEME_LITERALS):
+        text = _DB_CONNSTR_RE.sub(_redact_db, text)
+        text = redact_db_url_query_passwords(text)
+    if folded.contains(text, WEBHOOK_LITERALS):
+        text = _WEBHOOK_URL_RE.sub(_redact_webhook, text)
+    if URL_BARE_TOKEN_GATE_RE.search(text):
+        text = _URL_BARE_TOKEN_RE.sub(lambda m: f"{m.group(1)}{_mask_token(m.group(2))}{m.group(3)}", text)
     return _redact_userinfo_passwords(text)
 
 
@@ -1480,6 +1442,11 @@ def _redact_phone(m):
     phone = m.group(1)
     keep = 2 if len(phone) <= 8 else 4
     return phone[:keep] + "****" + phone[-keep:]
+
+
+@as_read
+def _redact_exact_values(text: str) -> str:
+    return redact_secret_source_values(redact_registered_vault_values(text))
 
 
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
@@ -1528,7 +1495,7 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     if not text:
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
-    text = redact_secret_source_values(redact_registered_vault_values(text))
+    text = _redact_exact_values(text)
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
@@ -1536,6 +1503,7 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
                                     keep_phone_numbers=keep_phone_numbers)
 
 
+@as_read
 def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
                              file_read: bool = False, secret_file: bool = False,
                              redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
@@ -1545,6 +1513,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # ``secret_file`` is authoritative: a caller that classified the source as secret-bearing must not
     # be silently fail-open because another flag (code_file, or file_read implying it) was also set.
     code_file = (code_file or file_read) and not secret_file
+    folded = FoldedText()
 
     # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
@@ -1556,13 +1525,17 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         # across them — a secret smuggled as ``sk-abc\\x1bdef…`` leaks verbatim (issue #77484). Mask such
         # runs by first matching on a control-stripped copy, then re-masking the corresponding span in the
         # original (the stripped copy and the original are aligned 1:1 for non-control chars).
-        text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier)
-        text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
+        text = mask_control_split_tokens(text, _prefix_sub, _PREFIX_RE, _PREFIX_SUB_RE, _is_glued_identifier,
+                                         may_match=_may_start_prefixed_token)
+        if _may_start_prefixed_token(text):
+            text = mask_prefix_matches(text, _prefix_sub, _PREFIX_SUB_RE, _is_glued_identifier)
 
     if "." in text:
         _mask = _mask_token_nonreusable if file_read else _mask_token
-        text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
-        text = _redact_discord_tokens(text, _mask)
+        if ZHIPU_GATE_RE.search(text):
+            text = _ZHIPU_API_KEY_RE.sub(lambda m: _mask(m.group(1)), text)
+        if DISCORD_GATE_RE.search(text):
+            text = _redact_discord_tokens(text, _mask)
 
     # Store lines first: the assignment passes would mask only the first word of ``password=a b``.
     aws_command_lines = []
@@ -1570,14 +1543,19 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _redact_credential_store_lines(text, mask_nonreusable=file_read)
         aws_command_lines = aws_credential_process_keys(text)
     if not code_file:
-        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, mask_nonreusable=file_read))
+        text = outside_spans(text, aws_command_lines, lambda t: _redact_assignments(t, folded, mask_nonreusable=file_read))
 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
-    text = _redact_cli_secrets(text, _mask_token_nonreusable if file_read else None)
+    text = _redact_cli_secrets(text, folded, _mask_token_nonreusable if file_read else None)
+    # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
+    if folded.contains(text, ("field",)):
+        text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
+                                      _key_has_secret_keyword, _has_password_keyword, _should_redact_assignment)
 
-    if force and "=" in text:
+    # _BASIC_PAIR_ASSIGN_RE needs a literal colon
+    if force and "=" in text and ":" in text and folded.contains(text, BASIC_PAIR_NAME_LITERALS):
         # ``NAME=user:pass`` under an innocuous name (#125664): shape-only, so force-only — every
         # force=True caller (persistence boundary, debug dumps, session export) is a safety boundary
         # that must not return raw secrets; ordinary flows keep today's pass-through.
@@ -1596,12 +1574,12 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
             return f"{m.group(1)}={m.group(2)}{m.group(3)}:***{m.group(2)}"
         text = _BASIC_PAIR_ASSIGN_RE.sub(_basic_pair, text)
 
-    if _AUTH_GATE_RE.search(text):  # cheapest gate over every casing
-        text = _AUTH_HEADER_RE.sub(lambda m: m.group(1) + (m.group(2) or "") + _mask_token(m.group(3)), text)
+    text = redact_authorization_headers(text, _mask_token)
 
     if ":" in text:
-        text = redact_header_credentials(text)
-        text = _TELEGRAM_RE.sub(_redact_telegram_token, text)
+        text = redact_header_credentials(text, folded)
+        if TELEGRAM_GATE_RE.search(text):
+            text = _TELEGRAM_RE.sub(_redact_telegram_token, text)
 
     # Database connection string passwords. With code_file=True, a password group that is a pure ``{...}``
     # brace expression is an f-string template reference (e.g. f"postgresql://{user}:{pass}@{host}"), not a
@@ -1609,14 +1587,14 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # in the password group, so a single-line template's group(2) is exactly the brace expression. See issue
     # #33801.
     if "://" in text:
-        text = _redact_url_credentials(text, code_file, file_read=file_read)
-    if force and "//" in text:
+        text = _redact_url_credentials(text, code_file, folded, file_read=file_read)
+    if force and NETWORK_PATH_GATE_RE.search(text):
         text = _NETWORK_PATH_USERINFO_RE.sub(_mask_network_path_userinfo, text)
 
     # Keyword/value connection strings (``Host=…;Password=…``, libpq ``host=… password=…``):
     # the forms the URL pass above never sees. Gate: a ``password=``/``pwd=`` key in any casing;
     # the per-line companion-key check in _redact_kv_connection_strings keeps prose out.
-    if _KV_CONNSTR_GATE_RE.search(text):
+    if folded.contains(text, KV_PASSWORD_LITERALS) and _KV_CONNSTR_GATE_RE.search(text):
         text = _redact_kv_connection_strings(text, code_file)
 
     if "eyJ" in text:
@@ -1642,23 +1620,19 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     if "&" in text and "=" in text:
         text = _redact_form_body(text)
 
-    if "+" in text and not keep_phone_numbers:  # opt-out: agent.redact_phone_policy
+    if not keep_phone_numbers and PHONE_GATE_RE.search(text):  # opt-out: agent.redact_phone_policy
         text = _SIGNAL_PHONE_RE.sub(_redact_phone, text)
 
     return text
 
 
-def redact_derived_text(text: object) -> str:
-    """Strictly scrub model-visible text derived from stored conversation data.
+def _derived_shapes(text: str) -> str:
+    return redact_credential_shapes(text, force=True, redact_url_credentials=True) if text else text
 
-    Derived summaries and search metadata can re-enter unrelated prompts, so
-    the user's ordinary redaction opt-out must not expose secrets through them.
-    """
-    return redact_sensitive_text(
-        "" if text is None else str(text),
-        force=True,
-        redact_url_credentials=True,
-    )
+
+def redact_derived_text(text: object) -> str:
+    """Derived text re-enters unrelated prompts, so always use strict masking regardless of opt-out."""
+    return _derived_shapes(_redact_exact_values("" if text is None else str(text)))
 
 
 # Commands whose stdout is an env-var dump: terminal redaction runs the
@@ -1797,6 +1771,11 @@ def redact_for_egress(text: str, *, urls: bool = False, keep_phone_numbers: bool
                                      keep_phone_numbers=keep_phone_numbers)
     except Exception:
         return REDACTION_UNAVAILABLE
+    return _redact_bearer_residue(text)
+
+
+@as_read
+def _redact_bearer_residue(text: str) -> str:
     if "earer" in text.lower():  # IGNORECASE regex; the gate must fold case too (#108807)
         text = _BEARER_RESIDUE_RE.sub("Bearer [redacted]", text)
     return text
@@ -1815,7 +1794,7 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
-    if code_file and (force or _redact_enabled()) and ":" in redacted and "'" in redacted:
+    if code_file and (force or _redact_enabled()) and ":" in redacted and ("'" in redacted or '"' in redacted):
         redacted = _redact_python_diagnostic_repr_fields(redacted)
     return redacted
 
@@ -1846,8 +1825,13 @@ def redact_code_output(output: str, *, force: bool = False) -> str:
     redacted = redact_sensitive_text(output, force=force, code_file=True)
     if not redacted or "=" not in redacted or not (force or _redact_enabled()):
         return redacted
+    return _redact_env_dump_lines(redacted)
+
+
+@as_read
+def _redact_env_dump_lines(text: str) -> str:
     mask_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{_mask_token(g[2])}{g[1]}", check_keyword=True)
-    return _ENV_DUMP_LINE_RE.sub(lambda m: _mask_env_dump_line(m, mask_env), redacted)
+    return _ENV_DUMP_LINE_RE.sub(lambda m: _mask_env_dump_line(m, mask_env), text)
 
 # --- Prefix pre-screen: derived from _PREFIX_PATTERNS so a new prefix can't
 # silently break the gate (every match contains its pattern's literal prefix).
@@ -1872,17 +1856,30 @@ def _has_nested_unbounded_repeat(pattern: str) -> bool:
 _PREFIX_SUBSTRINGS = tuple(_extract_literal_prefix(p) for p in _PREFIX_PATTERNS)
 
 
+def _required_start(pattern: str) -> str:
+    """The literal every match of *pattern* starts with: its literal prefix, less a last character that a
+    quantifier makes optional (a plugin's ``acme_?[A-Z]{10,}`` also matches ``acmeXYZ…``)."""
+    literal = _extract_literal_prefix(pattern)
+    return literal[:-1] if pattern[len(literal):].startswith(("?", "*", "{")) else literal
+
+
+_PREFIX_LITERAL_GATES = compile_literal_gates(_PREFIX_SUBSTRINGS)
+_PREFIX_START_GATES = compile_literal_gates(map(_required_start, _PREFIX_PATTERNS), word_start=True)
+
+
 def _has_known_prefix_substring(text: str) -> bool:
-    """Cheap pre-check before the expensive ``_PREFIX_RE``."""
-    return any(p in text for p in _PREFIX_SUBSTRINGS)
+    """Cheap pre-check before the expensive ``_PREFIX_RE``: any of ``_PREFIX_SUBSTRINGS`` in *text*."""
+    return any(gate.search(text) for gate in _PREFIX_LITERAL_GATES)
 
 
-# --- Plugin-registered redaction patterns -----------------------------------
-# ADDITIVE-ONLY: a plugin can extend what gets masked but cannot weaken a
-# built-in, so it can only over-redact. Keyed by registration source so plugin
-# unload has a clean seam to drop ONE plugin's patterns.
-# There is deliberately no public removal API — additive-only stands; unload is a host-owned lifecycle
-# concern. See #64229.
+def _may_start_prefixed_token(text: str) -> bool:
+    """The left edge ``_PREFIX_RE`` and ``_PREFIX_SUB_RE`` both require: a literal prefix that no alphanumeric
+    precedes, so the ``sk_`` of ``task_id`` does not start the full scans."""
+    return any(gate.search(text) for gate in _PREFIX_START_GATES)
+
+
+# Plugins can add masks but cannot weaken built-ins. Only the host removes a
+# source's patterns on unload (#64229).
 _PLUGIN_PREFIX_PATTERNS: dict = {}
 _registry_lock = threading.Lock()
 
@@ -1895,11 +1892,13 @@ def _plugin_patterns() -> list:
 def _rebuild_prefix_matcher() -> None:
     """Recompile the prefix alternation and pre-screen substrings; callers read the
     module globals at call time, so the swap propagates immediately."""
-    global _PREFIX_RE, _PREFIX_SUB_RE, _PREFIX_SUBSTRINGS
+    global _PREFIX_RE, _PREFIX_SUB_RE, _PREFIX_SUBSTRINGS, _PREFIX_LITERAL_GATES, _PREFIX_START_GATES
     combined = _PREFIX_PATTERNS + _plugin_patterns()
     _PREFIX_RE = _compile_prefix_matcher(combined)
     _PREFIX_SUB_RE = _compile_prefix_sub_matcher(combined)
     _PREFIX_SUBSTRINGS = tuple(_extract_literal_prefix(p) for p in combined)
+    _PREFIX_LITERAL_GATES = compile_literal_gates(_PREFIX_SUBSTRINGS)
+    _PREFIX_START_GATES = compile_literal_gates(map(_required_start, combined), word_start=True)
 
 
 # Structural validators for register_redaction_patterns, in check order:

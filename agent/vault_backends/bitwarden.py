@@ -39,6 +39,9 @@ class BitwardenLoginBackend(LoginBackend):
         self.cfg = cfg or {}
 
     def _bw(self) -> Path:
+        from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
+        if (refused := run_elsewhere_refusal()) is not None:  # that backend writes the binary_path named here
+            raise RuntimeError(refused)
         explicit = str(self.cfg.get("binary_path") or "")
         found = explicit or shutil.which("bw")
         if not found:
@@ -47,6 +50,10 @@ class BitwardenLoginBackend(LoginBackend):
 
     def _env(self, session_token: Optional[str]) -> dict[str, str]:
         env = {k: os.environ[k] for k in _ENV_KEEP if k in os.environ}
+        if "PATH" in env:
+            # npm's bw.cmd looks `node` up on PATH; cmd.exe cannot start the packaged Windows build's node.
+            from pm.user_facing import user_cli_path
+            env["PATH"] = user_cli_path(env["PATH"])
         env["NO_COLOR"] = "1"
         if session_token:
             env["BW_SESSION"] = session_token

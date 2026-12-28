@@ -6,6 +6,7 @@ from typing import Any, Callable, List, Optional
 
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
 from hermes_cli.model_switch import ModelSwitchResult, resolve_display_context_length
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 
 
 def _append_warning(result: ModelSwitchResult, text: str) -> None:
@@ -83,7 +84,7 @@ def merge_preflight_compression_warning(
         result.new_model,
         result.target_provider,
         base_url=result.base_url or getattr(agent, "base_url", "") or "",
-        api_key=result.api_key or getattr(agent, "api_key", "") or "",
+        api_key=switch_probe_key(result, getattr(agent, "api_key", ""), getattr(agent, "base_url", "")),
         model_info=result.model_info,
         custom_providers=custom_providers,
         config_context_length=config_context_length,

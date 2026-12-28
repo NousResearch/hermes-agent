@@ -1,0 +1,10 @@
+# Individual security-extended queries run on top of the default suite.
+# Selected by id from a measured scan of this repository;
+# the rest of security-extended is deliberately left off.
+- description: Selected security-extended queries (javascript)
+- queries: .
+  from: codeql/javascript-queries
+- include:
+    id:
+      - js/remote-property-injection
+      - js/missing-origin-check

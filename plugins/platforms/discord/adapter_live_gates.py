@@ -8,9 +8,12 @@ resolution of username entries to IDs (a username added later matches only after
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from gateway.platforms._shared import bridge_owns_env, mark_live_gate_baseline, refresh_live_gate_extra
+
+_PASTED_USER_ENTRY = re.compile(r"<@!?([0-9]+)>|[Uu][Ss][Ee][Rr]:([0-9]+)")
 
 # The ``extra`` keys the gate reads (``DiscordAdapter._gate_raw``): refreshed together so env and
 # extra never disagree about which config they came from.
@@ -24,6 +27,15 @@ class DiscordLiveGatesMixin:
     _gate_raw: Callable[..., Any]
     _gate_csv_set: Callable[[Any], set]
     _snapshot_gate_env: Callable[[], None]
+
+    def allowlist_user_id_alias(self, entry: str) -> str | None:
+        """The user ID a DISCORD_ALLOWED_USERS / ``allow_from`` entry names: a pasted ``<@123>``,
+        ``<@!123>`` or ``user:123``, or a username connect() resolved; else None. The gateway adds it
+        beside the raw entry, so only names still in the list it reads keep their ID."""
+        text = str(entry).strip()
+        if match := _PASTED_USER_ENTRY.fullmatch(text):
+            return match.group(1) or match.group(2)
+        return (getattr(self, "_username_to_id", None) or {}).get(text.lower())
 
     def _mark_live_gate_baseline(self) -> None:
         mark_live_gate_baseline(self)

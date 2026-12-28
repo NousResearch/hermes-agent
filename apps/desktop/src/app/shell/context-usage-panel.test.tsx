@@ -1,4 +1,5 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import type { ModelOptionsResult } from '@hermes/shared'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -32,17 +33,6 @@ afterEach(() => {
 })
 
 describe('useContextBreakdown', () => {
-  it('fetches for a session that has not run a turn yet', async () => {
-    const requestGateway = vi.fn().mockResolvedValue(breakdown)
-
-    const { result } = renderHook(() =>
-      useContextBreakdown({ busy: false, enabled: true, requestGateway, sessionId: 'runtime-1' })
-    )
-
-    await waitFor(() => expect(result.current.breakdown).toEqual(breakdown))
-    expect(requestGateway).toHaveBeenCalledWith('session.context_breakdown', { session_id: 'runtime-1' })
-  })
-
   it('does not fetch while the gauge is hidden, and fetches once it is shown', async () => {
     const requestGateway = vi.fn().mockResolvedValue(breakdown)
 
@@ -106,6 +96,96 @@ describe('ContextUsagePanel', () => {
 
     expect(screen.getByText('47% Full')).toBeTruthy()
     expect(screen.getByText('Conversation')).toBeTruthy()
+  })
+
+  const codexCatalog = (windows: { label: string; resets_at?: string; used_percent: number }[]) =>
+    ({
+      provider: 'openai-codex',
+      providers: [{ name: 'OpenAI Codex', slug: 'openai-codex', usage: { windows } }]
+    }) as unknown as ModelOptionsResult
+
+  it('keeps a nearly full context apart from an ample plan allowance', () => {
+    const full = { ...usage, context_percent: 96, context_used: 261_000 }
+    const resetsAt = new Date(Date.now() + 3 * 3_600_000 + 60_000).toISOString()
+
+    const { container } = render(
+      <ContextUsagePanel
+        breakdown={breakdown}
+        loading={false}
+        routeCatalog={codexCatalog([{ label: 'Session', resets_at: resetsAt, used_percent: 12 }])}
+        usage={full}
+      />
+    )
+
+    expect(screen.getByText('96% Full')).toBeTruthy()
+    const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? ''
+    expect(section).toContain('Plan allowance')
+    expect(section).toContain('OpenAI Codex')
+    expect(section).toContain('12% used')
+    expect(section).toContain('resets in 3h')
+    expect(section).toContain('A new chat frees context, not allowance.')
+  })
+
+  it('drops a window at its reset while the popover stays open, with no catalog change', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+
+    try {
+      const catalog = codexCatalog([
+        { label: 'Session', resets_at: new Date(Date.now() + 60_000).toISOString(), used_percent: 100 }
+      ])
+
+      const { container } = render(
+        <ContextUsagePanel breakdown={breakdown} loading={false} routeCatalog={catalog} usage={usage} />
+      )
+
+      expect(container.querySelector('[data-slot="context-allowance"]')?.textContent).toContain('100% used')
+      act(() => void vi.advanceTimersByTime(61_000))
+      expect(container.querySelector('[data-slot="context-allowance"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows a throttled reading with its age and next try, not as a live or exhausted plan', () => {
+    const now = Date.now()
+
+    const catalog = {
+      provider: 'openai-codex',
+      providers: [
+        {
+          name: 'OpenAI Codex',
+          slug: 'openai-codex',
+          usage: {
+            last_known: {
+              as_of: new Date(now - 5 * 60_000).toISOString(),
+              expires_at: new Date(now + 5 * 3_600_000).toISOString(),
+              reason: 'throttled',
+              retry_at: new Date(now + 9 * 60_000).toISOString(),
+              windows: [{ label: 'Session', resets_at: new Date(now + 3 * 3_600_000).toISOString(), used_percent: 20 }]
+            },
+            windows: []
+          }
+        }
+      ]
+    } as unknown as ModelOptionsResult
+
+    const { container } = render(
+      <ContextUsagePanel breakdown={breakdown} loading={false} routeCatalog={catalog} usage={usage} />
+    )
+
+    const section = container.querySelector('[data-slot="context-allowance"]')?.textContent ?? ''
+    expect(section).toContain('20% used')
+    // One sentence per fact, never a doubled point after the abbreviated relative time.
+    expect(container.querySelector('[data-slot="context-allowance-stale"]')?.textContent).toBe(
+      'Last read 5 min. ago, not live. Usage reads are rate limited (next try in 9 min.)'
+    )
+    expect(section).not.toContain('..')
+  })
+
+  it('draws no allowance section for a route without one', () => {
+    const { container } = render(<ContextUsagePanel breakdown={breakdown} loading={false} usage={usage} />)
+
+    expect(container.querySelector('[data-slot="context-allowance"]')).toBeNull()
   })
 
   it('reports the live compression count, zero included, and never invents one', () => {

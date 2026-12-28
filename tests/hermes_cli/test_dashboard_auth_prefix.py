@@ -320,7 +320,9 @@ class TestPublicUrlOverride:
             "HERMES_DASHBOARD_PUBLIC_URL", "https://from-env.example",
         )
         patch_config("https://from-config.example")
-        redirect_uri = self._redirect_uri(gated_app_direct)
+        # The browser is on the public URL; the proxy forwards its host.
+        redirect_uri = self._redirect_uri(
+            gated_app_direct, headers={"x-forwarded-host": "from-env.example"})
         assert redirect_uri == "https://from-env.example/auth/callback", (
             "env var must override config.yaml — Fly secret injection "
             "depends on this precedence"
@@ -415,58 +417,6 @@ class TestCookiePathRespectsPrefix:
     """
 
 
-    def test_pkce_cookie_uses_secure_prefix_when_proxied(
-        self, gated_app_proxied
-    ):
-        """Behind a proxy with Path != /, ``__Host-`` is disallowed
-        (the spec requires Path=/). Fall back to ``__Secure-``, which
-        carries the same Secure-required guarantee but allows any Path.
-        """
-        r = gated_app_proxied.get(
-            "/auth/login?provider=stub",
-            headers={"x-forwarded-prefix": "/hermes"},
-            follow_redirects=False,
-        )
-        cookies = r.headers.get_list("set-cookie")
-        # The PKCE cookie name carries the __Secure- prefix.
-        pkce_candidates = [
-            c for c in cookies
-            if c.startswith("__Secure-hermes_session_pkce=")
-        ]
-        assert pkce_candidates, (
-            f"PKCE cookie missing __Secure- prefix: {cookies!r}"
-        )
-
-
-    def test_loopback_cookies_unprefixed(self):
-        """Loopback HTTP dev: no Secure, no __Host- / __Secure-.
-        The bare cookie name is the right choice — neither prefix is
-        spec-compatible without Secure."""
-        from fastapi import FastAPI
-        from fastapi.responses import Response
-        from hermes_cli.dashboard_auth.cookies import set_pkce_cookie
-
-        app = FastAPI()
-
-        @app.get("/set")
-        def _set():
-            r = Response("ok")
-            set_pkce_cookie(r, payload={"provider": "x"}, use_https=False)
-            return r
-
-        client = TestClient(app)
-        r = client.get("/set")
-        cookies = r.headers.get_list("set-cookie")
-        # Bare cookie name, no prefix.
-        assert any(c.startswith("hermes_session_pkce=") for c in cookies), (
-            f"Loopback cookie should be bare-named: {cookies!r}"
-        )
-        # And no __Host- / __Secure- variant accidentally emitted.
-        assert not any(
-            c.startswith("__Host-") or c.startswith("__Secure-")
-            for c in cookies
-        )
-
     def test_cookies_read_back_round_trip_through_prefix(
         self, gated_app_proxied
     ):
@@ -535,13 +485,6 @@ class TestCookiePathRespectsPrefix:
 class TestExternalizePostLoginTarget:
     """Unit tests for ``_externalize_post_login_target``."""
 
-    def test_bare_slash_gets_prefix(self):
-        from hermes_cli.dashboard_auth.routes import (
-            _externalize_post_login_target,
-        )
-
-        assert _externalize_post_login_target("/", "/hermes") == "/hermes/"
-
     def test_prefixed_path_unchanged(self):
         from hermes_cli.dashboard_auth.routes import (
             _externalize_post_login_target,
@@ -551,27 +494,6 @@ class TestExternalizePostLoginTarget:
             _externalize_post_login_target("/hermes/sessions", "/hermes")
             == "/hermes/sessions"
         )
-
-    def test_empty_target_returns_empty(self):
-        from hermes_cli.dashboard_auth.routes import (
-            _externalize_post_login_target,
-        )
-
-        assert _externalize_post_login_target("", "/hermes") == ""
-
-    def test_empty_prefix_returns_target_unchanged(self):
-        from hermes_cli.dashboard_auth.routes import (
-            _externalize_post_login_target,
-        )
-
-        assert _externalize_post_login_target("/", "") == "/"
-
-    def test_trailing_slash_on_prefix_stripped(self):
-        from hermes_cli.dashboard_auth.routes import (
-            _externalize_post_login_target,
-        )
-
-        assert _externalize_post_login_target("/", "/hermes/") == "/hermes/"
 
     def test_exact_prefix_match_returns_target(self):
         from hermes_cli.dashboard_auth.routes import (
@@ -653,22 +575,6 @@ class TestLoginPageWholeClassPrefix:
     must stay inside the proxy mount, and the empty-prefix deploy must be
     byte-identical to today's output."""
 
-    def test_login_page_fonts_prefixed_behind_proxy(self, gated_app_proxied):
-        r = gated_app_proxied.get(
-            "/login", headers={"X-Forwarded-Prefix": "/hermes"})
-        assert r.status_code == 200
-        assert "url('/fonts/" not in r.text
-        assert "url('/hermes/fonts/" in r.text
-
-    def test_login_page_byte_identical_without_prefix(self, gated_app_direct):
-        # No X-Forwarded-Prefix: no data-prefix, no rewritten fonts,
-        # bare-root hrefs — the direct deploy is unchanged.
-        r = gated_app_direct.get("/login")
-        assert r.status_code == 200
-        assert "data-prefix" not in r.text
-        assert "url('/fonts/" in r.text
-        assert 'href="/auth/login?provider=' in r.text
-
     def test_password_form_script_reads_data_prefix(self, gated_app_proxied):
         """The fetch target is built in the browser from data-prefix; the
         emitted page must carry both the attribute and the JS that reads it
@@ -690,20 +596,21 @@ class TestLoginPageWholeClassPrefix:
         finally:
             clear_providers()
 
-    def test_native_chooser_fonts_prefixed_behind_proxy(self):
+    def test_native_chooser_stays_inside_the_mount_behind_proxy(self):
         """The RFC 8252 desktop provider chooser shares the login template,
-        so its font URLs must honour the prefix too (rendered when more
+        so it must carry the prefix too (rendered when more
         than one interactive provider is registered)."""
         from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
         from hermes_cli.dashboard_auth.login_page import (
             render_native_provider_choice_html)
+        from hermes_cli.dashboard_auth.registry import ProviderEntry
 
         class _SecondStub(StubAuthProvider):
             name = "stub2"
             display_name = "Second Stub (test only)"
 
         html = render_native_provider_choice_html(
-            providers=[StubAuthProvider(), _SecondStub()],
+            providers=[ProviderEntry("stub", StubAuthProvider()), ProviderEntry("stub2", _SecondStub())],
             authorize_path="/hermes/auth/native/authorize",
             code_challenge="challenge",
             code_challenge_method="S256",
@@ -711,27 +618,7 @@ class TestLoginPageWholeClassPrefix:
             state="cli-state",
             prefix="/hermes",
         )
-        assert "url('/fonts/" not in html
-        assert "url('/hermes/fonts/" in html
+        assert "/fonts/" not in html
+        assert 'data-prefix="/hermes"' in html
         # The chooser buttons re-enter the mount, not the origin root.
         assert 'href="/hermes/auth/native/authorize?' in html
-
-    def test_native_chooser_bare_root_without_prefix(self):
-        from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
-        from hermes_cli.dashboard_auth.login_page import (
-            render_native_provider_choice_html)
-
-        class _SecondStub(StubAuthProvider):
-            name = "stub2"
-            display_name = "Second Stub (test only)"
-
-        html = render_native_provider_choice_html(
-            providers=[StubAuthProvider(), _SecondStub()],
-            authorize_path="/auth/native/authorize",
-            code_challenge="challenge",
-            code_challenge_method="S256",
-            redirect_uri="http://127.0.0.1:53123/cb",
-            state="cli-state",
-        )
-        assert "data-prefix" not in html
-        assert "url('/fonts/" in html

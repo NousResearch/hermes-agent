@@ -74,6 +74,26 @@ def test_snapshot_over_cap_drops_one_round_and_leaves_the_gc_to_the_prune(histor
     assert (project / "small.txt").read_text(encoding="utf-8") == "4"
 
 
+def test_takes_drop_no_second_round_before_the_prune_reclaims_the_first(history):
+    """The objects of a deferred drop stay on disk, so every later take would still measure the
+    store over the cap: judged on that, each take dropped another round until every project held
+    a single snapshot, whatever ``max_snapshots`` said (#138039)."""
+    base, project, manager = history
+    store = checkpoints._store_path(base)
+    manager.max_total_size_mb = 1
+    for name in ("newest", "newer", "latest"):
+        (project / f"{name}.txt").write_text(name, encoding="utf-8")
+        manager.new_turn()
+        assert manager.ensure_checkpoint(str(project), name)
+    kept = ["latest", "newer", "newest"] + [f"small-{i}" for i in reversed(range(5))]
+    assert [row["reason"] for row in manager.list_checkpoints(str(project))] == kept
+
+    result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
+    assert result["errors"] == 0
+    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
+    assert [row["reason"] for row in manager.list_checkpoints(str(project))] == kept
+
+
 def test_reclaim_stops_before_touching_another_projects_history(history):
     base, first, manager = history
     # Real ref sorting chooses the first victim. Pick the other project so

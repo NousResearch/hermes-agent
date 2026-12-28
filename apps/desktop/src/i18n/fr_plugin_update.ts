@@ -2,9 +2,13 @@ import type { PluginUpdateTranslations } from './types_plugin_update'
 
 /** Copy for updating an installed plugin (Plugins tab): catalog re-pin consent and the security-scan override. */
 export const frPluginUpdate: PluginUpdateTranslations = {
+  capabilitiesTitle: 'Capacités de l’hôte',
+  pinInspectionFailed: (pin, reason) => `Impossible d’inspecter le commit ${pin} : ${reason}`,
+  pinInspectionMismatch: pin => `Le commit ${pin} n’a pas été inspecté. Relancez la vérification avant l’installation.`,
   folderAccess: {
     title: 'Accès aux dossiers',
-    hint: (name: string) => `${name} peut lire et modifier les fichiers de ces dossiers. Une révocation prend effet immédiatement.`,
+    hint: (name: string) =>
+      `${name} peut lire et modifier les fichiers de ces dossiers. Une révocation prend effet immédiatement.`,
     revoke: 'Révoquer',
     revokeLabel: (path: string) => `Révoquer l’accès à ${path}`,
     revoked: (name: string, path: string) => `${name} ne peut plus utiliser ${path}.`,
@@ -17,6 +21,8 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   },
   updateToPin: (sha: string) => `Mettre à jour vers ${sha}`,
   updateFailed: (name: string) => `Impossible de mettre à jour ${name}`,
+  updateDesktopHalfFailed: (name: string, reason: string) =>
+    `${name} a été mis à jour dans Hermes, mais pas sa page dans cette app : ${reason}`,
   updated: (name: string) =>
     `${name} mis à jour vers l’épinglage actuel du catalogue. Redémarrez le gateway pour l’appliquer.`,
   updateConsentTitle: (name: string) => `${name} demande davantage`,
@@ -30,5 +36,5 @@ export const frPluginUpdate: PluginUpdateTranslations = {
   updateScanConfirm: 'Mettre à jour quand même',
   updateScanBlocked: (name: string) =>
     `L’analyse de sécurité a bloqué la mise à jour de ${name} (verdict « dangereux »). Impossible de passer outre.`,
-  updatedGit: (name: string) => `${name} a été mis à jour vers le dernier commit.`,
+  updatedGit: (name: string) => `${name} a été mis à jour vers le dernier commit.`
 }

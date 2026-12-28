@@ -1,0 +1,708 @@
+{
+ "families": {
+  "kling-o3": {
+   "image": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/o3/standard/image-to-video",
+    "options": [
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   },
+   "reference": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "element_fields": [
+     "frontal_image_url",
+     "reference_image_urls",
+     "video_url",
+     "voice_id"
+    ],
+    "endpoint": "fal-ai/kling-video/o3/standard/reference-to-video",
+    "options": [
+     "elements",
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   },
+   "text": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/o3/standard/text-to-video",
+    "options": [
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   }
+  },
+  "kling-v2.5-turbo-pro": {
+   "image": {
+    "duration_enum": [
+     "5",
+     "10"
+    ],
+    "endpoint": "fal-ai/kling-video/v2.5-turbo/pro/image-to-video",
+    "options": []
+   },
+   "text": {
+    "duration_enum": [
+     "5",
+     "10"
+    ],
+    "endpoint": "fal-ai/kling-video/v2.5-turbo/pro/text-to-video",
+    "options": []
+   }
+  },
+  "kling-v2.6-pro": {
+   "image": {
+    "duration_enum": [
+     "5",
+     "10"
+    ],
+    "endpoint": "fal-ai/kling-video/v2.6/pro/image-to-video",
+    "options": []
+   },
+   "text": {
+    "duration_enum": [
+     "5",
+     "10"
+    ],
+    "endpoint": "fal-ai/kling-video/v2.6/pro/text-to-video",
+    "options": []
+   }
+  },
+  "kling-v3": {
+   "image": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "element_fields": [
+     "frontal_image_url",
+     "reference_image_urls",
+     "video_url",
+     "voice_id"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/standard/image-to-video",
+    "options": [
+     "elements",
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   },
+   "text": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/standard/text-to-video",
+    "options": [
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   }
+  },
+  "kling-v3-4k": {
+   "image": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "element_fields": [
+     "frontal_image_url",
+     "reference_image_urls",
+     "video_url",
+     "voice_id"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/4k/image-to-video",
+    "options": [
+     "elements",
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   },
+   "text": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/4k/text-to-video",
+    "options": [
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   }
+  },
+  "kling-v3-pro": {
+   "image": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "element_fields": [
+     "frontal_image_url",
+     "reference_image_urls",
+     "video_url",
+     "voice_id"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/pro/image-to-video",
+    "options": [
+     "elements",
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   },
+   "text": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/pro/text-to-video",
+    "options": [
+     "multi_prompt",
+     "shot_type"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    },
+    "shot_type_enum": [
+     "customize",
+     "intelligent"
+    ]
+   }
+  },
+  "kling-v3-turbo": {
+   "image": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/turbo/standard/image-to-video",
+    "options": [
+     "multi_prompt"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    }
+   },
+   "text": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/turbo/standard/text-to-video",
+    "options": [
+     "multi_prompt"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    }
+   }
+  },
+  "kling-v3-turbo-pro": {
+   "image": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/turbo/pro/image-to-video",
+    "options": [
+     "multi_prompt"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    }
+   },
+   "text": {
+    "duration_enum": [
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "10",
+     "11",
+     "12",
+     "13",
+     "14",
+     "15"
+    ],
+    "endpoint": "fal-ai/kling-video/v3/turbo/pro/text-to-video",
+    "options": [
+     "multi_prompt"
+    ],
+    "shot": {
+     "duration_enum": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15"
+     ],
+     "prompt_max": 512,
+     "required": [
+      "prompt"
+     ]
+    }
+   }
+  },
+  "kling-v4.5-preview": {
+   "image": {
+    "endpoint": "kling/v4.5-preview/image-to-video",
+    "options": []
+   },
+   "text": {
+    "endpoint": "kling/v4.5-preview/text-to-video",
+    "options": []
+   }
+  }
+ },
+ "source": "https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=<endpoint> (fetched 2026-12-20)"
+}

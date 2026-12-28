@@ -29,7 +29,13 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { forgetCanonicalGroup } from './canonical-group-registry'
-import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, retireCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
+import {
+  attemptCanonicalGroupSend,
+  prepareCanonicalGroupSend,
+  readCanonicalGroupSend,
+  retireCanonicalGroupSend,
+  withdrawCanonicalGroupSend
+} from './canonical-group-send'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const originalDesktop = window.hermesDesktop

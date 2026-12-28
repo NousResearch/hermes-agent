@@ -513,7 +513,10 @@ describe('<br> line breaks', () => {
       .map(line => line.trimEnd())
       .filter(Boolean)
 
-    return shown.slice(0, shown.findIndex(line => line.trim().startsWith('END')))
+    return shown.slice(
+      0,
+      shown.findIndex(line => line.trim().startsWith('END'))
+    )
   }
 
   const table = '| Day | Tasks |\n|---|---|\n| Mon | **Write<br>tests**<br/>Ship |\n| Tue | Use `<br>` here |'

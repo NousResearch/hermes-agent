@@ -229,12 +229,17 @@ export function registerFsIpc({
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
     const { installDesktopPluginFromGit, installedGit } = await import('./desktop-plugin-install')
 
-    return installDesktopPluginFromGit(await installedGit(await resolveGitBinary()), identifier, await desktopPluginsRoot(), {
-      force: Boolean(payload?.force),
-      sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
-      // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
-      catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined
-    })
+    return installDesktopPluginFromGit(
+      await installedGit(await resolveGitBinary()),
+      identifier,
+      await desktopPluginsRoot(),
+      {
+        force: Boolean(payload?.force),
+        sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
+        // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
+        catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined
+      }
+    )
   })
 
   // Hermes on another machine says which commit of a plugin it has: this app's copy of the page follows it.

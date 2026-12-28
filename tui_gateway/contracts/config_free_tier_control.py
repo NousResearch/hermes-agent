@@ -710,6 +710,9 @@ class ModelOptionProvider(OpenModel):
     source: str | None = None
     aliases: list[str] | None = None
     api_url: str | None = None
+    # Custom endpoints: ``models`` is the endpoint's own full list, not the configured fallback, so a
+    # model it lacks is one the endpoint does not offer.
+    endpoint_catalog: bool | None = None
     auth_type: str | None = None
     authenticated: bool | None = None
     key_env: str | None = None

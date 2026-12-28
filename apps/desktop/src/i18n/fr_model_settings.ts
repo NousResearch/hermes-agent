@@ -13,6 +13,8 @@ export const frModelSettings: TranslationOverride<ModelSettingsTranslations> = {
       : `${count} tâche auxiliaire (${names}) s'exécute encore sur `,
   staleAuxAfter: ', et non sur votre modèle principal.',
   staleAuxOtherProviders: "d'autres fournisseurs",
+  auxModelNotListed: provider => `Ce modèle ne figure pas dans la liste renvoyée par ${provider}. La tâche peut échouer.`,
+  modelNotListed: 'non répertorié',
   moaEnabled: 'Activé',
   moaSetDefault: 'Définir par défaut',
   moaNewPresetPlaceholder: 'nouveau préréglage',

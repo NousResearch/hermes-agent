@@ -18,6 +18,8 @@ export const ruModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   staleAuxBefore: (count, names) => `Вспомогательные задачи (${count}: ${names}) по-прежнему используют `,
   staleAuxAfter: ', а не основную модель.',
   staleAuxOtherProviders: 'других провайдеров',
+  auxModelNotListed: provider => `Этой модели нет в списке, который вернул ${provider}. Задача может завершиться ошибкой.`,
+  modelNotListed: 'нет в списке',
   moaEnabled: 'Включено',
   moaSetDefault: 'Сделать основным',
   moaNewPresetPlaceholder: 'новый пресет',

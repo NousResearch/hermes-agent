@@ -19,6 +19,8 @@ export const jaModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   staleAuxBefore: (count, names) => `${count} 件の補助タスク（${names}）は引き続き `,
   staleAuxAfter: ' で実行され、メインモデルは使用されません。',
   staleAuxOtherProviders: '別のプロバイダー',
+  auxModelNotListed: provider => `このモデルは ${provider} が返した一覧にありません。タスクが失敗する可能性があります。`,
+  modelNotListed: '一覧にありません',
   moaEnabled: '有効',
   moaSetDefault: 'デフォルトに設定',
   moaNewPresetPlaceholder: '新しいプリセット',

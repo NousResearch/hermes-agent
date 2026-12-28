@@ -1030,6 +1030,8 @@ export const arSettings = {
       staleAuxBefore: (count, names) => `المهام المساعدة (${count}: ${names}) ما زالت تعمل لدى `,
       staleAuxAfter: '، وليس على النموذج الرئيسي.',
       staleAuxOtherProviders: 'موفّرين آخرين',
+      auxModelNotListed: provider => `هذا النموذج غير موجود في القائمة التي أعادها ${provider}. قد تفشل المهمة.`,
+      modelNotListed: 'غير مدرج',
       moaEnabled: 'مُفعّل',
       moaSetDefault: 'تعيين الافتراضي',
       moaNewPresetPlaceholder: 'إعداد جديد',

@@ -11,6 +11,8 @@ export const deModelSettings: TranslationOverride<ModelSettingsTranslations> = {
     `${count} Hilfsaufgabe${count === 1 ? '' : 'n'} (${names}) ${count === 1 ? 'läuft' : 'laufen'} noch auf `,
   staleAuxAfter: ', nicht auf Ihrem Hauptmodell.',
   staleAuxOtherProviders: 'anderen Anbietern',
+  auxModelNotListed: provider => `Dieses Modell steht nicht in der Liste von ${provider}. Die Aufgabe kann fehlschlagen.`,
+  modelNotListed: 'nicht gelistet',
   moaEnabled: 'Aktiviert',
   moaSetDefault: 'Als Standard festlegen',
   moaNewPresetPlaceholder: 'neue Vorlage',

@@ -22,6 +22,31 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
   )
 }
 
+const endpointKey = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase()
+
+// Ollama lists `name:latest` and serves it as `name`.
+const endpointModelKey = (id: string) => id.trim().toLowerCase().replace(/:latest$/, '')
+
+/** True only when a custom endpoint's own model list lacks `model`. A configured fallback list, a
+ *  curated provider catalog, an older backend, or a pin on another `baseUrl` proves nothing. */
+export function endpointLacksModel(
+  row: Pick<ModelOptionProvider, 'api_url' | 'endpoint_catalog' | 'models'> | undefined,
+  model: string,
+  baseUrl = ''
+): boolean {
+  if (!row?.endpoint_catalog || !model.trim()) {
+    return false
+  }
+
+  if (baseUrl && endpointKey(baseUrl) !== endpointKey(row.api_url ?? '')) {
+    return false
+  }
+
+  const wanted = endpointModelKey(model)
+
+  return !(row.models ?? []).some(id => endpointModelKey(id) === wanted)
+}
+
 /** Whether the backend offers GPT-6.3 Astra Persistent reasoning for `model` on this catalog row
  *  (`capabilities.persistent_reasoning`, the only signal; never inferred from the slug). A `-900k`
  *  pick the row lists answers for itself; one it does not list falls back to its base model. */

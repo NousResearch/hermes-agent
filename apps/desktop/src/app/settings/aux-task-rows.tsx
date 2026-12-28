@@ -1,8 +1,10 @@
-import { isReasoningEffort } from '@hermes/shared'
+import { isReasoningEffort, type ModelOptionProvider } from '@hermes/shared'
 import { useCallback, useMemo } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
+import { AlertTriangle } from '@/lib/icons'
+import { endpointLacksModel, findCatalogProvider } from '@/lib/model-options'
 import type { AuxiliaryTaskAssignment, ModelAssignmentRequest } from '@/types/hermes'
 
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
@@ -86,10 +88,12 @@ export function useAuxTaskRows(
  */
 export function AuxTaskRouteSummary({
   current,
-  inheritLabel
+  inheritLabel,
+  providers
 }: {
   current?: AuxiliaryTaskAssignment
   inheritLabel?: string
+  providers: readonly ModelOptionProvider[]
 }) {
   const { t } = useI18n()
   const m = t.settings.model
@@ -101,6 +105,9 @@ export function AuxTaskRouteSummary({
     effective?.provider && effective.provider !== 'auto'
       ? `${effective.provider} · ${effective.model || m.providerDefault}`
       : m.autoUseMain
+
+  const row = isAuto ? undefined : findCatalogProvider(providers, current.provider)
+  const unlisted = !isAuto && endpointLacksModel(row, current.model, current.base_url)
 
   const autoLine = inheritLabel ? `${m.inheritsFrom(inheritLabel)} · ${effectiveRoute}` : m.autoUseMain
 
@@ -116,6 +123,12 @@ export function AuxTaskRouteSummary({
             : isReasoningEffort(effort)
               ? t.shell.modelOptions[effort]
               : effort}
+        </span>
+      )}
+      {unlisted && (
+        <span className="mt-1 flex items-center gap-1.5 font-sans text-xs text-ds-warning">
+          <AlertTriangle className="size-3.5 shrink-0" />
+          {m.auxModelNotListed(row?.name ?? current.provider)}
         </span>
       )}
     </span>

@@ -1283,6 +1283,8 @@ export const zhHantSettings = {
       staleAuxBefore: (count, names) => `${count} 個輔助任務（${names}）仍由 `,
       staleAuxAfter: ' 執行，而非主要模型。',
       staleAuxOtherProviders: '其他提供方',
+      auxModelNotListed: provider => `${provider} 傳回的清單中沒有此模型，任務可能會失敗。`,
+      modelNotListed: '不在清單中',
       moaEnabled: '啟用',
       moaSetDefault: '設為預設',
       moaNewPresetPlaceholder: '新預設',

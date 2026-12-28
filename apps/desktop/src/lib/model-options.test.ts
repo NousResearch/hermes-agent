@@ -7,6 +7,7 @@ import {
   cachedDeclaredEffortLevels,
   catalogProviderMatches,
   customDefaultSupersedesPick,
+  endpointLacksModel,
   moaPickRemoved,
   modelOptionsQueryKey,
   persistentReasoningOffered,
@@ -352,5 +353,20 @@ describe('persistentReasoningOffered (GPT-6.3 Astra Persistent)', () => {
         'gpt-6.3-astra-900k'
       )
     ).toBe(false)
+  })
+})
+
+describe('endpointLacksModel', () => {
+  const row = { api_url: 'http://lab.local/v1/', endpoint_catalog: true, models: ['Served', 'llama3:latest'] }
+
+  it.each([
+    ['retired', '', true],
+    ['retired', 'http://LAB.local/v1', true],
+    ['retired', 'http://other.local/v1', false],
+    ['served', '', false],
+    ['llama3', '', false],
+    ['', '', false]
+  ])('model %j pinned at %j: %s', (model, baseUrl, lacks) => {
+    expect(endpointLacksModel(row, model, baseUrl)).toBe(lacks)
   })
 })

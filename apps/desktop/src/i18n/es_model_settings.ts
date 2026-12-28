@@ -13,6 +13,8 @@ export const esModelSettings: TranslationOverride<ModelSettingsTranslations> = {
       : `${count} tareas auxiliares (${names}) todavía se ejecutan en `,
   staleAuxAfter: ', no en tu modelo principal.',
   staleAuxOtherProviders: 'otros proveedores',
+  auxModelNotListed: provider => `Este modelo no está en la lista que devolvió ${provider}. La tarea puede fallar.`,
+  modelNotListed: 'no listado',
   moaEnabled: 'Activado',
   moaSetDefault: 'Establecer como predeterminado',
   moaNewPresetPlaceholder: 'nuevo preajuste',

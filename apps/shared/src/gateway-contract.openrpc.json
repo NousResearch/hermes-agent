@@ -28999,6 +28999,18 @@
             "default": null,
             "title": "Api Url"
           },
+          "endpoint_catalog": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Endpoint Catalog"
+          },
           "auth_type": {
             "anyOf": [
               {

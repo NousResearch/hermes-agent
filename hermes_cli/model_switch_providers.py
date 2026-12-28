@@ -903,12 +903,15 @@ class _PickerBuild:
 
     def add_endpoint_row(
         self, slug: str, name: str, api_url: str, models: list, is_current: bool, native_catalog_empty: bool,
-        *, source: str = "user-config", shown: list | None = None) -> None:
-        """Append a user-defined endpoint row (sections 3, 3b, 4)."""
+        *, from_endpoint: bool, source: str = "user-config", shown: list | None = None) -> None:
+        """Append a user-defined endpoint row (sections 3, 3b, 4). ``from_endpoint``: ``models`` is the
+        endpoint's own list, not the configured fallback; only an uncut one can say a model is missing."""
+        shown = models if shown is None else shown
         self.results.append({
             "slug": slug, "name": name, "is_current": is_current, "is_user_defined": True,
-            "models": models if shown is None else shown, "total_models": len(models), "source": source,
-            "api_url": api_url, "native_catalog_empty": native_catalog_empty})
+            "models": shown, "total_models": len(models), "source": source,
+            "api_url": api_url, "native_catalog_empty": native_catalog_empty,
+            "endpoint_catalog": from_endpoint and len(shown) == len(models)})
         self.seen_slugs.add(slug.lower())
 
     def record_section3_pair(self, name: str, url_norm: str) -> bool:
@@ -1175,7 +1178,9 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         elif b.incomplete_catalogs is not None and grp["discovery_allowed"]:
             b.incomplete_catalogs.add(ep_name)
 
-        b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
+        b.add_endpoint_row(
+            ep_name, display_name, api_url, models_list, is_current, native_catalog_empty,
+            from_endpoint=discovered is not None)
         b.seen_slugs.update(ep_aliases)
         # Record every raw member name so section 4 can match per-model custom_providers rows
         # even though the group label was collapsed.
@@ -1242,7 +1247,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         b.incomplete_catalogs.add("custom")
     b.add_endpoint_row(
         "custom", "Custom endpoint", api_url, models, is_current, native_catalog_empty,
-        source="model-config", shown=_cap_models(models, b.max_models))
+        from_endpoint=discovered is not None, source="model-config", shown=_cap_models(models, b.max_models))
 
 
 def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
@@ -1324,7 +1329,9 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
                     pass
         elif b.incomplete_catalogs is not None and api_url and grp.get("discover_models", True):
             b.incomplete_catalogs.add(slug)
-        b.add_endpoint_row(slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty)
+        b.add_endpoint_row(
+            slug, grp["name"], grp["api_url"], grp["models"], is_current, native_catalog_empty,
+            from_endpoint=discovered is not None)
         section4_slugs.add(slug.lower())
 
 

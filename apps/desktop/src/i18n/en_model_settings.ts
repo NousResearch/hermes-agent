@@ -8,6 +8,8 @@ export const enModelSettings: ModelSettingsTranslations = {
   staleAuxBefore: (count, names) => `${count} auxiliary task${count === 1 ? '' : 's'} (${names}) still run on `,
   staleAuxAfter: ', not your main model.',
   staleAuxOtherProviders: 'other providers',
+  auxModelNotListed: provider => `This model isn't in the list ${provider} returned. The task may fail.`,
+  modelNotListed: 'not listed',
   moaEnabled: 'Enabled',
   moaSetDefault: 'Set default',
   moaNewPresetPlaceholder: 'new preset',

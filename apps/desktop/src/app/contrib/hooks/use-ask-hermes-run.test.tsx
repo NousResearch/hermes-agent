@@ -11,6 +11,7 @@ import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/sessio
 import { useAskHermesRun } from './use-ask-hermes-run'
 
 const owner = { connectionId: 'studio', profile: 'omar' }
+const here = { connectionId: 'local', profile: 'default' }
 const chat = { runtimeId: 'run-1', storedSessionId: 'chat-1' }
 const submitToSession = vi.fn()
 const showChats = vi.fn()
@@ -39,14 +40,25 @@ it('waits for the connection, then sends once to its own new chat, never as a co
   $gatewayState.set('connecting')
   const open = vi.fn(async () => chat)
   mount(open, '/settings')
-  act(() => askHermes('/new where is it', owner))
+  act(() => askHermes('/new where is it', here))
   expect(open).not.toHaveBeenCalled()
 
   act(() => $gatewayState.set('open'))
   await vi.waitFor(() => expect(submitToSession).toHaveBeenCalledExactlyOnceWith('run-1', '“/new where is it”'))
-  expect(open).toHaveBeenCalledExactlyOnceWith('center', { listed: false, profile: 'omar', route: owner })
+  expect(open).toHaveBeenCalledExactlyOnceWith('center', { listed: false, profile: 'default', route: here })
   // Asked from Settings: it must not stay on top of the new chat.
   expect(showChats).toHaveBeenCalledOnce()
+})
+
+it('does not wait for the window\'s machine when the question goes to another one', async () => {
+  $gatewayState.set('closed')
+  const open = vi.fn(async () => chat)
+  mount(open)
+  act(() => askHermes('where is it', owner))
+
+  await vi.waitFor(() => expect(submitToSession).toHaveBeenCalledOnce())
+  expect($hermesQuestions.get()).toEqual([])
+  expect($notifications.get()).toEqual([])
 })
 
 it('keeps the words when the chat cannot be opened or refuses them', async () => {

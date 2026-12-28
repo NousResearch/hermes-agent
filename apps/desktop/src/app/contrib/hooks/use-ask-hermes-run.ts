@@ -1,11 +1,13 @@
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
+import { agentMachine } from '@/app/agent-settings/landing'
 import { requestComposerInsertAcked } from '@/app/chat/composer/focus'
 import { listTileSessionRow } from '@/app/chat/session-tile-actions'
 import { newSessionSplitTarget } from '@/app/chat/sidebar/simplified-new-session-model'
 import { type AskHermesCopy, useAskHermesCopy } from '@/app/command-palette/ask-hermes-copy'
 import { useRouteOverlayActive } from '@/app/hooks/use-route-overlay-active'
+import { useActiveRouteConnectionId } from '@/app/shell/approval-owner'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { translateNow } from '@/i18n'
 import { textPart } from '@/lib/chat-messages'
@@ -90,7 +92,8 @@ async function run(question: HermesQuestion, open: OpenNewSessionTile, copy: Ask
   }
 }
 
-/** Sends the questions asked from a search box, once the connection is open. Each is taken off the
+/** Sends the questions asked from a search box. One for the machine this window is on waits until that
+ *  connection is open; opening a chat on another machine connects to it by itself. Each is taken off the
  *  list before it is sent, so it goes once. `showChats` leaves Settings, or another page that covers the
  *  chats, for the one being opened. */
 export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChats: () => void): void {
@@ -98,34 +101,40 @@ export function useAskHermesRun(openNewSessionTile: OpenNewSessionTile, showChat
   const copy = useAskHermesCopy()
   const questions = useStore($hermesQuestions)
   const connected = useStore($gatewayState) === 'open'
+  const windowMachine = agentMachine(useActiveRouteConnectionId())
 
   useEffect(() => {
-    if (!questions.length) {
-      return
-    }
+    const waits = ({ owner }: HermesQuestion) =>
+      !connected && (owner.connectionId === null || agentMachine(owner.connectionId) === windowMachine)
 
-    if (!connected) {
+    const waiting = questions.filter(waits)
+    const ready = questions.filter(question => !waits(question))
+
+    if (waiting.length) {
       notify({
         durationMs: 0,
         id: WAITING_NOTICE,
         kind: 'info',
         message: copy.waiting,
         persistent: true,
-        title: copy.row(questions[questions.length - 1]!.text)
+        title: copy.row(waiting[waiting.length - 1]!.text)
       })
+    } else {
+      dismissNotification(WAITING_NOTICE)
+    }
 
+    if (!ready.length) {
       return
     }
 
-    $hermesQuestions.set([])
-    dismissNotification(WAITING_NOTICE)
+    $hermesQuestions.set(waiting)
 
     if (covered) {
       showChats()
     }
 
-    for (const question of questions) {
+    for (const question of ready) {
       void run(question, openNewSessionTile, copy)
     }
-  }, [connected, copy, covered, openNewSessionTile, questions, showChats])
+  }, [connected, copy, covered, openNewSessionTile, questions, showChats, windowMachine])
 }

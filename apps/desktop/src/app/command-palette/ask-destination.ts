@@ -85,7 +85,7 @@ export function useAskDestination(): AskDestination {
 
   const agent =
     (pageProfile && listed(agents, { connectionId: params.get('connection') || windowConnection, profile: pageProfile })) ||
-    (inGroup ? activeLocal() : !onPage && chatOwner && listed(agents, chatOwner)) || newChatAgent || plain()
+    (inGroup && !onPage ? activeLocal() : !onPage && chatOwner && listed(agents, chatOwner)) || newChatAgent || plain()
 
   const { connectionId, profile, targetProfile } = agent
 

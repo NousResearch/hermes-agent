@@ -114,6 +114,18 @@ it('goes where New chat goes from Settings', () => {
   expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith(owner)
 })
 
+it('goes where New chat goes from Settings opened over a group chat', () => {
+  $selectedStoredSessionId.set('remote-chat')
+  const main = { ...group(['workspace', GROUP_PANE]), active: GROUP_PANE }
+  $layoutTree.set(split('row', [group(['sessions']), main]))
+  act(() => noteActiveTreeGroup(main.id))
+  show('/settings')
+  const owner = ask()
+
+  act(() => void requestSimplifiedNewSession())
+  expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith(owner)
+})
+
 it('goes to the agent whose page is open, not to the chat behind it', () => {
   $selectedStoredSessionId.set('remote-chat')
   show('/settings?agentProfile=scout&connection=local')

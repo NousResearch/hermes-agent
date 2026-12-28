@@ -450,6 +450,25 @@ def test_a_local_runtime_that_caches_on_anthropics_spec_is_priced_at_its_list_ra
     assert decision.action == action, decision.stop_reason
 
 
+def test_a_keep_alive_the_runtime_does_not_price_leaves_the_run_going_and_its_reserve_spent(monkeypatch):
+    """Claude Code can report a reply without a list-price cost. Stopping there left every tool call past two
+    cache lifetimes cold again; the reserved list price keeps bounding the run instead."""
+    import providers
+    from agent.usage_pricing import CostResult
+
+    unknown = CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
+    profile = SimpleNamespace(prompt_cache_spec="anthropic_spec", get_usage_cost=lambda model, usage: unknown)
+    real = providers.get_provider_profile
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: profile if name == "process-claude" else real(name))
+    agent = _agent(provider="process-claude", base_url="process://process-claude", model="claude-opus-5-6[1m]")
+    warmer = pcw.get_prompt_cache_warmer(agent)
+    assert _arm(agent) is None, warmer.status
+    for count in (1, 2):
+        _fire(warmer)
+        assert warmer.status["state"] == "scheduled" and warmer.status["warm_count"] == count, warmer.status
+    assert warmer._run.budget.spent_usd > 0 and agent.session_estimated_cost_usd == 0.0
+
+
 @pytest.mark.parametrize("base_url, header", [
     ("process://process-claude", None), ("https://openrouter.ai/api/v1", {"X-OpenRouter-Cache": "false"})])
 def test_a_keep_alive_to_a_local_process_carries_no_gateway_header(base_url, header):

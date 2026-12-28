@@ -939,7 +939,8 @@ class PromptCacheWarmer:
         if canonical.cache_read_tokens <= 0 or canonical.cache_write_tokens > canonical.cache_read_tokens:
             return (f"cache refresh missed (read={canonical.cache_read_tokens}, "
                     f"write={canonical.cache_write_tokens}, cost={f'${amount:.4f}' if amount is not None else '?'})")
-        if amount is None:
+        # A route decided on list prices may not price its own reply: the reserved list price stays charged.
+        if amount is None and self._price_route()[1]["provider"] == b["provider"]:
             return "cache refresh cost unavailable"
         return None
 

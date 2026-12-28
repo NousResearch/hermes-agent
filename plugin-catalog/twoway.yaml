@@ -1,7 +1,7 @@
 name: twoway
 title: TwoWay
 repo: https://github.com/ardakaano/hermes-twoway
-sha: bba6cf31ddb00d912f6b8fe558d585f6849b3b71
+sha: b283813bc29adf50ff6a7f95fd1a9888f7508e55
 version: "1.0.0"
 description: >-
   Feedback boards and website popups for indie SaaS: pull the top voted feature requests,

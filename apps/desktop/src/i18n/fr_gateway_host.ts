@@ -59,6 +59,9 @@ export const frGatewayHost: GatewayHostTranslations = {
     lanUnencrypted:
       "La connexion n'est pas chiffrée : d'autres personnes sur ce réseau pourraient lire ce que vous envoyez et recevez.",
     noLan: "Cet ordinateur n'a aucune adresse réseau accessible aux autres appareils.",
+    lanMovedTitle: "L'adresse a changé",
+    lanMoved: origin =>
+      `La connexion est encore enregistrée pour ${origin}, une adresse que cet ordinateur n'a plus : les autres appareils ne peuvent donc pas se connecter. Choisissez Arrêter, puis Démarrer, pour enregistrer la nouvelle adresse.`,
     modePublic: 'Ma propre URL',
     modePublicDetail: port =>
       `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`,

@@ -11,7 +11,7 @@ import { liveGroupChatNames } from './group-membership'
 import { closeGroupChatMainTab } from './group-panes'
 import { forgetRoomsExcept, lastRooms, rememberRooms } from './last-known-rooms'
 import { rpcMethodMissing } from './rpc-errors'
-import { ID } from './shared'
+import { ID, isRelayedBrowserSecondaryWindow } from './shared'
 
 // One-shot sidebar intent, consumed only by the visible workspace for this exact route.
 export const $roomMenuAction = atom<{ key: string; action: 'rename' | 'settings' } | null>(null)
@@ -304,7 +304,8 @@ interface OtherGatewayRoute extends CanonicalGroupRoute {
 async function gatewayGroupRoutes(): Promise<{ routes: OtherGatewayRoute[]; saved: ReadonlyMap<string, string> }> {
   const labels = new Map<string, string>()
 
-  if (typeof host.profileRoutes !== 'function') {return { routes: [], saved: labels }}
+  // A relayed Webapp pop-out reaches only its pinned gateway: the opener tab lists the others.
+  if (isRelayedBrowserSecondaryWindow() || typeof host.profileRoutes !== 'function') {return { routes: [], saved: labels }}
   const raw: unknown = await host.profileRoutes()
 
   if (typeof host.connections === 'function') {

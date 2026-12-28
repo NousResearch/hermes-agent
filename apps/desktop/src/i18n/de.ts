@@ -30,6 +30,7 @@ import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { dePromptCache } from './de_prompt_cache'
 import { deReportExport } from './de_report_export'
+import { deReviewContext } from './de_review_context'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
@@ -145,7 +146,7 @@ export const deOverrides = {
       reason: {
         finishSignIn: 'Schließen Sie die Anmeldung in Ihrem Browser ab.',
         reconnect: 'Verbinden Sie sich neu, damit diese App weiter funktioniert.',
-        serverError: 'Der Server hat die Verbindung abgelehnt.',
+        serverError: 'Hermes konnte keine Verbindung zu diesem Server herstellen.',
         serverNeedsAuth: 'Melden Sie sich an, damit dieser Server antworten kann.'
       }
     },
@@ -4388,6 +4389,9 @@ export const deOverrides = {
     queueStuckTitle: 'Eingereihte Nachricht nicht gesendet',
     queueStuckBody:
       'Ein eingereihter Turn konnte nicht gesendet werden. Er ist noch in der Warteschlange — versuchen Sie, ihn erneut zu senden.',
+    queueUnsavedTitle: 'Eingereihte Nachricht nicht gespeichert',
+    queueUnsavedBody:
+      'Hermes konnte Ihre eingereihte Nachricht auf diesem Gerät nicht speichern. Sie wird trotzdem gesendet, aber lassen Sie Hermes bis dahin geöffnet, sonst geht die Nachricht verloren.',
     queueDroppedTitle: 'Eingereihte Eingabe verworfen',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da seine Sitzung nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',
@@ -4585,6 +4589,7 @@ export const deOverrides = {
       scopeLastTurn: 'Letzte Runde',
       pinnedTo: title => `Angeheftet an ${title}`,
       pinnedToOtherChat: 'An einen anderen Chat angeheftet',
+      ...deReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,

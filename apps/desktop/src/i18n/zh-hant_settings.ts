@@ -1182,6 +1182,9 @@ export const zhHantSettings = {
         modeLanDetail: url => `你的 Wi-Fi 中的裝置可開啟 ${url}。僅在你信任的網路中使用。`,
         lanUnencrypted: '連線未加密：同一網路中的其他人可能讀取你傳送和接收的內容。',
         noLan: '這台電腦沒有其他裝置可以連到的網路位址。',
+        lanMovedTitle: '位址已變更',
+        lanMoved: origin =>
+          `登入仍註冊在 ${origin}，而這台電腦已不再使用該位址，因此其他裝置無法登入。請先選擇「停止」，再選擇「啟動」，以註冊新位址。`,
         modePublic: '我自己的網址',
         modePublicDetail: port =>
           `你已有的 HTTPS 網址（例如 Tailscale Serve 或通道），並轉送到 http://127.0.0.1:${port}。`,

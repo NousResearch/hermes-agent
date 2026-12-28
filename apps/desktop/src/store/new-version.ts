@@ -1,7 +1,8 @@
 /**
  * A Webapp tab that was open when a new build was deployed (W1). It never reloads mid-task: the new
- * build loads at the next new chat when nothing is running (lib/deployed-build.ts has the rule), on
- * the next visit, or when the person picks "Refresh now".
+ * build loads at the next new chat when nothing is running (lib/deployed-build.ts has the rule) and no
+ * attachment or message edit is unsent, on the next visit, when the person picks "Refresh now", or when
+ * a part of this page's own build is gone and an error stands in its place (under the same conditions).
  *
  * Detection reads the host's no-store index and compares its entry module with the one this page
  * booted from, only while the tab is visible. The desktop app updates through its own flow
@@ -11,8 +12,10 @@
 import { atom, computed } from 'nanostores'
 
 import { type ApplyConditions, entryModuleOf, isNewerBuild, mayApplyOnNewChat } from '@/lib/deployed-build'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 
 import { $workingSessionIds } from './session-states'
+import { holdsUnsentInput } from './unsent-input'
 import { $voiceStreamPaintOwners } from './voice-stream-paint'
 
 export interface DeployedBuildProbe {
@@ -42,6 +45,9 @@ export const $applyConditions = computed(
   [$workingSessionIds, $voiceStreamPaintOwners],
   (working, voice): ApplyConditions => ({ workingChats: working.length, voiceActive: voice > 0 })
 )
+
+/** A reload now cuts no running work short and drops no attachment or message edit. */
+const mayReloadByItself = () => mayApplyOnNewChat($applyConditions.get()) && !holdsUnsentInput()
 
 export async function checkForNewVersion(probe: DeployedBuildProbe): Promise<void> {
   if ($newVersionReady.get()) {
@@ -103,7 +109,46 @@ export function watchForNewVersion(probe: DeployedBuildProbe = browserBuildProbe
 
 /** A new chat was opened: load the waiting build if that interrupts nothing. True when it reloads. */
 export function applyNewVersionOnNewChat(reload: () => void = () => window.location.reload()): boolean {
-  if (!$newVersionReady.get() || !mayApplyOnNewChat($applyConditions.get())) {
+  if (!$newVersionReady.get() || !mayReloadByItself()) {
+    return false
+  }
+
+  reload()
+
+  return true
+}
+
+const RELOADED_FROM_KEY = 'hermes.desktop.missingChunkReload.v1'
+
+/** One automatic reload per build and tab: hosts mid-rollout can keep answering with the old page. */
+function claimReloadFrom(build: null | string): boolean {
+  try {
+    if (!build || sessionStorage.getItem(RELOADED_FROM_KEY) === build) {
+      return false
+    }
+
+    sessionStorage.setItem(RELOADED_FROM_KEY, build)
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Part of this page's build could not be fetched and its place shows an error. When the host serves a
+ *  newer build, load it if that interrupts nothing; otherwise the error offers the reload and the
+ *  chat's notice says a new version is ready. True when it reloads. */
+export async function applyNewVersionOnMissingChunk(
+  probe: DeployedBuildProbe = browserBuildProbe(),
+  reload: () => void = () => window.location.reload()
+): Promise<boolean> {
+  if (!isBrowserHostedDesktop()) {
+    return false
+  }
+
+  await checkForNewVersion(probe)
+
+  if (!$newVersionReady.get() || !mayReloadByItself() || !claimReloadFrom(probe.running)) {
     return false
   }
 

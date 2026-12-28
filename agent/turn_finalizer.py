@@ -913,6 +913,9 @@ def finalize_turn(
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
         review_skills=_should_review_skills, vetoed=vetoed,
     )
+    from agent.title_generator import settle_title_from_answer
+    settle_title_from_answer(
+        agent, final_response, stopped=interrupted or failed or vetoed or _exit_failure is not None)
 
     # compression.prepare_ahead (default on): near the trigger, write the next compaction summary
     # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a

@@ -31,6 +31,7 @@ import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frPromptCache } from './fr_prompt_cache'
 import { frReportExport } from './fr_report_export'
+import { frReviewContext } from './fr_review_context'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -145,7 +146,7 @@ export const frOverrides = {
       reason: {
         finishSignIn: 'Terminez la connexion dans votre navigateur.',
         reconnect: 'Reconnectez-vous pour que cette application continue de fonctionner.',
-        serverError: 'Le serveur a refusé la connexion.',
+        serverError: 'Hermes n’a pas pu se connecter à ce serveur.',
         serverNeedsAuth: 'Connectez-vous pour que ce serveur puisse répondre.'
       }
     },
@@ -4395,6 +4396,9 @@ export const frOverrides = {
     queueStuckTitle: "Message en file d'attente non envoyé",
     queueStuckBody:
       "Un tour en file d'attente a continué à échouer lors de l'envoi. Il est toujours en file d'attente — essayez de l'envoyer à nouveau.",
+    queueUnsavedTitle: "Message en file d'attente non enregistré",
+    queueUnsavedBody:
+      "Hermes n'a pas pu enregistrer votre message en file d'attente sur cet appareil. Il sera tout de même envoyé, mais gardez Hermes ouvert jusque-là, sinon le message sera perdu.",
     queueDroppedTitle: "Élément en file d'attente abandonné",
     queueDroppedBody:
       "Cette entrée d'arrière-plan a été abandonnée car sa session n'a pas pu être reprise après plusieurs tentatives. Le reste de la file d'attente est inchangé.",
@@ -4593,6 +4597,7 @@ export const frOverrides = {
       scopeLastTurn: 'Dernier tour',
       pinnedTo: title => `Épinglé à ${title}`,
       pinnedToOtherChat: 'Épinglé à une autre discussion',
+      ...frReviewContext,
       commit: 'Valider',
       commitAndPush: 'Valider et pousser',
       commitPlaceholder: shortcut => `Message (${shortcut} pour valider)`,

@@ -5931,7 +5931,7 @@ export interface CanonicalPendingAdmission {
   detached_hold?: CanonicalDetachedHold | null
   input_id: string
   text: string
-  controls?: ('steer' | 'replace')[] | null
+  controls?: ('steer' | 'replace' | 'send_next')[] | null
   steering?: boolean | null
   client?: CanonicalClientLabel | null
   automation?: boolean | null
@@ -8184,6 +8184,8 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
+  /** Run a still-queued admission next, alone, ahead of the rest of the FIFO, and interrupt the turn running now. It also resumes a queue a Stop held. An admission that already started answers its receipt and interrupts nothing. Refusals: admission_started (it already settled), unsupported_control, not_found. */
+  'prompt.send_queued_next': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
@@ -8273,6 +8275,7 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.replace_queued',
   'prompt.resolve_unknown',
   'prompt.resume_queue',
+  'prompt.send_queued_next',
   'prompt.steer_queued',
   'prompt.submit',
   'rollback.file_history',

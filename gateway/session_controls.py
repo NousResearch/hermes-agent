@@ -140,6 +140,7 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                               'prompt.send_queued_next',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
@@ -731,7 +732,15 @@ class AuthorityConnection:
         # never part of the frozen launch request (#143653: the Hermes-Relay app sends it on every create).
         params.pop('cols', None)
         if title is None:
-            return await self._create(params, None)
+            if not (params.get('editor') or {}).get('mcp_servers'):
+                return await self._create(params, None)
+            # The editor's servers start off the loop: a retry of the same request waits for the first
+            # attempt and gets its session, instead of starting (and stopping) the same servers again.
+            params.setdefault('request_id', uuid.uuid4().hex)
+            locks = vars(self.authority).setdefault('_editor_create_locks', weakref.WeakValueDictionary())
+            lock = locks.setdefault((self.actor.subject, params['request_id']), asyncio.Lock())
+            async with lock:
+                return await self._create(params, None)
         # ``-c <title> --create-if-missing``: resolve -> create -> title is one owner step per
         # authority (the commits run off the loop), so concurrent programmatic callers converge.
         lock = getattr(self.authority, '_titled_create_lock', None)
@@ -741,7 +750,7 @@ class AuthorityConnection:
             return await self._create(params, title)
 
     async def _create(self, params, title):
-        from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
+        from gateway.session_local import commit_local_session, stage_client_session, staged_creation_follows
         from gateway.session_local_recovery import restore_local_session
         from gateway.session_local_title import resolve_settled_title, title_new_session
         from gateway.session_policy import BYPASS_FIELDS
@@ -779,9 +788,9 @@ class AuthorityConnection:
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
-            ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
-                                      client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+            ref = await stage_client_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
+                                             client_local=self.native_owner,
+                                             desktop_local=getattr(self.transport, 'desktop_local', False))
             if held is not None:
                 from gateway.session_bot import _displace_bot_chat
                 logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)

@@ -241,6 +241,32 @@ describe('a chat whose resume stalls on a healthy connection', () => {
     }
   })
 
+  it('resumes a pop-out on the profile its URL names after a reload (#168649)', () => {
+    vi.useFakeTimers()
+    const previous = window.location.href
+    const pin = { connectionId: 'local', profile: 'alpha' }
+    const owner = expect.objectContaining({ connectionId: 'local', profile: 'beta' })
+    const resumeSession = vi.fn<Props['resumeSession']>(async () => undefined)
+    try {
+      // What a reload leaves: the window opened for alpha, its hash on a beta chat, and no request in memory.
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=local&profile=alpha#/session-1?profile=beta')
+      const props = strandedProps(resumeSession, { locationSearch: '?profile=beta' })
+      const { rerender } = render(<Harness {...props} />)
+      rerender(<Harness {...props} resumeFailedSessionId="session-1" />)
+      advance(resumeRetryDelayMs(0))
+      rerender(<Harness {...props} gatewayState="closed" />)
+      rerender(<Harness {...props} />)
+      expect(resumeSession.mock.calls.map(call => call[2])).toEqual([owner, owner, owner])
+
+      rerender(<Harness {...props} locationPathname="/another" locationSearch="" routedSessionId="another" />)
+      expect(resumeSession).toHaveBeenLastCalledWith('another', true, pin)
+    } finally {
+      cleanup()
+      $resumeVisit.set({ expiredSequence: 0 })
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
   it('follows the chat owner machine, not the window socket', () => {
     vi.useFakeTimers()
     const resumeSession = vi.fn(async () => undefined)

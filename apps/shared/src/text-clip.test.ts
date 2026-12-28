@@ -10,7 +10,17 @@ const hasLoneSurrogate = (text: string) => /\p{Surrogate}/u.test(text)
 describe('text clipping', () => {
   it('cuts only between whole characters, within the budget, for every cut point', () => {
     // Flags, skin tones, ZWJ families, keycaps, combining accents, CJK and astral symbols.
-    const corpus = ['🇨🇳 每日简报', 'hi 👋🏽 there', 'a👨‍👩‍👧‍👦b', '1️⃣ step', 'e\u0301te\u0301', '🧩🧩🧩 x', 'plain ascii text']
+    const corpus = [
+      '🇨🇳 每日简报',
+      'hi 👋🏽 there',
+      'a👨‍👩‍👧‍👦b',
+      '1️⃣ step',
+      'e\u0301te\u0301',
+      '🧩🧩🧩 x',
+      'plain ascii text',
+      // Longer than the helper's look-ahead: flags pair up from the start of their run.
+      `trip-${'🇯🇵'.repeat(30)}`
+    ]
 
     for (const text of corpus) {
       const clusters = graphemes(text)

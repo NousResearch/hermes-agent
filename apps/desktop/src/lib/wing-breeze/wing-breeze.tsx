@@ -36,7 +36,10 @@ export function WingBreeze({ src, settings, playing = true, speed = 1, className
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const apiRef = useRef<MountedWingBreeze | null>(null)
   // settings objects are often re-created on render; compare by value (masks by identity)
-  const key = useMemo(() => JSON.stringify(settings ?? {}, (k, v) => (k === 'mask' ? (v ? '[mask]' : null) : v)), [settings])
+  const key = useMemo(
+    () => JSON.stringify(settings ?? {}, (k, v) => (k === 'mask' ? (v ? '[mask]' : null) : v)),
+    [settings]
+  )
   const latest = useRef(settings)
   latest.current = settings
   const ready = useRef(onReady)
@@ -46,7 +49,9 @@ export function WingBreeze({ src, settings, playing = true, speed = 1, className
   useEffect(() => {
     let dead = false
     const canvas = canvasRef.current
-    if (!canvas) {return}
+    if (!canvas) {
+      return
+    }
     // The mount itself hands back an inert handle when the canvas or the picture is unusable; this
     // swallow is the last guard, so a rejected mount never reaches the renderer as an unhandled one.
     mountWingBreeze(canvas, { src, settings: latest.current, autoplay: playing, speed })
@@ -68,8 +73,15 @@ export function WingBreeze({ src, settings, playing = true, speed = 1, className
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [src, speed])
 
-  useEffect(() => { apiRef.current?.update(latest.current ?? {}) }, [key])
-  useEffect(() => { const a = apiRef.current; if (a) {(playing ? a.play() : a.pause())} }, [playing])
+  useEffect(() => {
+    apiRef.current?.update(latest.current ?? {})
+  }, [key])
+  useEffect(() => {
+    const a = apiRef.current
+    if (a) {
+      playing ? a.play() : a.pause()
+    }
+  }, [playing])
 
   return <canvas aria-hidden="true" className={className} ref={canvasRef} style={{ display: 'block', ...style }} />
 }

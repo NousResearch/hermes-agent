@@ -30,11 +30,7 @@ import {
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
-import {
-  isSessionOwnerRoute,
-  type SessionOwnerScope,
-  type SessionProfileRoute
-} from '@/store/session-request-router'
+import { isSessionOwnerRoute, type SessionOwnerScope, type SessionProfileRoute } from '@/store/session-request-router'
 import {
   focusedSessionNeedsRoute,
   focusedSessionWorkspaceScope,
@@ -297,10 +293,7 @@ export function openSession(
     // Nothing to jump to, but an open tab may still be an empty "New session" —
     // that's the tab the user would have typed into, so spend it rather than
     // stacking a second blank one beside it.
-    if (
-      spendBlankDraft &&
-      reuseBlankDraftTile(storedSessionId, workspaceScope)
-    ) {
+    if (spendBlankDraft && reuseBlankDraftTile(storedSessionId, workspaceScope)) {
       noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused: 'tile' })
 
       return

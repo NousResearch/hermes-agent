@@ -137,6 +137,34 @@ async def test_an_unreadable_bundle_file_does_not_break_a_listed_skill(skills, t
     assert reply == "ADMITTED" and "BODY-OF-open-skill" in admitted
 
 
+FOLDED = {"goal-add": "subgoal", "model-runtime": "codex-runtime", "status-egress": "egress", "help-pages": "commands"}
+
+
+@pytest.mark.parametrize("name", [*FOLDED, "goal-add-bundle"])
+@pytest.mark.asyncio
+async def test_a_retired_command_in_the_list_opens_no_skill_or_bundle(skills, tmp_path, name):
+    """``subgoal`` in the list grants the ``goal-add`` permission key, not a skill that carries that name."""
+    slug = name.removesuffix("-bundle")
+    if name == slug:
+        (tmp_path / "skills" / slug).mkdir()
+        (tmp_path / "skills" / slug / "SKILL.md").write_text(f"---\nname: {slug}\ndescription: d\n---\n\nBODY-OF-{slug}\n")
+    else:
+        (tmp_path / "skill-bundles" / f"{slug}.yaml").write_text(f"name: {slug}\nskills:\n  - admin-skill\n")
+    for listed, loads in ((FOLDED[slug], False), (slug, True)):
+        reply, admitted = await _send({**GATED, "user_allowed_commands": [listed]}, MEMBER, f"/{slug} do it")
+        assert ("BODY-OF-" in admitted) is loads
+        assert (f"/{slug} is admin-only" in reply) is not loads
+
+
+def test_a_chat_of_unknown_type_lists_only_the_names_both_scopes_list():
+    from gateway.slash_access import policy_for_chat_type
+
+    policy = policy_for_chat_type({
+        "allow_admin_from": [ADMIN], "user_allowed_commands": ["a_skill", "b"],
+        "group_allow_admin_from": [ADMIN], "group_user_allowed_commands": ["/A-skill", "c"]}, "")
+    assert policy.listed_names == {"a-skill"}
+
+
 def _discord(extra: dict) -> dict:
     return {Platform.DISCORD: PlatformConfig(enabled=True, token="***", extra=extra)}
 

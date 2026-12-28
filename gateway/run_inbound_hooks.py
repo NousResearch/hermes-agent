@@ -364,18 +364,23 @@ class GatewayInboundHooksMixin:
         stacks, else None. Skill and bundle commands are never in the registry either, so the early gate
         never fires for them: under ``allow_admin_from`` a non-admin needs each one in
         ``user_allowed_commands``, in any ``-``/``_`` spelling (Telegram shows ``_``)."""
-        from gateway.slash_access import policy_for_runner_source
+        from gateway.slash_access import admin_only_reply, policy_for_runner_source
         if (route := event._loop_route) is not None:
             # A /loop tick runs under the chat's saved source, whose user is whoever opened the session:
             # judge the member who set the loop. A loop without a route was set by the operator, in the CLI.
             if not route:
                 return None
             source = replace_source(source, user_id=route.get("user_id"))
-        listed = policy_for_runner_source(self, source).user_runnable_commands
+        policy = policy_for_runner_source(self, source)
+        if policy.is_admin(source.user_id):
+            return None
         for name in (key.lstrip("/") for key in keys):
-            spellings = [c for c in listed if c.replace("_", "-") == name.replace("_", "-")]
-            if (denied := self._check_slash_access(source, name, *spellings)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                return denied
+            if name.lower().replace("_", "-") not in policy.listed_names:
+                logger.info(
+                    "Skill command /%s denied for %s:%s (not admin, not in user_allowed_commands)",
+                    name, source.platform.value if source.platform else "?", source.user_id,
+                )
+                return admin_only_reply(policy, name)
         return None
 
     async def _hm_busy_plugin_command(

@@ -18,6 +18,13 @@ export const REVIVE_SERIALIZE_OPTIONS = {
   scrollback: PERSISTENT_SESSION_SCROLLBACK
 } as const
 
+// Snapshots saved before that change still hold the full-screen view: the
+// serializer writes it after the main screen, behind one switch to it. Quitting
+// mid-vim to install an update is how most of them reach this version.
+const ALT_SCREEN_SWITCH = '\x1b[?1049h'
+
+export const mainScreenHistory = (saved: string): string => saved.split(ALT_SCREEN_SWITCH, 1)[0]
+
 function readEscapeSequence(data: string, index: number) {
   if (data.charCodeAt(index) !== 0x1b || index + 1 >= data.length) {
     return null

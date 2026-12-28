@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm'
 import { describe, expect, it } from 'vitest'
 
 import { parseOscCwd } from './cwd-tracking'
+import { createReviveHistory } from './revive-history'
 import { cleanReviveSnapshot, isIdlePromptOnly, REVIVE_SERIALIZE_OPTIONS } from './revive-snapshot'
 
 // A default-PowerShell idle prompt: no blank-line separator before it.
@@ -92,6 +93,32 @@ describe('relaunch restore of a tab quit while a full-screen program ran', () =>
     expect(after.modes.mouseTrackingMode).toBe('none')
     expect(after.modes.bracketedPasteMode).toBe(false)
     expect(after.modes.applicationCursorKeysMode).toBe(false)
+    expect(rows).toContain('notes.md  src')
+    expect(rows).not.toContain('~')
+    before.dispose()
+    after.dispose()
+  })
+
+  it('shows the history of a snapshot an older version saved with the full-screen view in it', async () => {
+    const before = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 })
+    const serializer = new SerializeAddon()
+
+    before.loadAddon(serializer)
+    await writeAll(before, 'user@host:~$ ls\r\nnotes.md  src\r\nuser@host:~$ vim notes.md\r\n')
+    await writeAll(before, '\x1b[?1049h\x1b[H\x1b[2J# notes\r\n' + '~\r\n'.repeat(21) + '\x1b[?1000h')
+
+    const saved = cleanReviveSnapshot(serializer.serialize({ scrollback: 200 }))
+    const after = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 })
+    const history = createReviveHistory(after, saved, () => false)
+
+    history.restore()
+    await history.ready
+
+    const rows = Array.from({ length: after.buffer.active.length }, (_, i) =>
+      after.buffer.active.getLine(i)?.translateToString(true)
+    )
+
+    expect(after.buffer.active.type).toBe('normal')
     expect(rows).toContain('notes.md  src')
     expect(rows).not.toContain('~')
     before.dispose()

@@ -1589,6 +1589,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         result["auto_media_suffix"] = "\n" + "\n".join(unique_tags)
         return final_response + result["auto_media_suffix"]
 
+    def _store_auto_media(self, session_id: str, persisted_turn: dict | None, media_meta: dict) -> None:
+        """Keep the added tags on the reply's own row, so whoever reads the stored reply gets these files too."""
+        row_id = (persisted_turn or {}).get("final_assistant_row_id")
+        if media_meta and row_id is not None:
+            self._runner.session_store.set_reply_display(session_id, row_id, media_meta)
+
     def run_sync(self):
         from contextlib import ExitStack
         from gateway.session_policy import (bind_turn_workspace, policy_for_source, policy_scope,
@@ -1902,6 +1908,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     "agent_persisted": _agent_persisted_flag(result, agent)}
         final_response = self._append_auto_media_tags(final_response, result, agent_history, history_media_paths)
         media_meta = {"auto_media_suffix": result["auto_media_suffix"]} if "auto_media_suffix" in result else {}
+        self._store_auto_media(effective_session_id, persisted_turn, media_meta)
         # Auto-titling runs at TURN START (agent/turn_context.py) from the user's message alone, so a
         # failed/interrupted turn is still titled.
         return {

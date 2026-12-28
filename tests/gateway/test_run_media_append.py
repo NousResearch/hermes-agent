@@ -134,3 +134,37 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+def test_a_stored_reply_is_read_back_with_the_media_it_was_delivered_with(tmp_path):
+    """Desktop redraws a finished reply from its stored row: both history reads show the added file, a page
+    without the tool rows included, while the stored words the model reads again stay its own."""
+    from types import SimpleNamespace
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.session import SessionSource, SessionStore
+    from hermes_cli.web_routers.sessions import _project_for_display
+    from persistence_assembly import close_stores_under
+    from tests.fixtures.storage_read import transcript_rows
+    from tui_gateway import server
+
+    store = SessionStore(tmp_path / "sessions", GatewayConfig())
+    sid = store.get_or_create_session(SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")).session_id
+    turn = _video_turn("c1", NEW)
+    for message in turn:
+        store.append_to_transcript(sid, message)
+    db = store._persistence_for_session_id(sid)
+    receipt = {"final_assistant_row_id": transcript_rows(db, sid)[-1]["id"]}
+    runner = object.__new__(TurnRunner)
+    runner._runner = SimpleNamespace(session_store=store)
+    result = {"messages": turn}
+
+    live = runner._append_auto_media_tags(turn[-1]["content"], result, [], set())
+    runner._store_auto_media(sid, receipt, {"auto_media_suffix": result["auto_media_suffix"]})
+    stored = transcript_rows(db, sid)[-1]
+    close_stores_under(db.scope.profile_dir)
+
+    assert live.endswith(f"MEDIA:{NEW}")
+    assert server._history_to_messages([stored])[-1]["text"] == live
+    assert _project_for_display([stored])[-1]["display_content"] == live
+    assert stored["content"] == turn[-1]["content"]

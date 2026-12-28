@@ -331,7 +331,7 @@ class GatewayTurnPersistenceMixin:
             return footer, response
         if source.platform == Platform.LOCAL:
             row_id = (agent_result.get("persisted_turn") or {}).get("final_assistant_row_id")
-            if row_id is None or not await self.async_session_store.set_reply_footer(session_id, row_id, footer):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if row_id is None or not await self.async_session_store.set_reply_display(session_id, row_id, {"runtime_footer": footer}):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return "", response
             from gateway.session_results import execution_result
             captured = (execution_result.get() or {}).get("result")

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent import turn_context as tc
-from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.compaction.turn.preflight_flow import run_turn_start_compaction
 from agent.compaction.context_accounting import capture_usage_anchor
 from persistence.conversation.messages import ConversationRequest, NewMessage
@@ -67,7 +67,7 @@ def _turn_start(ask: str, *, gap: int = 0, provider: str = "openrouter", memory_
         db.messages.append_batch("s", [NewMessage.from_live(m) for m in _rows(ask)])
         before = _stored(db)
         idx = len(before) - 1
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = THRESHOLD

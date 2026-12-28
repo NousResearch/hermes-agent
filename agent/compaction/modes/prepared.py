@@ -253,6 +253,7 @@ def defer_for_running_prepared(
     request_tokens: Any,
     *,
     provider_overflow: bool = False,
+    active_system_prompt: Optional[str] = None,
 ) -> bool:
     """Defer synchronous compression while a matching prepared pass is already running and the request fits
     the model window (``request_exceeds_model_window`` with the next output reserve). Arms
@@ -272,10 +273,10 @@ def defer_for_running_prepared(
         return False
     if isinstance(request_tokens, bool) or not isinstance(request_tokens, int) or request_tokens < 0:
         return False
-    from agent.compaction.persistence.locks import request_exceeds_model_window
+    from agent.turn_api_request import projected_request_fits
 
     reserve = _next_output_reserve(agent)
-    fits = reserve is not None and request_exceeds_model_window(agent, request_tokens + reserve) is False
+    fits = reserve is not None and projected_request_fits(agent, messages, active_system_prompt, request_tokens, reserve)
     pending = _matching_running_pass(compressor, prepared, messages, session_id) if fits else None
     from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
 
@@ -889,7 +890,7 @@ class PreparedCompaction:
 
 def _pass_failure_class(worker: Any) -> str:
     """The class an inline attempt logs for this failed summary call: a terminal failure first."""
-    from agent.context_compressor import _TERMINAL_SUMMARY_FAILURES
+    from agent.compaction.context_compressor import _TERMINAL_SUMMARY_FAILURES
 
     terminal = next((cls for flag, cls, _ in _TERMINAL_SUMMARY_FAILURES if getattr(worker, flag, False)), None)
     return terminal or (worker._active_compression_telemetry or {}).get("failure_class") or "summary_generation_failed"

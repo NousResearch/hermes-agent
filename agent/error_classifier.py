@@ -126,9 +126,8 @@ _BILLING_PATTERNS = (
     "billing hard limit", "exceeded your current quota", "account is deactivated", "plan does not include",
     "out of extra usage", "out of funds", "run out of funds", "balance_depleted", "insufficient funds",
     "can only afford",
-    # OpenRouter org-level monthly cap arrives as 403 "Budget limit exceeded (monthly limit)" (#107166):
-    # account exhaustion, not a credential problem.
-    "budget limit exceeded",
+    # Monthly caps, not a bad request or key: Anthropic Console account/workspace 400 (#80553), OpenRouter org 403 (#107166).
+    "specified api usage limits", "specified workspace api usage limits", "budget limit exceeded",
     *_FREE_TIER_REFUSAL_PATTERNS,
     # LiteLLM proxies word a hard cap as "hard billing limit" (structured twin:
     # ``terminal_quota_exhausted`` in _BILLING_ERROR_CODES). "terminal billing
@@ -1085,9 +1084,10 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # strips Anthropic thinking blocks and resends the same encrypted item forever.
     if status == 400 and (c.code == "thinking_signature_invalid" or "thinking_signature_invalid" in msg):
         return _V_INVALID_ENCRYPTED
-    # Anthropic thinking-block 400s (signature mismatch after transcript mutation, or a sealed blob
-    # the upstream cannot open). Not gated on provider — OpenRouter proxies Anthropic errors.
-    if status == 400 and _is_anthropic_thinking_rejection(msg):
+    # Replayed reasoning the upstream cannot open: an Anthropic thinking block (400, also proxied by OpenRouter),
+    # or OpenRouter's 404 once /model, openrouter/auto or changed routing left the endpoint that sealed it.
+    if (status == 400 and _is_anthropic_thinking_rejection(msg)) or (
+            "encrypted payloads can only be replayed to the endpoint" in msg):
         return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:
@@ -1107,8 +1107,7 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     ) or ("invalid json schema" in msg and "regex lookaround" in msg and "not supported" in msg)
     if status == 400 and grammar_hit and _NO_USER_QUERY_SIGNAL not in msg:
         return _v(_R.llama_cpp_grammar_pattern)
-    # xAI Grok entitlement as an SSE ``type=error`` frame: no status, matches no
-    # pattern list, would otherwise burn max_retries as ``unknown``.
+    # xAI Grok entitlement as a status-less SSE ``type=error`` frame; ``unknown`` would burn max_retries.
     if "do not have an active grok subscription" in msg or ("out of available resources" in msg and "grok" in msg):
         return _V_AUTH_FALLBACK
     return None
@@ -1369,40 +1368,35 @@ def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
 
 
 def _status_403(c: _Ctx) -> Verdict:
-    # Billing and WAF verdicts stay decisive even when the body also carries a
-    # transient-looking code: a "Budget limit exceeded" or a CDN block page
-    # wrapped in ``type=server_error`` needs rotation or WAF fallback, not a
-    # retry loop on the same credential.
+    # Billing and WAF verdicts stay decisive even when the body also carries a transient-looking code
+    # (a CDN block page wrapped in ``type=server_error``): a retry loop on the same key cannot help.
     xai_spend = c.provider_slug == "xai-oauth" and c.code == _XAI_SPENDING_LIMIT_ERROR_CODE
-    # A provider's own structured spending-limit code outranks its type label; anything else that
-    # calls itself a permission refusal is an access-control block — a different provider or a key
-    # with the right allowance can serve it, the credential in hand never did anything wrong.
-    # A permission type is generic: a region or workspace-reasoning code on the same body names the
-    # specific cause, and a reasoning refusal must stop rather than fall back.
+    # A provider's own structured spending-limit code outranks its type label; any other permission
+    # refusal is an access-control block, not a bad key. The type is generic: a region or
+    # workspace-reasoning code on the same body names the cause, and a reasoning refusal must stop.
     if not xai_spend and _permission_refusal_403(c):
         return _region_403(c) or _reasoning_403(c) or _V_POLICY_BLOCKED
     billing = xai_spend or any(p in c.msg for p in _403_404_WALL_PATTERNS)
     if billing:
         return _V_BILLING
-    # The provider itself refuses the request by region/territory (#148727): the key reached it and
-    # was accepted, so this is not auth and rotation is wrong. Checked before the WAF markers so a
-    # provider body that mentions both still reads as a region refusal.
+    # Refused by region (#148727): the key was accepted, so not auth and no rotation. Before the WAF
+    # markers, so a provider body that mentions both still reads as a region refusal.
     if region := _region_403(c):
         return region
-    # A WAF/CDN in front of the provider answered, not the provider: the credential never
-    # reached it, so key guidance and credential rotation are wrong (#53099, #70566). Gated on
-    # 403 and on established block/challenge markers; any other 403 stays auth.
+    # A WAF/CDN answered, not the provider: the credential never reached it, so key guidance and
+    # rotation are wrong (#53099, #70566). Established block/challenge markers only.
     if any(p in c.msg for p in _UPSTREAM_BLOCKED_PATTERNS):
         return _V_UPSTREAM_BLOCKED
     if reasoning := _reasoning_403(c):
         return reasoning
-    # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
-    # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
-    # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
+    # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after 2m)", #42167).
+    # Only the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
     # fairshare bodies) is not the refusal saying it will lift.
     reset = reset_delay_from_message(c.msg)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
+    if throttled := _throttle_behind_auth_status(c):
+        return throttled
     if c.code in _403_TRANSIENT_CODES:
         return _V_OVERLOADED
     if _explicit_error_code_field(c.body) == "server_error" and any(
@@ -1413,27 +1407,34 @@ def _status_403(c: _Ctx) -> Verdict:
 
 
 def _status_404(c: _Ctx) -> Verdict:
-    # Structured billing code first, as in _status_429: this handler always returns,
-    # so _by_error_code never sees it; a bare "Not Found" message has nothing to match.
+    # Structured billing code first, as in _status_429: _by_error_code never sees a 404's code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict
-    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404
-    # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
-    # unknown so the real error surfaces instead of a silent misreported fallback.
+    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404 page not found", #78796).
+    # A generic 404 (wrong path, proxy glitch) stays unknown so the real error surfaces.
     return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
 
 
+# The structured code/type is the proof; wording alone is not, since a key refusal may mention limits.
+_THROTTLE_CODES = frozenset({"rate_limit_exceeded", "rate_limit_error", "usage_limit_reached"})
+
+
+def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
+    """The 429 verdict for a 401/403 whose ``error.code`` or ``error.type`` names a limit."""
+    err = _error_payload(c.body)
+    named = {str(err.get(key) or "").strip().lower() for key in ("code", "type")} | {c.code}
+    return _status_429(c) if named & _THROTTLE_CODES and c.code not in _BILLING_ERROR_CODES else None
+
+
 def _status_429(c: _Ctx) -> Verdict:
-    # A structured billing code is decisive: LiteLLM stamps
-    # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
-    # this handler always returns, so _by_error_code never sees the code.
+    # A structured billing code is decisive (LiteLLM stamps ``terminal_quota_exhausted``, a hard cap, on
+    # 429s), and this handler always returns, so _by_error_code never sees the code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
-    # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
-    # key instead of burning the pool (#14038).
+    # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same key (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
         return _V_OVERLOADED
     # OpenRouter-wrapped upstream 429: the key is healthy — fall back, don't bench.
@@ -1445,10 +1446,8 @@ def _status_429(c: _Ctx) -> Verdict:
     transient = _has_usage_limit_transient_signal(c.msg, body, c.headers)
     if not transient and any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_BILLING
-    # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing
-    # phrases) are billing ONLY when the body is not itself a rate-limit phrase
-    # ("Rate limit exceeded" contains "limit exceeded") and carries no reset/
-    # retry signal (#93419, #39441).
+    # Quota walls as 429 (Anthropic ``usage_limit_reached``, "quota", billing phrases) are billing ONLY
+    # when the body is not itself a rate-limit phrase and carries no reset/retry signal (#93419, #39441).
     quota_wall = c.code == "usage_limit_reached" or any(
         p in c.msg for p in ("usage_limit_reached",) + _USAGE_LIMIT_PATTERNS + _ACCOUNT_WALL_PATTERNS
     )
@@ -1673,10 +1672,9 @@ def _is_connect_flavored_refusal(msg: str) -> bool:
     return any(p in msg for p in _CONNECT_REFUSAL_PATTERNS) or bool(_CONNECT_TO_UPSTREAM_RE.search(msg))
 
 
-# An auth edge relaying its OWN upstream failure inside a 401 never judged the credential either.
-# openai-codex under load: `401: authentication failed (status=503): {"error":"Too many concurrent
-# requests"}`; the same login succeeds seconds later. The wrapped status picks the verdict; revoked/
-# invalid-key wording beside the wrapper keeps the auth reading.
+# An auth edge relaying its OWN upstream failure inside a 401 never judged the credential either (openai-codex:
+# `401: authentication failed (status=503): {"error":"Too many concurrent requests"}`). The wrapped status
+# picks the verdict; revoked/invalid-key wording beside the wrapper keeps the auth reading.
 _WRAPPED_STATUS_RE = re.compile(
     r"\b(?:authentication failed|failed to authenticate)\s*\(\s*(?:http\s+)?(?:status\s*[:=]\s*)?(429|5\d\d)\s*\)")
 _WRAPPED_STATUS_VERDICTS = {"429": _V_RATE_LIMIT, "503": _V_OVERLOADED, "529": _V_OVERLOADED,
@@ -1696,7 +1694,8 @@ def _status_401(c: _Ctx) -> Verdict:
     wrapped = _WRAPPED_STATUS_RE.search(c.msg)
     if wrapped:
         return _WRAPPED_STATUS_VERDICTS.get(wrapped.group(1), _V_SERVER_ERROR)
-    return _V_OVERLOADED if "too many concurrent requests" in c.msg else _V_AUTH_ROTATE
+    busy = _V_OVERLOADED if "too many concurrent requests" in c.msg else _throttle_behind_auth_status(c)
+    return busy or _V_AUTH_ROTATE
 
 
 # 401 not retryable on its own (rotation/refresh run first, then the client-error abort path) EXCEPT
@@ -1885,6 +1884,9 @@ def _body_of(exc: Any) -> Optional[dict]:
     if isinstance(body, dict):
         return body
     response = getattr(exc, "response", None)
+    if isinstance(response, dict):  # botocore ClientError
+        err = response.get("Error")
+        return {"error": {"message": err.get("Message")}} if isinstance(err, dict) else None
     try:
         json_body = response.json() if response is not None else None
     except Exception:
@@ -1915,11 +1917,8 @@ def server_forbids_retry(error: Exception) -> bool:
 
 def _status_code_from_body(body: Any) -> Optional[int]:
     """Numeric HTTP error status (400-599) from ``error.code``/``code`` in a structured body.
-    An aggregator/relay can deliver the upstream failure only this way — as an
-    error object inside an HTTP-200 SSE stream — leaving the SDK to raise a
-    status-less ``APIError`` whose ``body`` carries the status (#121270). String
-    codes stay symbolic (``_code_from_payload``'s ``"400" is not a code``), unlike the
-    string-parsing text-SSE sibling ``chat_completion_helpers._status_code_from_payload``."""
+    A relay can deliver the upstream failure only as an error object inside an HTTP-200 SSE stream, which
+    the SDK raises status-less (#121270). String codes stay symbolic, unlike the text-SSE sibling."""
     if not isinstance(body, dict):
         return None
     error_obj = _error_obj(body)

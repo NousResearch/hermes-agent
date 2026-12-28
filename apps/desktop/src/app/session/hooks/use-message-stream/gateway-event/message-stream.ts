@@ -25,7 +25,7 @@ import { notify } from '@/store/notifications'
 import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
-import { providerWaitText, setSessionProviderWait } from '@/store/provider-wait'
+import { providerWaitText, setSessionModelThinking, setSessionProviderWait } from '@/store/provider-wait'
 import { setCurrentUsage, setTurnStartedAt } from '@/store/session'
 import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -502,6 +502,15 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // Play hearts only for the visible session so background turns stay quiet.
     if (isActiveEvent && (payload?.kind ?? 'vibe') === 'vibe') {
       burstVibeHearts()
+    }
+
+    return true
+  }
+
+  if (event.type === 'reasoning.started') {
+    // A stopped turn can still emit a frame or two before the backend notices.
+    if (sessionId && !deps.sessionInterrupted(sessionId)) {
+      setSessionModelThinking(sessionId, true)
     }
 
     return true

@@ -10,7 +10,7 @@ request.
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSION_CONTINUATION_USER_CONTENT,
     SUMMARY_PREFIX,
 )

@@ -340,7 +340,7 @@ class A2AAdapter(BasePlatformAdapter):
 
     @property
     def authorization_is_upstream(self) -> bool:
-        """Requests are authenticated in ``do_POST``; the gateway's A2A_ALLOWED_USERS list would
+        """Requests are authenticated in ``do_POST``; the gateway's own allowlists would
         otherwise reject peers (identity is a token-derived name or IP). Wrong credentials still 401.
 
         This is authorization delegated to the A2A bearer-token transport, not a fail-open: every request is
@@ -366,6 +366,8 @@ class A2AAdapter(BasePlatformAdapter):
         logger.info("A2A: serving Agent Card + JSON-RPC on http://%s:%s (%s) as %r; %d routed agent(s)", self.host, self.port,
                     "localhost-only" if self._security_context.localhost_only() else "REMOTE (bearer auth)", self.agent_name, len(self._agents))
         sec = self._security_context
+        if sec.localhost_only() and (note := security.unchecked_local_callers_note()):
+            logger.warning("A2A: %s", note)
         if sec.unusable_peer_tokens:
             logger.error("A2A: A2A_PEER_TOKENS is set but has no name:token pair (expected \"alice:tok1,bob:tok2\"); %s",
                          "only the shared A2A_BEARER_TOKEN is accepted." if sec.bearer_token

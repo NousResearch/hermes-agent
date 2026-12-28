@@ -96,7 +96,7 @@ The `/yolo` command is a **toggle** — each use flips the mode on or off:
 
 YOLO mode is available in both CLI and gateway sessions. `/yolo` applies only to the session it was typed in. It is saved with the session, so it survives a restart: a messaging chat keeps it across gateway restarts, and the TUI and the Desktop app keep it when you reopen or resume the session. On a messaging platform, `/new` and `/resume` start the next conversation with approvals back on.
 
-On a messaging platform, turning YOLO **on** takes a gateway admin (`allow_admin_from` / `group_allow_admin_from`, the same check `/approvals` uses; with no admins configured, every allowed user counts as one) and a chat only you are in: a DM or a per-user group session. It is refused in a chat or thread several people share (a shared thread, a group with `group_sessions_per_user: false`, a Slack group DM, an ntfy topic, a webhook route), because every member would inherit the bypass. Turning it **off** has no admin or shared-chat check, but the sender still needs access to `/yolo` itself (an admin, or a user whose `user_allowed_commands` / `group_user_allowed_commands` lists it).
+On a messaging platform, turning YOLO **on** takes a gateway admin (`allow_admin_from` / `group_allow_admin_from`, the same check `/approvals` uses; with no admin list set, every allowed user counts as one) and a chat only you are in: a DM or a per-user group session. It is refused in a chat or thread several people share (a shared thread, a group with `group_sessions_per_user: false`, a Slack group DM, an ntfy topic, a webhook route), because every member would inherit the bypass. Turning it **off** has no admin or shared-chat check, but the sender still needs access to `/yolo` itself (an admin, or a user whose `user_allowed_commands` / `group_user_allowed_commands` lists it).
 
 When YOLO is active, Hermes shows two persistent visual reminders so it's hard to forget that approval prompts are bypassed:
 
@@ -398,6 +398,16 @@ Local sessions (classic CLI, TUI, Desktop, ACP editor) follow the interactive CL
 - turns nobody typed in it: plugin `inject_message` turns, delegation completions, background-process and watch-pattern notices, `/loop` ticks, heartbeats, hosted-room tasks
 - `delegate_task` children and `/bg` / `/btw` side tasks
 - a viewer's turn that runs while no viewer who can approve is attached
+
+### Text sent to a background process [#process-stdin]
+
+A shell or interpreter started as a background `terminal` command reads further commands from its stdin. Text sent there with `process_manage` (`write`, `submit`, `close`) is checked as the text of a `terminal` command is: the deny rules, the hardline blocklist and the patterns above apply, and a flagged line gets the same prompt, or the same `cron_mode`, `single_query_mode` or `unattended_mode` decision. A refused call writes nothing. A process that has exited or has no stdin answers with that error and nobody is asked.
+
+The check reads finished lines. Text sent without a line end is written at once and remembered; when a later call ends the line (a line end, an end-of-input character, or `close`), the line is checked as a whole, the new part is also checked on its own, and the call is written only if both pass. Several lines finished by one call are checked together. Remembered text is dropped only where the program's line is over: at a newline, or at the Enter a PTY gets, unless a backslash continues the line. Text before an end-of-input character, before a `close` on a PTY, or before a carriage return on a pipe stays remembered. Text from a refused line that was already written stays typed into the process and is checked again with whatever ends that line.
+
+Length alone never refuses input. An unfinished line is remembered whole up to 4,096 characters, the longest text without a command separator that the check reads, so a line up to that length is checked as one line however many calls it took. Past that it is checked as it stands, where a part can be refused that the whole line would not be, and only its last 2,048 characters are carried on. Text too large for the check to read as one command (for example more than 4,096 characters with no command separator or line end in it, or more than 128,000 characters in all), which `terminal` refuses unread, is checked here in overlapping windows of 4,096 characters, each starting 2,048 after the one before, and all of them before any of it is written. In such text a flagged command spread wider than the overlap can go unrecognised, and a window can be refused where the whole text would pass. Each window is one more check: very large input takes noticeably longer to send.
+
+This is the same text check, with the same limits, and it reads the text sent, not what the program makes of it. It does not follow state a program keeps from one line to the next (a shell variable set on one line and used on a later one), editing keys and control characters, or input a program acts on before a line ends.
 
 ### Approval Flow (CLI)
 

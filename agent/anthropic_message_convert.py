@@ -12,6 +12,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from session_rules.replay_blocks import without_closed_summary_reasoning
+
+_SIGNED_ROUTES = ("native", "minimax")  # routes that verify thinking signatures (anthropic_thinking_route)
 
 logger = logging.getLogger(__name__)
 
@@ -775,7 +778,10 @@ def convert_messages_to_anthropic(
     extracted into its own param (a string, or a block list when cache_control is present).
     ``base_url``/``model`` drive thinking-signature policy — unknown third-party relays strip
     signatures (they cannot verify them); Kimi-family endpoints/models keep unsigned
-    reasoning_content-derived blocks, which Kimi requires even when empty."""
+    reasoning_content-derived blocks, which Kimi requires even when empty. On signed routes a summary
+    carrier whose tool loop has closed sends no thinking (``without_closed_summary_reasoning``)."""
+    if anthropic_thinking_route(base_url, model) in _SIGNED_ROUTES:
+        messages = without_closed_summary_reasoning(messages)
     system = None
     result: list[dict[str, Any]] = []
     for m in messages:

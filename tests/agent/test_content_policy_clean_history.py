@@ -11,7 +11,7 @@ the refused run's durable boundary row for the owner to drop.
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_truncation import handle_content_policy_refusal
 

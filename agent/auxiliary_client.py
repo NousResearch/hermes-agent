@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tu
 from urllib.parse import urlparse, parse_qs, urlunparse
 
 from agent.served_model import install_llm_response_hook
-from agent.compaction.conversation_compression_deadline import compression_call_clock
+from agent.compaction.persistence.locks import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
@@ -1603,10 +1603,7 @@ def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], respo
         if not isinstance(json_schema, dict) or "schema" not in json_schema:
             return
         schema = json_schema["schema"]
-    elif format_type == "json_object":
-        # Anthropic SDK has no schema-less JSON mode; only ``json_schema``.
-        schema = {"type": "object"}
-    else:
+    else:  # json_object too: Anthropic refuses a bare object schema, so send none (the caller parses the text)
         return
     output_config = anthropic_kwargs.get("output_config")
     if not isinstance(output_config, dict):
@@ -1687,10 +1684,10 @@ class _AnthropicCompletionsAdapter:
         # (already TRANSLATED to native fields — raw would 400 on strict gateways) and ``_`` Hermes plumbing.
         # The Messages body is built from a fixed allow-list of kwargs (``timeout`` included, below): an
         # unlisted kwarg is dropped, so a schema contract became prompt compliance (#85626 review, point 2).
-        top_level_response_format = kwargs.get("response_format")
-        if top_level_response_format is not None:
-            _translate_anthropic_response_format(anthropic_kwargs, top_level_response_format)
         caller_extra_body = kwargs.get("extra_body")
+        extra_has_rf = isinstance(caller_extra_body, dict) and "response_format" in caller_extra_body
+        if not extra_has_rf and (top_rf := kwargs.get("response_format")) is not None:
+            _translate_anthropic_response_format(anthropic_kwargs, top_rf)
         if caller_extra_body and isinstance(caller_extra_body, dict):
             _translate_anthropic_response_format(anthropic_kwargs, caller_extra_body.get("response_format"))
             passthrough = {
@@ -1846,6 +1843,7 @@ def _maybe_wrap_anthropic(
         return client_obj
     try:
         from agent.anthropic_adapter import build_anthropic_client
+        from agent.anthropic_credentials import anthropic_route_is_oauth
     except ImportError:
         logger.warning(
             "Endpoint %s speaks Anthropic Messages but the anthropic SDK is "
@@ -1862,11 +1860,10 @@ def _maybe_wrap_anthropic(
         )
         return client_obj
     logger.debug(
-        "Auxiliary transport: wrapping client in AnthropicAuxiliaryClient "
-        "(model=%s, base_url=%s, api_mode=%s)",
+        "Auxiliary transport: wrapping client in AnthropicAuxiliaryClient (model=%s, base_url=%s, api_mode=%s)",
         model, base_url[:60] if base_url else "", api_mode or "auto-detected",
     )
-    return AnthropicAuxiliaryClient(real_client, model, api_key, base_url, is_oauth=False)
+    return AnthropicAuxiliaryClient(real_client, model, api_key, base_url, is_oauth=anthropic_route_is_oauth(base_url, api_key))
 
 
 def _read_nous_auth() -> Optional[dict]:
@@ -3195,8 +3192,9 @@ def _is_structured_output_rejection(exc: Exception) -> bool:
     if status is not None and status not in {400, 422}:
         return False
     err_lower = str(exc).lower()
-    # vLLM grammar-backend failures name the translated parameter, not ours.
-    if _contains_any(err_lower, ("guided_grammar", "xgrammar", "compile_grammar_error")):
+    # vLLM names the translated parameter; Anthropic names a schema it can't compile by path.
+    if _contains_any(err_lower, ("guided_grammar", "xgrammar",  # health: allow HX014 -- one more phrasing of an existing rung
+                                 "compile_grammar_error", "output_config.format")):
         return True
     if "extra inputs are not permitted" in err_lower and (
         "response_format" in err_lower or "output_config" in err_lower
@@ -4031,7 +4029,7 @@ def _try_main_agent_model_fallback(
 # ── Context-window screening for runtime fallback chains (issue #52392) ── When the runtime auxiliary
 # fallback chain selects a candidate that is reachable but has a context window smaller than the compression
 # task requires, the call errors out instead of continuing to the next, viable candidate. The startup
-# feasibility check in ``agent.conversation_compression.check_compression_model_feasibility`` already
+# feasibility check in ``agent.compaction.conversation_compression.check_compression_model_feasibility`` already
 # filters too-small auxiliary models at startup, but the runtime fallback chain
 # (``_try_configured_fallback_chain`` and ``_try_main_fallback_chain``) does not apply the same filter, so
 # compression can stop at the first alive door even if the room behind it is too small. The helpers below

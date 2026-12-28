@@ -23,7 +23,7 @@ from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
-from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.bot_peer_notices import automatic_notices_allowed, present_reply, reply_for_author
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -41,6 +41,7 @@ from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note, build_session_context,
 )
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_worker_return import mark_worker_returned, worker_completed
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
 from gateway.turn_setup_io import read_display_settings
@@ -152,7 +153,6 @@ from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
 class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayTurnHygieneMixin, GatewayTurnPersistenceMixin):
     """Agent-turn execution for GatewayRunner (see module docstring)."""
 
-
     def _event_thread_metadata(self, event, source):
         """Thread metadata for a send that replies to ``event`` on ``source``."""
         return self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
@@ -213,7 +213,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
-
+            mark_worker_returned()  # only post-turn work is left: a Stop or steer now reaches no agent
             # A queued (/queue) chain answered the LAST message of the chain: the outer final send (bracketed
             # against this event) is ledgered under that message's id, and only if that turn's reply is public.
             if isinstance(agent_result, dict):
@@ -244,16 +244,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if _intentional_silence:
                 self._hmwa_pause_typing_after_silence(event, source)
             response = self._usage_window_chat_wording(agent_result, self._hmwa_prepend_reasoning(agent_result, response, source, _intentional_silence))
-            _footer_line = self._hmwa_runtime_footer_line(agent_result, source, _turn_seconds)
-            from gateway.runtime_footer import FooteredReply  # streamed: the footer goes out as a trailing send instead
-            if _footer_line and response and not agent_result.get("already_sent") and not _intentional_silence:
-                response = FooteredReply(response, _footer_line)  # its send may put it on a photo caption (#74547)
+            _footer_line, response = await self._hmwa_footered_reply(
+                agent_result, source, session_entry.session_id, response, _turn_seconds, _intentional_silence)
             await self._hmwa_post_turn_hooks(hook_ctx, agent_result, response)
 
             agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
                 self._hmwa_classify_turn_failure(agent_result, history, session_entry)
             )
-            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(source):
+            if agent_failed_early and not is_context_overflow_failure and automatic_notices_allowed(agent_result.get("queued_terminal_source", source)):
                 response = self._hmwa_add_failed_turn_notice(response, self._hmwa_failed_turn_notice(agent_result))
             response, session_entry = await self._hmwa_compression_exhaustion_reset(
                 agent_result, response, session_entry, session_key, source, event=event,
@@ -1354,9 +1352,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         while True:
             done, _ = await asyncio.wait({worker.executor_task}, timeout=5.0)
             if done:
-                # Prefer the real result even if the watchdog fired in the same window (the run already
-                # persisted its reply).
-                return worker.executor_task.result()
+                # Prefer the real result even if the watchdog fired in the same window (its reply persisted).
+                return worker_completed(worker.executor_task.result())  # marked before stream delivery
             if worker.agent_timeout is not None:
                 if worker.timeout_fired.is_set():
                     break
@@ -1489,15 +1486,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 logger.debug("Stream consumer wait before queued message failed: %s", e)
         # Delivery uses the finalized task result (empty/failure normalization), not raw ``result``.
         _delivery_result = response if isinstance(response, dict) else (result or {})
-        first_response = _delivery_result.get("final_response", "")
+        first_response = reply_for_author(turn_ctx.source, _delivery_result, _delivery_result.get("final_response", ""))
         _already_streamed = self._run_agent_stream_confirmed_final_delivery(
-            _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")),
-        )
+            _sc, first_response, previewed=bool(_delivery_result.get("response_previewed")))
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         _silent = False
         if self._is_intentional_silence(_delivery_result, first_response):
-            _silent = self._silence_allowed_for_source(
-                turn_ctx.source, turn_ctx.persist_user_display_kind, turn_ctx.reply_expected, _delivery_result)
+            _silent = self._silence_allowed_for_source(turn_ctx.source, turn_ctx.persist_user_display_kind, (  # bot: as shaping
+                turn_ctx.reply_expected if automatic_notices_allowed(turn_ctx.source) else False), _delivery_result)
             if _silent:
                 logger.info(
                     "Queued follow-up for session %s: suppressing intentional silence marker before continuing.",
@@ -1756,8 +1752,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _sc, source, session_key = turn_ctx.stream_consumer_holder[0], turn_ctx.source, turn_ctx.session_key
         if not isinstance(response, dict) or response.get("failed") or finite_turn_required() is True:
             return
-        _final = response.get("final_response") or ""
-        _is_empty_sentinel = not _final or _final == "(empty)"
+        # Judge and reconcile the DISPLAYED text (what finish() and shaping show), never the raw result.
+        _words, _media = present_reply(response.get("queued_terminal_source", source), response, response.get("final_response") or "")
+        _final, _is_empty_sentinel = _words + _media, not _words or response.get("final_response") == "(empty)"
         # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
         # Unrelated commentary/progress must not be mistaken for the final response (#14238).
         _previewed = bool(response.get("response_previewed"))
@@ -2045,5 +2042,5 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)
         register_bubble_cleanup(response, turn_ctx)
-        await self._hmwa_persist_refused_follow_up(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await self._hmwa_persist_unrun_turn(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return response

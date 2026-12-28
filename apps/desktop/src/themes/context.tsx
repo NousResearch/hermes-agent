@@ -167,7 +167,7 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 // pick is provider state; the fallback is read live, so a profile without a
 // pick follows its backend skin when that changes after a switch.
 const fallbackSkin = (profile: string, backendSkins = $backendProfileSkins.get()): null | string =>
-  backendSkins[profile] ?? null
+  (Object.hasOwn(backendSkins, profile) ? backendSkins[profile] : null) ?? null
 
 const storedSkin = (profile: string): null | string => skinPref.stored(profile) ?? fallbackSkin(profile)
 

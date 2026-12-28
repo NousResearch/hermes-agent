@@ -21,6 +21,7 @@ import {
   gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
+import { backgroundReadProfile } from '@/store/gateway-ssh-home'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
@@ -86,6 +87,7 @@ import {
   portalCarrySourceIsCurrent,
   reconcilePortalCarriedSessions,
   setPortalNoProjectPreviewSessions,
+  tagPortalProjectTreeSession,
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
@@ -751,17 +753,6 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
   refreshActiveProjectStores(owner)
 }
-function tagPortalProjectSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSidebarOwner): SessionInfo[] {
   const seen = new Map<string, SessionInfo>()
 
@@ -769,7 +760,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
     for (const group of repo.groups ?? []) {
       for (const row of group.sessions ?? []) {
         if (row?.id && !seen.has(row.id)) {
-          seen.set(row.id, tagPortalProjectSession(row, owner))
+          seen.set(row.id, tagPortalProjectTreeSession(row, owner))
         }
       }
     }
@@ -781,7 +772,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
 }
 
 async function agentSupportsProjectSessionsPaging(connectionId: null | string, profile: string): Promise<boolean> {
-  const { gateway } = gatewayRouteState?.(connectionId, profile) ?? { gateway: null }
+  const { gateway } = gatewayRouteState?.(connectionId, backgroundReadProfile(connectionId, profile)) ?? { gateway: null }
 
   if (!gateway) {
     return false
@@ -800,7 +791,7 @@ async function refreshAgainOnceGatewayPages(
   syncEpoch: PortalSyncEpoch,
   refresh: () => Promise<void>
 ): Promise<void> {
-  const known = Boolean(gatewayRouteState?.(owner.connectionId, owner.profile)?.gateway)
+  const known = Boolean(gatewayRouteState?.(owner.connectionId, backgroundReadProfile(owner.connectionId, owner.profile))?.gateway)
   await refresh()
 
   if (
@@ -885,7 +876,7 @@ export function fetchPortalProjectSessions(
 
     const rows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
     const shelfRows = dropTombstonedPortalRows(
-      (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner)),
+      (node?.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner)),
       removalSnapshot
     )
     const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)
@@ -1080,7 +1071,14 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
       setPortalProjectTrees(owner, explicit)
       const nonExplicitShelf = dropTombstonedPortalRows(
-        allNodes.filter(node => node.isAuto || node.isNoProject).flatMap(node => node.shelfSessions ?? []),
+        allNodes
+          .filter(node => node.isAuto || node.isNoProject)
+          .flatMap(node => [
+            // The shelf leaves out the page's own rows, and an auto-detected repository keeps no page here:
+            // without these, the running flag of its newest chats is lost.
+            ...(node.isAuto ? (node.previewSessions ?? []).filter(row => row.is_running ?? row.is_active) : []),
+            ...(node.shelfSessions ?? [])
+          ]),
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)

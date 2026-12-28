@@ -20,7 +20,7 @@ from agent.context_compressor import (
     _build_verbatim_user_section,
     _synthetic_user_row,
 )
-from agent.conversation_compression import _is_real_user_message
+from agent.compaction.conversation_compression import _is_real_user_message
 from agent.compaction._scaffolding import is_user_role_scaffolding
 from gateway.message_timestamps import render_user_content_with_timestamp
 from session_rules.display_kinds import (

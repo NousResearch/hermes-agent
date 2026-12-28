@@ -103,6 +103,7 @@ import {
 import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
+import { foldCarriesText, withoutStoredLiveSteps } from './stored-live-steps'
 export {
   chatMessageArraysEquivalent,
   chatMessagesEquivalent,
@@ -544,19 +545,6 @@ function committedFoldsOfLocalTurn(candidates: ChatMessage[], previous: ChatMess
   )
 }
 
-const hasWholeLines = (haystack: string, needle: string) => `\n${haystack}\n`.includes(`\n${needle}\n`)
-
-/**
- * A fold carries sealed text verbatim as a text part, or inside Thinking when
- * the provider stored public commentary in `reasoning` (Codex Responses, #119716).
- */
-const foldCarriesText = (fold: ChatMessage, text: string) =>
-  fold.parts.some(part =>
-    part.type === 'text'
-      ? textWithoutReferenceLines(part.text).trim() === text
-      : part.type === 'reasoning' && hasWholeLines(part.text, text)
-  )
-
 /**
  * History folds a tool-heavy turn into one bubble, while the live stream sealed
  * each interim segment and the final answer as bubbles of their own. A sealed
@@ -743,7 +731,7 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId)) {
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId, contentRefusedCounterparts)) {
       continue
     }
 
@@ -856,7 +844,7 @@ export function preserveLocalPendingTurnMessages(
 
   return withoutStoredOptimisticPrompts(
     keepWaitingToolCallsRunning(
-      placePreservedTurnRows(withReplacements, previousMessages, preserved),
+      withoutStoredLiveSteps(placePreservedTurnRows(withReplacements, previousMessages, preserved), previousMessages),
       previousMessages
     )
   )
@@ -1490,7 +1478,8 @@ export function overlayConcurrentMessageChanges(
   const shown = changed ? overlaid : nextMessages
   const dropRetired = currentMessages.length > 0 && overlaid.some(retired)
 
-  return withoutStoredOptimisticPrompts(dropRetired ? overlaid.filter(message => !retired(message)) : shown)
+  const kept = dropRetired ? overlaid.filter(message => !retired(message)) : shown
+  return withoutStoredOptimisticPrompts(withoutStoredLiveSteps(kept, currentMessages))
 }
 
 export interface BranchMessage {

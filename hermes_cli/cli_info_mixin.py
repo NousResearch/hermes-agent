@@ -772,7 +772,7 @@ class CLIInfoMixin:
     def _show_context_breakdown(self, cmd_original: str = ""):
         """`/context [all]` — 5×20 glyph grid (cell ≈ 1% of the window) plus an estimated
         per-category table; `all` appends per-skill / per-toolset costs. Read-only: same chars/4
-        engine as the desktop popover (agent.compaction.context_breakdown) — no provider calls, no cache impact."""
+        engine as the desktop popover (agent.compaction.ui.display) — no provider calls, no cache impact."""
         from hermes_cli.gateway_side import connection_for
         if (connection := connection_for(self)) is not None:
             return self._show_gateway_context_breakdown(connection)
@@ -783,7 +783,7 @@ class CLIInfoMixin:
         args = cmd_original.split(maxsplit=1)[1].strip().lower() if " " in cmd_original else ""
         expanded = args in {"all", "full", "details"}
 
-        from agent.compaction.context_breakdown import (
+        from agent.compaction.ui.display import (
             compute_context_details, compute_session_context_breakdown,
             render_context_breakdown_lines)
         try:
@@ -815,7 +815,7 @@ class CLIInfoMixin:
     def _show_gateway_context_breakdown(self, connection):
         """Main's ``/context`` grid and table over the gateway agent's own breakdown
         (``session.context_breakdown``): the session's prompt, tools and transcript live there."""
-        from agent.compaction.context_breakdown import render_context_breakdown_lines
+        from agent.compaction.ui.display import render_context_breakdown_lines
         from agent.context_file_sources import render_context_file_lines
         from hermes_cli.gateway_client import GatewayClientError
         try:
@@ -894,7 +894,7 @@ class CLIInfoMixin:
         _label_row("cli.usage.label_api_calls", f"{calls:>10,}")
         _label_row("cli.usage.label_session_duration", f"{elapsed:>10}")
         print(f"  {'─' * 40}")
-        from agent.compaction.context_breakdown import context_display_source
+        from agent.compaction.ui.display import context_display_source
         mark = "~" if context_display_source(compressor) != "provider_usage" else ""
         from agent.compaction.context_accounting import agent_context_suffix
         pin_suffix = agent_context_suffix(agent)  # " (pinned)" / " (fallback)"

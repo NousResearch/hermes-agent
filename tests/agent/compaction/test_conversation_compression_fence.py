@@ -8,7 +8,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
+from agent.compaction.persistence.locks import CompressionCommitFence
 
 
 @given(

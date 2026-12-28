@@ -5,7 +5,7 @@
 - Reply anchor: the just-delivered assistant reply stays live across a compaction commit (#118900), and no
   continuation marker follows a finished reply.
 
-Sibling of ``agent/conversation_compression.py`` (the facade). The facade late-imports this module at its
+Sibling of ``agent/compaction/conversation_compression.py`` (the facade). The facade late-imports this module at its
 call sites; this module must never import the facade at module level (import cycle).
 """
 
@@ -16,7 +16,8 @@ from typing import Any, Literal, Optional
 
 from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS, _message_text
 from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
-from agent.model_metadata import estimate_messages_tokens_rough
+from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
+from agent.turn_surface_tools import request_tools
 from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
@@ -289,7 +290,6 @@ def _latest_reply_region(
     original_messages: list, compressed: list, span_end: int, *, reused_ids: frozenset, span_start: int = 0,
 ) -> tuple[int, int]:
     """Bounds ``[start, end)`` in ``compressed`` where surviving rows of the latest reply may sit."""
-    from agent.conversation_compression import _is_real_user_message, _message_text
 
     followers = original_messages[span_end + 1:]
     summary_floor = 0
@@ -351,7 +351,6 @@ def _reply_turn_start_candidates(
     lower_bound: int = 0, is_real_user: Any = None,
 ) -> list[int]:
     """Visible text-bearing assistant rows in the same logical reply turn as ``end_pos``, earliest first."""
-    from agent.conversation_compression import _message_text
 
     if is_real_user is not None and sum(1 for m in messages[end_pos + 1:] if is_real_user(m)) > 1:
         return [end_pos]
@@ -373,7 +372,6 @@ def _reply_turn_start_candidates(
 
 def _row_matches_original(candidate: Any, orig_row: dict, *, reused_ids: frozenset) -> bool:
     """True when ``candidate`` in ``compressed`` is a surviving twin of ``orig_row``."""
-    from agent.conversation_compression import _message_text
 
     orig_role = orig_row.get("role")
     if not isinstance(candidate, dict) or candidate.get("role") != orig_role:
@@ -461,7 +459,6 @@ def _insert_missing_reply_slice(
 ) -> list[dict]:
     """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
-    from agent.conversation_compression import _message_text
 
     index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
     if index is None:
@@ -503,20 +500,57 @@ def _insert_missing_reply_slice(
     return []
 
 
+def _reply_replay_floor(
+    messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
+    *, agent: Any, system_message: str,
+) -> int:
+    """Limit replay of folded tool rounds to half the available savings (#173645).
+
+    Charge only missing rows, newest first, across all gaps in the previous reply. Its final
+    answer still gets the ordinary shrink guard even if it alone exceeds this budget. The slice
+    validator picks the next complete assistant/tool group at or beyond the floor.
+    """
+    # Preflight can run before the follow-up calls any tools. Look at what would be
+    # restored, since the compressor may have deliberately split a large tool turn.
+    if not any(
+        isinstance(messages[i], dict) and messages[i].get("tool_calls")
+        for start, end in missing_runs for i in range(start, end)
+    ):
+        return 0
+    # An over-threshold input can save half its excess and still trigger another compaction.
+    # Spend at most half the space left before the trigger, including the current prompt and schemas.
+    ceiling = rough_in
+    compressor = agent.context_compressor if agent is not None else None
+    threshold = compressor.threshold_tokens if compressor is not None else None
+    if isinstance(threshold, int) and threshold > 0:
+        overhead = estimate_request_tokens_rough(
+            [], system_prompt=agent._cached_system_prompt or system_message,
+            tools=request_tools(agent, agent.tools) or None,
+        )
+        ceiling = min(ceiling, threshold - overhead)
+    remaining = (ceiling - estimate_messages_tokens_rough(compressed)) // 2
+    for start, end in reversed(missing_runs):
+        weights = list(message_token_weights(messages[start:end]))
+        for index in range(end - 1, start - 1, -1):
+            remaining -= weights[index - start]
+            if remaining < 0:
+                return min(index + 1, span_end)
+    return 0
+
+
 def _ensure_compressed_keeps_last_assistant_reply(
-    original_messages: list, compressed: list, *, session_id: Optional[str] = None,
+    original_messages: list, compressed: list, *, session_id: Optional[str] = None, agent: Any = None, system_message: str = "",
 ) -> Optional[list[dict]]:
-    """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
+    """Keep the latest delivered reply live across compaction (#118900, #166356).
 
     Covers both single-row replies and multi-row replies (``[assistant text A + tool_call][tool]...[assistant text B]``)
     so an engine folding away earlier visible rows of the just-delivered turn cannot silently drop them from the
     active set. Runs FIRST at the commit boundary, enforces strict role alternation, atomic tool groups, and the
-    commit-site shrink guard (falling back to a later visible suffix when the full turn would prevent shrinking).
+    commit-site shrink guard (falling back to a later visible suffix when the full turn would exceed the replay budget).
 
     Returns the list of exact dicts placed into ``compressed`` (the caller names them as carried rows at commit),
     or ``None`` when nothing was reinserted.
     """
-    from agent.conversation_compression import _is_real_user_message, _message_text
 
     span_end = -1
     for i in range(len(original_messages) - 1, -1, -1):
@@ -563,11 +597,25 @@ def _ensure_compressed_keeps_last_assistant_reply(
     if not missing_runs:
         return None
 
+    # When only the handoff survived, reserve the follow-up before pricing old tool rounds.
+    # Otherwise the user anchor can land between a replayed result and its closing answer.
+    # An idle /compress ends on the reply itself: its request must be anchored first too, or it
+    # lands after the answer.
+    if (compressed and isinstance(compressed[-1], dict) and compressed[-1].get("role") == "user"
+            and is_compaction_summary_message(compressed[-1])
+            and (_is_real_user_message(original_messages[-1]) or span_end == len(original_messages) - 1)):
+        _ensure_compressed_has_user_turn(original_messages, compressed)
+
     rough_in = estimate_messages_tokens_rough(original_messages)
+    floor = _reply_replay_floor(
+        original_messages, compressed, missing_runs, span_end, rough_in, agent=agent, system_message=system_message,
+    )
     reinserted: list[dict] = []
     for run_start, run_end in reversed(missing_runs):
+        if run_end <= floor:
+            break
         added = _insert_missing_reply_slice(
-            original_messages, compressed, run_start, run_end,
+            original_messages, compressed, max(run_start, floor), run_end,
             reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
         )
         if added:
@@ -600,7 +648,6 @@ def _continuation_marker_outcome(
     then what the human typed) and sits in the transcript as a message nobody sent, so none is added.
     """
     from agent.context_compressor import COMPRESSION_CONTINUATION_USER_CONTENT
-    from agent.conversation_compression import _message_text
     from agent.message_metadata import append_message
     from session_rules.turns import is_compaction_summary_message
 
@@ -628,7 +675,6 @@ def _same_visible_content(left: dict, right: dict, right_text: str) -> bool:
     ``left`` is the per-candidate row and is flattened here; ``right_text`` is the
     caller's row flattened once per scan rather than once per candidate.
     """
-    from agent.conversation_compression import _message_text
 
     left_text = _message_text(left).strip()
     if left_text or right_text:
@@ -689,7 +735,6 @@ def _reply_insertion_index(
     real followers; when none locates the slot and a reused-id round survives in
     ``compressed``, the placement is unknown and ``None`` is returned (skip).
     """
-    from agent.conversation_compression import _is_real_user_message, _message_text
 
     followers = [f for f in followers if isinstance(f, dict)]
     ambiguous = False

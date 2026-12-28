@@ -145,7 +145,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     import copy
     import json
 
-    from agent.conversation_compression import _fold_todo_snapshot
+    from agent.compaction.conversation_compression import _fold_todo_snapshot
     from agent.message_metadata import append_message
     from agent.prompt_builder import steer_user_row
     from agent.session_persistence import _db_flush_row
@@ -314,7 +314,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     import threading
 
     from agent.compaction.turn.runtime_bridge import _CommitFenceRegistration, _run_under_progress_timeout
-    from agent.conversation_compression import CompressionCommitFence, compress_context
+    from agent.compaction.conversation_compression import CompressionCommitFence, compress_context
     from concurrent.futures import ThreadPoolExecutor
 
     from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results

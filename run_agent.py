@@ -484,7 +484,7 @@ class AIAgent(
         if (engine is not None and hasattr(engine, "bind_session_state") and target_session_id
                 and target_session_id != getattr(engine, "_session_id", "")):
             try:
-                from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+                from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
                 engine.bind_session_state(context_engine_session_db(self, getattr(self, "_session_db", None)),
                                           target_session_id, **context_engine_persistence(
                                               engine.bind_session_state, getattr(self, "persistence", None)))
@@ -576,8 +576,8 @@ class AIAgent(
             for key in ("model", "provider", "base_url", "api_key", "api_mode", "auth_mode", "session_id")
         }
 
-    _check_compression_model_feasibility = _forward("agent.conversation_compression", "check_compression_model_feasibility")
-    _replay_compression_warning = _forward("agent.conversation_compression", "replay_compression_warning")
+    _check_compression_model_feasibility = _forward("agent.compaction.conversation_compression", "check_compression_model_feasibility")
+    _replay_compression_warning = _forward("agent.compaction.conversation_compression", "replay_compression_warning")
 
     def _hostname_for(self, base_url: Optional[str]) -> str:
         """Hostname of ``base_url``, or of the agent's own base URL when None."""
@@ -1016,7 +1016,7 @@ class AIAgent(
         _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
-        from agent.compaction.prepared_compaction import release_for_agent
+        from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
         home_retirement.agent_ended(self)
@@ -1037,7 +1037,7 @@ class AIAgent(
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
-        from agent.compaction.prepared_compaction import release_for_agent
+        from agent.compaction.modes.prepared import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
@@ -1050,7 +1050,7 @@ class AIAgent(
         self._streamed_assistant_text_parts = []
         _quietly(self._release_token_memo, session_messages)
         _quietly(self._trim_process_memory)
-        from agent.conversation_compression import close_context_engine_session_db
+        from agent.compaction.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
         _quietly(self._finalize_owned_session_row)
         home_retirement.agent_ended(self)

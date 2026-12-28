@@ -69,11 +69,12 @@ assert not [n for n in sys.modules if n.startswith("agent.compaction._")]
 _ENTRY_IMPORTS = [
     "import agent.agent_init",
     "import agent.conversation_compression",
+    "import agent.compaction.conversation_compression",
     "import agent.context_compressor",
     "import agent.turn_context",
     "import agent.route_binding",
     "import agent.compaction.turn.preflight_flow",
-    "import agent.compaction.conversation_compression_recovery",
+    "import agent.compaction.persistence.recovery",
     "import agent.compaction.transcript_anchors",
     "import agent.compaction.conversation_compression_reply_anchor",
     "import agent.compaction.row_kinds",
@@ -145,7 +146,8 @@ def test_new_helper_modules_stay_light_and_the_owners_reexport_them() -> None:
     _run("""
 import sys
 import agent.compaction.attempt, agent.compaction.policy, agent.compaction.stubs, agent.compaction.guard
-heavy = ("agent.context_compressor", "agent.conversation_compression", "agent.compaction.summary", "utils")
+heavy = ("agent.context_compressor", "agent.conversation_compression", "agent.compaction.conversation_compression",
+         "agent.compaction.summary", "utils")
 assert not [name for name in heavy if name in sys.modules], [name for name in heavy if name in sys.modules]
 from agent.compaction import _engine_bindings, _feasibility, _in_place, _scaffolding
 from agent.compaction import assembly, attempt, policy, session

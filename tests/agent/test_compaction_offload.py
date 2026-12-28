@@ -17,11 +17,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from tools.results import ARCHIVE_POINTER_SEP
-from agent.compaction.prepared_compaction import PreparedCompaction
-from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
+from agent.compaction.modes.prepared import PreparedCompaction
+from agent.compaction.modes.manual import CompressRequest, compress_now
 
 _SUMMARY = "## Goal\nRead the files.\n## Progress\nRead them."
 
@@ -169,7 +169,7 @@ def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
 
 
 def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(home, summarizer):
-    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session

@@ -51,7 +51,7 @@ from gateway.platforms._shared import (
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
     MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
-    capped_attachment_notice)
+    capped_attachment_notice, fence_step, split_table_line_breaks)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -247,7 +247,9 @@ def _align_table(rows: list[str]) -> list[str]:
     parsed = [_split_table_row(r) for r in rows]
     n_cols = max(len(r) for r in parsed)
     parsed = [r + [""] * (n_cols - len(r)) for r in parsed]
-    parsed[1] = ["---"] * n_cols  # placeholder; regenerated below
+    # <br> means nothing inside a Slack code block: a cell's further lines become rows under it.
+    header, *body = split_table_line_breaks([parsed[0], *parsed[2:]])
+    parsed = [header, ["---"] * n_cols, *body]  # placeholder separator; regenerated below
     widths = [max(_disp_width(r[c]) for r in parsed) for c in range(n_cols)]
     out: list[str] = []
     for idx, row in enumerate(parsed):
@@ -262,14 +264,13 @@ def _wrap_markdown_tables(text: str) -> str:
         return text
     lines = text.split("\n")
     out: list[str] = []
-    in_fence = False
+    opener = None
     i = 0
     while i < len(lines):
         line = lines[i]
-        if line.lstrip().startswith("```"):
-            in_fence = not in_fence
-        elif (
-            not in_fence and "|" in line and i + 1 < len(lines)
+        was_open, opener = opener, fence_step(line.lstrip(), opener)
+        if (
+            was_open is None and opener is None and "|" in line and i + 1 < len(lines)
             and _TABLE_SEPARATOR_RE.match(lines[i + 1])):
             block = [line, lines[i + 1]]
             j = i + 2
@@ -4151,7 +4152,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             "type": "message",
             "subtype": "file_share",
             "text": "",
-            "user": event.get("user_id") or file_obj.get("user", ""),
+            "user": event.get("user_id") or "",  # the file's owner is not who shared it here
             "channel": channel_id,
             "channel_type": "im" if channel_id.startswith("D") else "channel",
             "team": team_id,

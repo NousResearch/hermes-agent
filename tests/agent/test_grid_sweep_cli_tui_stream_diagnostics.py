@@ -24,10 +24,10 @@ def _visible(setting):
     return setting is not True
 
 
-# --- agent/conversation_compression.py replay_compression_warning -> DiagnosticText ------------
+# --- agent/compaction/conversation_compression.py replay_compression_warning -> DiagnosticText ------------
 
 def test_compression_replay_is_classified_diagnostic():
-    from agent.conversation_compression import replay_compression_warning
+    from agent.compaction.conversation_compression import replay_compression_warning
     from gateway.warning_notifications import DiagnosticText, is_warning_status
     seen = []
     agent = types.SimpleNamespace(_compression_warning="ℹ Codex caps context at 272K, so auto-compaction was raised",

@@ -7,6 +7,7 @@ files via ``env.execute()``.
 """
 
 import base64
+import functools
 import json
 import logging
 import secrets
@@ -18,6 +19,7 @@ import time
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
+from tools.context import outside_script_stop
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -260,13 +262,15 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                    rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
-    thread. Malformed or unauthorized requests are removed without a response."""
+    thread. Malformed or unauthorized requests are removed without a response. A stop of the script reaches
+    the dispatched calls only: an interrupted bridge command would lose a reply or leave its request to run again."""
     dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
+    run = functools.partial(outside_script_stop, env.execute)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
     while not stop_event.is_set():
         try:
-            ls_result = env.execute(f"ls -1 {quoted_rpc_dir}/req_* 2>/dev/null || true", cwd="/", timeout=10)
+            ls_result = run(f"ls -1 {quoted_rpc_dir}/req_* 2>/dev/null || true", cwd="/", timeout=10)
             output = ls_result.get("output", "").strip()
             if not output:
                 stop_event.wait(poll_interval)
@@ -278,16 +282,16 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                     break
                 call_start = time.monotonic()
                 quoted_req_file = shlex.quote(req_file)
-                read_result = env.execute(f"cat {quoted_req_file}", cwd="/", timeout=10)
+                read_result = run(f"cat {quoted_req_file}", cwd="/", timeout=10)
                 try:
                     request = json.loads(read_result.get("output", ""))
                 except (ValueError, RecursionError):
                     logger.debug("Malformed RPC request in %s", req_file)
-                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
                 if not _rpc_token_ok(request, rpc_token):
                     logger.debug("Unauthorized RPC request in %s", req_file)
-                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
                 seq = request.get("seq", 0)
                 if not isinstance(seq, int):
@@ -295,7 +299,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                     # polls; formatting it after dispatch would raise, leave the
                     # request in place, and replay the tool call every cycle.
                     logger.debug("RPC request with malformed seq in %s", req_file)
-                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                    run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
                 tool_result = _handle_rpc_request(
                     request, allowed_tools=allowed_tools, tool_call_counter=tool_call_counter,
@@ -308,9 +312,8 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 # escapes; a strict encode would leave the request in place and
                 # replay the tool call every poll cycle.
                 tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
-                _remote_write(env, f"{rpc_dir}/res_{seq:06d}", tool_result,
-                              atomic=True, timeout=60)
-                env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                outside_script_stop(_remote_write, env, f"{rpc_dir}/res_{seq:06d}", tool_result, atomic=True, timeout=60)
+                run(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
         except Exception as e:
             if not stop_event.is_set():
                 logger.debug("RPC poll error: %s", e, exc_info=True)

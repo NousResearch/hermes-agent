@@ -260,3 +260,72 @@ def test_hooks_test_distinguishes_fail_closed_from_fail_open(tmp_path):
     assert "failed closed" in closed
     assert '"action": "block"' not in open_
     assert "contributed nothing" in open_
+
+
+# ── credential masking ────────────────────────────────────────────────────
+
+_TOKEN = "sk-" + "a1B2c3D4" * 5
+
+
+@pytest.fixture()
+def _hooks_with_credentials(tmp_path):
+    """A hook whose command, matcher and output, and a webhook whose URL, all carry a token."""
+    script = _hook_script(
+        tmp_path,
+        "#!/usr/bin/env bash\n"
+        f"echo 'auth failed for {_TOKEN}' >&2\n"
+        f"printf '{{\"decision\": \"block\", \"reason\": \"bad {_TOKEN}\"}}\\n'\n",
+    )
+    command = f"{script} --token {_TOKEN}"
+    cfg = {"hooks": {
+        "pre_tool_call": [{"matcher": f"terminal|{_TOKEN}", "command": command}],
+        "outbound": [{"url": f"https://user:{_TOKEN}@h.example/x?token={_TOKEN}", "events": ["on_session_end"]}],
+    }}
+    shell_hooks.record_approval("pre_tool_call", command)
+    with patch("hermes_cli.config.load_config", return_value=cfg):
+        yield str(script), command
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("action", ["list", "test", "doctor", "revoke", "revoke-unknown"])
+def test_output_masks_credentials(_hooks_with_credentials, action):
+    script, command = _hooks_with_credentials
+    out = _run({
+        "test": SimpleNamespace(hooks_action="test", event="pre_tool_call", for_tool=None, payload_file=None),
+        "revoke": SimpleNamespace(hooks_action="revoke", command=command),
+        "revoke-unknown": SimpleNamespace(hooks_action="revoke", command=f"{command} --other"),
+    }.get(action, SimpleNamespace(hooks_action=action)))
+
+    assert _TOKEN not in out
+    assert script in out  # the hook is still recognisable
+    if action == "test":
+        assert "auth failed for" in out
+        assert '"action": "block"' in out
+    if action == "revoke":  # matched on the exact command, not on what is shown
+        assert "Removed 1" in out
+
+
+@pytest.mark.platforms("linux")
+def test_doctor_masks_credentials_in_output_that_is_not_json(tmp_path):
+    command = str(_hook_script(tmp_path, f"#!/usr/bin/env bash\necho 'oops {_TOKEN}'\n"))
+    shell_hooks.record_approval("pre_tool_call", command)
+    with patch("hermes_cli.config.load_config", return_value={"hooks": {"pre_tool_call": [{"command": command}]}}):
+        out = _run(SimpleNamespace(hooks_action="doctor"))
+    assert "not valid JSON" in out
+    assert _TOKEN not in out
+
+
+@pytest.mark.parametrize("result", [
+    {"error": f"cannot run --token {_TOKEN}", "parsed": None},
+    {"returncode": 2, "parsed": {"wake": f"deploy failed: {_TOKEN}"}},
+])
+def test_print_run_result_masks_errors_and_wakes(result):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        hooks_cli._print_run_result(result)
+    assert _TOKEN not in buf.getvalue()
+
+
+def test_redaction_opt_out_shows_the_exact_command(_hooks_with_credentials, monkeypatch):
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
+    assert _hooks_with_credentials[1] in _run(SimpleNamespace(hooks_action="list"))

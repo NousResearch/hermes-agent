@@ -7,6 +7,14 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 
+def _shown(value: Any) -> str:
+    """*value* for the terminal with credentials masked: hook commands, matchers, URLs and output can
+    carry them, and this output gets pasted into bug reports. ``security.redact_secrets: false`` turns
+    it off. The approval prompt (``agent.shell_hooks.consent``) stays exact: it is what the user reviews."""
+    from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- keep CLI startup lean
+    return redact_sensitive_text(str(value), redact_url_credentials=True, keep_phone_numbers=True)
+
+
 def hooks_command(args) -> None:
     """Entry point for ``hermes hooks`` — dispatches to the requested action."""
     sub = getattr(args, "hooks_action", None)
@@ -54,7 +62,7 @@ def _cmd_list(_args) -> None:
                 is_approved = (spec.event, spec.command) in approved
                 status = "✓ allowed" if is_approved else "✗ not allowlisted"
                 mode = ", async_rewake" if spec.async_rewake else ""
-                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s{mode}, {status})")
+                print(f"    - {_shown(spec.command)}{_matcher_part(spec)} (timeout={spec.timeout}s{mode}, {status})")
                 entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
                 if entry and entry.get("approved_at"):
                     print(f"      approved_at: {entry['approved_at']}")
@@ -66,14 +74,14 @@ def _cmd_list(_args) -> None:
         print(f"Configured outbound webhooks ({len(outbound)} total):\n")
         for target in outbound:
             signed = "signed" if target.secret else "UNSIGNED"
-            print(f"  - {target.label}")
-            print(f"      url:     {target.url}")
+            print(f"  - {_shown(target.label)}")
+            print(f"      url:     {_shown(target.url)}")
             print(f"      events:  {', '.join(target.events)}{_matcher_part(target)} (timeout={target.timeout}s, {signed})")
         print()
 
 
 def _matcher_part(obj) -> str:
-    return f" matcher={obj.matcher!r}" if obj.matcher else ""
+    return f" matcher={_shown(obj.matcher)!r}" if obj.matcher else ""
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +211,7 @@ def _cmd_test(args) -> None:
             else:
                 print(f"Warning: {args.payload_file} is not a JSON object; ignoring")
         except Exception as exc:
-            print(f"Error reading payload file: {exc}")
+            print(f"Error reading payload file: {_shown(exc)}")
             return
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
@@ -220,7 +228,7 @@ def _cmd_test(args) -> None:
 
     print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
     for spec in specs:
-        print(f"  → {spec.command}")
+        print(f"  → {_shown(spec.command)}")
         if spec.async_rewake and spec.timeout > shell_hooks.MAX_TIMEOUT_SECONDS:
             print(f"      (async_rewake: runs in the foreground here, capped at {shell_hooks.MAX_TIMEOUT_SECONDS}s "
                   f"instead of {spec.timeout}s)")
@@ -230,7 +238,7 @@ def _cmd_test(args) -> None:
 
 def _print_run_result(result: dict[str, Any]) -> None:
     if result.get("error"):
-        print(f"      ✗ error: {result['error']}")
+        print(f"      ✗ error: {_shown(result['error'])}")
     elif result.get("timed_out"):
         print(f"      ✗ timed out after {result['elapsed_seconds']}s")
     else:
@@ -238,17 +246,17 @@ def _print_run_result(result: dict[str, Any]) -> None:
         for stream in ("stdout", "stderr"):
             text = (result.get(stream) or "").strip()
             if text:
-                print(f"      {stream}: {_truncate(text, 400)}")
+                print(f"      {stream}: {_truncate(_shown(text), 400)}")
     # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
     parsed = result.get("parsed")
     if parsed and "wake" in parsed:
         wake = parsed["wake"]
-        print(f"      wake (async_rewake, exit 2): {_truncate(wake, 400) or '<no output>'}" if wake is not None
+        print(f"      wake (async_rewake, exit 2): {_truncate(_shown(wake), 400) or '<no output>'}" if wake is not None
               else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")
     elif parsed:
-        print(f"      parsed (Hermes wire shape): {json.dumps(parsed)}")
+        print(f"      parsed (Hermes wire shape): {_shown(json.dumps(parsed))}")
     else:
         print("      parsed: <none — hook contributed nothing to the dispatcher>")
 
@@ -266,9 +274,9 @@ def _cmd_revoke(args) -> None:
 
     removed = shell_hooks.revoke(args.command)
     if removed == 0:
-        print(f"No allowlist entry found for command: {args.command}")
+        print(f"No allowlist entry found for command: {_shown(args.command)}")
         return
-    print(f"Removed {removed} allowlist entry/entries for: {args.command}")
+    print(f"Removed {removed} allowlist entry/entries for: {_shown(args.command)}")
     print(
         "Note: a running gateway stops running it within about 30 seconds (unless "
         "--accept-hooks / HERMES_ACCEPT_HOOKS / hooks_auto_accept approves every hook there); "
@@ -287,7 +295,7 @@ def _cmd_doctor(_args) -> None:
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
     problems = 0
     for spec in specs:
-        print(f"  [{spec.event}] {spec.command}")
+        print(f"  [{spec.event}] {_shown(spec.command)}")
         problems += _doctor_one(spec, shell_hooks)
         print()
     print(f"{problems} issue(s) found.  Fix before relying on these hooks." if problems else "All shell hooks look healthy.")
@@ -339,7 +347,7 @@ def _doctor_one(spec, shell_hooks) -> int:
                   f"on synthetic payload (timeout={spec.timeout}s)")
         elif result.get("error"):
             problems += 1
-            print(f"      ✗ execution error: {result['error']}")
+            print(f"      ✗ execution error: {_shown(result['error'])}")
         else:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
@@ -355,7 +363,7 @@ def _doctor_one(spec, shell_hooks) -> int:
                 except json.JSONDecodeError:
                     problems += 1
                     print(f"      ✗ stdout was not valid JSON (exit={rc}, "
-                          f"{elapsed}s): {_truncate(stdout, 120)}")
+                          f"{elapsed}s): {_truncate(_shown(stdout), 120)}")
     return problems
 
 

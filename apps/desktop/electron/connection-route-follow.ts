@@ -9,7 +9,7 @@ type UrlRoute = Exclude<DesktopRemoteRoute, { kind: 'ssh' }>
 interface RouteIo {
   readConfig: () => Config
   writeConfig: (config: Config) => void
-  /** Encode a saved secret the way Desktop stores its own; throws if it may not. */
+  /** Encode a saved secret the way Desktop stores its own: throws if it may not, null if it cannot be read. */
   encode: (secret: unknown) => unknown
   log: (message: string) => void
 }
@@ -46,19 +46,31 @@ export function routeAfterEdit(
     return null
   }
 
-  const moved = before?.url !== after.url
   const remote = { ...config.remote }
+  const was = before?.url === after.url ? before : undefined
+  const newToken = holdsToken(after) && !(was && holdsToken(was) && sameJson(was.token, after.token))
+  // A route that starts using this gateway's token needs the headers that go with it.
+  const all = !was || (newToken && normAuthMode(remote.authMode) !== 'token')
 
-  if (holdsToken(after) && (moved || !holdsToken(before!) || !sameJson(before!.token, after.token))) {
+  // The route keeps its own copy of a secret the edit left alone, or that cannot be read right now.
+  const carried = (from: unknown, to: unknown, current: unknown) =>
+    !all && current && sameJson(from, to) ? current : (encode(to) ?? current ?? to)
+
+  if (newToken) {
+    remote.token = carried(was?.token, after.token, remote.token)
     remote.authMode = 'token'
-    remote.token = encode(after.token)
   }
 
-  if (moved || !sameJson(before!.headers, after.headers)) {
+  if (all || !sameJson(was?.headers, after.headers)) {
     delete remote.headers
 
     if (after.headers) {
-      remote.headers = Object.fromEntries(Object.entries(after.headers).map(([name, value]) => [name, encode(value)]))
+      remote.headers = Object.fromEntries(
+        Object.entries(after.headers).map(([name, value]) => [
+          name,
+          carried(was?.headers?.[name], value, config.remote.headers?.[name])
+        ])
+      )
     }
   }
 

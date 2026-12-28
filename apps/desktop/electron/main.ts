@@ -7710,8 +7710,7 @@ function readAvailableConnections(): any {
 const globalRouteIo = {
   readConfig: readDesktopConnectionConfig,
   writeConfig: writeDesktopConnectionConfig,
-  // One the keychain cannot open now is copied as it is, for a later launch.
-  encode: (secret, options = {}) => encryptDesktopSecret(decryptDesktopSecret(secret), options) ?? secret,
+  encode: (secret, options = {}) => encryptDesktopSecret(decryptDesktopSecret(secret), options),
   log: rememberLog
 }
 

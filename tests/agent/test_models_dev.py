@@ -1287,6 +1287,14 @@ class TestOpenRouterRoutingVariantCatalogLookup:
             assert lookup_models_dev_context("openrouter", "z-ai/glm-5.2:free") == 256000
             assert lookup_models_dev_context("openrouter", "z-ai/glm-5.3-flash:free") is None
 
+    def test_preset_id_matches_base_and_preserves_real_sku(self):
+        with patch("agent.models_dev.fetch_models_dev", return_value=self.REGISTRY):
+            assert lookup_models_dev_context("openrouter", "z-ai/glm-5.3-flash@preset/my-preset") == 1310720
+            assert lookup_models_dev_context("openrouter", "z-ai/glm-5.3-flash:nitro@preset/my-preset") == 1310720
+            assert lookup_models_dev_context("openrouter", "z-ai/glm-5.2:free@preset/my-preset") == 256000
+            assert lookup_models_dev_context("openrouter", "@preset/my-preset") is None
+            assert lookup_models_dev_context("openrouter", "z-ai/glm-5.3-flash@preset/bad/slug") is None
+
 
 class TestOpencodeRelayVisionMarker:
     """#96066: an OpenCode Zen/Go ``*-vision*`` model id the catalog does not know is still vision-capable,

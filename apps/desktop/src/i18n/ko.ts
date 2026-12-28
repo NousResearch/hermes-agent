@@ -719,9 +719,12 @@ export const koOverrides = {
         '계속 재연결을 시도하고 있습니다. 그동안 읽고 작성할 수 있습니다. 문제가 계속되면 지금 재연결하거나 연결 설정을 확인하세요.',
       reconnectNow: '지금 재연결',
       connectionSettings: '연결 설정',
+      machineUpdating: machine => `${machine}의 Hermes를 업데이트하는 중입니다`,
+      machineUpdatingDetail: '업데이트가 끝나면 해당 머신의 채팅이 다시 열립니다. Hermes가 자동으로 재연결합니다.',
       gatewaySignInRequired: '원격 Hermes에서 로그아웃되었습니다',
       gatewaySignInRequiredDetail: '다시 로그인하면 연결됩니다. 대화와 설정은 안전합니다.',
       signInAgain: '다시 로그인',
+      machineSignedOut: machine => `${machine}에서 로그아웃되었습니다`,
       ipcBridgeUnavailable: 'Hermes Desktop이 자체 백그라운드 계층과 통신하지 못했습니다. 앱을 재시작하세요.'
     },
     causes: {
@@ -1001,6 +1004,12 @@ export const koOverrides = {
   remoteDisplayBanner: {
     message: reason =>
       `소프트웨어 렌더링 사용 중 — 원격 디스플레이가 감지되었습니다(${reason}). 깜빡임을 막기 위해 GPU 가속을 껐습니다.`
+  },
+
+  previewDraft: {
+    discardTitle: '저장하지 않은 변경을 버릴까요?',
+    discardBody: label => `${label}에 저장하지 않은 편집 내용이 있습니다. 탭을 닫으면 사라집니다.`,
+    discardConfirm: '변경 버리기'
   },
 
   butterbar: {
@@ -2539,6 +2548,8 @@ export const koOverrides = {
       webappHostTitle: 'Hermes 호스트',
       webappHostDesc:
         '웹앱은 항상 자신을 제공하는 Hermes 호스트에서 실행됩니다. 아래 저장된 연결은 이 기기의 목록이며 Hermes Desktop 앱과 공유됩니다. 다른 게이트웨이는 이 호스트를 거쳐 연결됩니다.',
+      useTokenInstead: '대신 세션 토큰 사용',
+      signInInstead: '대신 로그인',
       webAccess: {
         title: '웹 접근',
         intro:
@@ -2570,6 +2581,9 @@ export const koOverrides = {
         modeLanDetail: url => `같은 Wi-Fi의 기기에서 ${url}을(를) 엽니다. 신뢰하는 네트워크에서만 쓰세요.`,
         lanUnencrypted: '연결이 암호화되지 않습니다. 이 네트워크의 다른 사람이 주고받는 내용을 읽을 수 있습니다.',
         noLan: '이 컴퓨터에는 다른 기기가 접속할 수 있는 네트워크 주소가 없습니다.',
+        lanMovedTitle: '주소가 바뀌었습니다',
+        lanMoved: origin =>
+          `로그인이 아직 ${origin} 주소로 등록되어 있습니다. 이 컴퓨터가 더 이상 쓰지 않는 주소라서 다른 기기에서 로그인할 수 없습니다. 새 주소를 등록하려면 중지를 누른 뒤 시작을 누르세요.`,
         modePublic: '내 URL',
         modePublicDetail: port =>
           `이미 운영 중인 HTTPS 주소(Tailscale Serve나 터널 등)로, http://127.0.0.1:${port}(으)로 전달합니다.`,
@@ -2785,6 +2799,9 @@ export const koOverrides = {
       authenticatedTitle: '인증됨',
       authenticatedMessage: (server, count) => `${server}: 도구 ${count}개`,
       authenticate: '인증',
+      signInKept: server => `${server}의 이전 로그인을 계속 사용하고 있습니다.`,
+      keepSignIn: '유지',
+      signedOut: server => `${server}에서 로그아웃했습니다.`,
       noOutput: '아직 출력이 없습니다.',
       deepLinkTitle: 'MCP 서버를 추가할까요?',
       deepLinkDescription:
@@ -3434,6 +3451,7 @@ export const koOverrides = {
     },
     providers: {
       connectAccount: '계정 연결',
+      signInCheckFailed: '이 로그인을 확인하지 못했습니다',
       haveApiKey: 'API 키가 있으신가요?',
       intro:
         '구독 계정으로 로그인하세요 — API 키를 복사할 필요가 없습니다. Hermes가 앱 안에서 브라우저 로그인을 대신 처리합니다.',
@@ -5417,6 +5435,7 @@ export const koOverrides = {
     message: '메시지',
 
     placeholderStarting: 'Hermes를 시작하는 중...',
+    placeholderPreparingPlugins: '업데이트 후 플러그인을 준비하는 중입니다(몇 분 소요)…',
     placeholderReconnecting: 'Hermes에 재연결 중…',
     placeholderFollowUp: '이어서 보내기',
     newSessionPlaceholders: [
@@ -5594,6 +5613,9 @@ export const koOverrides = {
     queueResumeTip: '중지로 일시 정지됨 — 대기 중인 턴 전송을 재개합니다',
     queueStuckTitle: '대기 중인 메시지가 전송되지 않음',
     queueStuckBody: '대기 중인 턴의 전송이 계속 실패했습니다. 아직 대기열에 있으니 다시 보내보세요.',
+    queueUnsavedTitle: '대기 중인 메시지가 저장되지 않음',
+    queueUnsavedBody:
+      '이 기기에 대기 중인 메시지를 저장하지 못했습니다. 메시지는 그대로 전송되지만, 그 전에 Hermes를 닫으면 사라집니다. 전송될 때까지 열어 두세요.',
     queueDroppedTitle: '대기 중인 프롬프트가 삭제됨',
     queueDroppedBody:
       '세션을 여러 번 재개하지 못해 이 백그라운드 대기열 항목을 삭제했습니다. 대기열의 다른 항목에는 영향이 없습니다.',
@@ -5895,7 +5917,15 @@ export const koOverrides = {
       revert: '되돌리기',
       revertAll: '모두 되돌리기',
       revertConfirm: '이 파일의 변경을 버리고 커밋된 상태로 되돌릴까요? 취소할 수 없습니다.',
+      revertFolderConfirm:
+        '이 폴더 전체가 새로 추가된 것입니다. 폴더와 그 안의 모든 항목을 삭제할까요? 취소할 수 없습니다.',
       revertAllConfirm: '모든 변경을 버리고 파일을 커밋된 상태로 되돌릴까요? 취소할 수 없습니다.',
+      revertAllCount: (count: number, newFolders: number) =>
+        newFolders > 0
+          ? `새 폴더 ${newFolders}개와 그 안의 모든 항목을 포함해 변경 ${count}개를 버립니다.`
+          : `변경 ${count}개를 버립니다.`,
+      listTruncated: (shown: number, total: number) =>
+        `변경 ${total}개 중 ${shown}개를 표시합니다. 모두 스테이지, 모두 되돌리기, 커밋은 표시되지 않은 변경에도 적용됩니다.`,
       staged: '스테이지됨',
       noChanges: '변경 없음',
       notRepo: 'git 저장소가 아닙니다',
@@ -5904,6 +5934,10 @@ export const koOverrides = {
       scopeBranch: '브랜치',
       scopeLastTurn: '마지막 턴',
       readOnlyScope: '읽기 전용 보기 — 스테이지, 되돌리기, 커밋은 커밋하지 않은 변경에 적용됩니다',
+      turnDiffLabel: '턴 diff · 읽기 전용',
+      readOnlyTurnDiff: '읽기 전용 턴 diff — 이 턴의 편집에서 기록했습니다',
+      returnToChatFolder: '채팅 폴더로 돌아가기',
+      switchRepo: '저장소 전환',
       commit: '커밋',
       commitAndPush: '커밋하고 푸시',
       commitPlaceholder: shortcut => `메시지(${shortcut}로 커밋)`,
@@ -6283,6 +6317,7 @@ export const koOverrides = {
     pasteAuthCode: '인증 코드 붙여넣기',
     reopenAuthPage: '인증 페이지 다시 열기',
     waitingAuthorize: '승인을 기다리는 중...',
+    runOnMachine: machine => `이 컴퓨터가 아니라 ${machine}에서 실행하세요.`,
     externalPending: provider =>
       `${provider}은(는) 자체 CLI로 로그인합니다. 터미널에서 이 명령을 실행한 뒤 돌아와 "로그인했습니다"를 선택하세요:`,
     signedIn: '로그인했습니다',
@@ -6942,6 +6977,43 @@ export const koOverrides = {
       openCopy: '사본 열기',
       showInFolder: '폴더에서 보기',
       failedTitle: '내보내기 실패'
+    },
+    versionHistory: {
+      title: '버전 기록',
+      previewFile: '파일 미리보기',
+      loading: '버전을 불러오는 중',
+      loadFailed: reason => `버전을 불러오지 못했습니다: ${reason}`,
+      retry: '재시도',
+      emptyTitle: '아직 저장된 버전이 없습니다',
+      emptyBody: 'Hermes는 파일을 변경하기 전에 버전을 저장합니다. 아직 이 파일이 포함된 버전이 없습니다.',
+      disabledTitle: '체크포인트가 꺼져 있습니다',
+      disabledBody: '설정 → 안전에서 체크포인트를 켜면 Hermes가 파일을 변경하기 전에 버전을 저장합니다.',
+      openSettings: '체크포인트 설정 열기',
+      unsupportedTitle: '여기서는 버전 기록을 사용할 수 없습니다',
+      unsupportedBody: '이 대화는 이전 버전의 Hermes에서 실행됩니다. 파일 버전을 보고 복원하려면 업데이트하세요.',
+      noSessionTitle: '먼저 대화를 여세요',
+      noSessionBody: '저장된 버전을 보려면 같은 프로젝트 폴더의 대화를 여세요.',
+      sandboxTitle: '이 폴더에는 버전이 없습니다',
+      sandboxBody:
+        '이 대화는 컨테이너 안이나 SSH를 통해 작업합니다. Hermes는 자신이 실행되는 컴퓨터의 폴더만 버전을 저장합니다.',
+      current: '현재',
+      beforeEdit: '파일 편집 전',
+      beforeCommand: command => `실행 전: ${command}`,
+      beforeRestore: '복원 전',
+      changes: '변경 사항',
+      changesHint: '복원하면 바뀌는 내용: 초록색 줄은 돌아오고 빨간색 줄은 사라집니다.',
+      same: '현재 파일과 같습니다.',
+      unavailable: '이 버전은 미리 볼 수 없습니다.',
+      restore: '이 버전 복원',
+      restoring: '복원하는 중…',
+      confirmTitle: name => `${name} 파일을 복원할까요?`,
+      confirmBody: when =>
+        `파일이 ${when} 버전으로 돌아갑니다. 현재 내용은 대체됩니다. 다른 파일과 이 대화는 그대로 유지됩니다.`,
+      restored: when => `${when} 버전을 복원했습니다.`,
+      conflict:
+        '비교 화면을 연 뒤 파일이 변경되어 아무것도 복원하지 않았습니다. 비교 내용은 최신 상태로 갱신했습니다. 확인한 뒤 다시 복원하세요.',
+      restoreFailed: reason => `파일을 복원하지 못했습니다. ${reason}`,
+      unsaved: '미리보기에 이 파일의 저장하지 않은 편집 내용이 있습니다. 버전을 복원하기 전에 저장하거나 취소하세요.'
     }
   },
 
@@ -7406,6 +7478,8 @@ export const koOverrides = {
       gatewayDisconnected:
         'Hermes가 지금 오프라인입니다. 명령은 (승인 제한 시간까지) 답변을 기다리고 있습니다. 재연결한 뒤 다시 보내세요.',
       sendFailed: '답변을 전송하지 못했습니다',
+      alreadyAnswered: '이미 답변된 요청입니다. 선택한 내용이 적용되었는지는 확인되지 않았습니다.',
+      permanentUnconfirmed: '이미 답변된 요청입니다. 영구 허용이 적용되었는지는 확인되지 않았습니다.',
       reconnect: '재연결',
       timedOutSystemLine:
         '승인이 시간 초과되어 명령이 실행되지 않았습니다. Hermes에게 재시도하도록 요청하거나, 설정 → 안전 → 승인 제한 시간에서 한도를 늘리세요.',
@@ -7542,6 +7616,8 @@ export const koOverrides = {
       notReady: '확인 요청이 아직 준비되지 않았습니다',
       gatewayDisconnected: 'Hermes가 지금 오프라인입니다. 재연결한 뒤 다시 보내세요.',
       sendFailed: '확인 답변을 전송하지 못했습니다',
+      alreadyClosed:
+        '이 질문은 이미 종료되어 Hermes가 답변을 사용하지 않았을 수 있습니다. 아직 필요한 내용이면 메시지로 보내세요.',
       loadingQuestion: '질문을 불러오는 중…',
       other: '기타(직접 입력)',
       placeholder: '답변을 입력하세요…',

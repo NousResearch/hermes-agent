@@ -108,7 +108,8 @@ const ko: SshAgentToolsCopy = {
   rowBadge: '에이전트 도구',
   noteTitle: '에이전트용 설명',
   noteDesc: '에이전트가 작업을 실행할 위치를 정할 때 읽습니다. 변경 사항은 새 채팅부터 반영됩니다.',
-  notePlaceholder: '고속 GPU 머신: 빌드와 테스트에 사용'
+  notePlaceholder: '고속 GPU 머신: 빌드와 테스트에 사용',
+  toolOnlyBadge: '에이전트 도구만'
 }
 
 const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, ko, zh, 'zh-hant': zhHant, ru, ar }

@@ -78,6 +78,12 @@ def base_url_host_matches(base_url: str, domain: str) -> bool:
     return bool(hostname and domain) and (hostname == domain or hostname.endswith("." + domain))
 
 
+def _address_and_rest(match: re.Match[str]) -> tuple[str, str]:
+    """The address of a ``_PROSE_URL_RE`` match, and a ``__`` after it that belongs to the sentence."""
+    url, dunder = match[1], match[2] or ""
+    return (url + dunder, "") if dunder and _OPEN_DUNDER_RE.search(url) else (url, dunder)
+
+
 def mask_urls(text: str) -> tuple[str, Callable[[str], str]]:
     """Swap each http(s) address in *text* for a token no Markdown rule matches; the callable puts them back.
 
@@ -90,11 +96,18 @@ def mask_urls(text: str) -> tuple[str, Callable[[str], str]]:
     urls: list[str] = []
 
     def mask(match: re.Match[str]) -> str:
-        url, dunder = match[1], match[2] or ""
-        if dunder and _OPEN_DUNDER_RE.search(url):
-            url, dunder = url + dunder, ""
+        url, dunder = _address_and_rest(match)
         urls.append(url)
         return f"{tag}{len(urls) - 1}\x00L{dunder}"
 
     masked = _PROSE_URL_RE.sub(mask, text)
     return masked, lambda out: re.sub(f"{tag}(\\d+)\x00L", lambda m: urls[int(m[1])], out)
+
+
+def blank_urls(text: str) -> str:
+    """*text* with every address overwritten by as many letters, for a scan that reports positions."""
+    def blank(match: re.Match[str]) -> str:
+        url, dunder = _address_and_rest(match)
+        return "x" * len(url) + dunder
+
+    return _PROSE_URL_RE.sub(blank, text)

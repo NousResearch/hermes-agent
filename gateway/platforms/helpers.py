@@ -438,7 +438,9 @@ def strip_prose_markdown(text: str, strip: Callable[[str], str]) -> str:
     return re.sub(re.escape(prefix) + r"(\d+)\x00", lambda m: code[int(m[1])], prose)
 
 
-def apply_markdown_rules(prose: str, rules: Iterable[tuple[str | re.Pattern[str], str]]) -> str:
+def apply_markdown_rules(
+    prose: str, rules: Iterable[tuple[str | re.Pattern[str], str | Callable[[re.Match[str]], str]]],
+) -> str:
     """Run ``(pattern, replacement)`` *rules* over *prose* in order; web addresses keep every character."""
     prose, restore_urls = mask_urls(prose)
     for pattern, repl in rules:

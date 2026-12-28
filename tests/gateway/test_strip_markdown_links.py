@@ -12,7 +12,9 @@ from hermes_cli.cli_render import _strip_markdown_syntax
 from plugins.platforms.google_chat.cards import format_message as google_chat_format
 from plugins.platforms.line.adapter import strip_markdown_preserving_urls
 from plugins.platforms.matrix.adapter import MatrixAdapter
+from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.slack.adapter import SlackAdapter
+from plugins.platforms.telegram.telegram_split import _strip_mdv2
 
 
 def test_keep_link_targets_keeps_http_urls_only() -> None:
@@ -99,3 +101,18 @@ def test_a_labelled_link_keeps_its_address() -> None:
     url = "https://e.com/__init__.py"
     assert strip_markdown(f"[src]({url})", keep_link_targets=True) == f"src\n{url}"
     assert _whatsapp(f"[src]({url})") == f"src ({url})"
+
+
+def test_signal_keeps_addresses_and_styles_the_text_around_them() -> None:
+    url = "https://e.com/_next_/__init__.py?v=~~2~~&x=1"
+    assert markdown_to_signal(f"See {url} and {url} ok") == (f"See {url} and {url} ok", [])
+    text, styles = markdown_to_signal(f"{url} **bold** and __{url}__ `a_b`")
+    assert text == f"{url} bold and {url} a_b"
+    n = len(url)
+    assert styles == [f"{n + 1}:4:BOLD", f"{n + 10}:{n}:BOLD", f"{2 * n + 11}:3:MONOSPACE"]
+
+
+def test_telegram_plain_text_fallback_keeps_addresses() -> None:
+    url = "https://e.com/_next_/__init__.py"
+    escaped = url.replace("_", "\\_").replace(".", "\\.")
+    assert _strip_mdv2(f"*bold* _it_ {escaped} ~old~") == f"bold it {url} old"

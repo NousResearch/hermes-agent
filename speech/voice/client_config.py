@@ -93,6 +93,70 @@ def _deepinfra_model(section: dict[str, Any], kind: str) -> Optional[str]:
     return section.get("model") or next(iter(deepinfra_model_ids(kind)), None)
 
 
+# ── Voice Chat filler lines (voice.acks) ──
+# The Desktop's chained Voice Chat speaks short filler lines: an acknowledgement while the model
+# is quiet, progress lines while a tool runs. The renderer ships localized copy for every slot;
+# `voice.acks.lines.<slot>` overrides a slot when non-empty. Not credentials — sent on every
+# backend, client-direct or not.
+ACK_LINE_KEYS = ("ack", "ack_code", "ack_web", "steer",
+                 "progress_code", "progress_default", "progress_read", "progress_search")
+ACK_LINE_MAX_CHARS = 160
+ACK_LINE_MAX_COUNT = 4
+
+
+def _clamp_int(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def _ack_lines(raw: Any) -> dict[str, list[str]]:
+    lines: dict[str, list[str]] = {key: [] for key in ACK_LINE_KEYS}
+    if not isinstance(raw, dict):
+        return lines
+    for key in ACK_LINE_KEYS:
+        value = raw.get(key)
+        if isinstance(value, str):
+            value = [value]
+        if not isinstance(value, (list, tuple)):
+            continue
+        cleaned: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                text = " ".join(item.split())[:ACK_LINE_MAX_CHARS].strip()
+                if text:
+                    cleaned.append(text)
+            if len(cleaned) >= ACK_LINE_MAX_COUNT:
+                break
+        lines[key] = cleaned
+    return lines
+
+
+def acks_client_config() -> dict[str, Any]:
+    """``voice.acks`` as the renderer reads it: the on/off switch, the four cadences, and the
+    per-slot line overrides (empty lists = the renderer's built-in copy)."""
+    try:
+        from hermes_cli.config import load_config
+        voice_cfg = load_config().get("voice") or {}
+    except Exception:
+        voice_cfg = {}
+    section = voice_cfg.get("acks") if isinstance(voice_cfg, dict) else None
+    section = section if isinstance(section, dict) else {}
+    enabled = section.get("enabled", True)
+    if isinstance(enabled, str):
+        enabled = enabled.strip().lower() not in {"0", "false", "no", "off"}
+    return {
+        "enabled": bool(enabled),
+        "delay_ms": _clamp_int(section.get("delay_ms"), 700, 100, 10_000),
+        "progress_tool_ms": _clamp_int(section.get("progress_tool_ms"), 4_000, 500, 120_000),
+        "progress_every_ms": _clamp_int(section.get("progress_every_ms"), 10_000, 1_000, 300_000),
+        "progress_quiet_ms": _clamp_int(section.get("progress_quiet_ms"), 12_000, 1_000, 300_000),
+        "lines": _ack_lines(section.get("lines")),
+    }
+
+
 # ── STT ──
 # provider -> (env var, default-model attr on transcription_common, base_url).
 # ``base_url`` is a transcription_common attr name or a literal URL.
@@ -292,4 +356,9 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
         out["stt"]["preview_conversation"] = preview_available(purpose="conversation")
     except Exception:
         logger.debug("live STT capability probe failed", exc_info=True)
+    # Voice Chat filler-line settings (voice.acks): not credentials, so they ride every response.
+    try:
+        out["acks"] = acks_client_config()
+    except Exception:
+        logger.debug("acks config resolution failed", exc_info=True)
     return out

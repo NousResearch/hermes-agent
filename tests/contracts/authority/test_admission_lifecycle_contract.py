@@ -138,6 +138,24 @@ def test_send_next_puts_a_queued_row_first_and_releases_the_hold(backend, scope_
     assert store.admissions.get(admission_id=first.admission_id).status == "queued"
 
 
+def test_the_latest_send_next_runs_before_every_earlier_redirect(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    plain, earlier, latest = (_admit(store, epoch, name) for name in ("r1", "r2", "r3"))
+    other = _admit(store, epoch, "r4")
+    for picked in (other, earlier, latest):
+        row, _ = store.admissions.send_next(epoch=epoch, admission_id=picked.admission_id)
+    order = [latest, earlier, other, plain]
+    assert row == store.admissions.get(admission_id=latest.admission_id)
+    ran = []
+    for _ in order:
+        claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+        ran.append(claimed.request_id)
+        store.admissions.settle(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation,
+                                outcome="completed")
+    assert ran == [picked.request_id for picked in order]
+
+
 def test_steer_transfers_a_queued_row_and_settle_decides_it(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

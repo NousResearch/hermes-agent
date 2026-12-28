@@ -5,10 +5,12 @@ A secondary profile's turn must not read another profile's transcripts by naming
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
 
+from agent import safe_worker_policy
 from gateway.session_policy import _ACTIVE_POLICY, SURFACES, LocalSessionPolicy
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence_assembly import open_persistence, profile_scope
@@ -104,3 +106,83 @@ def test_standalone_secondary_profile_is_unchanged(two_profiles, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(eva))
     result = json.loads(session_search(session_id="s_owner", profile="default"))
     assert result["success"] is True and result["messages"][0]["content"] == "owner secret marker"
+
+
+_FOREIGN_EVA = ({"profile": "eva"}, {"query": "marker", "profile": "eva"}, {"session_id": "s_eva", "profile": "eva"},
+                {"session_id": "eva/s_eva"}, {"session_id": "s_eva", "profile": "eva", "around_message_id": 1},
+                {"session_id": "s_eva", "profile": "eva", "query": "marker"})
+
+
+def _set(home: Path, text: str) -> None:
+    (home / "config.yaml").write_text(text, encoding="utf-8")
+
+
+def _assert_refused(result: dict, leaked: str) -> None:
+    assert result["success"] is False, result
+    assert leaked not in json.dumps(result) and "session_search.allow_cross_profile" in result["error"]
+
+
+def test_opted_out_profile_is_neither_read_nor_reads(two_profiles):
+    # #161102: the private profile's own setting stops the default agent and the operator's local sessions.
+    root, eva = two_profiles
+    _set(eva, "session_search:\n  allow_cross_profile: false\n")
+    for kwargs in _FOREIGN_EVA:
+        _assert_refused(_as(root, **kwargs), "eva own marker")
+        _assert_refused(_as(root, launched_from="gui", **kwargs), "eva own marker")
+    _assert_refused(_as(eva, launched_from="gui", session_id="default/s_owner"), "owner secret marker")
+    # Its own history stays searchable, also when it names itself, and a miss no longer suggests profile=.
+    for kwargs in ({"query": "marker"}, {"session_id": "s_eva"}, {"session_id": "eva/s_eva"}):
+        result = _as(eva, launched_from="gui", **kwargs)
+        assert result["success"] is True and "eva own marker" in json.dumps(result).replace(">>>", "").replace("<<<", "")
+    miss = _as(eva, launched_from="gui", session_id="s_owner")
+    assert miss["success"] is False and "profile=" not in miss["error"]
+
+
+def test_opt_out_on_the_default_profile_stops_its_own_reads(two_profiles):
+    root, eva = two_profiles
+    _set(root, "session_search:\n  allow_cross_profile: false\n")
+    for kwargs in _FOREIGN_EVA:
+        _assert_refused(_as(root, **kwargs), "eva own marker")
+    _assert_refused(_as(eva, launched_from="gui", session_id="default/s_owner"), "owner secret marker")
+
+
+@pytest.mark.parametrize("config", [
+    "session_search: [broken\n", "- not\n- a mapping\n", "session_search: off\n",
+    "session_search:\n  allow_cross_profile:\n", 'session_search:\n  allow_cross_profile: "no"\n'])
+def test_unusable_setting_refuses_the_cross_profile_read(two_profiles, config):
+    root, eva = two_profiles
+    _set(eva, config)
+    _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
+
+
+@pytest.mark.parametrize("config", [
+    "", "session_search:\n", "session_search:\n  allow_cross_profile: true\n",
+    'session_search:\n  allow_cross_profile: "true"\n'])
+def test_unset_or_true_keeps_the_cross_profile_read(two_profiles, config):
+    root, eva = two_profiles
+    _set(eva, config)
+    assert _as(root, session_id="eva/s_eva")["messages"][0]["content"] == "eva own marker"
+
+
+@pytest.mark.parametrize("managed", ["session_search:\n  allow_cross_profile: false\n", "session_search: [broken\n"])
+def test_managed_config_decides_over_the_profiles(two_profiles, tmp_path, monkeypatch, managed):
+    root, eva = two_profiles
+    _set(eva, "session_search:\n  allow_cross_profile: true\n")
+    policy = tmp_path / "managed"
+    policy.mkdir()
+    _set(policy, managed)
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
+    _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
+
+
+@pytest.mark.parametrize("session", ["managed worker", "--ignore-user-config"])
+def test_calling_sessions_frozen_config_does_not_hide_the_opt_out(two_profiles, monkeypatch, session):
+    root, eva = two_profiles
+    if session == "managed worker":  # every ordinary config read returns the owner's snapshot
+        monkeypatch.setattr(safe_worker_policy, "_policy",
+                            safe_worker_policy._SafeWorkerPolicy(os.getpid(), False, False, "{}"))
+    else:
+        monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    assert _as(root, session_id="eva/s_eva")["success"] is True
+    _set(eva, "session_search:\n  allow_cross_profile: false\n")
+    _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")

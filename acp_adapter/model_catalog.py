@@ -171,23 +171,27 @@ class _ModelCatalog:
 
     Dedupes on the encoded choice id AND a semantic ``provider:model`` id (``ollama`` ==
     ``custom:ollama``). A bare/``custom`` current provider whose base_url matches an ollama
-    inventory row is resolved to ``custom:ollama``."""
+    inventory row is resolved to ``custom:ollama``. An id in ``bare_entries`` is one configured entry's own
+    name while ``custom:<id>`` is another entry's, so the two never count as one."""
 
     normalize_provider: Callable[[str], str]
     current_model: str
     current_choice_provider: str
     current_base_url: str
+    bare_entries: frozenset[str] = frozenset()
     models: list[ModelInfo] = field(default_factory=list)
     seen_ids: set[str] = field(default_factory=set)
     seen_semantic_ids: set[str] = field(default_factory=set)
     empty_authoritative: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
-        if self.current_choice_provider == "ollama":
+        if self.current_choice_provider == "ollama" and "ollama" not in self.bare_entries:
             self.current_choice_provider = "custom:ollama"
         self._identity_resolved = self.current_choice_provider not in {"", "custom"}
 
     def semantic(self, provider_id: str) -> str:
+        if provider_id in self.bare_entries:
+            return f"entry:{provider_id}"
         return _semantic_provider(provider_id, self.normalize_provider)
 
     def add(self, provider_id: str, model_id: str, name: str, description: str) -> None:
@@ -253,7 +257,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     (caller falls back to a single current-model row). Raises on inventory failure."""
     from hermes_cli.codex_models import codex_model_requires_account_discovery
     from hermes_cli.inventory import build_models_payload, load_picker_context
-    from hermes_cli.models import normalize_provider, provider_label
+    from hermes_cli.models import _configured_custom_provider_ids, normalize_provider, provider_label
 
     normalized_provider = normalize_provider(provider)
     context = load_picker_context().with_overrides(
@@ -267,6 +271,8 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
 
     named_catalogs = _named_custom_provider_catalogs()
     named_slugs = {str(slug).strip().lower() for slug, _label, _models in named_catalogs}
+    # From the config, not the listed catalogs: an entry whose server is down lists nothing but can be current.
+    bare_entries = frozenset(i for i in _configured_custom_provider_ids() if i != "custom" and not i.startswith("custom:"))
     current_choice_provider = str(provider or "").strip().lower()
     current_base = base_url.strip().rstrip("/").lower()
     # ``build_models_payload`` represents configured ``providers:`` entries by their raw
@@ -288,7 +294,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
             inventory_rows.append(row)
             continue
         row_base = str(row.get("api_url") or "").strip().rstrip("/").lower()
-        if current_choice_provider not in named_slugs and slug.removeprefix("custom:") == current_choice_provider and (
+        if current_choice_provider not in bare_entries and slug.removeprefix("custom:") == current_choice_provider and (
                 current_base == row_base or not canonical_current):
             current_choice_provider = f"custom:{current_choice_provider}"
 
@@ -296,6 +302,7 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
         normalize_provider=normalize_provider, current_model=model,
         current_choice_provider=current_choice_provider,
         current_base_url=current_base,
+        bare_entries=bare_entries,
     )
     cat.add_inventory_rows(inventory_rows, provider_label)
     cat.add_named_catalogs(named_catalogs, current_choice_provider)
@@ -304,6 +311,8 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
         cat.current_choice_provider = "openai-codex"
 
     def empty_applies(provider_id: str) -> bool:
+        if provider_id.removeprefix("custom:") in cat.bare_entries:
+            return provider_id in cat.empty_authoritative
         return _empty_catalog_applies(provider_id, cat.empty_authoritative, normalize_provider)
 
     if cat.empty_authoritative:

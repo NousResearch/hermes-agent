@@ -260,7 +260,7 @@ def test_freezing_a_pick_keeps_the_other_entry(picked, prefixed_first):
 
 
 @ORDERS
-@NAMES
+@pytest.mark.parametrize("name", ["relay", "openai", "deepseek", "ollama", "relay:team"])
 def test_editor_model_choices_name_the_entry_that_lists_them(name, prefixed_first):
     from acp_adapter.model_catalog import build_model_state
     from hermes_cli.model_switch import resolve_startup_model_route
@@ -271,8 +271,9 @@ def test_editor_model_choices_name_the_entry_that_lists_them(name, prefixed_firs
         state = build_model_state("m", current, "")
         provider, model = parse_model_input(state.current_model_id, "")
         assert (_resolved(provider), model) == ((url, KEYS[url]), "m")
-        offered = {(_resolved(provider)[0], model) for provider, model in (
-            parse_model_input(row.model_id, "") for row in state.available_models) if "relay" in _resolved(provider)[0]}
+        choices = [parse_model_input(row.model_id, "") for row in state.available_models]
+        offered = {(_resolved(provider)[0], model) for provider, model in choices
+                   if provider != "custom" and "relay" in _resolved(provider)[0]}
         assert offered == {(A_URL, "m"), (A_URL, "only-a"), (B_URL, "m"), (B_URL, "only-b")}
     route = resolve_startup_model_route(f"{name}:only-b", user_providers=config["providers"])
     assert (_resolved(route.provider)[0], route.model) == (B_URL, "only-b")
@@ -473,3 +474,25 @@ def test_a_builtin_alias_keeps_the_binding_of_the_builtin_route():
 
     config = _write(_rows("xai"), model={"provider": "grok", "default": "m", "api_key": "tok-test-inline"})
     assert _endpoint_snapshot(config, ("model", "api_key"))[1]["resolved"] == ["xai", ""]
+
+
+@ORDERS
+@pytest.mark.parametrize("empty,other", [("custom:relay", "relay"), ("relay", "custom:relay"),
+                                         ("custom:ollama", "ollama"), ("ollama", "custom:ollama")])
+def test_an_empty_catalog_hides_only_its_own_entrys_choices(empty, other, prefixed_first, monkeypatch):
+    from acp_adapter import model_catalog
+
+    _write(_rows(empty.removeprefix("custom:")), prefixed_first)
+    monkeypatch.setattr(model_catalog, "_named_custom_provider_catalogs",
+                        lambda: [(empty, "Empty", []), (other, "Other", [("m", "")])])
+    state = model_catalog.build_model_state("m", other, "")
+    assert state.current_model_id == f"{other}:m" and f"{other}:m" in {row.model_id for row in state.available_models}
+
+
+@ORDERS
+@pytest.mark.parametrize("name", ["relay", "ollama", "relay:team"])
+def test_an_entry_that_lists_no_models_stays_the_current_choice(name, prefixed_first):
+    from acp_adapter.model_catalog import build_model_state
+
+    _write(_rows(name, a={"discover_models": False}, b={"discover_models": False, "models": {}}), prefixed_first)
+    assert build_model_state("m", name, "").current_model_id == f"{name}:m"

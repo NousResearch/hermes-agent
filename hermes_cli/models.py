@@ -836,15 +836,13 @@ def parse_model_input(
         provider_part = stripped[:colon].strip().lower()
         model_part = stripped[colon + 1:].strip()
         configured = _configured_custom_provider_ids() if custom_ids is None else custom_ids
-        if model_part and provider_part != "custom" and provider_part in configured:
-            return provider_part, model_part  # a bare key: another entry owns its ``custom:<key>`` name
+        # Longest configured id that prefixes the input wins: ``custom:<name>``, or an entry's bare key (which
+        # may hold colons itself) when another entry owns its ``custom:<key>`` name.
+        for custom_id in sorted(configured - {"custom"}, key=len, reverse=True) if model_part else ():
+            if stripped.lower().startswith(f"{custom_id.lower()}:"):
+                return custom_id, stripped[len(custom_id) + 1 :].strip()
         if provider_part and model_part and provider_part in _KNOWN_PROVIDER_NAMES:
             if provider_part == "custom":
-                # Longest configured ``custom:<name>`` id that prefixes the input wins.
-                lowered = stripped.lower()
-                for custom_id in sorted(configured - {"custom"}, key=len, reverse=True):
-                    if lowered.startswith(f"{custom_id.lower()}:"):
-                        return custom_id, stripped[len(custom_id) + 1 :].strip()
                 # ``custom:local:qwen`` → ("custom:local", "qwen") for a configured named provider;
                 # single-colon ``custom:qwen`` → ("custom", "qwen") as before.
                 if ":" in model_part:

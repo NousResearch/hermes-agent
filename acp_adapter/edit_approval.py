@@ -43,6 +43,8 @@ class EditProposal:
 EditApprovalRequester = Callable[[EditProposal], bool]
 
 _EDIT_APPROVAL_REQUESTER: ContextVar[EditApprovalRequester | None] = ContextVar("ACP_EDIT_APPROVAL_REQUESTER", default=None)
+# Task id of the call being approved: a subagent has its parent's requester but its own working folder.
+_EDIT_TASK_ID: ContextVar[str] = ContextVar("ACP_EDIT_TASK_ID", default="default")
 _PERMISSION_REQUEST_IDS = count(1)
 
 SENSITIVE_AUTO_APPROVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
@@ -82,12 +84,12 @@ def _read_text_if_exists(path: str) -> str | None:
     return None
 
 
-def _required_path(arguments: dict[str, Any]) -> str:
+def _required_path(arguments: dict[str, Any], task_id: str = "default") -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
     from terminal_backends.workspace_paths import _resolve_path_for_task
-    return str(_resolve_path_for_task(path))
+    return str(_resolve_path_for_task(path, task_id))
 
 
 def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -212,12 +214,12 @@ def _is_sensitive_auto_approve_path(path: str) -> bool:
 
 
 def _keep_links(path: Path) -> list[Path]:
-    """*path* with only its leading folders resolved, once per depth.
+    """*path* with its leading folders resolved, once per depth, and last the whole path.
 
     A link further down keeps its own name: ``~/.config/fish`` linked into a dotfiles checkout still
     reads as that home folder, also when the home was reached through another link or ``..``."""
     parts = path.parts
-    return [Path(os.path.realpath(Path(*parts[:depth])), *parts[depth:]) for depth in range(1, len(parts))]
+    return [Path(os.path.realpath(Path(*parts[:depth])), *parts[depth:]) for depth in range(1, len(parts) + 1)]
 
 
 def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
@@ -244,11 +246,11 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
         return False
     # Builders canonicalize the target (symlinks followed), so a literal ``.git``
     # link to an innocuously named directory survives only in the raw arguments.
-    # A relative literal gets the builders' own base; this check can only add a prompt.
+    # A relative literal gets the folder the call itself writes from; this check can only add a prompt.
     literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
     literal += [Path(home + p[1:]) for p in _literal_paths(proposal) if p.startswith("~/") for home in _homes()]
     # Resolved only for a relative one: on a remote backend finding the base can open its connection.
-    base = Path() if all(p.is_absolute() for p in literal) else Path(_required_path({"path": "."}))
+    base = Path() if all(p.is_absolute() for p in literal) else Path(_required_path({"path": "."}, _EDIT_TASK_ID.get()))
     if any(_path_is_sensitive(spelling) for p in literal for spelling in (p, *_keep_links(base / p))):
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]
@@ -284,11 +286,14 @@ def maybe_require_edit_approval(tool_name: str, arguments: dict[str, Any], task_
         return _denied(f"Edit approval denied: could not prepare diff ({exc})")
     if proposal is None:
         return None
+    task = _EDIT_TASK_ID.set(task_id)
     try:
         approved = bool(requester(proposal))
     except Exception as exc:
         logger.warning("ACP edit approval requester failed: %s", exc)
         approved = False
+    finally:
+        _EDIT_TASK_ID.reset(task)
     return None if approved else _denied("Edit approval denied by ACP client; file was not modified.")
 
 

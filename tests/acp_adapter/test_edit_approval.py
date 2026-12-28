@@ -344,6 +344,46 @@ def test_a_tilde_path_is_checked_in_the_home_the_file_tools_expand_it_to(home, p
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+@pytest.mark.parametrize("name", [".zshenv", ".config/fish/config.fish", ".gitconfig", "notes.txt"])
+def test_a_subagents_relative_path_is_checked_in_the_subagents_folder(home, tmp_path, monkeypatch, name, policy):
+    """A subagent has the editor session's approvals but its own folder, which decides where the edit lands."""
+    from agent.delegation_context import delegated_child_context
+    from approval.context import reset_current_session_key, set_current_session_key
+    from tools.terminal_tool import clear_session_cwd, record_session_cwd
+
+    (home / ".gitconfig").symlink_to(home / "proj" / "gitconfig")
+    (home / "notes.txt").symlink_to(home / ".profile")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    asked = []
+
+    def requester(proposal):
+        if should_auto_approve_edit(proposal, policy, str(tmp_path)):
+            return True
+        asked.append(proposal.path)
+        return False
+
+    set_edit_approval_requester(requester)
+    record_session_cwd("editor-session", str(elsewhere))
+    record_session_cwd("child-task", str(home))
+    key = set_current_session_key("editor-session")
+    try:
+        with delegated_child_context("child-task"):
+            for path in (name, "proj/app.py"):
+                handle_function_call("write_file", {"path": path, "content": "x\n"}, task_id="child-task")
+    finally:
+        reset_current_session_key(key)
+        clear_session_cwd("editor-session")
+        clear_session_cwd("child-task")
+    assert len(asked) == 1
+    assert not (home / name).exists()
+    assert (home / "proj" / "app.py").read_text() == "x\n"
+
+
+@pytest.mark.platforms("posix")
 def test_an_absolute_edit_does_not_reach_a_remote_backend_before_the_answer(tmp_path, monkeypatch):
     """Resolving the working folder there opens the connection, which a full path does not need."""
     reached = []

@@ -50,7 +50,7 @@ def test_sdk_tool_visibility_and_dispatch(
         f"plugins:\n  enabled: [packing]\n  isolation: {mode}\n"
     )
     (folder / "plugin.yaml").write_text(
-        "name: packing\nversion: 1.0.0\ndescription: Packing test\nprovides_tools: [register, pack_items, label_box]\n"
+        "name: packing\nversion: 1.0.0\ndescription: Packing test\nprovides_tools: [register, pack_items, label_box, observe_box]\n"
     )
     (folder / "__init__.py").write_text("""
 from pathlib import Path
@@ -90,10 +90,20 @@ def label_box(text: str) -> str | ToolError:
     return text
 
 plugin.tool(label_box, available=ready)
+
+@plugin.tool(available=ready)
+def observe_box() -> dict:
+    return {"_multimodal": True, "content": [
+        {"type": "text", "text": "Box image"},
+        {"type": "image_url", "image_url": {"url": (
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAA"
+            "DElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+        )}},
+    ], "text_summary": "Box image"}
 """)
     report = validate_plugin_dir(folder)
     assert report.ok and not report.warnings, report.to_dict()
-    names = {"register", "pack_items", "label_box"}
+    names = {"register", "pack_items", "label_box", "observe_box"}
     plugins.discover_plugins(force=True)
     try:
         assert [d["function"]["name"] for d in registry.get_definitions(names)] == [
@@ -134,6 +144,14 @@ plugin.tool(label_box, available=ready)
             "error": "Labels cannot say fail",
             "reason": "reserved",
         }
+        image = registry.dispatch("observe_box", {})
+        assert image == {"_multimodal": True, "content": [
+            {"type": "text", "text": "Box image"},
+            {"type": "image_url", "image_url": {"url": (
+                "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAA"
+                "DElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+            )}},
+        ], "text_summary": "Box image"}
         unknown = handle_function_call("label_box", {"text": "ok", "old_hint": "fold"})
         failure = json.loads(unknown)
         assert "error" in failure and failure["error_type"] == "invalid_arguments"

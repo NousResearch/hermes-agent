@@ -1319,11 +1319,12 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
-    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False, text: bool = True,
+    raise_on_spawn_failure: bool = False, input: str | bytes | None = None, owned: bool = False, text: bool = True,
 ) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
-    ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+    ``input`` (bytes with ``text=False``) is written to the child's stdin (closed afterwards); without it
+    stdin is ``DEVNULL``.
     ``text=False`` returns stdout/stderr as bytes (no decoding, no newline translation).
 
     ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it

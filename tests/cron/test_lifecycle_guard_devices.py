@@ -23,3 +23,14 @@ def test_null_device_is_nothing_to_scan(tmp_path):
 @pytest.mark.skipif(not os.path.exists("/dev/zero"), reason="needs /dev/zero")
 def test_other_character_device_still_fails_closed():
     assert scan_gateway_lifecycle("bash /dev/zero") == (True, "`/dev/zero` is not a regular file (a device, FIFO or socket)")
+
+
+@pytest.mark.parametrize("before", ["", "bash /dev/null; "], ids=["alone", "after-null"])
+@pytest.mark.parametrize("operand", ["/dev/stdin", "/dev/fd/0", "link"])
+def test_a_script_read_from_stdin_is_not_mistaken_for_the_null_device(tmp_path, operand, before):
+    """The guard reads the operand in a child process: that child's own stdin is not the script."""
+    if operand == "link":
+        operand = str(tmp_path / "from-stdin")
+        os.symlink("/dev/stdin", operand)
+    blocked, reason = scan_gateway_lifecycle(f"{before}bash {operand} < {tmp_path / 'job.sh'}")
+    assert blocked and "is not a regular file" in (reason or "")

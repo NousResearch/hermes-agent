@@ -1,34 +1,70 @@
 /** Splicing connected registry gateways' session rows into the unified list, and the per-profile
  *  totals of the result. */
 import {
+  connectionIdOf,
   fetchRegistrySessionRows,
   type GetJsonForDescriptor,
+  primaryAggregateConnectionId,
   profileSessionId,
-  type RegistrySessionSource
+  type RegistrySessionSource,
+  wantsRowsPerConnection
 } from './profile-session-routing'
 
+/** The rows the primary aggregate returned and the connection it read, for the rows it left untagged. */
+export interface PrimaryAggregateRows {
+  connectionId: null | string
+  rows: ReadonlySet<unknown>
+}
+
+/** The primary's rows with their connection, for a read that wants one row per connection; undefined
+ *  for one that wants every chat once. */
+export async function primaryRowsPerConnection(
+  searchParams: URLSearchParams,
+  rows: readonly unknown[],
+  aggregateBackend: () => Promise<unknown>
+): Promise<PrimaryAggregateRows | undefined> {
+  return wantsRowsPerConnection(searchParams)
+    ? { connectionId: await primaryAggregateConnectionId(aggregateBackend), rows: new Set(rows) }
+    : undefined
+}
+
 /** Splice registry-gateway rows into an already-merged unified list: dedupe by
- *  profile + session id (a v1 remote-override splice may already carry a row), keep the
+ *  profile + session id (a v1 remote-override splice may already carry a row). Given `primary`,
+ *  dedupe within each connection instead, so a second connection to one machine keeps its rows
+ *  (#166267); a merged row whose connection is unknown still covers every connection. Keep the
  *  recency sort, and extend the per-profile totals so truncation flags stay
  *  honest. Mutates and returns `merged`/`profileTotals` the way the v1 splice
  *  does. */
 export function spliceRegistrySessionRows(
   merged: unknown[],
   registryRows: unknown[],
-  profileTotals: Record<string, number>
+  profileTotals: Record<string, number>,
+  primary?: PrimaryAggregateRows
 ): { added: number } {
-  const seen = new Set(merged.map(profileSessionId).filter((id): id is string => id !== null))
+  const ownerOf = (row: unknown) => connectionIdOf(row) || (primary?.rows.has(row) ? primary.connectionId : '') || ''
+  const keyOf = (id: string, connection: string) => (primary ? `${connection}\0${id}` : id)
+  const seen = new Set<string>()
   let added = 0
+
+  for (const row of merged) {
+    const id = profileSessionId(row)
+
+    if (id) {
+      seen.add(keyOf(id, ownerOf(row)))
+    }
+  }
 
   for (const row of registryRows) {
     const id = profileSessionId(row)
 
-    if (id && seen.has(id)) {
-      continue
-    }
-
     if (id) {
-      seen.add(id)
+      const key = keyOf(id, connectionIdOf(row))
+
+      if (seen.has(key) || seen.has(keyOf(id, ''))) {
+        continue
+      }
+
+      seen.add(key)
     }
 
     merged.push(row)
@@ -109,7 +145,9 @@ export function applyRegistrySessionTotals(
   const scopeOf = (row: unknown) => `${connectionOf(row)}\0${profileOf(row)}`
   const fetched = counts(fetchedRows, scopeOf)
   const addedPerProfile = counts(addedRows, profileOf)
-  const primaryVisible = counts(primaryRows, profileOf)
+  // A chat listed under two connections is one chat of its profile.
+  const visibleChats = new Map([...primaryRows, ...addedRows].map(row => [profileSessionId(row) ?? row, row]))
+  const visiblePerProfile = counts([...visibleChats.values()], profileOf)
   // Per-profile totals as the primary/override side left them, before this scan's splice.
   const primaryTotals: Record<string, number> = { ...profileTotals }
 
@@ -160,7 +198,7 @@ export function applyRegistrySessionTotals(
       knownSum += total
     }
 
-    const visible = (primaryVisible.get(profile) || 0) + (addedPerProfile.get(profile) || 0)
+    const visible = visiblePerProfile.get(profile) || 0
     const union = Math.max(primaryCount, knownSum, unknownMax, visible)
     profileTotals[profile] = union
     contribution += union - primaryCount
@@ -175,7 +213,8 @@ export type RegistrySessionTotals = Map<string, Record<string, number>>
 
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
  *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
- *  `connectionTotals` receives every connection's reported per-profile totals. */
+ *  `connectionTotals` receives every connection's reported per-profile totals. `primary` asks for
+ *  one row per connection (see `spliceRegistrySessionRows`). */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -184,7 +223,8 @@ export async function mergeRegistrySessionRows(
   profileTotals: Record<string, number>,
   identity: Omit<RegistryBackendIdentity, 'backendIds'> = {},
   answered?: Set<string>,
-  connectionTotals?: RegistrySessionTotals
+  connectionTotals?: RegistrySessionTotals,
+  primary?: PrimaryAggregateRows
 ): Promise<number> {
   const reportedTotals = new Map<string, number>()
   const registryRows = await fetchRegistrySessionRows(sources, searchParams, getJson, reportedTotals, answered)
@@ -198,7 +238,7 @@ export async function mergeRegistrySessionRows(
   }
 
   const before = merged.length
-  spliceRegistrySessionRows(merged, registryRows, profileTotals)
+  spliceRegistrySessionRows(merged, registryRows, profileTotals, primary)
 
   const backendIds = new Map<string, string>()
 

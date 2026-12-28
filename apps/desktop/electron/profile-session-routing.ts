@@ -208,6 +208,12 @@ export function profileSessionId(row: unknown): string | null {
   return `${profile}\0${id}`
 }
 
+export function connectionIdOf(row: unknown): string {
+  return row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
+    ? row.connection_id.trim()
+    : ''
+}
+
 function connectionProfileSessionId(row: unknown): string | null {
   const base = profileSessionId(row)
 
@@ -215,12 +221,7 @@ function connectionProfileSessionId(row: unknown): string | null {
     return null
   }
 
-  const conn =
-    row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
-      ? row.connection_id.trim()
-      : ''
-
-  return `${conn}\0${base}`
+  return `${connectionIdOf(row)}\0${base}`
 }
 
 export function mergeProfileSessionWindow(rows: unknown[], offset: number, limit: number): unknown[] {
@@ -276,10 +277,7 @@ export function mergePerConnectionSessionWindow(rows: unknown[], limit: number):
       seenRows.add(row)
     }
 
-    const conn =
-      row && typeof row === 'object' && 'connection_id' in row && typeof row.connection_id === 'string'
-        ? row.connection_id.trim()
-        : ''
+    const conn = connectionIdOf(row)
     const used = countByConn.get(conn) ?? 0
 
     if (used < cap) {
@@ -292,6 +290,14 @@ export function mergePerConnectionSessionWindow(rows: unknown[], limit: number):
 
   return [...kept, ...pinnedBackfill]
 }
+
+/** Set by the reads that fill the sidebar, which groups chats by machine: a chat two saved connections
+ *  both reach is then a row of each. Flat lists (palette, /resume, Library) leave it out and get
+ *  every chat once. Only Electron's merge reads it. */
+const ROWS_PER_CONNECTION_PARAM = 'per_connection'
+
+export const wantsRowsPerConnection = (searchParams: URLSearchParams): boolean =>
+  searchParams.get(ROWS_PER_CONNECTION_PARAM) === '1'
 
 export interface SidebarSessionSliceParams {
   cron: URLSearchParams
@@ -310,6 +316,7 @@ export function buildSidebarSessionSliceParams(searchParams: URLSearchParams): S
       min_messages: '1',
       archived: 'exclude',
       order: 'recent',
+      [ROWS_PER_CONNECTION_PARAM]: '1',
       ...extra
     })
 

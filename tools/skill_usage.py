@@ -14,9 +14,11 @@ import logging
 import os
 import threading
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
 from agent import skill_utils
@@ -758,7 +760,8 @@ def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
 
 
 # --- Reporting — for the curator CLI / slash command ---
-class _ProvenanceIndex(NamedTuple):
+@dataclass(frozen=True)
+class _ProvenanceIndex:
     """The four lookups ``provenance()`` needs, resolved once for a whole report.
 
     Every row asks the same four questions — hub-installed? bundled? in the local store? external-dir
@@ -766,12 +769,17 @@ class _ProvenanceIndex(NamedTuple):
     ``.hub/lock.json`` and re-read every recorded ``install_path`` SKILL.md, ``is_bundled`` re-read
     ``.bundled_manifest``, ``is_external_only`` re-walked the local tree and every external dir. A
     report over N skills was therefore O(N²) in directory walks and file reads — measured 18.5 s for
-    189 rows over a 194-skill library. Resolving the four sets once per report makes it O(N)."""
+    189 rows over a 194-skill library. Resolving the four sets once per report makes it O(N).
+    ``external`` is read only when a name is not settled by the other three, as the per-name lookup does:
+    a report over local skills must not depend on an external mount."""
 
     hub: frozenset
     bundled: frozenset
     local: frozenset
-    external: frozenset
+
+    @cached_property
+    def external(self) -> frozenset:
+        return frozenset(_external_skill_names())
 
 
 def _local_skill_names() -> frozenset:
@@ -788,8 +796,7 @@ def _provenance_index() -> _ProvenanceIndex:
     """Every lookup ``provenance()`` needs, resolved in one pass."""
     return _ProvenanceIndex(hub=frozenset(_read_hub_installed_names()),
                             bundled=frozenset(_read_bundled_names()),
-                            local=_local_skill_names(),
-                            external=frozenset(_external_skill_names()))
+                            local=_local_skill_names())
 
 
 def curated_report() -> list[dict[str, Any]]:
@@ -801,7 +808,7 @@ def curated_report() -> list[dict[str, Any]]:
     # Pinned-but-unmanaged skills stay visible or their pin silently vanishes from `curator status`; the local-dir
     # guard keeps stale records for deleted dirs from rendering as ghost rows.
     names.update(name for name, rec in data.items()
-                 if rec.get("pinned") and is_curation_eligible(name, index=index) and name in index.local)
+                 if rec.get("pinned") and name in index.local and is_curation_eligible(name, index=index))
     return [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n, index=index))
             for n in sorted(names)]
 

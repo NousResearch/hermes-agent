@@ -88,9 +88,9 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
     # name still classifies as its own source.
     try:
         from agent.skill_utils import external_skill_roots, is_external_skill_path
-        external_roots = external_skill_roots()
     except Exception:
         is_external_skill_path = None  # type: ignore[assignment]
+    external_roots = external_skill_roots() if is_external_skill_path is not None else []
     for source, root in skill_roots:
         for skill_md in root.rglob("SKILL.md") if root.exists() else ():
             if EXCLUDED_SKILL_DIRS.intersection(skill_md.relative_to(root).parts):

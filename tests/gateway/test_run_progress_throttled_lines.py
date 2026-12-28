@@ -49,13 +49,13 @@ class BubbleAdapter(BasePlatformAdapter):
         return {"id": chat_id}
 
 
-async def _open_bubble(adapter):
+async def _open_bubble(adapter, grouping="accumulate"):
     """Start the loop, let its first tool line land and the loop go idle (the typing refresh is the
     last step of a delivery); returns the task, the queue and the agent."""
     agent = SimpleNamespace(is_interrupted=False)
     ctx = TurnContext(
         source=SessionSource(platform=Platform.DISCORD, chat_id="123", chat_type="dm"),
-        progress_queue=queue.Queue(), progress_grouping="accumulate", tool_progress_enabled=True,
+        progress_queue=queue.Queue(), progress_grouping=grouping, tool_progress_enabled=True,
         agent_holder=[agent], _run_still_current=lambda: True)
     runner = SimpleNamespace(_delivery_adapter_for=lambda source: adapter)
     task = asyncio.create_task(TurnRunner(runner, ctx).send_progress_messages())
@@ -103,3 +103,17 @@ async def test_a_single_tool_turn_ends_without_a_redundant_edit():
     await _end_turn(task)
 
     assert (adapter.sent, adapter.edits) == (["first tool"], [])
+
+
+@pytest.mark.asyncio
+async def test_one_message_per_tool_sends_every_rapid_line():
+    """``tool_progress_grouping: separate`` never edits, so no later batch can carry a throttled line."""
+    adapter = BubbleAdapter()
+    task, progress, _agent = await _open_bubble(adapter, "separate")
+
+    progress.put("second tool")
+    progress.put("third tool")
+    await async_wait_until(lambda: len(adapter.sent) == 3, timeout=30)
+    await _end_turn(task)
+
+    assert (adapter.sent, adapter.edits) == (["first tool", "second tool", "third tool"], [])

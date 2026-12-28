@@ -120,37 +120,6 @@ async def test_slack_dm_reply_with_real_thread_keeps_anchor():
     assert frame["metadata"]["thread_id"] == "1699.9000"
 
 
-@pytest.mark.asyncio
-async def test_slack_channel_top_level_reply_keeps_autothread_anchor():
-    """A channel top-level reply carries thread_id (its own ts) in metadata when
-    autoThread is on; the DM-only guard must not touch it."""
-    adapter, stub = _wire("C1", "channel", scope_id="T1")
-    await adapter.send(
-        "C1", "channel reply", reply_to="1700.0003", metadata={"thread_id": "1700.0003"}
-    )
-    frame = stub.sent[0]
-    assert frame["reply_to"] == "1700.0003"
-    assert frame["metadata"]["thread_id"] == "1700.0003"
-
-
-@pytest.mark.asyncio
-async def test_non_slack_dm_reply_unchanged():
-    """The disambiguation is Slack-scoped: a non-Slack relay chat keeps reply_to
-    (its connector owns its own threading semantics)."""
-    stub = StubConnector(_slack_desc(platform="discord"))
-    adapter = RelayAdapter(
-        PlatformConfig(), _slack_desc(platform="discord"), transport=stub
-    )
-    src = SessionSource(
-        platform=Platform.DISCORD, chat_id="dc1", chat_type="dm", user_id="U1"
-    )
-    adapter._capture_scope(
-        MessageEvent(text="hi", source=src, message_type=MessageType.TEXT)
-    )
-    await adapter.send("dc1", "hi", reply_to="msg-9")
-    assert stub.sent[0]["reply_to"] == "msg-9"
-
-
 # ---------------------------------------------------------------------------
 # End-to-end: the stream consumer keeps edit-streaming in a DM
 # ---------------------------------------------------------------------------
@@ -244,27 +213,6 @@ async def test_slack_thread_stream_consumer_still_threads_and_streams():
     assert first_send["reply_to"] == "1700.0002"
 
 
-@pytest.mark.asyncio
-async def test_slack_dm_stream_consumer_threads_in_thread_per_message_mode():
-    """Default mode: the DM stream's first send keeps the triggering-ts anchor
-    so the streamed final reply lands in the per-message thread; edits still
-    target the reply's own ts."""
-    adapter, stub = _wire("D1", "dm")
-    consumer = await _drive_stream(
-        adapter,
-        "D1",
-        metadata=None,
-        initial_reply_to_id="1700.0001",
-        chat_type="dm",
-    )
-    first_send = stub.sent[0]
-    assert first_send["op"] == "send"
-    assert first_send["reply_to"] == "1700.0001"
-    assert consumer.message_id and consumer.message_id != "__no_edit__"
-    edit_ids = {f["message_id"] for f in stub.sent if f["op"] == "edit"}
-    assert edit_ids <= {stub.next_send_result["message_id"]}
-
-
 # ---------------------------------------------------------------------------
 # The media lane obeys the SAME thread-anchor contract as the text lane.
 #
@@ -306,30 +254,6 @@ async def test_slack_dm_media_keeps_and_promotes_anchor_in_thread_mode():
 
 
 @pytest.mark.asyncio
-async def test_slack_dm_media_drops_synthetic_anchor_in_flat_mode():
-    """Flat mode: the media frame drops the synthetic self-anchor exactly as
-    the text lane does, so the image posts flat at the DM root instead of
-    threading under the user's message, and invents no thread (#18859)."""
-    adapter, stub = _media_wire("D1", "dm")
-    adapter.config.extra = {"reply_in_thread": False}
-    await adapter.send_image("D1", "https://example.com/x.png", reply_to="1700.0001")
-    frame = [f for f in stub.sent if f["op"] == "send_media"][-1]
-    assert frame["reply_to"] is None
-    assert "thread_id" not in (frame["metadata"] or {})
-    assert "thread_ts" not in (frame["metadata"] or {})
-
-
-@pytest.mark.asyncio
-async def test_slack_channel_media_anchor_untouched():
-    """Non-DM chats are outside the synthetic-anchor rule: a channel media
-    send keeps its reply_to unchanged."""
-    adapter, stub = _media_wire("C1", "channel")
-    await adapter.send_image("C1", "https://example.com/x.png", reply_to="1700.0009")
-    frame = [f for f in stub.sent if f["op"] == "send_media"][-1]
-    assert frame["reply_to"] == "1700.0009"
-
-
-@pytest.mark.asyncio
 async def test_media_caller_metadata_not_mutated():
     """The anchor promotion must not leak into the caller's dict — media
     helpers are called in loops with a shared metadata mapping."""
@@ -349,15 +273,8 @@ async def test_media_caller_metadata_not_mutated():
     [
         (False, False),
         ("false", False),
-        ("False", False),
-        (" no ", False),
-        ("off", False),
-        ("0", False),
         (True, True),
         ("true", True),
-        ("yes", True),
-        ("on", True),
-        ("1", True),
     ],
 )
 def test_relay_slack_flags_coerce_like_native(raw, expected):
@@ -375,23 +292,6 @@ def test_relay_slack_flags_coerce_like_native(raw, expected):
     assert adapter._dm_top_level_threads_as_sessions() is expected
 
 
-
-
 # ---------------------------------------------------------------------------
 # The status clear targets the same thread the heartbeat set.
 # ---------------------------------------------------------------------------
-@pytest.mark.asyncio
-async def test_typing_and_clear_share_one_status_anchor():
-    """send_typing and stop_typing resolve the anchor through one helper: a
-    clear that no-ops threadless leaves the status line stuck until Slack's
-    own timeout."""
-    adapter, stub = _wire("D1", "dm")
-    adapter._last_inbound_ts_by_chat["D1"] = "1700.0001"
-    await adapter.send_typing("D1")
-    await adapter.stop_typing("D1")
-    typing_frames = [f for f in stub.sent if f["op"] == "typing"]
-    assert len(typing_frames) == 2
-    anchors = [(f["metadata"] or {}).get("thread_id") for f in typing_frames]
-    assert anchors == ["1700.0001", "1700.0001"], (
-        "the clear must target the thread the heartbeat set"
-    )

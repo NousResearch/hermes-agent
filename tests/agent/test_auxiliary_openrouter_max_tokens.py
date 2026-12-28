@@ -41,7 +41,7 @@ class TestOpenRouterMaxTokens:
             messages=[{"role": "user", "content": "test"}],
             max_tokens=2000,
         )
-        assert "max_tokens" not in kwargs
+        assert "max_tokens" not in kwargs and "max_completion_tokens" not in kwargs
 
     def test_anthropic_compat_still_includes_max_tokens(self):
         """Anthropic-compatible endpoints still include max_tokens."""

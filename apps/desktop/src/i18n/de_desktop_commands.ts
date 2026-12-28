@@ -30,6 +30,7 @@ export const deDesktopCommands = {
   historyYou: 'Du',
   historyHermes: 'Hermes',
   saveUsage: 'Verwendung: /save [json|md|html] [filename] [redact]',
+  backupUsage: 'Verwendung: /backup export [profile] | /backup import — /backup snapshot läuft im Terminal',
   saveLegacyRefused:
     'Nicht gespeichert: Dieses Gateway kann keine geschwärzte, benannte oder Nicht-JSON-Kopie exportieren. Aktualisiere das Gateway oder führe /save ohne Optionen aus, um rohes JSON auf dem Gateway-Host zu schreiben.',
   savedOnHost: (path: string) => `Auf dem Gateway-Host gespeichert: ${path}`,

@@ -41,7 +41,7 @@ export interface FoundInPagePayload {
  * keeping the projection explicit makes the wire shape auditable and keeps
  * tests independent of the runtime type.
  */
-export function formatFoundInPage(result: { activeMatchOrdinal?: number; matches?: number }): FoundInPagePayload {
+export function formatFoundInPage(result?: { activeMatchOrdinal?: number; matches?: number }): FoundInPagePayload {
   return {
     activeMatchOrdinal: Number(result?.activeMatchOrdinal ?? 0),
     count: Number(result?.matches ?? 0)

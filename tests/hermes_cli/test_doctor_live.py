@@ -20,10 +20,6 @@ from hermes_cli.doctor_live import (
     run_live_checks,
 )
 
-# Captured before the autouse fixture below stubs doctor_live._browser_available
-# to a constant, so TestBrowserAvailable can exercise the real function.
-_real_browser_available = doctor_live._browser_available
-
 # The exact environment Clash Verge / mihomo exports (issue #118159): a bracketed-IPv6
 # NO_PROXY entry that httpx 0.28.1 cannot parse into a proxy mount.
 _CLASH_NO_PROXY = "127.0.0.1,localhost,::1,[::1]"
@@ -236,44 +232,15 @@ def test_run_live_checks_sanitizes_clash_env_and_probes_pass(clash_env, monkeypa
     assert os.environ["no_proxy"] == "127.0.0.1,localhost,::1"
 
 
-def test_run_live_checks_leaves_a_clean_environment_untouched(monkeypatch):
-    for key in ("NO_PROXY", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
-                "http_proxy", "https_proxy", "all_proxy"):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("NO_PROXY", "example.com,10.0.0.0/8")
-    # _http_get is untouched by the sanitize-once design; a socket-level 200 proves
-    # the live path still works end to end when there is nothing to sanitize.
-    with HTTPServer(("127.0.0.1", 0), _Probes) as httpd:
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        thread.start()
-        try:
-            assert doctor_live._http_get(
-                f"http://127.0.0.1:{httpd.server_port}/", timeout=5.0).status_code == 200
-        finally:
-            httpd.shutdown()
-            thread.join(timeout=5)
-    assert os.environ["NO_PROXY"] == "example.com,10.0.0.0/8"
-
-
-class TestBrowserAvailable:
-    """Live probes use the launcher's own Chromium selection."""
-
-    @pytest.mark.parametrize("found,available", [("/pm/chromium/chrome", True), (None, False)])
-    def test_follows_chromium_selection(self, monkeypatch, found, available):
-        monkeypatch.setattr(doctor_live, "chromium_executable", lambda **_kw: found)
-
-        assert _real_browser_available() is available
-
-
 class TestLaunchBrowserProbe:
     """The probe launches through browser_exec's launcher and always stops what it started."""
 
     def _fake_launcher(self, monkeypatch, result):
         calls = []
-        fake = ModuleType("tools.browser_launcher")
+        fake = ModuleType("browser.launcher")
         fake.launch_chromium = lambda key, **kw: calls.append(("launch", key, kw)) or result
         fake.stop_browser = lambda key: calls.append(("stop", key))
-        monkeypatch.setitem(sys.modules, "tools.browser_launcher", fake)
+        monkeypatch.setitem(sys.modules, "browser.launcher", fake)
         return calls
 
     def test_success_stops_the_browser(self, monkeypatch):

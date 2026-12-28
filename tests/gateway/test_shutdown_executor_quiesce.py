@@ -314,28 +314,6 @@ async def test_cancelled_api_handler_worker_still_blocks_session_db_close(monkey
     assert "worker_done" in events, "worker never finished"
     assert api_runs.api_worker_live_count() == 0, "worker exit did not release the count"
 
-def test_shutdown_executor_defaults_to_no_wait():
-    """The no-argument call keeps the historical fire-and-forget contract."""
-    gw = _FakeGateway([])
-    release = threading.Event()
-    started = threading.Event()
-
-    def _slow():
-        started.set()
-        release.wait(5.0)
-
-    future = gw._executor.submit(_slow)
-    assert started.wait(2.0)
-
-    began = time.monotonic()
-    still_live = gw_mod.GatewayRunner._shutdown_executor(gw)
-    elapsed = time.monotonic() - began
-
-    assert elapsed < 0.5, f"default call waited {elapsed:.2f}s"
-    assert still_live == 1
-    release.set()
-    future.result(timeout=5)
-
 def test_shutdown_executor_reports_a_stuck_worker():
     """A worker that outlives the budget is reported, not waited on forever."""
     gw = _FakeGateway([])

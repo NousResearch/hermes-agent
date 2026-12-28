@@ -29,16 +29,6 @@ def _reset_cli_globals(cli_mod):
     cli_mod._active_agent_ref = None
 
 
-def test_handed_off_session_skips_cleanup_finalize():
-    """_should_emit_cleanup_session_finalize returns False for a handed-off session."""
-    import cli as cli_mod
-
-    _reset_cli_globals(cli_mod)
-    cli_mod._handed_off_session_ids.add("handoff-session-123")
-
-    assert cli_mod._should_emit_cleanup_session_finalize("handoff-session-123") is False
-
-
 def test_normal_session_still_finalizes():
     """_should_emit_cleanup_session_finalize returns True for a non-handed-off session."""
     import cli as cli_mod

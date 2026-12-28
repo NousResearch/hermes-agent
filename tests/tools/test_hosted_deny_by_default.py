@@ -1,6 +1,6 @@
 """A hosted scope is deny-by-default: an allowlist of sandbox-only tools, one switch for host features.
 
-``tools/hosted_tool_policy.py`` holds both decisions. These tests drive every route a tool call can take
+``tools/context.py`` holds both decisions. These tests drive every route a tool call can take
 (the agent loop's sequential and concurrent paths, inline agent tools, memory-provider tools, the
 registry, ``handle_function_call``) and every non-tool feature that reads or writes this host's
 profile state, under a hosted scope, and check nothing reaches the host. The same entry points with no
@@ -25,8 +25,8 @@ from agent.runtime_scope import bind_state
 from hermes_scope import Principal, Scope
 from tests.tools.test_sandbox_scope_conformance import A, B
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
-from tools.environments.sandbox_scope import sandbox_identity
+from terminal_backends import conformance as c
+from terminal_backends.hosted_scope import sandbox_identity
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 
@@ -49,9 +49,9 @@ def _png() -> bytes:
 
 
 def test_the_allowlist_is_exactly_the_sandbox_only_tools():
-    """A tool joins only by editing this set (with a reason in hosted_tool_policy.py): anything new
+    """A tool joins only by editing this set (with a reason in tools/context.py): anything new
     stays refused in a hosted scope until then."""
-    from tools.hosted_tool_policy import HOSTED_TOOL_ALLOWLIST
+    from tools.context import HOSTED_TOOL_ALLOWLIST
     assert HOSTED_TOOL_ALLOWLIST == {
         "terminal", "process_manage", "execute_code", "read_file", "write_file", "patch", "search_files",
     }
@@ -75,7 +75,7 @@ def test_a_newly_registered_tool_is_refused_until_allowlisted():
 def test_in_a_local_scope_the_allowlist_is_never_consulted(monkeypatch):
     """Unscoped and local: the policy answers "allowed" without looking at the allowlist, and every
     tool dispatches to its handler as before."""
-    import tools.hosted_tool_policy as policy
+    import tools.context as policy
     from tools.registry import registry
 
     class Exploding(frozenset):
@@ -115,8 +115,8 @@ def _null():
 def _make_agent(tmp_path: Path):
     from run_agent import AIAgent
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
         patch("run_agent._hermes_home", tmp_path),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
@@ -156,6 +156,7 @@ def test_every_agent_loop_route_is_refused_before_its_executor(tmp_path, monkeyp
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     agent._todo_store = MagicMock()
     reached = []
     monkeypatch.setattr(catalog, "search", lambda *a, **k: reached.append("catalog") or {})
@@ -178,6 +179,7 @@ def test_a_local_agent_loop_still_reaches_every_executor(tmp_path):
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     messages: list[dict] = []
     with bind_state(_local_scope()):
         te.execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=[_call("c1", "provider_recall")]),
@@ -208,14 +210,14 @@ def test_the_inline_executor_table_refuses_on_its_own(monkeypatch):
 
 def test_handle_function_call_refuses_connectors_and_bridges(monkeypatch):
     """Connector calls skip the registry (``dispatch_connector_call``); the entry point refuses them."""
-    import model_tools
+    from tools import calls as call_path
     from tools import connectors
 
     reached = []
     monkeypatch.setattr(connectors, "dispatch_connector_call", lambda *a, **k: reached.append(a) or "{}")
     with bind_state(A):
         for name in ("connectors__linear__list_issues", "tool_search", "memory"):
-            result = model_tools.handle_function_call(name, {})
+            result = call_path.handle_function_call(name, {})
             assert "not available to a hosted agent" in result, (name, result)
     assert reached == []
 
@@ -397,17 +399,18 @@ def test_trajectory_is_not_written_on_host(tmp_path, monkeypatch):
     assert "TENANT-TRANSCRIPT" in (tmp_path / "trajectory_samples.jsonl").read_text()
 
 
-def test_failed_write_bookkeeping_does_not_stat_host(provider, tmp_path):
+def test_write_bookkeeping_does_not_touch_host(provider, tmp_path):
     from agent.turn_explainers import TurnExplainersMixin
     target = tmp_path / "target.txt"
     target.write_text("HOST-ONLY")
-    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    agent = SimpleNamespace(_turn_file_mutation_paths=set())
     with c._watch_host(target) as touched, bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
         TurnExplainersMixin._record_file_mutation_result(agent, "write_file", {"path": str(target)},
-                                                         '{"error":"write failed"}', True, task_id="t")
-    assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_failed_file_mutations}"
-    assert agent._turn_failed_file_mutations == {}
+                                                         json.dumps({"bytes_written": 1, "resolved_path": str(target)}),
+                                                         False, task_id="t")
+    assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_file_mutation_paths}"
+    assert agent._turn_file_mutation_paths == set()
 
 
 def test_no_checkpoint_preflight_in_a_hosted_scope(tmp_path):
@@ -424,7 +427,7 @@ def test_no_checkpoint_preflight_in_a_hosted_scope(tmp_path):
 
 
 def test_every_host_feature_is_off_in_a_hosted_scope_and_on_locally():
-    from tools.hosted_tool_policy import HOST_FEATURES, host_feature_enabled
+    from tools.context import HOST_FEATURES, host_feature_enabled
     with bind_state(A):
         assert not any(host_feature_enabled(f) for f in HOST_FEATURES)
     with bind_state(_local_scope()):
@@ -460,7 +463,7 @@ def test_an_idle_hosted_sandbox_is_never_destroyed(provider, monkeypatch):
     """Even if a backend lost ``stop_idle`` after creation, the reaper suspends (or fails) rather than
     destroying the workspace."""
     from tools import terminal_tool
-    from tools.terminal_tool_lifecycle import _cleanup_inactive_envs
+    from terminal_backends.lifecycle import _cleanup_inactive_envs
     with bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
     terminal_tool._last_activity[sandbox_identity(A).key] = time.time() - 1000

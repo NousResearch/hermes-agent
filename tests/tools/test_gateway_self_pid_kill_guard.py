@@ -13,7 +13,7 @@ OTHER = PID + 100000
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
-    monkeypatch.setattr("tools.process_registry._is_supervised_gateway_process", lambda: True)
+    monkeypatch.setattr("gateway.systemd_scope._is_supervised_gateway_process", lambda: True)
 
     def _run(command, env_type="local"):
         return gateway_lifecycle_block(
@@ -116,7 +116,7 @@ def test_pid_check_is_scoped_to_local_supervised_gateway(run, monkeypatch):
     assert run(f"kill {PID}", env_type="docker") is None
     assert run(f"kill {PID}", env_type="ssh") is None
     assert scan_gateway_lifecycle(f"kill {PID}") == (False, None)
-    monkeypatch.setattr("tools.process_registry._is_supervised_gateway_process", lambda: False)
+    monkeypatch.setattr("gateway.systemd_scope._is_supervised_gateway_process", lambda: False)
     assert run(f"kill {PID}") is None
 
 

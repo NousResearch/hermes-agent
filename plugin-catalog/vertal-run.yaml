@@ -1,0 +1,22 @@
+name: vertal-run
+title: Vertal Run
+repo: https://github.com/kuboprotocol/hermes-vertal-run
+sha: 384342fb510d144dfebe1d92fcbee10cc641ff4b
+version: "1.0.0"
+description: "Run Python, JavaScript, Bash, Go and Rust in isolated cloud sandboxes through Vertal Run's hosted MCP server (Streamable HTTP at https://vertalrun.com/mcp, OAuth 2.1 with dynamic client registration and PKCE, or a Bearer API key), with one usage skill bundled. Four tools: run_code returns status, stdout, stderr, exit code and duration; get_execution fetches an earlier run by id; list_languages; get_usage shows the plan and today's quota. Sandboxes have no network access and keep nothing between runs. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code; every tool call goes to vertalrun.com (closed-source server operated by Vertal Company), signed in as the user; the code in a call and its output are sent to and stored by Vertal Run for 30 days, and each run counts against the user's daily quota. Results join the session context, so they reach the user's model provider. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: kuboprotocol
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://vertalrun.com/docs/#mcp
+image: https://raw.githubusercontent.com/kuboprotocol/hermes-vertal-run/384342fb510d144dfebe1d92fcbee10cc641ff4b/assets/banner.png
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp add vertalrun --url https://vertalrun.com/mcp --auth oauth --connect-timeout 300"
+  - "No browser (server, SSH, scheduled runs): use a Vertal Run API key instead: hermes mcp add vertalrun --url https://vertalrun.com/mcp --auth header --connect-timeout 300"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

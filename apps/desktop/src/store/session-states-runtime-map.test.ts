@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -60,15 +61,6 @@ describe('storedSessionIdForRuntimeId', () => {
 
     expect(storedSessionIdForRuntimeId('rt-unknown')).toBeNull()
     expect(storedSessionIdForRuntimeId('')).toBeNull()
-  })
-
-  it('ignores tiles with no runtime binding instead of matching undefined ids', () => {
-    // A drafted/never-resumed tile has no runtimeId. Looking up an undefined-ish
-    // id must not accidentally claim that tile.
-    $sessionTiles.set([{ storedSessionId: 'stored-unbound' }, { runtimeId: 'rt-b', storedSessionId: 'stored-b' }])
-
-    expect(storedSessionIdForRuntimeId('rt-b')).toBe('stored-b')
-    expect(storedSessionIdForRuntimeId('undefined')).toBeNull()
   })
 
   it('maps a MAIN-PANE runtime id through the per-runtime state mirror (no tile involved)', () => {

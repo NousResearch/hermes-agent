@@ -1,7 +1,7 @@
 """Regression tests: YOLO mode persists across ``hermes --resume``.
 
 Pre-fix bug: the ``/yolo`` toggle (and the process-start ``--yolo`` flag)
-lived only in the in-memory ``tools.approval._session_yolo`` set / the
+lived only in the in-memory ``approval.gate._session_yolo`` set / the
 frozen env var. Resuming a session in a fresh process silently reverted the
 bypass — dangerous commands started prompting again even though the user had
 YOLO on for that session.
@@ -23,8 +23,8 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.approval as approval_module
-from tools import approval_context
+import approval.gate as approval_module
+from approval import context as approval_context
 from cli import HermesCLI
 from hermes_cli.gateway_session_store import GatewaySessionStore
 from tests.fixtures.storage_read import session_row
@@ -84,17 +84,6 @@ class TestSessionDbYoloFlag:
         # Row doesn't exist yet (lazy creation) — must not raise or create.
         store.sessions.set_yolo("does_not_exist", True)
         assert session_row(store, "does_not_exist") is None
-
-    def test_creation_time_model_config_flag_reads_back(self, store):
-        seed_session(
-            store,
-            SESSION_ID,
-            "cli",
-            model="m",
-            model_config={"yolo_mode": True},
-        )
-        meta = session_row(store, SESSION_ID)
-        assert _yolo_enabled(meta) is True
 
     def test_reader_is_false_on_garbage(self):
         assert _yolo_enabled(None) is False

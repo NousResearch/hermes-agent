@@ -1,10 +1,27 @@
 import type { MutableRefObject } from 'react'
 
-import { requestGatewayForAgent } from '@/store/gateway'
-import { type AgentProfileRoute, pinNewChatProfile, pinNewChatRoute } from '@/store/profile'
+import { type NewSessionOwner, newSessionOwnerRoute } from '@/app/chat/sidebar/projects/gateway-project-rows'
+import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
+import { notifyError } from '@/store/notifications'
+import {
+  $activeGatewayProfile,
+  $gatewaySwapTarget,
+  type AgentProfileRoute,
+  currentNewChatIntent,
+  ensureGatewayAgent,
+  ensureGatewayProfile,
+  normalizeProfileKey,
+  pinNewChatProfile,
+  pinNewChatRoute
+} from '@/store/profile'
 import { followActiveSessionCwd, projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import {
+  $freshDraftKey,
   $newChatWorkspaceTargetGeneration,
+  $selectedStoredSessionId,
+  composerScopeForOwner,
+  getComposerSelectionScope,
   type NewChatWorkspaceTarget,
   setCurrentBranch,
   setCurrentCwd,
@@ -15,8 +32,9 @@ interface WorkspaceSessionOptions {
   activeSessionIdRef: MutableRefObject<string | null>
   followActiveSessionCwd?: (cwd: string) => void | Promise<void>
   onExplicitWorkspace?: (cwd: string) => void
-  /** A project another gateway owns: the draft is created there and its folder resolved there. */
-  owner?: AgentProfileRoute
+  /** The project's own agent: the draft is created there and its folder resolved there. Without a
+   *  connection it is a profile the window's own gateway serves (All profiles, #168349). */
+  owner?: NewSessionOwner
   path: null | string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   startFreshSessionDraft: (options?: { workspaceTarget: NewChatWorkspaceTarget }) => void
@@ -31,8 +49,10 @@ export function startWorkspaceSession({
   requestGateway,
   startFreshSessionDraft
 }: WorkspaceSessionOptions): void {
-  if (owner) {
-    startOwnedWorkspaceSession(owner, path, activeSessionIdRef, startFreshSessionDraft)
+  const ownerRoute = owner && newSessionOwnerRoute(owner)
+
+  if (ownerRoute) {
+    startOwnedWorkspaceSession(ownerRoute, path, activeSessionIdRef, startFreshSessionDraft)
 
     return
   }
@@ -40,11 +60,19 @@ export function startWorkspaceSession({
   // The project tree is rendered under one profile; the "+" belongs to it.
   // Pin that intent now — otherwise desktopSessionCreateParams falls back to
   // $activeGatewayProfile, which a still-settling profile swap can move
-  // between this click and Send (#79005). All-profiles view has no owner.
-  const profile = projectProfile()
+  // between this click and Send (#79005). In the All-profiles view only the
+  // clicked project can name it.
+  const profile = owner?.profile ?? projectProfile()
 
   if (profile) {
     pinNewChatProfile(profile)
+  }
+
+  if (owner) {
+    // The composer reads its defaults from the foreground gateway.
+    void ensureGatewayProfile(owner.profile).catch(error =>
+      notifyError(error, `Failed to open profile "${owner.profile}"`)
+    )
   }
 
   // Home's "+" passes path=null on purpose ("no folder"). That must stay
@@ -101,6 +129,57 @@ export function startWorkspaceSession({
     })
 }
 
+// Match the ordinary agent-new-chat flow: the composer loads its defaults
+// from the foreground gateway, so pinning a future session.create is not enough.
+function activateWorkspaceDraftOwner(route: AgentProfileRoute): void {
+  const targetScope = composerScopeForOwner(route.connectionId, route.profile)
+  const activeScope = getComposerSelectionScope()
+
+  // Compare against the foreground profile atom (not activeGatewayRoute().profile,
+  // which stays on the primary profile while multiplexed secondary profiles ride
+  // the shared socket) and do not skip while an in-flight swap is targeting another agent.
+  const alreadyActive =
+    activeGatewayConnectionId() === route.connectionId &&
+    normalizeProfileKey($activeGatewayProfile.get()) === route.profile &&
+    $gatewaySwapTarget.get() === null &&
+    (activeScope === '' || activeScope === targetScope)
+
+  if (alreadyActive) {
+    noteCommittedDraftOwner(route, currentNewChatIntent())
+
+    return
+  }
+
+  const intent = currentNewChatIntent()
+  const activation = new AbortController()
+  const stopDraft = $freshDraftKey.listen(() => activation.abort())
+  const stopSession = $selectedStoredSessionId.listen(sessionId => {
+    if (sessionId) {
+      activation.abort()
+    }
+  })
+
+  void ensureGatewayAgent(route.connectionId, route.profile, {
+    beforeActivate: () => currentNewChatIntent() === intent,
+    rejectIfNotActivated: true,
+    signal: activation.signal
+  })
+    .then(() => {
+      if (!activation.signal.aborted && currentNewChatIntent() === intent) {
+        noteCommittedDraftOwner(route, intent)
+      }
+    })
+    .catch((error: unknown) => {
+      if (!activation.signal.aborted && currentNewChatIntent() === intent) {
+        notifyError(error, `Failed to open profile "${route.profile}"`)
+      }
+    })
+    .finally(() => {
+      stopDraft()
+      stopSession()
+    })
+}
+
 /** The folder is on the owner's machine: resolve it there, and leave this window's project scope
  *  alone (the same path here can be a different project). */
 function startOwnedWorkspaceSession(
@@ -113,6 +192,7 @@ function startOwnedWorkspaceSession(
   const target = path?.trim() || null
 
   startFreshSessionDraft({ workspaceTarget: target })
+  activateWorkspaceDraftOwner(route)
 
   if (!target) {
     return

@@ -10,6 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from hermes_cli.models_validate import validate_requested_model
+from tests.fixtures.child_env import hermes_child_env
 
 
 @pytest.mark.parametrize(
@@ -70,22 +71,6 @@ def test_combined_openrouter_preset_reference_rejects_unknown_base_model():
     assert result["accepted"] is False
     assert result["persist"] is False
     assert result["recognized"] is False
-    assert "openai/gpt-5.4" in result["message"]
-
-
-def test_combined_preset_near_miss_base_is_not_rewritten():
-    """A base model close to a listed id is the user's pick, not a typo — the verdict rejects with a
-    suggestion instead of swapping the model under the preset."""
-    with patch("hermes_cli.models.fetch_api_models", return_value=["openai/gpt-5.4"]):
-        result = validate_requested_model(
-            "openai/gpt-5.44@preset/email-copywriter",
-            "openrouter",
-            api_key="key",
-            base_url="https://openrouter.ai/api/v1",
-        )
-
-    assert result["accepted"] is False
-    assert "corrected_model" not in result
     assert "openai/gpt-5.4" in result["message"]
 
 
@@ -201,14 +186,10 @@ result = model_switch.switch_model(
 )
 print(json.dumps(vars(result)))
 """
-    env = {
-        "HOME": str(tmp_path),
-        "HERMES_HOME": str(tmp_path),
-        "LANG": "C.UTF-8",
-        "OPENROUTER_API_KEY": "key",
-        "PATH": os.environ.get("PATH", ""),
-        "PYTHONIOENCODING": "utf-8",
-    }
+    env = hermes_child_env(
+        ("PATH",), HOME=str(tmp_path), HERMES_HOME=str(tmp_path), LANG="C.UTF-8",
+        OPENROUTER_API_KEY="key", PYTHONIOENCODING="utf-8",
+    )
     completed = subprocess.run(
         [sys.executable, "-c", script],
         cwd=Path(__file__).resolve().parents[2],

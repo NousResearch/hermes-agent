@@ -28,7 +28,7 @@ describe('ComposerStatusStack collapsed todo indicator', () => {
     })
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <ComposerStatusStack queue={null} sessionId="session-1" />
       </MemoryRouter>
     )
@@ -50,7 +50,7 @@ describe('ComposerStatusStack collapsed todo indicator', () => {
     })
 
     render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={['/settings']}>
         <ComposerStatusStack queue={null} sessionId="session-1" />
       </MemoryRouter>
     )

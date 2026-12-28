@@ -2,7 +2,7 @@
 
 from types import SimpleNamespace
 
-from agent.manual_compression_feedback import (
+from agent.compaction.manual_compression_feedback import (
     summarize_manual_compression,
 )
 

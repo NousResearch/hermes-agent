@@ -94,7 +94,7 @@ describe('live content-policy refusal completion', () => {
 
     // SystemMessage reads role + metadata.custom.contentRefused + the text part.
     expect(runtime.role).toBe('system')
-    expect((runtime.metadata?.custom as { contentRefused?: unknown }).contentRefused).toEqual({})
+    expect((runtime.metadata?.custom as { contentRefused?: unknown } | undefined)?.contentRefused).toEqual({})
     const [part] = runtime.content as { type: string; text: string }[]
     expect(part).toEqual({ type: 'text', text: PROMPT })
   })

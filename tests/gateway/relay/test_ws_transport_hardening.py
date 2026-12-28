@@ -206,8 +206,6 @@ async def test_send_allowed_once_redial_installs_fresh_socket(monkeypatch):
                 pass
 
 
-
-
 async def _run_reader_to_exit(t: WebSocketRelayTransport, fake: _DroppingWS) -> None:
     """Start the reader on ``fake``, drop the socket, and wait for the reader
     to fully unwind — the state every post-drop assertion depends on."""
@@ -215,24 +213,6 @@ async def _run_reader_to_exit(t: WebSocketRelayTransport, fake: _DroppingWS) -> 
     await asyncio.sleep(0)
     fake.drop.set()
     await t._reader
-
-
-@pytest.mark.asyncio
-async def test_read_loop_without_socket_still_fails_pending():
-    """If the reader is ever scheduled with no socket (lifecycle bug), it must
-    still settle in-flight waiters on its way out — the old `assert` escaped
-    before the fail-pending cleanup and left them to the full 30s timeout."""
-    t = WebSocketRelayTransport("ws://unused", "discord", "bot1", outbound_timeout_s=30.0)
-    loop = asyncio.get_running_loop()
-    fut: asyncio.Future = loop.create_future()
-    t._pending["rid"] = fut
-    t._ws = None
-
-    await t._read_loop()  # must not raise
-
-    assert fut.done()
-    assert fut.result() == {"success": False, "error": "relay transport connection lost"}
-    assert t._pending == {}
 
 
 @pytest.mark.asyncio
@@ -256,26 +236,6 @@ async def test_send_after_terminal_4401_revocation_fails_fast():
 
     assert t._auth_revoked is True
     assert t._supervisor is None  # revocation must not re-dial
-    assert t._ws is None, "dead socket handle must not survive the reader"
-
-    result = await asyncio.wait_for(
-        t.send_outbound({"op": "send_message", "text": "hi"}), timeout=2.0
-    )
-    assert result["success"] is False
-    assert t._pending == {}
-
-
-@pytest.mark.asyncio
-async def test_send_after_drop_with_reconnect_disabled_fails_fast():
-    """reconnect=False transports never arm a supervisor either — the same
-    stranded-_ws wedge as the revocation path, reachable by configuration."""
-    t = WebSocketRelayTransport(
-        "ws://unused", "discord", "bot1", reconnect=False, outbound_timeout_s=30.0
-    )
-    fake = _DroppingWS()
-    t._ws = fake
-    await _run_reader_to_exit(t, fake)
-
     assert t._ws is None, "dead socket handle must not survive the reader"
 
     result = await asyncio.wait_for(

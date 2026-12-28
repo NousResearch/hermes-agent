@@ -53,7 +53,7 @@ fi
 # Optional: Python3 (for local server)
 if command -v python3 &>/dev/null; then
   PY_VER=$(python3 --version 2>&1 | awk '{print $2}')
-  ok "Python $PY_VER (for local server: python3 -m http.server)"
+  ok "Python $PY_VER (for local server: python3 -m http.server --bind 127.0.0.1)"
 else
   warn "Python3 not found — needed for local file serving"
 fi

@@ -14,7 +14,7 @@ from typing import Optional
 import pytest
 
 from persistence import CompressionBusy, CompressionPublishRefused, Conflict, MessageId, RowVisibility, SessionId
-from persistence.conversation.lineage import CompressionChild, LineageRepository
+from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage, RowDisposition, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import AUTOMATIC_END_REASONS, END_REASON_ORPHANED_COMPRESSION, NewSession, SessionLineageKind
 from persistence.conversation.usage import UsageDelta
@@ -49,12 +49,7 @@ def _chain(backend, scope, *ids: str) -> None:
         _continue(backend, scope, parent, child)
 
 
-# ── protocol + input shape ────────────────────────────────────────────────────
-
-
-def test_repository_satisfies_protocol(backend, scope_a):
-    # CONTRACT: the assembled attribute presents every verb of the family.
-    assert isinstance(backend.open(scope_a).lineage, LineageRepository)
+# ── input shape ────────────────────────────────────────────────────
 
 
 def test_empty_id_projects_like_an_unknown_id(backend, scope_a):
@@ -275,6 +270,32 @@ def test_tool_rotation_root_climbs_tool_continuations_only(backend, scope_a):
         assert store_a.lineage.tool_rotation_root(SessionId(sid)) == sid
     # CONTRACT: an unknown id is its own root.
     assert store_a.lineage.tool_rotation_root(SessionId("lin-tr-missing")) == "lin-tr-missing"
+
+
+# ── rotation_lineage ──────────────────────────────────────────────────────────
+
+
+def test_rotation_lineage_joins_tool_rotations_and_matches_lineage_elsewhere(backend, scope_a):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("lin-rl-a", source="tool"))
+    _continue(backend, scope_a, "lin-rl-a", "lin-rl-b", source="tool")
+    _continue(backend, scope_a, "lin-rl-b", "lin-rl-c", source="tool")
+    run = ("lin-rl-a", "lin-rl-b", "lin-rl-c")
+    # CONTRACT: a tool run's rotations are one chain, root first, whichever segment is asked.
+    for sid in run:
+        assert store_a.lineage.rotation_lineage(SessionId(sid)) == run
+    # CONTRACT: a marked child, a tool child of an open parent and a tool fork of another source stay alone.
+    store_a.sessions.create(_new(
+        "lin-rl-delegate", source="tool", parent_session_id=SessionId("lin-rl-b"), lineage_kind=SessionLineageKind.DELEGATE))
+    store_a.sessions.create(_new("lin-rl-kid", source="tool", parent_session_id=SessionId("lin-rl-c")))
+    _chain(backend, scope_a, "lin-rl-cli", "lin-rl-cli-2")
+    store_a.sessions.create(_new("lin-rl-fork", source="tool", parent_session_id=SessionId("lin-rl-cli")))
+    for sid in ("lin-rl-delegate", "lin-rl-kid", "lin-rl-fork"):
+        assert store_a.lineage.rotation_lineage(SessionId(sid)) == (sid,)
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-c")) == run
+    # CONTRACT: any other session answers as lineage does; an unknown id has none.
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-cli-2")) == ("lin-rl-cli", "lin-rl-cli-2")
+    assert store_a.lineage.rotation_lineage(SessionId("lin-rl-missing")) == ()
 
 
 # ── is_fork_child ─────────────────────────────────────────────────────────────
@@ -1227,3 +1248,27 @@ def test_counters_unknown_session_reads_default_and_writes_nothing(backend, scop
     store_a.lineage.set_compression_fallback_streak(SessionId("cp-ctr-iso"), 7)
     # CONTRACT: scope isolation.
     assert store_b.lineage.compression_fallback_streak(SessionId("cp-ctr-iso")) == 0
+
+
+def test_publish_compression_child_excluded_tail_ids_keeps_foreign_appends(backend, scope_a):
+    """CONTRACT: excluded_tail_ids skips only the named own rows above watermark while cloning foreign appends."""
+    store = backend.open(scope_a)
+    parent, child = SessionId("cp-excl-parent"), SessionId("cp-excl-child")
+    store.sessions.create(_new(parent))
+    store.messages.append(parent, _msg("before-watermark"))
+    watermark = store.messages.active_watermark(parent).last_active
+    assert watermark is not None
+    store.messages.append(parent, _msg("foreign-before"))
+    own_flushed = store.messages.append(parent, _msg("own-flushed"))
+    store.messages.append(parent, _msg("foreign-after"))
+    holder = store.coordination.try_acquire_compression_lock(session_id=parent, holder="holder-excl", ttl_seconds=60.0)
+    assert holder
+    store.lineage.publish_compression_child(
+        parent, _child(child), [_msg("summary"), _msg("own-flushed")],
+        compression_lock_holder="holder-excl", watermark=watermark,
+        excluded_tail_ids=(own_flushed,),
+    )
+    contents = [m.content for m in store.messages.read_conversation(child)]
+    assert contents == ["summary", "own-flushed", "foreign-before", "foreign-after"]
+    child_row = store.sessions.get(child)
+    assert child_row is not None and child_row.message_count == 4

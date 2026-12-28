@@ -1,4 +1,3 @@
-// oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- `isServerShape` is main's exported name; it is bound to a domain name here instead of renaming the export.
 import { type McpServerEntry, type McpServers, isServerShape as namesAServer, normalizeEntry } from '@/lib/mcp-servers'
 
 export const STARTER_ENTRY = { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '/path/to/dir'] }
@@ -25,6 +24,26 @@ export function parseServersDoc(raw: string): McpServers {
   const map = (wrapper instanceof Object && !Array.isArray(wrapper) ? wrapper : doc) as McpServers
 
   return Object.fromEntries(Object.entries(map).map(([name, entry]) => [name, normalizeEntry(entry)]))
+}
+
+/** What the editor changed between `base` and `edited`, applied to `current`: a server it did not touch keeps
+ *  its current entry, including one it never showed. */
+export function applyDocEdits(base: McpServers, edited: McpServers, current: McpServers): McpServers {
+  const next = { ...current }
+
+  for (const name of new Set([...Object.keys(base), ...Object.keys(edited)])) {
+    if (JSON.stringify(base[name]) === JSON.stringify(edited[name])) {
+      continue
+    }
+
+    if (name in edited) {
+      next[name] = edited[name]
+    } else {
+      delete next[name]
+    }
+  }
+
+  return next
 }
 
 export function withEnabled(server: McpServerEntry, enabled: boolean): McpServerEntry {

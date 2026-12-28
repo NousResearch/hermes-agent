@@ -51,6 +51,45 @@ def test_failed_read_is_an_answer_not_an_rpc_error(tmp_path):
     assert response["result"]["error"]
 
 
+def test_inspect_pin_reads_that_commits_declarations_and_separates_cached_revisions(tmp_path):
+    from hermes_cli.plugin_capabilities import capability_disclosure
+
+    old_manifest = "name: pkg\nversion: 1.0.0\ncapabilities:\n  - conversation.cards\n"
+    repo = _repo(tmp_path / "pkg", {"plugin.yaml": old_manifest, "__init__.py": ""})
+    pin = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    (repo / "plugin.yaml").write_text(old_manifest.replace("conversation.cards", "llm.side_question"))
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "next"],
+                   cwd=repo, check=True)
+    subprocess.run(["git", "config", "uploadpack.allowAnySHA1InWant", "true"], cwd=repo, check=True)
+    latest = _manage(action="inspect", identifier=repo.as_uri())["result"]
+    pinned = _manage(action="inspect", identifier=repo.as_uri(), ref=pin)["result"]
+    assert pinned["ok"] is True
+    assert pinned["sha"] == pin
+    assert pinned["capabilities"]["declared"] == ["conversation.cards"]
+    assert pinned["capabilities"]["hash"] == capability_disclosure({"capabilities": ["conversation.cards"]})["hash"]
+    assert latest["sha"] != pin
+    assert latest["capabilities"]["declared"] == ["llm.side_question"]
+    assert _manage(action="inspect", identifier=repo.as_uri())["result"] == latest
+
+
+def test_inspect_unknown_pin_fails_instead_of_reviewing_default_head(tmp_path):
+    repo = _repo(tmp_path / "pkg", {"plugin.yaml": "name: pkg\n", "__init__.py": ""})
+    pin = "f" * 40
+    result = _manage(action="inspect", identifier=repo.as_uri(), ref=pin)["result"]
+    assert result["ok"] is False
+    assert result["error"]
+
+
+def test_inspect_rejects_non_commit_refs_before_clone(tmp_path, monkeypatch):
+    from hermes_cli import plugins_cmd
+
+    monkeypatch.setattr(plugins_cmd, "_clone_plugin_repo", lambda *a, **k: (_ for _ in ()).throw(AssertionError("cloned")))
+    result = _manage(action="inspect", identifier=(tmp_path / "pkg").as_uri(), ref="main")["result"]
+    assert result["ok"] is False
+    assert "40-character" in result["error"]
+
+
 def test_inspect_requires_a_source():
     response = _manage(action="inspect")
 

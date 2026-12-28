@@ -3,28 +3,8 @@
 
 from toolset_distributions import (
     DISTRIBUTIONS,
-    list_distributions,
     sample_toolsets_from_distribution,
 )
-
-
-
-
-
-
-class TestListDistributions:
-    def test_returns_copy(self):
-        d1 = list_distributions()
-        d2 = list_distributions()
-        assert d1 is not d2
-        assert d1 == d2
-
-
-
-
-
-
-
 
 
 class TestDistributionStructure:

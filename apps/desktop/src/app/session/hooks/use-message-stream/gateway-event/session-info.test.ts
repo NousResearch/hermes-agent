@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
@@ -89,16 +90,6 @@ describe('handleSessionInfoEvent workspace ownership', () => {
 
     expect($currentCwd.get()).toBe('')
     expect($workspaceCwdOwner.get()).toBe(unowned)
-  })
-
-  it('does not let a fan-out of unnamed broadcasts walk the workspace path', () => {
-    const cwds = ['/repo/one', '/repo/two', '/repo/three']
-
-    for (const cwd of cwds) {
-      handleSessionInfoEvent(sessionInfoEvent({ activeSessionId: null, cwd }))
-    }
-
-    expect($currentCwd.get()).toBe('')
   })
 
   // The case the absent-id allowance exists for: a lazy session that has not

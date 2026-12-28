@@ -29,8 +29,9 @@ vi.mock('@/store/onboarding', () => ({
   startManualLocalEndpoint: vi.fn()
 }))
 
-vi.mock('@/app/right-sidebar/store', () => ({
-  runInTerminal: (command: string) => runInTerminal(command)
+vi.mock('@/app/right-sidebar/terminal/run-in-terminal', () => ({
+  runInTerminal: (...args: unknown[]) => (runInTerminal(...args), true),
+  terminalReaches: () => true
 }))
 
 vi.mock('@/store/notifications', () => ({
@@ -87,7 +88,7 @@ describe('connected external provider row', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Disconnect External CLI in terminal/ }))
     fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
 
-    await waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(COMMAND))
+    await waitFor(() => expect(runInTerminal).toHaveBeenCalledWith(COMMAND, 'local', 'default'))
     expect(startManualProviderOAuth).not.toHaveBeenCalled()
     expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
     expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ title: 'Account removed' }))

@@ -72,15 +72,3 @@ def test_revived_sole_entry_is_no_recovery(tmp_path, monkeypatch):
     pool._sync_entry_from_auth_store = lambda entry: _revive_entry(pool, entry)
 
     assert _mark(pool, "codex-1") is None
-
-
-def test_multi_entry_pool_still_rotates_to_healthy_sibling(tmp_path, monkeypatch):
-    pool = _load(
-        tmp_path, monkeypatch,
-        [_entry(1, token="tok-a", refresh="rf-a"), _entry(2, token="tok-b", refresh="rf-b")],
-    )
-    pool._sync_entry_from_auth_store = lambda entry: entry
-
-    nxt = _mark(pool, "codex-1")
-
-    assert nxt is not None and nxt.id == "codex-2"

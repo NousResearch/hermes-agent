@@ -131,3 +131,20 @@ def test_wizard_ignores_a_config_yaml_token_the_gateway_does_not_use(monkeypatch
     (get_hermes_home() / "config.yaml").write_text(f"{line}\n", encoding="utf-8")
     warnings = _wizard_warnings(monkeypatch, configure=False, saved=saved)
     assert warnings == ["Stand-in note about local accounts"]
+
+
+@pytest.mark.parametrize("profile_file, expected", [
+    (False, ["Stand-in note about local accounts"]),  # the gateway copies nothing without a profile file
+    (True, []),
+], ids=["no-profile-config", "profile-config-present"])
+def test_wizard_counts_a_managed_token_only_when_the_profile_has_a_config_yaml(
+        monkeypatch, tmp_path, profile_file, expected):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("A2A_BEARER_TOKEN: tok-TEST\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    config = get_hermes_home() / "config.yaml"
+    config.unlink(missing_ok=True)
+    if profile_file:
+        config.write_text("{}\n", encoding="utf-8")
+    assert _wizard_warnings(monkeypatch, configure=False, saved={}) == expected

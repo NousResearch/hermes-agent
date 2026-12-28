@@ -49,7 +49,7 @@ def is_connected(config) -> bool:
 
 def interactive_setup() -> None:
     """`hermes gateway setup` flow for A2A."""
-    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config import config_exists, get_config_path, load_config_readonly
     from hermes_cli.setup import prompt, prompt_yes_no, save_env_value, get_env_value, print_header, print_info, print_warning
     from .security import _parse_peer_tokens, unchecked_local_callers_note
     print_header("A2A (Agent-to-Agent)")
@@ -65,11 +65,13 @@ def interactive_setup() -> None:
 
     def token_configured() -> bool:
         """Whether the gateway will find a token: it copies a top-level config.yaml scalar into a name the
-        environment and .env leave unset (an empty value there counts as set)."""
+        environment and .env leave unset (an empty value there counts as set), and none, managed ones
+        included, when the profile has no config.yaml."""
+        config = load_config_readonly() if config_exists(get_config_path()) else {}
         for env in ("A2A_PEER_TOKENS", "A2A_BEARER_TOKEN"):
             value = get_env_value(env)
             if value is None:
-                value = load_config_readonly().get(env)
+                value = config.get(env)
             if isinstance(value, (str, int, float)) and str(value):
                 return True
         return False

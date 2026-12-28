@@ -38,11 +38,14 @@ class CompletionItemsResult(Result):
 
 class CompletePathParams(ProfileParams):
     """``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /
-    ``session_id`` pick the directory the listing resolves against."""
+    ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its
+    ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder."""
 
     word: str | None = None
     cwd: str | None = None
     session_id: str | None = None
+    draft: bool | None = None
+    cwd_explicit: bool | None = None
 
 
 method("complete.path", params=CompletePathParams, result=CompletionItemsResult,
@@ -137,7 +140,8 @@ class ProfileWorkerSession(Result):
 
 
 class ProfileCanonicalSession(Result):
-    """The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip."""
+    """The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and
+    ``earlier_ids`` every other id the chat was stored under (absent on older gateways)."""
 
     id: str
     resolved_id: str
@@ -148,6 +152,7 @@ class ProfileCanonicalSession(Result):
     last_active: float | int = 0
     message_count: int = 0
     live_message_count: int | None = None
+    earlier_ids: list[str] = []
 
 
 class ProfileRow(Result):

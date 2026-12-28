@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from agent.agent_init import _init_prompt_cache_config
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.prompt_cache_clock import CacheEvent, _route_key
 from agent.prompt_cache_lifecycle import get_prompt_cache_warmer
 from run_agent import AIAgent
@@ -48,7 +48,7 @@ def _agent():
     a.save_trajectories = False
     a.compression_enabled = True
     a._session_db = None
-    with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=1_000_000):
         a.context_compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4)
     a.context_compressor._session_db = MagicMock()  # the prune only runs where a store archives originals
     a.context_compressor._session_id = a.session_id
@@ -85,7 +85,7 @@ def test_fallback_first_request_offloads_old_tool_output():
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
-        patch("agent.compaction.compaction_events.publish_prune"),
+        patch("agent.compaction.ui.display.publish_prune"),
     ):
         agent.run_conversation("next question", conversation_history=history)
 

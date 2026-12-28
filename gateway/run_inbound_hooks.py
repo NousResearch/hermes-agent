@@ -23,6 +23,7 @@ from agent.i18n import t
 from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
 from gateway.session import AsyncSessionStore, SessionSource, build_session_context
+from gateway.session_claim_return import give_back_claim
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -309,6 +310,7 @@ class GatewayInboundHooksMixin:
         """Drain gate, user-defined quick commands (exec/alias) and plugin slash commands →
         ``(handled, result, command)``; an alias quick command rewrites ``command``."""
         if self._draining and getattr(event, "_admitted_before_drain", False) is not True:
+            await give_back_claim(event)
             return True, t("gateway.busy.drain_rejected_new_work", action=self._status_action_gerund()), command
 
         # User-defined quick commands (bypass agent loop, no LLM call)

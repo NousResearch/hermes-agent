@@ -41,7 +41,7 @@ import {
   togglePaneVisible,
   toggleTargetZoneTabStrip
 } from '@/components/pane-shell/tree/store'
-import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { $workspaceOwnerChats, $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
 import { AppPromptOverlays } from '@/components/prompt-overlays'
 import { Codicon } from '@/components/ui/codicon'
 import { SidebarProvider } from '@/components/ui/sidebar'
@@ -80,6 +80,7 @@ import {
   SIDEBAR_MAX_WIDTH,
   sidebarSide
 } from '@/store/layout'
+import { watchOpenChatRead } from '@/store/open-chat-read'
 import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
 import { $profiles } from '@/store/profile'
@@ -103,7 +104,7 @@ import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
-import { watchPreviewTiles } from '../chat/preview-tile'
+import { PreviewDiscardConfirm, watchPreviewTiles } from '../chat/preview-tile'
 import { watchRouteTiles } from '../chat/route-tile'
 import { startSessionDrag } from '../chat/session-drag'
 import {
@@ -540,6 +541,9 @@ if (!isBrowserWindow() && !isHudWindow()) {
 // never hides a pinned chat (and pre-existing pins migrate transparently).
 watchSessionPins()
 
+// The user's other devices see a reply read here as read.
+watchOpenChatRead()
+
 // Scheduled-job results (sidebar Inbox row + new-result alerts). Session
 // windows/HUD/Browser render no sidebar; only the main window raises alerts.
 if (!isAuxiliaryWindow()) {
@@ -575,7 +579,8 @@ const syncWorkspaceTitle = () => {
     // the same name, which told two open bots apart by nothing (#99152).
     title: workspaceOwnerTitle(
       stored ? storedSessionTitle(stored) : NEW_SESSION_TITLE,
-      selected ? $botChatScopes.get()[selected] : undefined
+      selected ? $botChatScopes.get()[selected] : undefined,
+      selected
     ),
     data: {
       // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
@@ -639,6 +644,7 @@ $botChatScopes.listen(syncWorkspaceTitle)
 // puts the bot's face in the tab. A runtime shell flip must re-register now.
 $portalShell.listen(syncWorkspaceTitle)
 $workspaceOwnerLabels.listen(syncWorkspaceTitle)
+$workspaceOwnerChats.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
 
@@ -937,6 +943,7 @@ export function ContribController() {
 
           {/* "Close running tab?" — the busy/input-blocked tile close gate. */}
           <SessionTileCloseConfirm />
+          <PreviewDiscardConfirm />
 
           {/* The REAL statusbar (model pill, command center, agents, …) with
               statusBar.left/right contributions merged in. Unmounted — not

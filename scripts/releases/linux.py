@@ -25,7 +25,7 @@ from typing import Any, Literal
 import hermes_yaml as yaml
 
 from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
-from scripts.releases import downloads_page, handoff, r2
+from scripts.releases import channel_page, downloads_page, handoff, r2
 from scripts.releases.channels import R2ChannelStore
 from scripts.releases.semver import compare as semver_compare, is_valid_version
 
@@ -548,7 +548,6 @@ def publish_admitted(
     arch_evidence: Mapping[str, ArchEvidence],
     authority: ChannelAuthority,
     archive: str | None = None,
-    public_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Publish both Linux updater feeds only when admission and preflight pass for both arches.
 
@@ -574,18 +573,14 @@ def publish_admitted(
 
     canary_page: str | None = None
     if authority.channel == "canary":
+        sizes = {plan["artifact_key"]: plan["feed"]["files"][0].get("size") for plan in plans.values()}
         canary_page = refresh_canary_downloads_page(
             creds=creds,
             base=base,
             bucket=bucket,
             tag=tag,
             rows="Linux AppImage",
-            insert=lambda page: downloads_page.insert_linux_rows_into_channel_page(
-                page,
-                tag=tag,
-                linux_keys=[plans[arch]["artifact_key"] for arch in ARCHES],
-                base_url=r2.public_base_url(public_base_url),
-            ),
+            insert=lambda page: channel_page.with_linux(page, tag=tag, sizes=sizes),
         )
 
     return {
@@ -884,7 +879,6 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
         }
     with tempfile.TemporaryDirectory() as directory:
         feeds = fetch_staged_feeds(tag, commit, directory, archive=archive)
-    public_base = (source.get("CLOUDFLARE_R2_PUBLIC_URL") or "").strip() or None
     return publish_admitted(
         tag=tag,
         commit=commit,
@@ -892,7 +886,6 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
         feeds_by_arch=feeds,
         arch_evidence=evidence,
         authority=authority,
-        public_base_url=public_base,
     )
 
 

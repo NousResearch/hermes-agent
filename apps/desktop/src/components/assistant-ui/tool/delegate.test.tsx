@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, within } from '@testing-library/react'
 import { atom } from 'nanostores'
+import { Profiler } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
@@ -383,5 +384,55 @@ describe('delegate card with waiting children', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+  it('leaves a finished card alone while another call of the session reports progress', () => {
+    const goals = Array.from({ length: 20 }, (_, index) => `Task ${index}`)
+    const start = (goal: string, index: number, delegation: string) => ({
+      delegation_id: delegation,
+      goal,
+      subagent_id: `${delegation}:${index}`,
+      task_count: goals.length,
+      task_index: index
+    })
+
+    settleFanOut('del-done', ['Old one', 'Old two'])
+    goals.forEach((goal, index) => upsertSubagent(SESSION, start(goal, index, 'del-live'), true, 'subagent.start'))
+
+    const commits = { done: 0, live: 0 }
+    const count = (id: string) => void (commits[id as keyof typeof commits] += 1)
+
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionViewProvider value={view()}>
+          <Profiler id="done" onRender={count}>
+            <DelegateTool
+              args={{ tasks: [{ goal: 'Old one' }, { goal: 'Old two' }] }}
+              result={JSON.stringify({ delegation_id: 'del-done', status: 'dispatched' })}
+              toolCallId="call-done"
+            />
+          </Profiler>
+          <Profiler id="live" onRender={count}>
+            <DelegateTool
+              args={{ tasks: goals.map(goal => ({ goal })) }}
+              result={JSON.stringify({ delegation_id: 'del-live', status: 'dispatched' })}
+              toolCallId="call-live"
+            />
+          </Profiler>
+        </SessionViewProvider>
+      </I18nProvider>
+    )
+
+    expect(statuses(container).slice(0, 2)).toEqual(['complete', 'complete'])
+    commits.done = 0
+    commits.live = 0
+
+    act(() => upsertSubagent(SESSION, { ...start(goals[3], 3, 'del-live'), status: 'completed' }, true, 'subagent.complete'))
+
+    expect(statuses(container)[2 + 3]).toBe('complete')
+    expect(commits).toEqual({ done: 0, live: 1 })
+
+    // A write that only concerns another session renders neither.
+    act(() => upsertSubagent('another-session', start('Elsewhere', 0, 'del-x'), true, 'subagent.start'))
+    expect(commits).toEqual({ done: 0, live: 1 })
   })
 })

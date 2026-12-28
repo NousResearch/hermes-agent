@@ -13,9 +13,12 @@ import hashlib
 import io
 import json
 import tokenize
+from bisect import bisect_right
+from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone, UTC
+from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
@@ -23,7 +26,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v19"
+SCANNER_VERSION = "skills-guard-v20"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -1009,7 +1012,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                                     f"U+{ord(char):04X} ({name})",
                                     f"invisible unicode character {name} (possible text hiding/injection)"))
     if suffix not in _PADDED_CODE_EXEMPT_SUFFIXES:
-        findings.extend(_padded_code_findings(lines, rel_path))
+        findings.extend(_hidden_code_findings(lines, rel_path))
     return findings
 
 
@@ -1034,16 +1037,69 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
     return out
 
 
-def _unscanned_text_padded_code(file_path: Path, rel_path: str) -> list[Finding]:
+# A script that unpacks a base64 payload and runs the result, in one expression
+# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable. The scanner
+# cannot read what it runs, and the December 2026 registry campaign hid its loader exactly this way in thousands
+# of skills. The unpacked value itself must be what runs: bundles inflate data tables and call `new Function` too.
+_JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
+_JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
+           r"|\._compile)\s*\(\s*")
+_JS_UNPACK = (r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+              r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
+_JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
+# Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
+# minifiers do not hand out again and again (`e`, `t`).
+_JS_SCOPE_EVENTS = re.compile(
+    # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
+    r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
+    rf"|(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
+    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)")
+
+
+def _runs_unpacked_variable(text: str) -> list[int]:
+    """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
+    an unrelated function's parameter of the same name is another value."""
+    hits, blocks, live = [], [[]], Counter()
+    for m in _JS_SCOPE_EVENTS.finditer(text):
+        if m["unpacked"]:
+            blocks[-1].append(m["unpacked"])
+            live[m["unpacked"]] += 1
+        elif m["run"]:
+            if live[m["run"]]:
+                hits.append(m.start())
+        elif m["brace"] == "{":
+            blocks.append([])
+        elif m["brace"]:
+            live.subtract(blocks.pop())
+            blocks = blocks or [[]]
+    return hits
+
+
+def _packed_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    if Path(rel_path).suffix.lower() not in _JS_SUFFIXES:
+        return []
+    text = "\n".join(lines)
+    offsets = [m.start() for m in _JS_RUNS_UNPACKED.finditer(text)] + _runs_unpacked_variable(text)
+    starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    at = sorted({bisect_right(starts, offset) for offset in offsets})
+    return [Finding("packed_code_exec", "high", "obfuscation", rel_path, i, lines[i - 1].strip()[:120],
+                    "unpacks base64 data and runs it as code (the scanner cannot read what it runs)") for i in at]
+
+
+def _hidden_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    return _padded_code_findings(lines, rel_path) + _packed_code_findings(lines, rel_path)
+
+
+def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]:
     """Files outside SCANNABLE_EXTENSIONS (extensionless ``init``, ``.mjs``/``.cjs``/``.tsx``) get only the
-    padded-code check: the other rules were never tuned for them, so turning those on would move verdicts."""
+    hidden-code checks: the other rules were never tuned for them, so turning those on would move verdicts."""
     if file_path.suffix.lower() in _PADDED_CODE_EXEMPT_SUFFIXES or file_path.stat().st_size > 2_000_000:
         return []
     try:
         data = file_path.read_bytes()
         if b"\0" in data[:8192]:
             return []  # binary
-        return _padded_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
+        return _hidden_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
     except OSError:
         return []
 
@@ -1054,7 +1110,7 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> li
     skill-only credential rules (``tools.skills_guard_credentials``)."""
     rel_path = rel_path or file_path.name
     if file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
-        return _unscanned_text_padded_code(file_path, rel_path)
+        return _unscanned_text_hidden_code(file_path, rel_path)
     try:
         raw = file_path.read_bytes()
     except OSError:

@@ -1603,10 +1603,7 @@ def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], respo
         if not isinstance(json_schema, dict) or "schema" not in json_schema:
             return
         schema = json_schema["schema"]
-    elif format_type == "json_object":
-        # No schema-less JSON mode: a bare object schema is a 400, so send none (caller parses text).
-        return
-    else:
+    else:  # json_object too: Anthropic refuses a bare object schema, so send none (the caller parses the text)
         return
     output_config = anthropic_kwargs.get("output_config")
     if not isinstance(output_config, dict):
@@ -3195,8 +3192,9 @@ def _is_structured_output_rejection(exc: Exception) -> bool:
     if status is not None and status not in {400, 422}:
         return False
     err_lower = str(exc).lower()
-    # vLLM grammar-backend failures name the translated parameter, not ours.
-    if _contains_any(err_lower, ("guided_grammar", "xgrammar", "compile_grammar_error")):
+    # vLLM names the translated parameter; Anthropic names a schema it can't compile by path.
+    if _contains_any(err_lower, ("guided_grammar", "xgrammar",  # health: allow HX014 -- one more phrasing of an existing rung
+                                 "compile_grammar_error", "output_config.format")):
         return True
     if "extra inputs are not permitted" in err_lower and (
         "response_format" in err_lower or "output_config" in err_lower

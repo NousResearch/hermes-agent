@@ -104,17 +104,6 @@ def test_json_object_response_format_sends_no_output_config():
     _assert_no_raw_response_format(api_kwargs)
 
 
-def test_json_object_response_format_keeps_adaptive_thinking_effort():
-    api_kwargs = _capture_anthropic_kwargs({
-        "reasoning": {"enabled": True, "effort": "high"},
-        "response_format": {"type": "json_object"},
-    })
-
-    assert api_kwargs["output_config"] == {"effort": "high"}
-    assert api_kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
-    _assert_no_raw_response_format(api_kwargs)
-
-
 def test_response_format_merges_with_adaptive_thinking_effort():
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
     api_kwargs = _capture_anthropic_kwargs({

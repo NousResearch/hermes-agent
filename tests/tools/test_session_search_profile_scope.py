@@ -206,3 +206,38 @@ def test_calling_sessions_frozen_config_does_not_hide_the_opt_out(two_profiles, 
     assert _as(root, session_id="eva/s_eva")["success"] is True
     _set(eva, "session_search:\n  allow_cross_profile: false\n")
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
+
+
+@pytest.mark.parametrize("multiplexed", [True, False], ids=["multiplexed", "one profile"])
+@pytest.mark.parametrize("side", ["named", "calling"])
+@pytest.mark.parametrize("ref, own_env, allowed", [
+    ("${env:XPROF_TEST}", "true", True), ("${XPROF_TEST}", "false", False), ("${XPROF_TEST}", None, False)])
+def test_env_reference_takes_the_profiles_own_value(two_profiles, monkeypatch, multiplexed, side, ref, own_env, allowed):
+    root, eva = two_profiles
+    from agent import secret_scope
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", multiplexed)
+    owner, other = (eva, root) if side == "named" else (root, eva)
+    _set(owner, f"session_search:\n  allow_cross_profile: {ref}\n")
+    if own_env is not None:
+        (owner / ".env").write_text(f"XPROF_TEST={own_env}\n", encoding="utf-8")
+    # The other profile's value must not decide; the launch profile's is in the process environment too.
+    (other / ".env").write_text("XPROF_TEST=true\n", encoding="utf-8")
+    if side == "named":
+        monkeypatch.setenv("XPROF_TEST", "true")
+    result = _as(root, session_id="eva/s_eva")
+    if allowed:
+        assert result["messages"][0]["content"] == "eva own marker"
+    else:
+        _assert_refused(result, "eva own marker")
+
+
+def test_managed_env_reference_is_not_answered_by_the_profile(two_profiles, tmp_path, monkeypatch):
+    root, eva = two_profiles
+    _set(eva, "session_search:\n  allow_cross_profile: ${XPROF_TEST}\n")
+    (eva / ".env").write_text("XPROF_TEST=true\n", encoding="utf-8")
+    policy = tmp_path / "managed"
+    policy.mkdir()
+    _set(policy, "session_search:\n  allow_cross_profile: ${XPROF_TEST}\n")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
+    assert _allows_cross_profile(eva) is False  # on its own: the tool stops at the calling profile's refusal
+    _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")

@@ -8,6 +8,9 @@ and plugin) and ``user_allowed_commands`` (names non-admins may run; empty/unset
 value) => gating disabled there, so existing installs are unaffected until an operator sets a list;
 an empty list => gated with nobody as admin. Applied at the dispatch site in ``gateway/run.py`` via
 the live registry; never affects plain chat.
+
+A sender known to be a bot (``SessionSource.is_bot``) is gated in every scope, with or without an
+admin list: it runs only what ``allow_admin_from`` or ``user_allowed_commands`` permits.
 """
 
 from __future__ import annotations
@@ -172,10 +175,11 @@ def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:
 def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     """Resolve the slash-gating policy for a SessionSource.
 
-    Disabled (allow-everything) when gateway_config/source is None, the platform has no
-    PlatformConfig, or no admin list is set for the scope. Gates slash commands only, never chat.
+    Disabled (allow-everything) when source is None, or when gateway_config is None, the platform
+    has no PlatformConfig or no admin list is set for the scope, unless the sender is a bot. Gates
+    slash commands only, never chat.
     """
-    if gateway_config is None or source is None:
+    if source is None:
         return _DISABLED_POLICY
     platforms = getattr(gateway_config, "platforms", None)
     platform_config = None
@@ -188,7 +192,8 @@ def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     extra = getattr(platform_config, "extra", None)
     if not isinstance(extra, dict):
         extra = platform_config if isinstance(platform_config, dict) else {}
-    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None))
+    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None),
+                                  is_bot=getattr(source, "is_bot", False) is True)
     platform = getattr(source, "platform", None)
     if policy.enabled and str(getattr(platform, "value", platform)) in _WHATSAPP_PLATFORMS:
         return replace(policy, same_principal=_whatsapp_principal_matcher(receiving_bridge_home(source)))
@@ -209,21 +214,27 @@ def _whatsapp_principal_matcher(bridge_home: Optional[Path]) -> Callable[[str, f
     return matches
 
 
-def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
+def policy_for_chat_type(extra: Any, chat_type: Any, *, is_bot: bool = False) -> SlashAccessPolicy:
     """The scope policy of one platform ``extra`` block for a chat of ``chat_type``: the single rule
-    every surface uses to pick DM vs group admins (slash commands, ``/approve``, approval buttons)."""
+    every surface uses to pick DM vs group admins (slash commands, ``/approve``, approval buttons).
+    For a bot (*is_bot*) both scopes are gated even without an admin list."""
     if not isinstance(extra, dict):
         extra = {}
+
+    def scope_policy(scope: str) -> SlashAccessPolicy:
+        policy = policy_from_extra(extra, scope)
+        return replace(policy, enabled=True) if is_bot else policy
+
     normalized = str(chat_type).strip().lower() if chat_type is not None else ""
     if normalized:
         scope = "dm" if normalized in _DM_CHAT_TYPES else "group"
-        return policy_from_extra(extra, scope)
+        return scope_policy(scope)
     # Blank/None chat_type is ambiguous (relay frames may send "" / null; restored rows keep a
     # stored empty value verbatim). _DM_CHAT_TYPES lists "" but a truthiness guard made it
     # unreachable: resolve to whichever scope is gated so an ambiguous source never lands in an
     # ungated allow-everything scope; keep the historical group scope on a tie.
-    dm_policy = policy_from_extra(extra, "dm")
-    group_policy = policy_from_extra(extra, "group")
+    dm_policy = scope_policy("dm")
+    group_policy = scope_policy("group")
     if dm_policy.enabled and group_policy.enabled:
         # Both scopes gated: the source could be either scope, so grant only what BOTH grant.
         # Picking one policy wholesale would let a scope-specific admin (or command list) act

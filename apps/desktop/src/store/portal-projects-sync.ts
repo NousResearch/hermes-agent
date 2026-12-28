@@ -1071,7 +1071,14 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
       const explicit = allNodes.filter(node => !node.isAuto && !node.isNoProject)
       setPortalProjectTrees(owner, explicit)
       const nonExplicitShelf = dropTombstonedPortalRows(
-        allNodes.filter(node => node.isAuto || node.isNoProject).flatMap(node => node.shelfSessions ?? []),
+        allNodes
+          .filter(node => node.isAuto || node.isNoProject)
+          .flatMap(node => [
+            // The shelf leaves out the page's own rows, and an auto-detected repository keeps no page here:
+            // without these, the running flag of its newest chats is lost.
+            ...(node.isAuto ? (node.previewSessions ?? []).filter(row => row.is_running ?? row.is_active) : []),
+            ...(node.shelfSessions ?? [])
+          ]),
         removalSnapshot
       )
       setPortalNonExplicitShelfSessions(owner, nonExplicitShelf)

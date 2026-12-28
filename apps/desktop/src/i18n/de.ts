@@ -5446,6 +5446,8 @@ export const deOverrides = {
     thread: {
       loadingSession: 'Session wird geladen',
       showEarlier: 'Frühere Nachrichten anzeigen',
+      jumpToLatest: 'Zu den neuesten Nachrichten',
+      historyLoadFailed: 'Verlauf konnte nicht geladen werden. Erneut versuchen.',
       showNewer: 'Neuere Nachrichten anzeigen',
       loadingResponse: 'Hermes lädt eine Antwort',
       loadingLocalModel: model => `${model} wird in den Speicher geladen`,

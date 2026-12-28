@@ -4943,6 +4943,8 @@ export const en: Translations = {
     thread: {
       loadingSession: 'Loading session',
       showEarlier: 'Show earlier messages',
+      jumpToLatest: 'Jump to latest',
+      historyLoadFailed: 'Could not load history. Try again.',
       showNewer: 'Show newer messages',
       loadingResponse: 'Hermes is loading a response',
       loadingLocalModel: model => `Loading ${model} into memory`,

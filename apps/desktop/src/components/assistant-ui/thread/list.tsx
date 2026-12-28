@@ -53,6 +53,7 @@ import { PendingApprovalStack } from '../tool/approval'
 
 import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
+import { useHistoryLayout } from './history-layout'
 import { threadJumpAnimation } from './jump-scroll'
 import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
@@ -979,8 +980,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
-  const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
-    useTranscriptWindow()
+  const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest,
+    boundedHistorical, currentMessages, historyFailed } = useTranscriptWindow()
 
   const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
     isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
@@ -1019,6 +1020,20 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // step may anchor while the load is still unsettled.
   const { applyRestoreRef, loadTargetRef, restoringReply } = useReplyRestore()
   const cancelRestoreRef = useRef<(() => void) | null>(null)
+  const historyLayout = useHistoryLayout({
+    enabled: boundedHistorical && paneVisible,
+    sessionKey,
+    page: currentMessages,
+    viewport: scrollRef,
+    content: contentRef,
+    beforeRestore: () => {
+      cancelRestoreRef.current?.()
+      applyRestoreRef.current = null
+      restoreFromBottomRef.current = null
+      loadSettledRef.current = true
+      stopScroll()
+    }
+  })
   // Pages auto-spent toward the current parked offset; reset at each park.
   const autoGrowPagesRef = useRef(0)
   // Bumped when the settle loop parks an offset, so the grow effect below
@@ -1101,7 +1116,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const rowKeys = useMemo(() => rowKeyLedger.resolve(identitySignature), [identitySignature, rowKeyLedger])
 
   const groupKeys = useMemo(() => groups.map(group => groupRowKey(group, rowKeys)), [groups, rowKeys])
-  const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
+  const budgetCut = boundedHistorical && paneVisible ? 0
+    : firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
 
   const { growBudget, hiddenCount, pinFirstMountedRow } = useNewerPagePin({
     budgetCut,
@@ -1714,9 +1730,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         }
 
         captured = true
-        windowCommitRef.current = structuralSignature
-        anchorBeforePrepend()
-        setRenderBudget(budget => growBudget(budget, paneBudget))
+        if (boundedHistorical) {
+          // A bounded page may evict from the far edge and even shrink.
+          // Bottom-distance anchoring is invalid; hold the visible occurrence.
+          historyLayout.capture()
+        } else {
+          windowCommitRef.current = structuralSignature
+          anchorBeforePrepend()
+          setRenderBudget(budget => growBudget(budget, paneBudget))
+        }
       })
 
       if (windowRequestRef.current === request) {
@@ -1741,6 +1763,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     }
   }, [
     anchorBeforePrepend,
+    boundedHistorical,
+    historyLayout.capture,
     expandWindow,
     growBudget,
     paneBudget,
@@ -1785,7 +1809,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     showEarlier,
     expandNewerWindow,
     requestToLatest,
-    onNewerRequested: pinFirstMountedRow
+    onNewerRequested: pinFirstMountedRow,
+    onNewerBeforeCommit: boundedHistorical ? historyLayout.capture : undefined
   })
 
   useTimelineReveal({
@@ -1948,6 +1973,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     >
       <WorkFoldAnchor reader={foldReader} running={isRunning} session={sessionKey} />
       {secondaryWindow && <SecondaryTitlebarStrip />}
+      {isHistorical && historyFailed && (
+        <div className="pointer-events-none absolute inset-x-0 top-2 z-20 mx-auto w-fit rounded border bg-(--composer-fill) px-3 py-1 text-xs"
+          role="status">{t.assistant.thread.historyLoadFailed}</div>
+      )}
       <div
         className="size-full overflow-x-hidden overflow-y-auto overscroll-contain"
         data-following={followingBottom ? 'true' : 'false'}

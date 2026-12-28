@@ -536,3 +536,22 @@ describe('opening a long chat', () => {
     vi.restoreAllMocks()
   })
 })
+
+
+it('renders stable source occurrence anchors on real bounded history parts', async () => {
+  const historical = heavyTranscript(1).map((message, index) => ({
+    ...message,
+    id: 'history-row-' + (index + 1),
+    content: message.content.map(part => ({ ...part, sourceRowId: index + 1 }))
+  })) as ThreadMessage[]
+  const mounted = render(
+    <TranscriptWindowProvider value={{
+      olderAvailable: true, isHistorical: true, boundedHistorical: true, expandWindow: async () => false
+    }}>
+      <Harness messages={historical} />
+    </TranscriptWindowProvider>
+  )
+  await settle()
+  expect(mounted.container.querySelector('[data-message-id="history-row-1"]')).not.toBeNull()
+  expect(mounted.container.querySelector('[data-history-anchor="text-2"]')).not.toBeNull()
+})

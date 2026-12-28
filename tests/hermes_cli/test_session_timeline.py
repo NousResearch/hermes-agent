@@ -469,3 +469,86 @@ def test_rotated_lineage_lists_the_request_once_and_jumps_like_messages_with_ste
     jump = client.get(f"/api/sessions/timeline-tip/messages/around?row_id={entries[1]['row_id']}&limit=4").json()
     assert (jump["pagination"]["offset"], jump["pagination"]["total"]) == (at, len(ids))
     assert [m["id"] for m in jump["messages"]] == ids[at:at + 4]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_adjacent_cursor_pages_cross_long_turn_without_gaps_after_compaction(timeline_store, legacy, monkeypatch):
+    from persistence.sqlite.conversation._store import timeline
+    db, client, _ = timeline_store
+    sid = "timeline-root"
+    rows = [{"role": "user", "content": "long turn", "timestamp": 1}]
+    for i in range(150):
+        rows.extend([
+            {"role": "assistant", "content": f"step {i}", "timestamp": i + 2,
+             "tool_calls": [{"id": f"call-{i}", "type": "function",
+                             "function": {"name": "terminal", "arguments": "{}"}}]},
+            {"role": "tool", "content": f"result {i}", "timestamp": i + 2,
+             "tool_name": "terminal", "tool_call_id": f"call-{i}"},
+        ])
+    rows.extend([{"role": "user", "content": "last ask", "timestamp": 999},
+                 {"role": "assistant", "content": "last answer", "timestamp": 1000}])
+    _append_batch(db, sid, rows)
+    original = transcript_rows(db, sid)
+    hydrated = []
+    decode = timeline._row_to_message_dict
+    def counted(holder, row, *args, **kwargs):
+        hydrated.append(row["id"])
+        return decode(holder, row, *args, **kwargs)
+    monkeypatch.setattr(timeline, "_row_to_message_dict", counted)
+    if legacy:
+        _write_sql(db, "UPDATE messages SET display_identity = NULL, display_order = NULL WHERE session_id = ?", (sid,))
+    url = f"/api/sessions/{sid}/messages/around"
+    def read(**params):
+        hydrated.clear()
+        response = client.get(url, params=params)
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert len(hydrated) == len(page["messages"]) <= 120
+        return page
+    first = read(row_id=original[0]["id"])
+    _compact(db, sid, original[100:])
+    if legacy:
+        _write_sql(db, "UPDATE messages SET display_identity = NULL, display_order = NULL WHERE session_id = ?", (sid,))
+    second = read(after_cursor=first["pagination"]["last_cursor"])
+    third = read(after_cursor=second["pagination"]["last_cursor"])
+    combined = first["messages"] + second["messages"] + third["messages"]
+    assert [m["content"] for m in combined] == [m["content"] for m in rows]
+    assert first["pagination"]["has_older"] is False
+    assert first["pagination"]["leading_prompt_row_id"] == original[0]["id"]
+    assert third["pagination"]["has_newer"] is False
+    assert second["pagination"]["leading_prompt_row_id"] == original[0]["id"]
+    backward = read(before_cursor=third["pagination"]["first_cursor"])
+    assert [m["content"] for m in backward["messages"]] == [m["content"] for m in second["messages"]]
+    backward = read(before_cursor=backward["pagination"]["first_cursor"])
+    assert [m["content"] for m in backward["messages"]] == [m["content"] for m in first["messages"]]
+    assert backward["pagination"]["has_older"] is False
+    assert read(after_cursor=third["pagination"]["last_cursor"])["messages"] == []
+    assert read(before_cursor=first["pagination"]["first_cursor"])["messages"] == []
+
+
+@pytest.mark.parametrize("params", [{}, {"row_id": 1, "after_cursor": 1},
+                                     {"before_cursor": 1, "after_cursor": 1},
+                                     {"before_cursor": 0}, {"after_cursor": 1, "limit": 121}])
+def test_adjacent_history_page_addresses_are_exclusive_and_bounded(timeline_store, params):
+    _, client, _ = timeline_store
+    assert client.get("/api/sessions/timeline-root/messages/around", params=params).status_code == 422
+
+
+def test_adjacent_cursor_pages_cross_rotated_lineage_and_refuse_foreign_boundary(timeline_store):
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", _turn("A", 10))
+    _rotate(db, "timeline-root", "timeline-tip", _turn("A", 10))
+    _append_batch(db, "timeline-tip", [*_turn("B", 20), *_turn("C", 30)])
+    seed_session(db, "another-session", "desktop")
+    _append_batch(db, "another-session", _turn("foreign", 40))
+    foreign = transcript_rows(db, "another-session")[0]["id"]
+    url = "/api/sessions/timeline-tip/messages/around"
+    marks = client.get("/api/sessions/timeline-tip/timeline").json()["entries"]
+    first = client.get(url, params={"row_id": marks[0]["row_id"], "limit": 2}).json()
+    assert [row["content"] for row in first["messages"]] == ["A", "reply A"]
+    second = client.get(url, params={"after_cursor": first["pagination"]["last_cursor"], "limit": 2}).json()
+    expected = client.get("/api/sessions/timeline-tip/messages?include_compacted=true&order=oldest&limit=120").json()["messages"]
+    assert [row["content"] for row in second["messages"]] == [row["content"] for row in expected[2:4]]
+    backward = client.get(url, params={"before_cursor": second["pagination"]["first_cursor"], "limit": 2}).json()
+    assert [row["content"] for row in backward["messages"]] == ["A", "reply A"]
+    assert client.get(url, params={"after_cursor": foreign}).status_code == 404

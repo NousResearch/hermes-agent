@@ -13,12 +13,16 @@ export interface TranscriptWindowValue {
   newerAvailable?: boolean
   /** Selected historical page; live navigation reads the session store. */
   currentMessages?: readonly ChatMessage[]
+  /** Cursor-backed history holds at most three raw pages; legacy owners retain the old layout. */
+  boundedHistorical?: boolean
+  leadingPromptRowId?: number | null
+  historyFailed?: boolean
   /** Pull a page, capturing the reader immediately before the prepend commits.
    * A remote page resolves false on failure; callers can retry without growing
    * an empty render window or holding the reader still during network I/O. */
   expandWindow: (beforePrepend?: () => void) => void | Promise<boolean>
   /** Pull the next newer page for an open historical window. */
-  expandNewerWindow?: () => void | Promise<boolean>
+  expandNewerWindow?: (beforeChange?: () => void) => void | Promise<boolean>
 }
 
 const DEFAULT_TRANSCRIPT_WINDOW: Required<TranscriptWindowValue> = {
@@ -29,7 +33,10 @@ const DEFAULT_TRANSCRIPT_WINDOW: Required<TranscriptWindowValue> = {
   returnToLatest: () => {},
   isHistorical: false,
   newerAvailable: false,
-  currentMessages: []
+  currentMessages: [],
+  boundedHistorical: false,
+  leadingPromptRowId: null,
+  historyFailed: false
 }
 
 const TranscriptWindowContext = createContext<Required<TranscriptWindowValue>>(DEFAULT_TRANSCRIPT_WINDOW)

@@ -84,14 +84,12 @@ export const ptRefreshOverrides = {
     voiceAccessApiKeyOnly: vendor => `Apenas chave de API ${vendor}`,
     voiceAccessSignedIn: account => `Sessão ${account}: iniciada`,
     voiceAccessNotSignedIn: account => `Sessão ${account}: não iniciada`,
-    voiceAccessNoSubscription: 'Nenhuma subscrição cobre o Gemini Live: é necessária uma chave de API Gemini.',
+    voiceAccessNoSubscription: (engine, vendor) => `${engine} não tem opção de início de sessão: funciona com a sua chave de API ${vendor}.`,
     voiceAccessKeyAdded: vendor => `Chave de API ${vendor}: adicionada`,
     voiceAccessKeyMissing: vendor => `Chave de API ${vendor}: não adicionada`,
     voiceAccessAddKey: 'Adicionar chave de API',
-    voiceAccessNextSubscription: (account, fallsBack) => fallsBack
-      ? `Próxima chamada: plano ${account}; se esgotar, chave de API`
-      : `Próxima chamada: plano ${account}`,
-    voiceAccessNextApiKey: vendor => `Próxima chamada: chave de API ${vendor} (cobrança por minuto)`,
+    voiceAccessNextSubscription: (account: string) => `Próxima chamada: plano ${account}`,
+    voiceAccessNextApiKey: (vendor: string) => `Próxima chamada: chave de API ${vendor} (cobrança por minuto)`,
     voiceAccessNextNone: 'Próxima chamada: ainda indisponível.',
     voiceAccessNextPinned: 'Próxima chamada: indisponível com esta escolha. Inicie sessão ou escolha outra opção acima.',
     voiceEngineGeminiLiveShort: 'Gemini Live',

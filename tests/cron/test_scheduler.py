@@ -1312,6 +1312,7 @@ class TestRunJobSkillBacked:
         assert error is None
         assert final_response == "ok"
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 class TestSilentDelivery:
     """Verify that [SILENT] responses suppress delivery while still saving output."""
 
@@ -1416,6 +1417,7 @@ class TestSilentDelivery:
         mark_mock.assert_called_once()
         assert mark_mock.call_args[0][:2] == ("monitor-job", False)
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 class TestOneShotDispatchClaim:
     """run_one_job must claim a finite one-shot's dispatch BEFORE run_job so a
     tick that dies mid-execution can't re-fire it forever (issue #38758)."""
@@ -1647,16 +1649,14 @@ class TestSendMediaViaAdapter:
         adapter.send_voice.assert_called_once()
         adapter.send_image_file.assert_called_once()
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 class TestParallelTick:
     """Verify that tick() runs due jobs concurrently and isolates ContextVars."""
 
     @pytest.fixture(autouse=True)
     def _isolate_tick_lock(self, tmp_path):
-        """Point the tick file lock at a per-test temp dir to avoid lock contention."""
         lock_dir = tmp_path / "cron"
-        lock_dir.mkdir()
-        lock_file = lock_dir / ".tick.lock"
-        with patch("cron.scheduler._get_lock_paths", return_value=(lock_dir, lock_file)):
+        with patch("cron.scheduler._get_lock_paths", return_value=(lock_dir, lock_dir / ".tick.lock")):
             yield
 
     def test_parallel_jobs_run_concurrently(self):

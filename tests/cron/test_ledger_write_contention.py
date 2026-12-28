@@ -21,6 +21,7 @@ from cron import scheduler_authority
 _HOLD_SECONDS = 12.0
 
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 @pytest.mark.parametrize("phase", ["dispatch", "finish"])
 def test_scheduled_run_waits_out_a_held_ledger_lock(phase, tmp_path, monkeypatch):
     home = tmp_path / "home"

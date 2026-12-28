@@ -18,6 +18,8 @@ import time
 from datetime import timedelta
 from unittest.mock import patch
 
+import pytest
+
 
 def _wait_until(predicate, timeout=10.0, interval=0.005):
     """Block until ``predicate()`` is truthy or ``timeout`` elapses.
@@ -410,6 +412,7 @@ def _run_one_multiplex_cycle(homes):
     assert not ticker.is_alive()
 
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_an_idle_multiplex_cycle_stamps_every_profile_without_a_disk_sync(tmp_path, monkeypatch):
     """Every served profile's ticker stamps are rewritten each minute, jobs or not, so they must not force the
     disk each time; a profile whose job runs still syncs its job store."""
@@ -464,7 +467,6 @@ class TestGuardJobCredentialExfil:
     or written directly to the store (F8 stored-job path; CWE-200/CWE-522)."""
 
     def test_named_registry_provider_offhost_is_blocked(self):
-        import pytest
         from cron.scheduler import _guard_job_credential_exfil
 
         job = {"id": "j1", "provider": "anthropic",
@@ -483,7 +485,6 @@ class TestGuardJobCredentialExfil:
     def test_named_custom_loopback_alias_is_allowed(self, monkeypatch):
         """localhost / 127.0.0.1 / ::1 are one loopback host for the fire guard (#73694); another
         port, scheme or host on the same name is still blocked."""
-        import pytest
         import hermes_cli.runtime_provider as rp
         from cron.scheduler import _guard_job_credential_exfil
 
@@ -547,7 +548,6 @@ class TestGuardJobCredentialExfil:
         # must NOT allow a base_url-bearing job through to provider resolution
         # (it cannot prove the stored pair is safe). Regression for the
         # fail-open `except Exception: err = None` path.
-        import pytest
         import tools.cronjob_tools as ct
         from cron.scheduler import _guard_job_credential_exfil
 

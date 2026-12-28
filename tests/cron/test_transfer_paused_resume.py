@@ -91,6 +91,7 @@ def test_a_transfer_paused_copy_with_an_old_failed_run_waits_for_its_next_run(he
     assert stored["last_status"] == "error"
 
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_a_later_stale_error_on_the_resumed_copy_is_still_re_armed(hermes_home, tmp_path):
     """The recovery keeps working: a run after the resume that failed and then sat for longer than
     its cadence is re-armed and runs, as for any job."""

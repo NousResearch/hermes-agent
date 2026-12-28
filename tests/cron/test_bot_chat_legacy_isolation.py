@@ -7,11 +7,14 @@ still fires the due job beside it.
 import json
 from datetime import timedelta
 
+import pytest
+
 import cron.jobs as J
 import cron.scheduler as S
 from cron import scheduler_authority
 
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 def test_corrupt_legacy_record_is_isolated_and_due_job_still_fires(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / "scripts").mkdir(parents=True)

@@ -8,17 +8,16 @@ import concurrent.futures
 import threading
 import time
 
+import pytest
+
+
 class TestRunningJobGuard:
     """_running_job_ids prevents double-dispatch of active jobs."""
 
+    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_running_set_prevents_double_dispatch(self, tmp_path, monkeypatch):
         """A job already in _running_job_ids is skipped on the next tick."""
         import cron.scheduler as sched
-
-        # Reset state.
-        sched._parallel_pools.clear()
-        sched._parallel_pool_max_workers.clear()
-        sched._running_job_ids.clear()
 
         job = {
             "id": "guard-job",
@@ -31,7 +30,7 @@ class TestRunningJobGuard:
         }
 
         # Simulate the job already running.
-        sched._running_job_ids.add(sched._inflight_key("guard-job"))
+        monkeypatch.setattr(sched, "_running_job_ids", {sched._inflight_key("guard-job")})
 
         dispatched = []
         monkeypatch.setattr(sched, "get_due_jobs", lambda: [job])
@@ -44,9 +43,6 @@ class TestRunningJobGuard:
         n = sched.tick(verbose=False)
         assert n == 0  # skipped, not dispatched
         assert dispatched == []
-
-        sched._running_job_ids.discard(sched._inflight_key("guard-job"))
-        sched._shutdown_parallel_pool()
 
     def test_fire_claim_is_acquired_only_when_executor_worker_starts(self, monkeypatch):
         """Queue wait must not consume the durable claim TTL."""
@@ -97,13 +93,12 @@ class TestRunningJobGuard:
         assert claim_calls == [("queued-job", {"return_job": True})]
         assert sched._inflight_key("queued-job") not in sched._running_job_ids
 
+    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_create_execution_failure_does_not_wedge_running_set(self, tmp_path, monkeypatch):
         """create_execution failures clear the running lock and still allow next jobs."""
         import cron.scheduler as sched
 
-        sched._parallel_pools.clear()
-        sched._parallel_pool_max_workers.clear()
-        sched._running_job_ids.clear()
+        monkeypatch.setattr(sched, "_running_job_ids", set())
 
         failing_job = {
             "id": "failing-job",
@@ -159,18 +154,16 @@ class TestRunningJobGuard:
         assert sched._inflight_key("failing-job") not in sched._running_job_ids
         assert sched._inflight_key("healthy-job") not in sched._running_job_ids
 
-        sched._shutdown_parallel_pool()
 
 class TestSyncMode:
     """tick() blocks by default (sync=True); tick(sync=False) returns immediately."""
 
+    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_sync_false_returns_immediately(self, tmp_path, monkeypatch):
         """sync=False returns before parallel jobs finish (optimistic count)."""
         import cron.scheduler as sched
 
-        sched._parallel_pools.clear()
-        sched._parallel_pool_max_workers.clear()
-        sched._running_job_ids.clear()
+        monkeypatch.setattr(sched, "_running_job_ids", set())
 
         job = {
             "id": "slow-job",
@@ -182,10 +175,11 @@ class TestSyncMode:
             "deliver": "local",
         }
 
-        barrier = threading.Barrier(2, timeout=5)
+        started, release = threading.Event(), threading.Event()
 
         def slow_run(j, *, defer_agent_teardown=None, **_kw):
-            barrier.wait()  # blocks until test thread also waits
+            started.set()
+            release.wait(5)
             return True, "out", "resp", None
 
         monkeypatch.setattr(sched, "get_due_jobs", lambda: [job])
@@ -195,14 +189,13 @@ class TestSyncMode:
         monkeypatch.setattr(sched, "mark_job_run", lambda *_a, **_kw: None)
         monkeypatch.setattr(sched, "_deliver_result", lambda *_a, **_kw: None)
 
-        start = time.monotonic()
-        n = sched.tick(verbose=False, sync=False)  # opt-in: non-blocking
-        elapsed = time.monotonic() - start
+        try:
+            start = time.monotonic()
+            n = sched.tick(verbose=False, sync=False)
+            elapsed = time.monotonic() - start
 
-        assert n == 1  # optimistic count
-        assert elapsed < 1.0  # returned immediately, didn't wait for slow_run
-
-        # Let the job finish so cleanup works.
-        barrier.wait()
-        time.sleep(0.1)
-        sched._shutdown_parallel_pool()
+            assert n == 1  # optimistic count
+            assert elapsed < 1.0  # returned immediately, didn't wait for slow_run
+            assert started.wait(5)
+        finally:
+            release.set()

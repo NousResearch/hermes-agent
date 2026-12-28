@@ -19,6 +19,14 @@ from uuid import uuid4
 import pytest
 
 
+@pytest.fixture
+def cleanup_cron_pools(request):
+    """Join workers for temporary homes after tests that dispatch jobs through tick()."""
+    from cron.scheduler import _shutdown_parallel_pool
+
+    request.addfinalizer(_shutdown_parallel_pool)
+
+
 @pytest.fixture()
 def make_cron_provider():
     """Factory for minimal CronScheduler test doubles.

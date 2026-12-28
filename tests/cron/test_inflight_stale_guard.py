@@ -279,6 +279,7 @@ class TestStaleInflightSweep:
 
 
 class TestWedgedJobRefiresWithoutRestart:
+    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_tick_sweeps_then_dispatches_the_previously_wedged_job(self, tmp_path):
         """End-to-end symptom: before the fix, tick() returned 0 forever."""
         job = dict(_job(), enabled=True, next_run_at="2020-01-01T00:00:00",

@@ -172,6 +172,7 @@ class TestUpdateJobWorkdir:
 class TestTickWorkdirPartition:
     """Workdir is per execution, so it must not force a global serial lane."""
 
+    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_workdir_jobs_overlap_on_parallel_pool(self, tmp_path, monkeypatch):
         import cron.scheduler as sched
         import threading

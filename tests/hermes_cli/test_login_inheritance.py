@@ -329,6 +329,39 @@ def test_a_broken_config_does_not_turn_sharing_back_on(root, work, text, inherit
     assert bool(load_pool("openai-codex").entries()) is inherits
 
 
+@pytest.mark.parametrize("restarted", [False, True], ids=["same-process", "backup-after-restart"])
+def test_an_opt_out_saved_with_a_typo_counts_over_the_last_good_config(root, work, restarted):
+    """The last good config stands in for the broken file, but it is older than the opt-out."""
+    import hermes_cli.config as config_mod
+    from hermes_cli.config_read_errors import FailedConfigRead
+    from hermes_cli.login_inheritance import inherits_default_logins
+
+    path = work / "config.yaml"
+
+    def replaced_by(text: str | None) -> bool:
+        if path.is_dir():
+            path.rmdir()
+        path.write_text("display:\n  skin: mono\n", encoding="utf-8")
+        assert inherits_default_logins() is True
+        path.unlink()
+        if text is None:
+            path.mkdir()  # cannot be read as a file
+        else:
+            path.write_text(text, encoding="utf-8")
+        if restarted:
+            config_mod._LAST_EXPANDED_CONFIG_BY_PATH.clear()
+            config_mod._LOAD_CONFIG_CACHE.clear()
+        served = config_mod.load_config_readonly()
+        assert isinstance(served, FailedConfigRead) and served["display"]["skin"] == "mono"
+        first = inherits_default_logins()
+        assert inherits_default_logins() is first
+        return first
+
+    assert replaced_by("model: [\n" + OPT_OUT) is False
+    assert replaced_by("model: [\n") is True
+    assert replaced_by(None) is True
+
+
 def test_an_own_login_is_not_moved_into_the_default_profile(root, work):
     """With the key on, the default profile's pool row can carry this profile's tokens for a while, so equal
     tokens do not prove a copy: consolidating would sign this profile out and the default one in to its account."""

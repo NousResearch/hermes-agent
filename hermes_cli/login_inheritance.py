@@ -60,22 +60,23 @@ def inherits_default_logins() -> bool:
         if not exc.reentered:
             raise
         return True  # this login fetches the config: until that first fetch, no setting can be read
-    if isinstance(cfg, FailedConfigRead) and cfg.fallback == "defaults" and _broken_config_may_opt_out():
+    if isinstance(cfg, FailedConfigRead) and _broken_config_may_opt_out(on_unreadable=cfg.fallback == "defaults"):
         return False
     auth_cfg = cfg.get("auth")
     return not isinstance(auth_cfg, dict) or is_truthy_value(auth_cfg.get("inherit_default_logins"), True)
 
 
-def _broken_config_may_opt_out() -> bool:
-    """Whether a config.yaml that was replaced by the defaults may have turned inheritance off: its text gives the
-    key a value other than true, or cannot be read. A broken file that never set the key keeps inheriting."""
+def _broken_config_may_opt_out(*, on_unreadable: bool) -> bool:
+    """Whether a config.yaml that was replaced by the defaults or the last good config may have turned inheritance
+    off: its text gives the key a value other than true. A broken file that never set the key changes nothing.
+    *on_unreadable*: the answer for a file that cannot be read; with a last good config, that one decides."""
     from hermes_cli.config import get_config_path
     from utils import is_truthy_value
     try:
         # The parsed config is lost: only the text can still say the key was set.
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — text of a broken file
     except OSError:
-        return True
+        return on_unreadable
     values = re.findall(r"""^[^#\n]*\binherit_default_logins["']?[ \t]*:[ \t]*["']?([^\s"',}#]+)""", text, re.MULTILINE)
     return any(not is_truthy_value(value) for value in values)
 

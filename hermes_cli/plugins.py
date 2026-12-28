@@ -188,13 +188,15 @@ VALID_HOOKS: set[str] = {
     #   "rate_limited" | "nonzero_exit" | "signaled" | "unknown"), exit_code, outcome, retry_status.
     # worker_stale_claim (TTL-expired claim reclaimed; live-PID extensions do NOT fire):
     #   worker_pid, heartbeat_stale, retry_status.
+    # task_created (after the outermost commit of the INSERT; never on an idempotency_key
+    #   hit): task_id, board, assignee, run_id (None). No title/body/status.
     # task_updated (committed task-row write outside claim/complete/block, in whichever process
     #   committed it): changed_fields — field NAMES only, never values.
     # dispatch_tick (once per dispatch_once, strictly AFTER the dispatch lock is released): board,
     #   profile_name, dry_run, outcome ("ok"|"skipped_locked"|"idle"), result: DispatchResult
     #   (privacy: task ids, assignees, workspace paths).
     "on_kanban_worker_spawned", "on_kanban_worker_exited", "on_kanban_worker_stale_claim",
-    "on_kanban_task_updated", "on_kanban_dispatch_tick",
+    "on_kanban_task_created", "on_kanban_task_updated", "on_kanban_dispatch_tick",
     # gateway_platform_event: normalized envelopes only, never raw SDK objects or adapter handles.
     # Kwargs: platform, event_type, payload (event_type-local; see hooks.md). New event types land
     # only together with real fire-sites.

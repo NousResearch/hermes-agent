@@ -123,13 +123,14 @@ def create_swarm(
     """Atomically create a durable, immediately dispatchable Kanban swarm."""
     activation_summary = "Swarm topology planned; root remains the shared blackboard."
     activated = False
+    created_ids: list[tuple[str, Optional[str]]] = []
     with kb.write_txn(conn):
         created = _create_swarm_uncommitted(
             conn, goal=goal, workers=workers, verifier_assignee=verifier_assignee,
             synthesizer_assignee=synthesizer_assignee, root_title=root_title,
             verifier_title=verifier_title, synthesizer_title=synthesizer_title, tenant=tenant,
             created_by=created_by, workspace_kind=workspace_kind, workspace_path=workspace_path,
-            priority=priority, idempotency_key=idempotency_key,
+            priority=priority, idempotency_key=idempotency_key, created_out=created_ids,
         )
         root = kb.get_task(conn, created.root_id)
         if root is not None and root.status == "blocked":
@@ -145,6 +146,8 @@ def create_swarm(
             ):
                 raise RuntimeError("could not activate the completed swarm topology")
             activated = True
+    for task_id, task_assignee in created_ids:
+        kb.notify_task_created(conn, task_id, task_assignee)
     if activated:
         # After commit: recompute_ready opens its own txn and must never run
         # under an open write_txn.
@@ -167,6 +170,7 @@ def _create_swarm_uncommitted(
     verifier_assignee: str, synthesizer_assignee: str, root_title: Optional[str],
     verifier_title: str, synthesizer_title: str, tenant: Optional[str], created_by: str,
     workspace_kind: Optional[str], workspace_path: Optional[str], priority: int, idempotency_key: Optional[str],
+    created_out: Optional[list[tuple[str, Optional[str]]]] = None,
 ) -> SwarmCreated:
     """Create the swarm graph inside the caller's transaction: planning root
     (``blocked`` until the caller activates it), parallel workers, a verifier
@@ -185,6 +189,17 @@ def _create_swarm_uncommitted(
         created_by=created_by, tenant=tenant,
         workspace_kind=workspace_kind, workspace_path=workspace_path,
     )
+    # Probe create_task's idempotency lookup (newest non-archived row wins)
+    # before creating the root: a hit means create_task returns an existing
+    # task, which must never be reported as newly created. The probe runs
+    # under the caller's IMMEDIATE txn, so no writer can interleave between
+    # it and create_task's own lookup.
+    root_reused = False
+    if idempotency_key:
+        root_reused = conn.execute(
+            "SELECT 1 FROM tasks WHERE idempotency_key = ? "
+            "AND status != 'archived' LIMIT 1", (idempotency_key,),
+        ).fetchone() is not None
     root = kb.create_task(
         conn,
         title=root_title or f"Swarm: {goal.splitlines()[0][:80]}",
@@ -207,6 +222,10 @@ def _create_swarm_uncommitted(
         synthesizer_id = existing.get("synthesizer_id")
         if worker_ids and verifier_id and synthesizer_id:
             return SwarmCreated(root, worker_ids, str(verifier_id), str(synthesizer_id))
+    # The topology-recovery path above returned early, so created_out is
+    # still empty there: nothing was inserted here.
+    if created_out is not None and not root_reused:
+        created_out.append((root, kb._canonical_assignee(created_by)))
 
     context_suffix = _swarm_context(root, goal)
     worker_ids = [
@@ -223,6 +242,11 @@ def _create_swarm_uncommitted(
         )
         for spec in worker_specs
     ]
+    if created_out is not None:
+        created_out.extend(
+            (wid, kb._canonical_assignee(spec.profile))
+            for wid, spec in zip(worker_ids, worker_specs)
+        )
     verifier = kb.create_task(
         conn,
         title=verifier_title,
@@ -252,6 +276,9 @@ def _create_swarm_uncommitted(
         skills=["humanizer"],
         **common,
     )
+    if created_out is not None:
+        created_out.append((verifier, kb._canonical_assignee(verifier_assignee)))
+        created_out.append((synthesizer, kb._canonical_assignee(synthesizer_assignee)))
 
     created = SwarmCreated(root, worker_ids, verifier, synthesizer)
     post_blackboard_update(conn, root, author=created_by, key="topology", value=created.as_dict() | {"goal": goal})

@@ -213,6 +213,28 @@ def _fire_worker_spawned_hook(
         _log.debug("kanban worker spawned hook failed: %s", exc)
 
 
+def notify_task_created(
+    conn: sqlite3.Connection, task_id: str, assignee: Optional[str], *,
+    board: Optional[str] = None,
+) -> None:
+    """``on_kanban_task_created`` AFTER the outermost commit of the INSERT.
+
+    Callers that compose creation under an outer transaction (``create_swarm``,
+    ``decompose_triage_task``) fire only once that outer transaction commits.
+    Payload is identifiers only: no status, title, or body.
+    """
+    if conn.in_transaction or not _kanban_observer_consumed("on_kanban_task_created"):
+        return
+    try:
+        _fire_kanban_lifecycle_hook(
+            "on_kanban_task_created", task_id,
+            board=_slug_or_default(board) if board else get_current_board(),
+            assignee=assignee, run_id=None,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        _log.debug("kanban task created hook failed: %s", exc)
+
+
 def notify_task_updated(
     conn: sqlite3.Connection, task_id: str, changed_fields: Iterable[str], *,
     board: Optional[str] = None,
@@ -1283,6 +1305,9 @@ def create_task(
                 # ACK-edge: the originating channel hears a child BLOCK, not just the fan-in.
                 inherit_creator_origin(conn, task_id, creator_task_id, created_at=now)
                 _inherit_notify_subs(conn, task_id, parents, created_at=now)
+            # No-op while an outer transaction is still open (savepoint); the
+            # composing caller fires after its own commit.
+            notify_task_created(conn, task_id, assignee, board=board)
             return task_id
         except sqlite3.IntegrityError:
             if attempt == 1:

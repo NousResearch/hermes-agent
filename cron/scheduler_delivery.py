@@ -1175,6 +1175,7 @@ class _TargetDelivery:
     # Telegram's "Not connected" is retryable while the bot client rebuilds, permanent when the fatal
     # is not — so the queue gate keys on this flag, not on widening a string set.
     live_retryable: Optional[bool] = None
+    standalone_error: Optional[str] = None  # the standalone sender's own rejection string
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
@@ -1615,7 +1616,8 @@ def _deliver_standalone(
     partial = False
     if err is None and result and result.get("error"):
         # Not inside an except block — the error comes from the result dict, no traceback.
-        err = f"delivery error: {result['error']} (target {t.where})"
+        t.standalone_error = str(result["error"])
+        err = f"delivery error: {t.standalone_error} (target {t.where})"
         logger.error("Job '%s': %s", job["id"], err)
         # A sender's failure dict may follow a delivered (or partly delivered) payload: only the
         # contract's NONE (``gateway.platforms._shared.delivery_state``) makes a replay safe.

@@ -46,6 +46,7 @@ __all__ = [
     "OBLIGATION_FLOOD_MARKER",
     "OBLIGATION_MAX_ATTEMPTS",
     "OBLIGATION_MAX_ROWS",
+    "OBLIGATION_PEER_WAIT_ERROR",
     "OBLIGATION_RECONNECTED_MARKER",
     "OBLIGATION_RETENTION_SECONDS",
     "OBLIGATION_STALE_AFTER_SECONDS",
@@ -132,6 +133,9 @@ OBLIGATION_RECONNECTED_MARKER = ("♻️ Recovered reply — the messaging platf
 OBLIGATION_FLOOD_MARKER = ("♻️ Recovered reply — the messaging platform's rate limit refused the original, so part of "
                            "it may already have arrived above:\n\n")
 
+#: In the error of a send of which the platform took nothing and will take nothing until the peer writes again.
+OBLIGATION_PEER_WAIT_ERROR = "peer_must_write_first"
+
 _FLOOD_ERROR_PREFIX = "flood_control:"
 _FLOOD_RETRY_DEFAULT_SECONDS = 60.0
 _RAW_FLOOD_RE = re.compile(r"flood control exceeded.*?retry in\s+(\d+(?:\.\d+)?)", re.IGNORECASE)
@@ -161,6 +165,11 @@ def is_flood_error(error: Any) -> bool:
     """A flood refusal: the adapters' ``flood_control:<seconds>`` result, or the platform's own flood wording."""
     text = str(error or "").strip().lower()
     return text.startswith(_FLOOD_ERROR_PREFIX) or _raw_flood_wait(text) is not None
+
+
+def is_peer_wait(error: Any) -> bool:
+    """A refusal that only the peer's next message lifts (:data:`OBLIGATION_PEER_WAIT_ERROR`)."""
+    return OBLIGATION_PEER_WAIT_ERROR in str(error or "")
 
 
 def _flood_wait_seconds(error: Any) -> float:
@@ -473,6 +482,9 @@ class RetryCandidate:
     updated_at: float
     last_error: Optional[str]
     attempts: int
+    session_key: str
+    chat_id: str
+    created_at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -650,7 +662,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner]) -> tuple[ClaimedObligation, ...]:
-        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned, a flood row inside its wait adopted, else a claim guarded on the previous owner."""
+        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned, a flood row inside its wait and any row waiting for its peer adopted, else a claim guarded on the previous owner."""
         ...
 
     def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue]) -> tuple[ClaimedObligation, ...]:

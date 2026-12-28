@@ -6,6 +6,7 @@ Calls go through the adapter's ``_record_delivery_obligation`` / ``_finalize_del
 methods so a subclass (the local session adapter) can opt out of ledgering.
 """
 import asyncio
+import functools
 import logging
 from typing import Any, Awaitable, Callable, Optional
 
@@ -154,3 +155,29 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
                          profile=getattr(delivery_adapter, "_owner_profile", None))
     except Exception:
         logger.debug("delivery ledger update failed", exc_info=True)
+
+
+async def redeliver_after_peer_wrote(adapter: Any, chat_id: str, text: str) -> None:
+    """Send what the platform refused until *chat_id*'s peer wrote again (``PEER_WAIT_ERROR`` rows), unless its
+    conversation is over. An adapter method: such a platform calls it once per accepted inbound message with
+    its *text*, after storing what the message renewed. A slash command releases nothing: ``/new`` has not
+    ended the conversation yet at that point, so the rows wait for the next ordinary message."""
+    from gateway.delivery_ledger import claim_after_peer_wrote
+    runner = adapter.gateway_runner
+    if runner is None or text.lstrip().startswith("/"):
+        return
+    store = runner.session_store
+
+    def still_wanted(session_key: str, held_at: float) -> bool:
+        if store is None or session_key.startswith("cron:"):  # a cron run has no conversation to end
+            return True
+        entry = store.lookup_by_session_key(session_key)
+        if entry is None or entry.created_at.timestamp() > held_at:  # /new since then
+            return False
+        answered, row = store._owned_row(entry.session_id, session_key)
+        return not answered or row is not None  # deleted from another surface
+
+    await runner._redeliver_failed_obligations_for_platform(
+        adapter.platform, profile=getattr(adapter, "_owner_profile", None),
+        claim_rows=functools.partial(claim_after_peer_wrote, adapter.platform.value, chat_id,
+                                     profile=getattr(adapter, "_owner_profile", None), still_wanted=still_wanted))

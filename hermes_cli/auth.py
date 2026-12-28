@@ -93,8 +93,8 @@ from hermes_cli.auth_openrouter import _openrouter_pkce_login, get_openrouter_au
 from hermes_cli.guest_handoff import note_store_write
 from hermes_cli.auth_qwen import (
     _qwen_access_token_is_expiring, _qwen_base_url, _qwen_cli_auth_path, _read_qwen_cli_tokens,
-    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status,
-    resolve_qwen_runtime_credentials)
+    _refresh_qwen_cli_tokens, _save_qwen_cli_tokens, get_qwen_auth_status, resolve_qwen_runtime_credentials)
+from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, jwt_expiring, AUTH_STORE_VERSION, CLI_LOGIN_REFUSAL_CODES, AUTH_LOCK_TIMEOUT_SECONDS, DEFAULT_NOUS_PORTAL_URL,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_CLIENT_ID, NOUS_BILLING_MANAGE_SCOPE,
@@ -494,7 +494,7 @@ def _auth_file_path() -> Path:
 
 
 def _global_auth_file_path() -> Optional[Path]:
-    """Global-root auth.json in profile mode; None when profile and global root are the same dir.
+    """Global-root auth.json in profile mode; None at the root itself or with ``auth.inherit_default_logins: false``.
 
     Read-only fallback path, so no pytest seat belt here (it lives on ``_auth_file_path()``)."""
     try:
@@ -502,7 +502,7 @@ def _global_auth_file_path() -> Optional[Path]:
         global_root = get_default_hermes_root()
     except Exception:
         return None
-    return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
+    return None if same_dir(get_hermes_home(), global_root) or not inherits_default_logins() else global_root / "auth.json"
 
 
 def _load_global_auth_store() -> dict[str, Any]:

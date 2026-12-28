@@ -676,6 +676,7 @@ def load_pool(provider: str) -> CredentialPool:
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
     pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
+    pool._lent = pool._store_seen is None
     if changed:
         pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
     # Remember the root's borrowed rows so a later ``add_entry`` in this

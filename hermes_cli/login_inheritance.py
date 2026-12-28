@@ -2,7 +2,40 @@
 root fallback (``auth.read_credential_pool`` / ``auth._load_provider_state``)."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
+
+from hermes_cli.auth_constants import _decode_jwt_claims
+
+# Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
+_SHARED_RENEWAL_KEY = "renewal"
+
+
+def inherits_default_logins() -> bool:
+    """False in a named profile whose config says ``auth.inherit_default_logins: false``: it signs in with its
+    own logins only, never the default profile's ``auth.json`` or the shared Nous store. The default profile
+    has nothing to inherit, so the key does nothing there."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    from utils import is_truthy_value
+    auth_cfg = load_config_readonly().get("auth")
+    return (not isinstance(auth_cfg, dict) or is_truthy_value(auth_cfg.get("inherit_default_logins"), True)
+            or get_hermes_home().resolve() == get_default_hermes_root().resolve())
+
+
+def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """True when *a* and *b* are provably rotations of one Portal grant: the access token's ``sid``
+    (the refresh session, stable across rotation, new on every approval) is known and equal."""
+    sid = _decode_jwt_claims(a.get("access_token")).get("sid")
+    return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
+
+
+def may_use_shared_nous_login(shared: dict[str, Any], own: Optional[dict[str, Any]]) -> bool:
+    """Whether this profile may read *shared*, the cross-profile Nous store. A profile that does not
+    inherit the default profile's logins may only while its *own* login is the same grant, imported
+    from there earlier: refresh tokens are single-use, so rotating that grant apart signs both out."""
+    copies = (shared, shared.get(_SHARED_RENEWAL_KEY))
+    return inherits_default_logins() or any(
+        own is not None and isinstance(copy, dict) and same_nous_grant(copy, own) for copy in copies)
 
 
 def store_holds_login(store: dict[str, Any], provider_id: str, *, pool: bool = True) -> bool:

@@ -1,0 +1,160 @@
+"""``auth.inherit_default_logins: false``: a named profile signs in with its own logins only."""
+from __future__ import annotations
+
+import base64
+import json
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+import hermes_cli.auth as auth_mod
+from agent.credential_pool import load_pool
+from hermes_cli import auth_nous
+
+OPT_OUT = "auth:\n  inherit_default_logins: false\n"
+
+
+def _codex_row(tag: str) -> dict:
+    return {"id": f"row-{tag}", "label": tag, "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+            "access_token": f"tok-{tag}", "refresh_token": f"ref-{tag}"}
+
+
+def _key_row(tag: str) -> dict:
+    return {"id": f"key-{tag}", "label": tag, "auth_type": "api_key", "priority": 0, "source": "manual",
+            "access_token": f"sk-{tag}"}
+
+
+def _nous(refresh_token: str, *, sid: str, sub: str = "root-account", issued: int = 0) -> dict:
+    def b64(value: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
+
+    now = int(time.time())
+    claims = {"sub": sub, "sid": sid, "iat": now + issued, "exp": now + issued + 3600, "scope": auth_mod.DEFAULT_NOUS_SCOPE}
+    stamp = datetime.now(UTC) + timedelta(seconds=issued)
+    return {"access_token": ".".join([b64({"alg": "none"}), b64(claims), "sig"]), "refresh_token": refresh_token,
+            "portal_base_url": auth_mod.DEFAULT_NOUS_PORTAL_URL, "client_id": "hermes-cli", "token_type": "Bearer",
+            "scope": auth_mod.DEFAULT_NOUS_SCOPE, "obtained_at": stamp.isoformat(),
+            "expires_at": (stamp + timedelta(seconds=3600)).isoformat()}
+
+
+def _write_store(home: Path, *, pool: dict | None = None, providers: dict | None = None) -> None:
+    (home / "auth.json").write_text(json.dumps(
+        {"version": 1, "credential_pool": pool or {}, "providers": providers or {}}), encoding="utf-8")
+
+
+def _store(home: Path) -> dict:
+    path = home / "auth.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    """The default profile, signed in to Codex and Nous and holding an OpenRouter key; ``work`` is active."""
+    home = tmp_path / ".hermes"
+    profile = home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
+    _write_store(home, pool={"openai-codex": [_codex_row("root")], "openrouter": [_key_row("root")]},
+                 providers={"nous": _nous("ref-nous", sid="root-grant")})
+    return home
+
+
+@pytest.fixture
+def work(root):
+    return root / "profiles" / "work"
+
+
+def _shared_file(root: Path) -> dict:
+    return json.loads((root.parent / "shared" / "nous_auth.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("config, inherits", [
+    ("", True), ("auth:\n  inherit_default_logins: true\n", True), (OPT_OUT, False)], ids=["unset", "true", "false"])
+def test_the_key_decides_whether_a_profile_reads_the_default_profiles_logins(root, work, config, inherits):
+    (work / "config.yaml").write_text(config, encoding="utf-8")
+
+    assert bool(load_pool("openai-codex").entries()) is inherits
+    assert bool(auth_mod.read_credential_pool("openrouter")) is inherits
+    assert ("openrouter" in auth_mod.read_credential_pool()) is inherits
+    assert bool(auth_mod.get_provider_auth_state("nous")) is inherits
+
+
+def test_an_opted_out_profile_uses_its_own_login_and_never_touches_the_default_profiles(root, work):
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    _write_store(work, pool={"openai-codex": [_codex_row("work")]})
+    before = (root / "auth.json").read_bytes()
+
+    entry = load_pool("openai-codex").select()
+
+    assert entry is not None and entry.access_token == "tok-work"
+    assert (root / "auth.json").read_bytes() == before
+
+
+def test_the_key_does_nothing_in_the_default_profile(root, tmp_path, monkeypatch):
+    (root / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "account")  # the store seat belt guards ~/.hermes
+    auth_nous._write_shared_nous_state(_nous("ref-nous", sid="root-grant"), renewal=False)
+
+    assert [e.access_token for e in load_pool("openai-codex").entries()] == ["tok-root"]
+    assert (auth_nous._read_shared_nous_state() or {})["refresh_token"] == "ref-nous"
+
+
+def test_an_opted_out_profile_neither_takes_nor_changes_the_shared_nous_login(root, work):
+    auth_nous._write_shared_nous_state(_nous("ref-nous", sid="root-grant"), renewal=False)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    signed_out: dict = {}
+
+    assert auth_nous._read_shared_nous_state() is None
+    assert auth_nous._merge_shared_nous_oauth_state(signed_out) is False and signed_out == {}
+    own = _nous("ref-own", sid="own-grant", sub="work-account")
+    auth_nous._write_shared_nous_state(own, renewal=False)
+    auth_nous._write_shared_nous_state(own, renewal=True)
+    auth_nous._clear_shared_nous_state("logout")
+
+    assert _shared_file(root)["refresh_token"] == "ref-nous" and "renewal" not in _shared_file(root)
+
+
+def test_an_imported_nous_grant_keeps_rotating_with_the_shared_copy(root, work):
+    """Both hold one single-use refresh token: rotating it apart would sign the default profile out."""
+    auth_nous._write_shared_nous_state(_nous("ref-1", sid="root-grant", issued=-100), renewal=False)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    auth_nous._write_shared_nous_state(_nous("ref-2", sid="root-grant"), renewal=True)
+    assert _shared_file(root)["refresh_token"] == "ref-2"
+
+    stale = _nous("ref-1", sid="root-grant", issued=-100)
+    assert auth_nous._merge_shared_nous_oauth_state(stale) is True
+    assert stale["refresh_token"] == "ref-2"
+
+
+def test_a_pool_loaded_before_the_opt_out_stops_using_the_default_profiles_login(root, work, monkeypatch):
+    """A running chat must not refresh the borrowed login, or save a copy of it in the profile."""
+    pool = load_pool("openai-codex")
+    borrowed = pool.select()
+    assert borrowed is not None and borrowed.access_token == "tok-root"
+    before = (root / "auth.json").read_bytes()
+    posts: list[str] = []
+    monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", lambda _access, refresh, **_kw: posts.append(refresh))
+
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    assert pool.select() is None
+    assert pool._refresh_entry(borrowed, force=True) is None
+    pool._persist()
+    assert posts == []
+    assert not _store(work).get("credential_pool")
+    assert (root / "auth.json").read_bytes() == before
+
+
+def test_the_sign_in_command_names_the_profile_once_it_is_on_its_own(root, work):
+    from hermes_cli.web_server_oauth import _profile_cli_command
+
+    assert _profile_cli_command("openai-codex", "hermes auth add openai-codex") == "hermes auth add openai-codex"
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    assert _profile_cli_command("openai-codex", "hermes auth add openai-codex") == "hermes -p work auth add openai-codex"

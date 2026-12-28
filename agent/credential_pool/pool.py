@@ -478,6 +478,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         removed_ids: Optional[list[str]] = None,
         status_cleared_ids: Optional[list[str]] = None, preserve_disk_order: bool = True,
     ) -> None:
+        if self._lending_ended():
+            return
         # Self-locking: snapshotting self._entries must not race a rotation; the store's own changes since this pool's
         # last look (removals, benches) are taken first, and its order unless this write is a deliberate reorder.
         with self._lock, self._store_synced(counters=preserve_disk_order):
@@ -874,7 +876,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True,
                        recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
-        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
+        if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry) or self._lending_ended():
             if force:
                 self._mark_exhausted(entry, None)
             return None
@@ -1434,7 +1436,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
         self._maybe_hydrate_claude_code_row(new_selection)
-        for entry in self._entries:
+        for entry in self._usable_rows():
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.

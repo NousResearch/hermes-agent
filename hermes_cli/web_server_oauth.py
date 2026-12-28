@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_cli.cloud_agents import machines as cloud_machines
-from hermes_cli.login_inheritance import login_inherited_from_root, store_holds_login
+from hermes_cli.login_inheritance import inherits_default_logins, login_inherited_from_root, store_holds_login
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -211,7 +211,7 @@ def _profile_cli_command(provider_id: str, command: str) -> str:
     head, _, rest = command.partition(" ")
     if head != "hermes" or not rest or rest.startswith("-p "):
         return command
-    at_root = rest.startswith("auth add ") and not _profile_owns_login(provider_id)
+    at_root = rest.startswith("auth add ") and inherits_default_logins() and not _profile_owns_login(provider_id)
     return f"hermes {profile_cli_selector(get_default_hermes_root() if at_root else None)}{rest}"
 
 

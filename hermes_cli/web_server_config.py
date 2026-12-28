@@ -123,6 +123,14 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         ),
         "category": "security",
     },
+    "auth.inherit_default_logins": {
+        "type": "boolean",
+        "description": (
+            "In a named profile, use the default profile's logins and stored API keys for a provider the profile "
+            "has none for. Off: only the profile's own logins. No effect in the default profile."
+        ),
+        "category": "security",
+    },
     "wake_word.provider": _select(
         "Wake engine. Auto selects a platform-supported engine; Porcupine requires PORCUPINE_ACCESS_KEY.",
         "auto", *_PROVIDER_PREFERENCE,

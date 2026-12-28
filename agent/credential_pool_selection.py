@@ -13,6 +13,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
+from hermes_cli.login_inheritance import inherits_default_logins
 from hermes_constants import get_hermes_home
 
 
@@ -115,6 +116,15 @@ class CredentialPoolSelectionMixin:
     # The store's view of each row this pool owns, as last read or written (id -> health stamp), or None while it holds
     # rows it does not own (a profile reading the root's pool through the fallback), whose membership it never decides.
     _store_seen: Optional[dict] = None
+    _lent = False  # loaded with the default profile's rows or login, read through the fallback
+
+    def _lending_ended(self) -> bool:
+        """``auth.inherit_default_logins`` was turned off after this pool loaded the default profile's login. Its rows
+        may no longer be used, refreshed or saved: a save would now put a copy of that login in this profile."""
+        return self._lent and not inherits_default_logins()
+
+    def _usable_rows(self) -> list[PooledCredential]:
+        return [] if self._lending_ended() else self._entries  # ty: ignore[missing-attribute]
 
     @contextlib.contextmanager
     def _store_synced(self, *, counters: bool = False) -> Iterator[None]:

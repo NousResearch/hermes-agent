@@ -189,6 +189,14 @@ def test_an_interrupt_ends_a_blocked_read_and_the_next_request_reconnects(serve)
     assert len(server.connections) == 2 and not server.posts
 
 
+def test_the_config_switch_keeps_every_request_on_http(serve, tmp_path):
+    (tmp_path / "config.yaml").write_text("agent:\n  codex_websocket: false\n", encoding="utf-8")
+    server, _, ask = serve()
+    assert ask(USER).output[0].content[0].text == "over http"
+    ask(USER, CALL, RESULT)
+    assert not server.connections and len(server.posts) == 2
+
+
 @pytest.mark.parametrize("status, code, error_type, reason", [
     (401, "token_expired", openai.AuthenticationError, FailoverReason.auth),
     (429, "usage_limit_reached", openai.RateLimitError, FailoverReason.rate_limit),

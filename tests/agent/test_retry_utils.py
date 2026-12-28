@@ -147,3 +147,5 @@ class TestParseRetryAfterSeconds:
         assert provider_retry_after_seconds(SimpleNamespace(response=only_ms)) == 7.5
         assert parse_retry_after_seconds(httpx.Headers({"retry-after-ms": "1500", "retry-after": "2"})) == 1.5
         assert parse_retry_after_seconds({"retry-after-ms": "soon", "Retry-After": "3"}) == 3.0
+        # A sub-second hint must not burn every retry within a few milliseconds.
+        assert parse_retry_after_seconds({"retry-after-ms": "20"}) == 1.0

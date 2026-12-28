@@ -720,4 +720,38 @@ describe('Unified package desktop half on a local backend', () => {
     expect(toasts).not.toContain('Desktop plugin pkg installed')
     expect(installDesktopPlugin).not.toHaveBeenCalled()
   })
+
+  it('installs an agent-only catalog plugin via gateway inspection when local git is unavailable', async () => {
+    const peeled = '1'.repeat(40)
+    $connection.set({ mode: 'remote', url: 'https://remote.example' } as never)
+    probePluginRepo.mockResolvedValue({
+      ok: false,
+      agent: false,
+      desktop: false,
+      warnings: [],
+      unavailable: true,
+      error: 'git is not available'
+    })
+    requestGateway.mockImplementation(async (method, params) => {
+      if (method === 'plugins.manage' && params?.action === 'inspect') {
+        return { ok: true, agent: true, agent_name: 'blender', desktop: false, sha: peeled, warnings: [] }
+      }
+
+      if (method === 'plugins.manage' && params?.action === 'install') {
+        return { ok: true, plugin_name: 'blender', enabled: true }
+      }
+
+      return { plugins: [] }
+    })
+    vi.stubGlobal('hermesDesktop', { installDesktopPlugin, probePluginRepo })
+
+    renderFlow()
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(installButton().disabled).toBe(false))
+    fireEvent.click(installButton())
+
+    await waitFor(() => expect(installCalls()).toHaveLength(1))
+    expect(installCalls()[0]?.[1]).toMatchObject({ catalog_name: 'blender', inspected_sha: peeled })
+    expect(installDesktopPlugin).not.toHaveBeenCalled()
+  })
 })

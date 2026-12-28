@@ -1,6 +1,6 @@
 """Live reasoning for editors on the gateway path (#134889 ACP-4).
 
-The in-process server (``acp_adapter/server.py``) gave every editor turn a reasoning sink and streamed it as
+ACP's in-process server (removed since) gave every editor turn a reasoning sink and streamed it as
 ``agent_thought_chunk``. On the gateway path the owner publishes ``reasoning.delta`` only for a live session
 whose ``show_reasoning`` flag a viewer set (``gateway/local_viewer_events.py``), so the editor asks for it on
 every attach. The end-to-end test runs an actual ``hermes acp`` stdio process against an ordinary isolated

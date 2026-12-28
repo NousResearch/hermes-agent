@@ -7,11 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // be previewed. A remote backend's paths are not on this machine, so remote
 // mode keeps the fabricated fallback the gateway read resolves later.
 
-const { isDesktopFsRemoteMode } = vi.hoisted(() => ({
-  isDesktopFsRemoteMode: vi.fn(() => false)
+const { isDesktopFsRemoteMode, resolveAgentHostPath } = vi.hoisted(() => ({
+  isDesktopFsRemoteMode: vi.fn((_scope?: unknown) => false),
+  resolveAgentHostPath: vi.fn(async (_path?: string): Promise<null | string> => null)
 }))
 
+vi.mock('@/lib/agent-path', () => ({ resolveAgentHostPath }))
+
 vi.mock('@/lib/desktop-fs', () => ({
+  desktopFsSessionOwner: () => ({ profile: 'work' }),
   isDesktopFsRemoteMode,
   readDesktopDir: vi.fn(),
   readDesktopFileDataUrl: vi.fn(),
@@ -64,6 +68,43 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
     await expect(normalizeOrLocalPreviewTarget('/work/gone.md')).resolves.toBeNull()
   })
 
+  it('retries a missing docker container path with its host path (#143098)', async () => {
+    const hostTarget = {
+      kind: 'file',
+      label: 'report.md',
+      path: '/home/user/projects/report.md',
+      previewKind: 'text',
+      source: '/home/user/projects/report.md',
+      url: 'file:///home/user/projects/report.md'
+    }
+
+    window.hermesDesktop = {
+      normalizePreviewTarget: vi.fn(async (target: string) =>
+        target === hostTarget.path ? hostTarget : { ...hostTarget, path: target, previewKind: 'missing' }
+      )
+    } as never
+    resolveAgentHostPath.mockResolvedValueOnce(hostTarget.path)
+
+    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md', null, { sessionId: 'sess-1' })).resolves.toEqual({
+      ...hostTarget,
+      agentFile: { owner: { profile: 'work' }, path: '/workspace/report.md', sessionId: 'sess-1' },
+      source: '/workspace/report.md'
+    })
+    expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md', { sessionId: 'sess-1' })
+
+    // A line link names no file as written; edits must be saved to the file, not to `report.md:42`.
+    resolveAgentHostPath.mockImplementation(async (path?: string) =>
+      path === '/workspace/report.md' ? hostTarget.path : null
+    )
+    await expect(
+      normalizeOrLocalPreviewTarget('/workspace/report.md:42', null, { sessionId: 'sess-1' })
+    ).resolves.toMatchObject({
+      agentFile: { path: '/workspace/report.md' },
+      path: hostTarget.path,
+      source: '/workspace/report.md:42'
+    })
+  })
+
   it('treats a null main-process result as authoritative in local mode', async () => {
     stubNormalization(null)
 
@@ -85,5 +126,13 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
 
     expect(fabricated?.kind).toBe('file')
     expect(fabricated?.path).toBe('/srv/reports')
+  })
+
+  it("drops a line number before asking another machine's gateway from a local window", async () => {
+    isDesktopFsRemoteMode.mockImplementation((scope?: unknown) => Boolean(scope))
+
+    const target = await normalizeOrLocalPreviewTarget('src/orders.py:42', '/srv/app', { sessionId: 'remote-chat' })
+
+    expect(target?.path).toBe('/srv/app/src/orders.py')
   })
 })

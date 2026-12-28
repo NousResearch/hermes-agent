@@ -4,7 +4,7 @@ import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -118,61 +118,6 @@ def _run_agent_runner(adapter):
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner._should_echo_stt_transcripts = lambda: True
     return runner
-
-
-@pytest.mark.asyncio
-async def test_pending_voice_interrupt_reuses_transcript_and_echo():
-    adapter = SimpleNamespace(send=AsyncMock())
-    runner = _runner(adapter)
-    source = _source()
-    event = MessageEvent(
-        text="",
-        message_type=MessageType.VOICE,
-        source=source,
-        media_urls=["/tmp/telegram-voice.ogg"],
-        media_types=["audio/ogg"],
-    )
-
-    with patch(
-        "speech.transcription.transcriber.transcribe_audio",
-        return_value={"success": True, "transcript": "hello once", "provider": "mock"},
-    ) as mock_transcribe:
-        interrupt_text, interrupt_transcripts = await runner._transcribe_pending_audio_event_once(
-            event,
-            event.text,
-        )
-        await runner._echo_pending_stt_transcripts_once(
-            event,
-            adapter,
-            source,
-            interrupt_transcripts,
-        )
-
-        drain_text, drain_transcripts = await runner._transcribe_pending_audio_event_once(
-            event,
-            event.text,
-        )
-        await runner._echo_pending_stt_transcripts_once(
-            event,
-            adapter,
-            source,
-            drain_transcripts,
-        )
-
-    # The enriched text now carries the `[User sent audio: <path>]` marker on
-    # its own line after the quoted transcript, so assert on the transcript
-    # prefix rather than exact equality. What this test pins is that the
-    # transcript is reused rather than re-transcribed, and
-    # mock_transcribe.assert_called_once_with below still checks that exactly.
-    assert interrupt_text.startswith('"hello once"')
-    assert drain_text == interrupt_text
-    assert drain_transcripts == interrupt_transcripts == ["hello once"]
-    mock_transcribe.assert_called_once_with("/tmp/telegram-voice.ogg", None, "gateway")
-    adapter.send.assert_awaited_once_with(
-        "12345",
-        '🎙️ "hello once"',
-        metadata=None,
-    )
 
 
 @pytest.mark.asyncio

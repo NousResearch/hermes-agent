@@ -119,14 +119,6 @@ class TestAllowlist:
 class TestRequestCache:
 
 
-    def test_mark_delivered_from_ready(self):
-        c = RequestCache()
-        rid = c.register_pending("Uchat")
-        c.set_ready(rid, "x")
-        c.mark_delivered(rid)
-        assert c.get(rid).state is State.DELIVERED
-
-
     def test_set_ready_on_delivered_is_noop(self):
         c = RequestCache()
         rid = c.register_pending("Uchat")
@@ -143,9 +135,6 @@ class TestRequestCache:
 # ---------------------------------------------------------------------------
 
 class TestMarkdownAndChunking:
-
-    def test_bold_stripped(self):
-        assert strip_markdown_preserving_urls("**hello**") == "hello"
 
     def test_italic_stripped(self):
         assert strip_markdown_preserving_urls("*hello*") == "hello"

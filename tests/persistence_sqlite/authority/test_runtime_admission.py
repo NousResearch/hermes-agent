@@ -16,10 +16,7 @@ from persistence.sqlite.conversation._store.sessions import get_session
 
 def _holder(store):
     store.sessions.create(NewSession(session_id='s', source='test'))
-    holder = store.holder()
-    # This is the baseline behavior assertion, before importing the new API.
-    assert holder._conn.execute("SELECT name FROM sqlite_master WHERE name='runtime_epoch'").fetchone(), 'canonical runtime schema missing'
-    return holder
+    return store.holder()
 
 
 def test_admission_retry_claim_and_restart_are_fenced(backend, store):

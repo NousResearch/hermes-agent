@@ -100,34 +100,42 @@ def available(extra: str) -> bool:
     return all(_importable(a) for a in _anchors(extra))
 
 
-def _platform_gates() -> dict[str, str]:
-    """The [tool.hermes.extras-platforms] table from pyproject.toml:
-    extra -> PEP 508 marker string. Cached per process."""
-    global _PLATFORM_GATES
-    if _PLATFORM_GATES is not None:
-        return _PLATFORM_GATES
-    import tomllib
-
+def _platform_gates(root: Path | None = None) -> dict[str, str]:
+    """The [tool.hermes.extras-platforms] table from ``root``'s pyproject.toml (default: this checkout):
+    extra -> PEP 508 marker string. Cached per tree: a lookup made while
+    ``repo_root`` names another tree (a builder staging one, a test fixture)
+    must never answer for this checkout later in the process.
+    ``_PLATFORM_GATES``, when set, overrides the table for every tree."""
+    override = _PLATFORM_GATES
+    if override is not None:
+        return override
     from pm.paths import repo_root
+
+    root = root or repo_root()
+    cached = _GATES_BY_ROOT.get(root)
+    if cached is not None:
+        return cached
+    import tomllib
 
     gates: dict[str, str] = {}
     try:
-        with (repo_root() / "pyproject.toml").open("rb") as f:
+        with (root / "pyproject.toml").open("rb") as f:
             data = tomllib.load(f)
         table = data.get("tool", {}).get("hermes", {}).get("extras-platforms", {})
         if isinstance(table, dict):
             gates = {str(k): str(v) for k, v in table.items()}
     except (OSError, ValueError):
-        pass
-    _PLATFORM_GATES = gates
+        return {}  # never cached: a transient read failure is retried next call
+    _GATES_BY_ROOT[root] = gates
     return gates
 
 
 _PLATFORM_GATES: dict[str, str] | None = None
+_GATES_BY_ROOT: dict[Path, dict[str, str]] = {}
 
 
 def extra_supported(extra: str, *, environment: dict[str, str] | None = None,
-                    importable: Callable[[str], bool] | None = None) -> bool:
+                    importable: Callable[[str], bool] | None = None, root: Path | None = None) -> bool:
     """Is this extra installable on THIS platform? True when the extra
     carries no gate, or its marker matches the running platform. An
     extra that IS present on this machine (anchors importable) is always
@@ -135,7 +143,7 @@ def extra_supported(extra: str, *, environment: dict[str, str] | None = None,
     hand-synced venvs)."""
     if all((importable or _importable)(a) for a in _anchors(extra)):
         return True
-    marker = _platform_gates().get(extra)
+    marker = _platform_gates(root).get(extra)
     if marker is None:
         return True
     import os

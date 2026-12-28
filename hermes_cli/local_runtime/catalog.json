@@ -1,5 +1,5 @@
 {
-  "schema_version": 3,
+  "schema_version": 4,
   "models": [
     {
       "id": "qwen3.8-27b",
@@ -301,6 +301,48 @@
       },
       "quality": 85,
       "decode_fraction": 0.1
+    },
+    {
+      "id": "inkling-2-mini",
+      "display_name": "Inkling 2 Mini",
+      "description": "Looped mixture-of-experts in a 3-bit build for 16 GB GPUs; sees images",
+      "repo": "unsloth/Inkling-2-Mini-GGUF",
+      "variants": [
+        {
+          "quant": "UD-IQ3_XXS",
+          "files": [
+            {
+              "path": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+              "size_bytes": 11663310784,
+              "revision": "8078d149286eec7193795413b9e0643da6d11fa1"
+            }
+          ],
+          "validated": true
+        }
+      ],
+      "n_ctx_train": 1048576,
+      "full_layers": 8,
+      "swa_layers": 40,
+      "swa_window": 1024,
+      "recurrent_layers": 0,
+      "per_layer_f16": 5060,
+      "window_compute_bytes": 12,
+      "runtime_overhead_bytes": 562036736,
+      "moe": true,
+      "n_vocab": 201024,
+      "architecture": "inkling2_loop",
+      "mmproj": {
+        "path": "mmproj-Inkling-2-Mini-Q8_0.gguf",
+        "size_bytes": 345910944,
+        "repo": "ggml-org/Inkling-2-Mini-GGUF",
+        "revision": "0bdc580634ceac4c4d921f452777bf44228de9af"
+      },
+      "sampling": {
+        "backend-sampling": "on"
+      },
+      "min_engine": "b12969",
+      "quality": 70,
+      "decode_fraction": 1.0
     }
   ]
 }

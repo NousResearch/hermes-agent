@@ -13,25 +13,29 @@ import type { SessionInfo } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
+import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
-import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
+import { $activeGatewayProfile, $newChatRoute, $profiles, defaultAgentDisplayName } from '@/store/profile'
 import { knownSessionOwner } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
-import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
+import { $newSessionAgent, claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
 import { agentMachine } from '../../agent-settings/landing'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
 import { tileOwnerRoute } from '../session-tile-owner'
 
+import { gatewayLabel, localMachineTitle } from './gateway-group-model'
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
+  $frontWorkspaceAgent,
   newSessionSplitTarget,
   rankNewSessionAgents,
   sidebarNewChatOpensNewTab,
@@ -111,10 +115,11 @@ export function SimplifiedNewSession({
   const profile = useStore($activeGatewayProfile)
   const profiles = useStore($profiles)
   const defaultRoute = useStore($defaultProfileRoute)
+  const registry = useStore($connectionsRegistry)
 
   // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
   // button (and its picker's every agent item) alone.
-  const viewedAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
+  const chatAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
     const focusedSessionId = $focusedStoredSessionId.get()
     // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
     const viewedOwner = focusedSessionId
@@ -130,6 +135,8 @@ export function SimplifiedNewSession({
       profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
     })
   })
+  const workspaceAgent = useStore($frontWorkspaceAgent)
+  const viewedAgent = workspaceAgent ? agentKey(workspaceAgent) : chatAgent
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
@@ -158,9 +165,27 @@ export function SimplifiedNewSession({
 
   // The button's own target: the agent of the chat being viewed (so, after a pick, the agent just
   // used), else the most recently used one.
-  const selected = agents.find(agent => agentKey(agent) === viewedAgent) ?? ranked[0]
+  const viewed = agents.find(agent => agentKey(agent) === viewedAgent)
 
-  const targetLabel = selected ? `${selected.label} · ${selected.gateway}` : c.newSessionIn
+  const followed = viewed ?? ranked[0]
+
+  // A group chat in front names the agent exactly. The roster only labels it: a machine it does not
+  // list must not turn into another agent.
+  const selected = workspaceAgent
+    ? {
+        label: viewed?.label ?? defaultAgentDisplayName(workspaceAgent.profile),
+        gateway: viewed?.gateway ?? gatewayLabel(workspaceAgent.connectionId, registry, localMachineTitle(t)),
+        ...workspaceAgent
+      }
+    : followed
+
+  useEffect(() => {
+    $newSessionAgent.set(followed ?? null)
+
+    return () => $newSessionAgent.set(null)
+  }, [followed])
+
+  const targetLabel = selected ? qualifiedAgentLabel(selected.label, selected.gateway) : c.newSessionIn
 
   function changeOpen(next: boolean) {
     if (next && !open) {
@@ -310,7 +335,7 @@ export function SimplifiedNewSession({
               <SelectLabel className="new-session-picker-label">{c.newSessionIn}</SelectLabel>
               {ranked.map(agent => (
                 <SelectItem
-                  aria-label={`${agent.label} · ${agent.gateway}`}
+                  aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
                   aria-labelledby={undefined}
                   className="new-session-option"
                   key={agent.id}
@@ -319,7 +344,7 @@ export function SimplifiedNewSession({
                 >
                   <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
                   <span className="new-session-option-name">{agent.label}</span>
-                  <span className="new-session-option-meta">{agent.gateway}</span>
+                  {agent.label === agent.gateway ? null : <span className="new-session-option-meta">{agent.gateway}</span>}
                 </SelectItem>
               ))}
               <SelectSeparator />

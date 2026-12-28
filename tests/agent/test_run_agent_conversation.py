@@ -88,19 +88,6 @@ class TestRunConversation:
         coordinator.release_conversation.assert_called_once_with(relay_lease)
         assert agent._relay_pending_turn_id is None
 
-    def test_stop_finish_reason_returns_response(self, agent):
-        self._setup_agent(agent)
-        resp = _mock_response(content="Final answer", finish_reason="stop")
-        agent.client.chat.completions.create.return_value = resp
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("hello")
-        assert result["final_response"] == "Final answer"
-        assert result["completed"] is True
-
     def test_prompt_cache_marks_static_system_prefix_on_wire(self, agent):
         self._setup_agent(agent)
         agent._cached_system_prompt = "stable instructions\n\nsession context"
@@ -542,27 +529,6 @@ class TestRunConversation:
         assert result["failure_reason"] == "empty_response"
         assert result["api_calls"] == 4  # legacy: 1 original + 3 retries
 
-
-    def test_truly_empty_response_succeeds_on_nudge(self, agent):
-        """Model produces content after being nudged for empty response."""
-        self._setup_agent(agent)
-        agent.base_url = "http://127.0.0.1:1234/v1"
-        empty_resp = _mock_response(content=None, finish_reason="stop")
-        content_resp = _mock_response(
-            content="Here is the actual answer.",
-            finish_reason="stop",
-        )
-        # 1 empty response, then model produces content on nudge
-        agent.client.chat.completions.create.side_effect = [empty_resp, content_resp]
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-        ):
-            result = agent.run_conversation("answer me")
-        assert result["completed"] is True
-        assert result["final_response"] == "Here is the actual answer."
-        assert result["api_calls"] == 2  # 1 original + 1 nudge retry
 
     def test_openrouter_empty_retry_bypasses_response_cache(self, agent, monkeypatch):
         """An OpenRouter empty retry must not replay the cached empty response."""

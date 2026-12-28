@@ -3,7 +3,7 @@
 The idle trigger (``agent/turn_context.py``, opt-in via
 ``compression.idle_compact_after_seconds``) does not compress anything
 itself — it routes through ``agent._compress_context`` (the forwarder to
-``agent.conversation_compression.compress_context``), which owns ALL of the
+``agent.compaction.conversation_compression.compress_context``), which owns ALL of the
 automatic-compaction guards:
 
 - the per-session compression lock (added after the idle-compaction PR was
@@ -31,6 +31,13 @@ from tests.agent.test_compression_concurrent_fork import _build_agent_with_db
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
+
+
+def _assert_fired_once(compress) -> None:
+    """The trigger fired once. The stub's projection drops the current ask and has no uids, so compaction asks it
+    again for the history alone (agent/turn_identity_projection.py): the retry sees exactly one row fewer."""
+    first, retry = (c.args[0] for c in compress.call_args_list)
+    assert retry == first[:-1]
 
 def _prep_idle_agent(db, session_id: str, *, idle_after: int = 60,
                      idle_gap: float = 3600.0):
@@ -110,7 +117,7 @@ def test_idle_compaction_status_emitted_by_default(tmp_path: Path) -> None:
 
     _run_prologue(agent, _history())
 
-    agent.context_compressor.compress.assert_called_once()
+    _assert_fired_once(agent.context_compressor.compress)
     assert any(
         ev == "lifecycle" and "Resumed after" in str(msg) for ev, msg in events
     ), f"expected idle status line, got: {events}"

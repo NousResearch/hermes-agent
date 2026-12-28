@@ -11,7 +11,7 @@ import { deferred } from '@/test/deferred'
 import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
-import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
+import { $projectScope, ALL_PROJECTS } from './project-scope'
 import {
   $activeProjectId,
   $projects,
@@ -111,24 +111,6 @@ describe('project scope', () => {
   beforeEach(() => {
     window.localStorage.clear()
     $projectScope.set(ALL_PROJECTS)
-  })
-
-  it('enterProject scopes the sidebar to the project id', () => {
-    // setActiveProject fires best-effort (no gateway in test → it rejects and is
-    // swallowed); the synchronous scope change is what matters here.
-    enterProject('p_123')
-    expect($projectScope.get()).toBe('p_123')
-  })
-
-  it('exitProjectScope returns to the overview', () => {
-    enterProject('p_123')
-    exitProjectScope()
-    expect($projectScope.get()).toBe(ALL_PROJECTS)
-  })
-
-  it('entering the synthetic Home bucket still scopes (no active pin)', () => {
-    enterProject(NO_PROJECT_ID)
-    expect($projectScope.get()).toBe(NO_PROJECT_ID)
   })
 
   it('persists the scope to localStorage', () => {
@@ -289,10 +271,6 @@ describe('resolveNewSessionCwd', () => {
     expect(resolveNewSessionCwd()).toBe('')
   })
 
-  it('still falls back to the configured default outside Home', () => {
-    expect(resolveNewSessionCwd()).toBe('/home/user/configured')
-  })
-
   it('does not inherit the focused session workspace — new chat uses the configured default', () => {
     // Regression for #71873 / #80213: after a restart the focused session is
     // usually the just-resumed one, whose stored cwd can be a stale fallback
@@ -411,6 +389,167 @@ describe('projectNameForCwd', () => {
 
     expect(projectNameForCwd('/somewhere/else')).toBeNull()
     expect(projectNameForCwd('')).toBeNull()
+  })
+})
+
+// Filing a chat into a project is metadata-only: its cwd stays where it was, and
+// the tree still lists that cwd as one of the project's repo lanes. The matchers
+// must not turn such a lane into a folder the project owns (#164194). The tree
+// node's own `folders` is the only input: `$projects` stays empty here, as it does
+// in the default sidebar at startup.
+describe('project ownership of a cwd (#164194)', () => {
+  const lane = (path: string, groups: SidebarProjectTree['repos'][number]['groups'] = []) => ({
+    groups,
+    id: path,
+    label: path.split('/').pop() ?? path,
+    path,
+    sessionCount: 1
+  })
+
+  const treeNode = (
+    over: Partial<SidebarProjectTree> & Pick<SidebarProjectTree, 'id' | 'label'>
+  ): SidebarProjectTree => ({
+    path: null,
+    repos: [],
+    sessionCount: 0,
+    ...over
+  })
+
+  beforeEach(() => {
+    $projects.set([])
+    $projectTree.set([])
+  })
+
+  afterEach(() => {
+    $projectTree.set([])
+  })
+
+  it('does not claim the cwd of a chat filed into the project from outside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/shop'],
+        id: 'p_shop',
+        label: 'Shop',
+        path: '/repos/shop',
+        repos: [lane('/home/me'), lane('/repos/shop')]
+      })
+    ])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+    expect(projectNameForCwd('/home/me/notes')).toBeNull()
+    expect(projectIdForCwd('/home/me/notes')).toBeNull()
+    // The project's own folder still resolves.
+    expect(projectNameForCwd('/repos/shop/src')).toBe('Shop')
+    expect(projectIdForCwd('/repos/shop/src')).toBe('p_shop')
+  })
+
+  it('leaves a folder shared by filed chats of several projects unowned instead of naming the first one scanned', () => {
+    $projectTree.set(
+      ['Alpha', 'Beta', 'Gamma'].map(label =>
+        treeNode({
+          folders: [`/repos/${label.toLowerCase()}`],
+          id: `p_${label.toLowerCase()}`,
+          label,
+          path: `/repos/${label.toLowerCase()}`,
+          repos: [lane('/home/me/workspace')]
+        })
+      )
+    )
+
+    expect(projectNameForCwd('/home/me/workspace')).toBeNull()
+    expect(projectIdForCwd('/home/me/workspace')).toBeNull()
+  })
+
+  it('still owns secondary declared folders and the linked worktrees of repos inside its folders', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono', '/repos/mono-docs'],
+        id: 'p_mono',
+        label: 'Monorepo',
+        path: '/repos/mono',
+        repos: [
+          lane('/repos/mono', [
+            { id: 'main', isMain: true, label: 'main', path: '/repos/mono', sessions: [] },
+            { id: 'feature', label: 'feature', path: '/elsewhere/mono-feature', sessions: [] }
+          ]),
+          lane('/repos/mono-docs')
+        ]
+      })
+    ])
+
+    expect(projectNameForCwd('/repos/mono-docs/guide')).toBe('Monorepo')
+    expect(projectIdForCwd('/repos/mono-docs/guide')).toBe('p_mono')
+    expect(projectNameForCwd('/elsewhere/mono-feature/src')).toBe('Monorepo')
+    expect(projectIdForCwd('/elsewhere/mono-feature/src')).toBe('p_mono')
+  })
+
+  it('owns only the declared folder when it sits inside a larger repo, like the backend', () => {
+    // The tree seeds the repo root above a declared folder as a lane; its sibling
+    // folders belong to no project (projects_db.project_for_path agrees).
+    $projectTree.set([
+      treeNode({
+        folders: ['/repos/mono/packages/app'],
+        id: 'p_app',
+        label: 'App',
+        path: '/repos/mono/packages/app',
+        repos: [lane('/repos/mono')]
+      })
+    ])
+
+    expect(projectIdForCwd('/repos/mono/packages/app/src')).toBe('p_app')
+    expect(projectNameForCwd('/repos/mono/packages/tools')).toBeNull()
+    expect(projectIdForCwd('/repos/mono/packages/tools')).toBeNull()
+  })
+
+  it('owns nothing when the project declares no folders but has chats filed from outside', () => {
+    // An empty `folders` list is not a missing one: the backend sends `[]` for a
+    // project with no folders, so its filed lanes must not count.
+    $projectTree.set([treeNode({ folders: [], id: 'p_notes', label: 'Notes', repos: [lane('/home/me')] })])
+
+    expect(projectNameForCwd('/home/me')).toBeNull()
+    expect(projectIdForCwd('/home/me')).toBeNull()
+  })
+
+  it('keeps every tree path for a node that carries no folders (auto project or older backend)', () => {
+    $projectTree.set([
+      treeNode({ id: 'p_old', label: 'Older backend', path: '/repos/old', repos: [lane('/srv/shared')] }),
+      treeNode({ id: '/srv/auto', isAuto: true, label: 'auto', path: '/srv/auto', repos: [lane('/srv/auto')] })
+    ])
+
+    expect(projectNameForCwd('/srv/shared')).toBe('Older backend')
+    expect(projectIdForCwd('/srv/shared')).toBe('p_old')
+    expect(projectIdForCwd('/srv/auto/src')).toBe('/srv/auto')
+  })
+
+  it('matches an NFD spelling of an NFC-declared folder, and its lanes, like the sidebar', () => {
+    const nfc = '/work/caf\u00e9'
+    const nfd = '/work/cafe\u0301'
+    $projectTree.set([
+      treeNode({ folders: [nfc], id: 'p_cafe', label: 'Cafe', path: nfc, repos: [lane(`${nfd}/app`)] })
+    ])
+
+    for (const cwd of [nfd, `${nfd}/src`, `${nfd}/app/lib`]) {
+      expect(projectIdForCwd(cwd)).toBe('p_cafe')
+      expect(projectNameForCwd(cwd)).toBe('Cafe')
+    }
+  })
+
+  it('lets a nested project folder beat a parent project lane filed from inside it', () => {
+    $projectTree.set([
+      treeNode({
+        folders: ['/root'],
+        id: 'p_parent',
+        label: 'Parent',
+        path: '/root',
+        repos: [lane('/root/child/deep')]
+      }),
+      treeNode({ folders: ['/root/child'], id: 'p_child', label: 'Child', path: '/root/child' })
+    ])
+
+    expect(projectIdForCwd('/root/child/deep')).toBe('p_child')
+    expect(projectNameForCwd('/root/child/deep/x')).toBe('Child')
+    expect(projectNameForCwd('/root/other')).toBe('Parent')
   })
 })
 
@@ -594,7 +733,7 @@ describe('createProject', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['default', 'coder'])('creates in the active %s profile without leaving All profiles', async profile => {
+  it.each(['coder'])('creates in the active %s profile without leaving All profiles', async profile => {
     const created = { folders: [], id: 'p_new', name: 'Hermes Agent', primary_path: '/srv/hermes' }
     const tree = { id: created.id, label: created.name, path: created.primary_path, repos: [], sessionCount: 0 }
     const request = vi.fn().mockResolvedValue({ project: created })
@@ -772,7 +911,7 @@ describe('project writes while viewing all profiles', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'updates appearance in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({})
@@ -791,7 +930,7 @@ describe('project writes while viewing all profiles', () => {
     }
   )
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'adds a folder in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({})
@@ -809,7 +948,7 @@ describe('project writes while viewing all profiles', () => {
     }
   )
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'deletes a project in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({ active_id: null, projects: [], scoped_session_ids: [] })

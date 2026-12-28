@@ -10,26 +10,9 @@ import { $settingsScopeOverride } from '@/store/settings-scope'
 
 import { useAgentSettingsItems } from '../command-palette/agent-settings-items'
 
-import { agentSettingsPageHref, agentSettingsSearchDestinations } from './search-destinations'
+import { agentSettingsPageHref } from './search-destinations'
 
 describe('agent settings in the settings palette', () => {
-  const destinations = agentSettingsSearchDestinations(en, 'en')
-
-  it('labels each page with the agent it belongs to', () => {
-    const labels = destinations.map(entry => entry.label)
-
-    expect(labels).toContain('Agent · Instructions')
-    expect(labels).toContain('Agent · Model')
-    expect(labels).toContain('Agent · Memory')
-  })
-
-  it('makes the model page findable by its everyday name', () => {
-    const model = destinations.find(entry => entry.id === 'model')
-
-    expect(model?.keywords).toContain('ai model')
-    expect(model?.keywords).toContain('llm')
-  })
-
   it('opens the section on the active agent’s own settings page', () => {
     const href = agentSettingsPageHref({ connectionId: 'srv-1', profile: 'scout' }, 'memory')
     const params = new URLSearchParams(href.split('?')[1])

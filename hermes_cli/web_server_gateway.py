@@ -21,6 +21,7 @@ from hermes_cli._subprocess_compat import (
     windows_detach_flags_without_breakaway,
 )
 from hermes_cli.config import get_hermes_home
+from hermes_cli.urllib_security import open_credentialed_url
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
@@ -74,7 +75,8 @@ def _probe_gateway_health() -> tuple[bool, dict | None]:
             req = urllib.request.Request(path, method="GET")
             if api_key and path.endswith("/health/detailed"):
                 req.add_header("Authorization", f"Bearer {api_key}")
-            with urllib.request.urlopen(req, timeout=_GATEWAY_HEALTH_TIMEOUT) as resp:
+            # A redirect to another origin must not carry the bearer along.
+            with open_credentialed_url(req, timeout=_GATEWAY_HEALTH_TIMEOUT) as resp:
                 if resp.status == 200:
                     return True, _read_dashboard_json_response(resp)
         except Exception:

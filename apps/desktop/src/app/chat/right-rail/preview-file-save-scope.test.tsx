@@ -8,7 +8,9 @@ import { expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { HermesApiRequest, HermesConnection } from '@/global'
-import { $connection } from '@/store/session'
+import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { $connection, setSessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
 
 import { LocalFilePreview } from './preview-file'
 
@@ -192,3 +194,65 @@ it.each(['connection', 'profile', 'local', 'api-route'] as const)(
     }
   }
 )
+
+it("saves a Docker chat's file through its gateway, never onto the copy it was read from", async () => {
+  const container = '/workspace/note.md'
+  const shared = '/home/me/.hermes/sandboxes/docker/default/workspace/note.md'
+  const requests: HermesApiRequest[] = []
+  const writeTextFile = vi.fn()
+
+  vi.stubGlobal('hermesDesktop', {
+    api: async (request: HermesApiRequest) => {
+      requests.push(request)
+
+      if (request.path.startsWith('/api/fs/stat?')) {
+        return { mtimeMs: 1, path: shared }
+      }
+
+      throw new Error("409: File is no longer in this session's workspace")
+    },
+    getConnection: async () => ({ mode: 'local' }),
+    getConnectionFor: async () => ({ mode: 'local' }),
+    gitRoot: async () => null,
+    normalizePreviewTarget: async (path: string) => ({
+      kind: 'file',
+      label: 'note.md',
+      path,
+      previewKind: path === shared ? 'text' : 'missing',
+      source: path,
+      url: `file://${path}`
+    }),
+    readFileText: async () => ({ binary: false, path: shared, text: 'shared copy', truncated: false }),
+    writeTextFile
+  })
+  Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [] })
+  $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as HermesConnection)
+  setSessions([{ connection_id: 'local', id: 'chat-1', profile: 'work' } as SessionInfo])
+
+  try {
+    const target = (await normalizeOrLocalPreviewTarget(container, null, { sessionId: 'chat-1' }))!
+    // Another chat can hold the tab, and its owner can be forgotten by the time of the save.
+    setSessions([])
+    const { container: body } = render(<LocalFilePreview reloadKey={0} sessionId="chat-2" target={target} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const editor = EditorView.findFromDOM(body.querySelector<HTMLElement>('.cm-content')!)!
+    act(() => editor.dispatch({ changes: { from: 0, insert: 'X' } }))
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+
+    await screen.findByText(/no longer in this session/)
+    expect(writeTextFile).not.toHaveBeenCalled()
+    expect(requests.at(-1)).toMatchObject({
+      body: { content: 'Xshared copy', path: container, session_id: 'chat-1' },
+      path: '/api/fs/write-text',
+      profile: 'work'
+    })
+    // The file card finds its open preview by the path the chat wrote.
+    expect(target.source).toBe(container)
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+    $connection.set(null)
+    setSessions([])
+    Reflect.deleteProperty(Range.prototype, 'getClientRects')
+  }
+})

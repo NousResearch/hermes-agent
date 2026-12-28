@@ -12,7 +12,7 @@ import threading
 import uuid
 
 from pm import paths, plugin_inputs
-from pm.package import InstallError, Runner, StatePackage
+from pm.package import InstallBusy, InstallError, Runner, StatePackage
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection
 from pm.runtime import is_runtime, runtime_command, runtime_environment
 from pm.worker_operations import OPERATIONS
@@ -96,7 +96,7 @@ def _raise_worker_error(error: dict):
     """Re-raise a worker failure as the caller-side exception it names."""
     if "package" in error:
         from pm.workspace import ResolutionConflict
-        kind = ResolutionConflict if error["type"] == "ResolutionConflict" else InstallError
+        kind = {"ResolutionConflict": ResolutionConflict, "InstallBusy": InstallBusy}.get(error["type"], InstallError)
         raise kind(error["package"], error["cause"], error["remedy"])
     if error["type"] == "DownloadPaused":
         from pm.downloader import DownloadPaused
@@ -481,13 +481,15 @@ def ensure_environment(
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
     root: Path | None = None, env: Mapping[str, str] | None = None,
-    explicit: bool = False, timeout: int = 1800,
+    explicit: bool = False, timeout: int = 1800, pool: Path | None = None,
 ) -> Path:
     """Select an isolated environment of the project's locked dependencies."""
     arguments = {
         "name": name, "project": Path(project), "extras": list(extras), "groups": list(groups),
         "root": root, "explicit": explicit, "timeout": timeout,
     }
+    if pool is not None:
+        arguments["pool"] = Path(pool)
     if env is not None:
         arguments["env"] = dict(env)
     return Path(_python_operation("ensure_project_environment", arguments))

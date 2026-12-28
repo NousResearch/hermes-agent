@@ -4,6 +4,8 @@
   as plain ``.pyc`` (run as ``scripts/run_tests/precompile.py``).
 - ``split``: plans the ``-k`` chunks a slow file runs in under ``--split-over``
   (imported by ``scripts/run_tests_parallel.py``).
+- ``slots``: one slot of the machine-wide worker-slot pool per pytest process
+  (imported by ``scripts/run_tests_parallel.py`` and ``scripts/run_tests_pooled.py``).
 
 The flat ``scripts/run_tests_*.py`` modules predate this folder and move here
 when next touched.

@@ -402,12 +402,15 @@ def probe_owner(record: HostRecord, *, timeout: float = PROBE_TIMEOUT_S) -> Opti
 
     import urllib.request
 
+    from hermes_cli.urllib_security import NoRedirectHandler
+
     token = read_token(record.role)
     headers = {"X-Hermes-Token": token, "Authorization": f"Bearer {token}"} if token else {}
     request = urllib.request.Request(
         f"http://{host}:{record.port}{HOST_IDENTITY_PATH}", headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        # The owner answers the identity path itself; following a redirect would repeat the token there.
+        with urllib.request.build_opener(NoRedirectHandler).open(request, timeout=timeout) as response:
             if response.status != 200:
                 return None
             payload = json.loads(response.read(65536).decode("utf-8", "replace"))

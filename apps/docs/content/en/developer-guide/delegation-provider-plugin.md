@@ -5,6 +5,11 @@ sidebar_label: Delegation provider plugins
 
 # Delegation Provider Plugins
 
+:::caution[Legacy native API]
+`ctx.register_delegation_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`DelegationProvider`](./plugins/sdk/providers.md#delegation-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 A delegation provider decides **how each `delegate_task` task becomes a child run**: which model,
 provider, endpoint and reasoning effort the subagent uses, or which Hermes agent it runs as. It can
 also add per-task parameters to the `delegate_task` schema, such as an enum of agent names or of
@@ -123,8 +128,19 @@ A route is a dict with any of:
   session database (it is the parent's work) and it keeps the parent's toolset. Other route keys are
   ignored on an agent route.
 - `label`: short text identifying the route (an option title, an agent name).
+- `instructions`: the route's standing instructions, added to the child's system prompt for every task
+  on that route (what to focus on, what to produce, how to report back). The task's goal and context
+  still arrive as its first user turn. Children on one route share one system prompt, so siblings keep
+  reading each other's prompt cache.
+- `toolsets`: a non-empty list of toolset names that **narrows** the child's tools. Core intersects it
+  with the parent's toolsets, so a route can take tools away and never add one; a list that leaves the
+  child no tool (every listed toolset is missing from, disabled on or unavailable to the parent) refuses
+  that task alone, like any other route refusal. A capped route that does not list `delegation` spawns a
+  leaf, so it never gains `delegate_task`. The parent's MCP toolsets stay unless
+  `delegation.inherit_mcp_toolsets: false` (the same rule as any narrowed child). A malformed
+  `instructions` or `toolsets` value refuses the task rather than running it uncapped.
 
-Unknown keys are dropped. On an agent route, `service_tier` and `reasoning_effort` are ignored too.
+Unknown keys are dropped. On an agent route, `service_tier`, `reasoning_effort`, `instructions` and `toolsets` are ignored too (the agent's own `SOUL.md` and toolset config decide them).
 
 A non-agent route without `fallback_providers` of its own gets `delegation.fallback_providers`; return
 `"fallback_providers": []` to disable fallback for a route. An agent route keeps its agent's chain.

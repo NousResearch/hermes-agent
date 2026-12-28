@@ -49,6 +49,7 @@ class _Pending:
 class _IssuedCode:
     """A minted one-time gateway authorization code bound to a Session."""
     code_challenge: str  # cc_d — verified against cv_d at redemption
+    redirect_uri: str  # where the code went, which tells the kinds of client apart
     session: Session
     expires_at: int
 
@@ -137,13 +138,13 @@ def complete_pending(broker_state: str, *, session: Session, now: Optional[int] 
             raise NativeFlowError("native-flow code store at capacity")
         gw_code = secrets.token_urlsafe(32)
         _issued[gw_code] = _IssuedCode(
-            code_challenge=pending.code_challenge, session=session,
+            code_challenge=pending.code_challenge, redirect_uri=pending.redirect_uri, session=session,
             expires_at=now + _CODE_TTL_SECONDS)
     return gw_code
 
 
-def redeem_code(*, code: str, code_verifier: str, now: Optional[int] = None) -> Session:
-    """Verify PKCE + consume a gateway code; return the bound :class:`Session`. The entry is popped
+def redeem_code(*, code: str, code_verifier: str, now: Optional[int] = None) -> _IssuedCode:
+    """Verify PKCE + consume a gateway code; return its entry (the bound session). The entry is popped
     BEFORE the PKCE check so a wrong verifier cannot be retried (no oracle, no replay)."""
     now = _now(now)
     with _lock:
@@ -155,7 +156,7 @@ def redeem_code(*, code: str, code_verifier: str, now: Optional[int] = None) -> 
         raise CodeInvalid("code expired")
     if not hmac.compare_digest(issued.code_challenge, _s256(code_verifier)):
         raise CodeInvalid("PKCE verification failed")
-    return issued.session
+    return issued
 
 
 def _reset_for_tests() -> None:

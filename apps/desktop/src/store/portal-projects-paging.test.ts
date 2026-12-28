@@ -3,9 +3,12 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { filterPortalSessions } from '@/app/chat/sidebar/portal/portal-session-filter'
+import { sessionOwnerKey, sessionRowKey } from '@/app/chat/sidebar/simplified-session-identity'
+import { mergeSidebarCandidateRows } from '@/app/chat/sidebar/use-agent-sidebar'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $pinnedSessionIds } from '@/store/layout'
+import { $portalNoProjectPreviewSessions } from '@/store/portal-projects-carried'
 import { $connection, $sessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions } from '@/store/session-removal'
 import type { SessionInfo } from '@/types/hermes'
@@ -42,6 +45,7 @@ vi.mock('@/store/profile', async importOriginal => {
 })
 
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { isDeltaTargetCurrent, nextDeltaFenceTick, resetDeltaRefreshWatermarks } from '@/store/delta-refresh-watermarks'
 import {
   $portalAgentProjects,
   $portalNonExplicitShelfSessions,
@@ -127,6 +131,8 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     $pinnedSessionIds.set([])
     $sessions.set([])
     $removedSessionIds.set(new Set())
+    resetDeltaRefreshWatermarks()
+    $portalNoProjectPreviewSessions.set({})
     $portalNonExplicitShelfSessions.set({})
     $portalProjectSessions.set({})
     $portalAgentProjects.set({
@@ -222,6 +228,155 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       searching: false
     })
     expect(legacyView.count).toBe(25)
+  })
+
+  describe('first chat list of an agent', () => {
+    const paging = { gateway: { projectSessionsPaging: true, waitForCapabilities: async () => undefined }, open: true }
+    const chats = (count: number) => Array.from({ length: count }, (_, i) => makeSession(`c-${i}`, 1_700_000_000 - i, { project_id: undefined }))
+    const shown = () => $portalNoProjectPreviewSessions.get()[agentSidebarKey(owner)]?.length
+
+    const newerThanList = (tick: number) => isDeltaTargetCurrent('portalProjects', owner, tick, { projectId: '__no_project__' })
+    let duringPreview = 0
+
+    const serve = (options: { found: boolean; page?: () => unknown; pages?: boolean; preview?: () => unknown }) => {
+      const trees: unknown[] = []
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
+      gatewayMock.requestGatewayForAgent.mockImplementation(
+        async (_conn: unknown, _prof: unknown, method: string, params: Record<string, unknown>) => {
+          if (method !== 'projects.tree') {
+            return { projects: [] }
+          }
+          trees.push(params)
+          if (!params.per_project_limit) {
+            duringPreview = nextDeltaFenceTick()
+          }
+          if (options.found) {
+            const unpaged = { gateway: { projectSessionsPaging: false }, open: true }
+            gatewayMock.gatewayRouteState.mockReturnValue(options.pages === false ? unpaged : paging)
+          }
+          return params.per_project_limit
+            ? (options.page?.() ?? { projects: [{ id: '__no_project__', isNoProject: true, previewSessions: chats(25) }] })
+            : (options.preview?.() ?? { projects: [{ id: '__no_project__', isNoProject: true, previewSessions: chats(3) }] })
+        }
+      )
+      return trees
+    }
+
+    it('is asked for again in full when only the first requests found its gateway', async () => {
+      const trees = serve({ found: true })
+      await syncPortalAgentProjects(owner)
+      expect(trees).toEqual([{ preview_limit: 3, profile: 'default' }, { per_project_limit: 25, profile: 'default' }])
+      expect(shown()).toBe(25)
+      expect(newerThanList(duringPreview)).toBe(false)
+    })
+
+    it('is asked for in full also when the preview request failed', async () => {
+      serve({
+        found: true,
+        preview: () => {
+          throw new Error('timed out')
+        }
+      })
+      await syncPortalAgentProjects(owner)
+      expect(shown()).toBe(25)
+    })
+
+    it('is asked for once when its gateway was already known, after that gateway said what it supports', async () => {
+      const trees = serve({ found: true })
+      const answer = deferred<undefined>()
+      const gateway = { projectSessionsPaging: false, waitForCapabilities: () => answer.promise }
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway, open: true })
+      const synced = syncPortalAgentProjects(owner)
+      await new Promise(resolve => setTimeout(resolve))
+      expect(trees).toEqual([])
+      const duringWait = nextDeltaFenceTick()
+      gateway.projectSessionsPaging = true
+      answer.resolve(undefined)
+      await synced
+      expect(trees).toEqual([{ per_project_limit: 25, profile: 'default' }])
+      expect(shown()).toBe(25)
+      expect(newerThanList(duringWait)).toBe(false)
+    })
+
+    it.each([
+      ['can load the rest when the unpaged list ended short', 30, true],
+      ['has nothing left to load when the unpaged list was whole', 40, false]
+    ])('is asked for again for an open project too, which then %s', async (_label, unpaged, hasMore) => {
+      const rows = chats(40).map(row => ({ ...row, project_id: 'p_open' }))
+      const listed = (count: number) => ({ repos: [{ groups: [{ id: 'g', sessions: rows.slice(0, count) }], id: 'r' }] })
+      const sent: unknown[] = []
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
+      gatewayMock.requestGatewayForAgent.mockImplementation(
+        async (_conn: unknown, _prof: unknown, _method: string, params: Record<string, unknown>) => {
+          sent.push(params.limit)
+          duringPreview = params.limit ? duringPreview : nextDeltaFenceTick()
+          gatewayMock.gatewayRouteState.mockReturnValue(paging)
+          const answer = params.limit
+            ? { ...listed(25), hasMore: true, nextCursor: 'c1', sessionCount: 40 }
+            : { ...listed(unpaged), sessionCount: unpaged }
+          return { project: { id: 'p_open', label: 'Open', ...answer } }
+        }
+      )
+      await fetchPortalProjectSessions(owner, 'p_open')
+      expect(sent).toEqual([undefined, 25])
+      const entry = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'p_open')]
+      expect(entry).toMatchObject({ hasMore, nextCursor: hasMore ? 'c1' : null, sessionCount: 40 })
+      expect(entry?.sessions).toHaveLength(unpaged)
+      expect(isDeltaTargetCurrent('portalProjects', owner, duringPreview, { projectId: 'p_open' })).toBe(false)
+    })
+
+    it('is not asked for again when the gateway was removed meanwhile', async () => {
+      const homelab = { connectionId: 'homelab', profile: 'default' }
+      const methods: string[] = []
+      $connectionsRegistry.set(makeRegistry(['local', 'homelab']))
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
+      gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn: unknown, _prof: unknown, method: string) => {
+        methods.push(method)
+        if (method === 'projects.tree') {
+          gatewayMock.gatewayRouteState.mockReturnValue(paging)
+          $connectionsRegistry.set(makeRegistry(['local']))
+        }
+        return { projects: [] }
+      })
+      await syncPortalAgentProjects(homelab)
+      expect(methods).toEqual(['projects.list', 'projects.tree'])
+    })
+
+    it('stays the preview when that second request fails', async () => {
+      serve({
+        found: true,
+        page: () => {
+          throw new Error('timed out')
+        }
+      })
+      await syncPortalAgentProjects(owner)
+      expect(shown()).toBe(3)
+      expect(newerThanList(duringPreview)).toBe(true)
+    })
+
+    it.each([
+      ['the connection was only opened for these requests', { found: false }],
+      ['the gateway cannot page chats', { found: true, pages: false }]
+    ])('stays the preview when %s', async (_case, options) => {
+      const trees = serve(options)
+      await syncPortalAgentProjects(owner)
+      expect(trees).toHaveLength(1)
+      expect(shown()).toBe(3)
+    })
+
+    it('is requested together with the project list, so both share one connection', async () => {
+      const list = deferred<unknown>()
+      const methods: string[] = []
+      gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
+      gatewayMock.requestGatewayForAgent.mockImplementation((_conn: unknown, _prof: unknown, method: string) => {
+        methods.push(method)
+        return method === 'projects.list' ? list.promise : Promise.resolve({ projects: [] })
+      })
+      const synced = syncPortalAgentProjects(owner)
+      await vi.waitFor(() => expect(methods).toEqual(['projects.list', 'projects.tree']))
+      list.resolve({ projects: [] })
+      await synced
+    })
   })
 
   it('syncPortalAgentProjects + loadMorePortalProjectSessions walks pages without duplicates even when a new chat arrives mid-scroll', async () => {
@@ -646,6 +801,158 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
 
     const filteredWorking = filterPortalSessions(extraShelf, ['working'], {})
     expect(filteredWorking.map(r => r.id).sort()).toEqual(['auto-run-1', 'home-run-1'])
+
+    // A normal session.list row with 300s is_active=true (never stamped by projects.tree) is idle, not working.
+    const recentFinished = makeSession('recent-finished', 1_700_000_999, { is_active: true })
+    expect(filterPortalSessions([recentFinished, ...extraShelf], ['working'], {}).map(r => r.id).sort()).toEqual([
+      'auto-run-1',
+      'home-run-1'
+    ])
+    expect(filterPortalSessions([recentFinished, ...extraShelf], ['idle'], {}).map(r => r.id)).toEqual([
+      'recent-finished'
+    ])
+  })
+
+  it('promotes is_running on Home preview rows from older gateways and preserves it when loaded $sessions replaces them (#175950)', async () => {
+    const localOwner = { connectionId: 'local', profile: 'default' }
+    // Older gateway (e.g. v1.1.1): projects.tree sends only is_active=true for a running Home chat (no is_running field).
+    const cliRunningHome = makeSession('cli-home-run', 1_700_000_200, { is_active: true, project_id: null })
+    const idleHome = makeSession('idle-home', 1_700_000_190, { is_active: false, project_id: null })
+    const cliRunningProject = makeSession('cli-proj-run', 1_700_000_180, {
+      is_active: true,
+      is_running: true,
+      project_id: 'p_big'
+    })
+
+    $portalNoProjectPreviewSessions.set({})
+    gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn: unknown, _prof: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'p_big', name: 'Big' }] }
+      }
+      if (method === 'projects.tree') {
+        return {
+          projects: [
+            {
+              hasMore: false,
+              id: '__no_project__',
+              isNoProject: true,
+              label: 'Home',
+              nextCursor: null,
+              previewSessions: [cliRunningHome, idleHome],
+              repos: [],
+              sessionCount: 2,
+              sessionIds: ['cli-home-run', 'idle-home'],
+              shelfSessions: []
+            },
+            {
+              hasMore: false,
+              id: 'p_big',
+              isNoProject: false,
+              label: 'Big',
+              nextCursor: null,
+              previewSessions: [cliRunningProject],
+              repos: [],
+              sessionCount: 1,
+              sessionIds: ['cli-proj-run'],
+              shelfSessions: []
+            }
+          ]
+        }
+      }
+      return {}
+    })
+
+    await syncPortalAgentProjects(localOwner)
+
+    const noProjectPreview = $portalNoProjectPreviewSessions.get()[agentSidebarKey(localOwner)] ?? []
+    expect(noProjectPreview.find(r => r.id === 'cli-home-run')?.is_running).toBe(true)
+    expect(noProjectPreview.find(r => r.id === 'idle-home')?.is_running).toBe(false)
+
+    // Loaded /api/profiles/sessions/sidebar rows arrive without is_running (only 300s is_active=true).
+    const loadedHomeRunning = makeSession('cli-home-run', 1_700_000_205, {
+      connection_id: 'local',
+      is_active: true,
+      profile: 'default',
+      project_id: null,
+      title: 'Fresh CLI title'
+    })
+    const loadedHomeFinished = makeSession('idle-home', 1_700_000_195, {
+      connection_id: 'local',
+      is_active: true,
+      profile: 'default',
+      project_id: null
+    })
+    const loadedProjRunning = makeSession('cli-proj-run', 1_700_000_185, {
+      connection_id: 'local',
+      is_active: true,
+      profile: 'default',
+      project_id: 'p_big',
+      title: 'Fresh project title'
+    })
+    const projectPageRows = $portalProjectSessions.get()[portalProjectCacheKey(localOwner, 'p_big')]?.sessions ?? []
+
+    const merged = mergeSidebarCandidateRows(
+      [noProjectPreview, [loadedHomeRunning, loadedHomeFinished, loadedProjRunning]],
+      [noProjectPreview, projectPageRows],
+      row => sessionRowKey(row),
+      row => sessionOwnerKey(row, row.id, 'local')
+    )
+
+    // Loaded row wins for fresh metadata while keeping is_running=true from the project tree.
+    expect(merged.find(r => r.id === 'cli-home-run')?.title).toBe('Fresh CLI title')
+    expect(merged.find(r => r.id === 'cli-proj-run')?.title).toBe('Fresh project title')
+    expect(filterPortalSessions(merged, ['working'], {}).map(r => r.id).sort()).toEqual([
+      'cli-home-run',
+      'cli-proj-run'
+    ])
+    expect(filterPortalSessions(merged, ['idle'], {}).map(r => r.id)).toEqual(['idle-home'])
+  })
+
+  it('lists the newest running chat of an auto-detected repository on another machine as Working', async () => {
+    const remoteOwner = { connectionId: 'remote-b', profile: 'default' }
+    const row = (id: string, extra: Partial<SessionInfo>) => makeSession(id, 1_700_000_500, { cwd: '/auto/repo', ...extra })
+
+    gatewayMock.requestGatewayForAgent.mockImplementation(async (_conn: unknown, _prof: unknown, method: string) =>
+      method === 'projects.tree'
+        ? {
+            projects: [
+              {
+                hasMore: false,
+                id: '/auto/repo',
+                isAuto: true,
+                label: 'auto',
+                nextCursor: null,
+                // The page's own rows, never on the shelf. An older gateway flags a live turn with is_active alone.
+                previewSessions: [
+                  row('running', { is_active: true, is_running: true }),
+                  row('older-gateway', { is_active: true }),
+                  row('finished', { is_active: false })
+                ],
+                repos: [],
+                sessionCount: 3,
+                sessionIds: ['running', 'older-gateway', 'finished'],
+                shelfSessions: []
+              }
+            ]
+          }
+        : { projects: [] }
+    )
+
+    await syncPortalAgentProjects(remoteOwner)
+
+    // The chat list only says each was active in the last five minutes.
+    const shelf = Object.values($portalNonExplicitShelfSessions.get()).flat()
+    const loaded = ['running', 'older-gateway', 'finished'].map(id =>
+      row(id, { connection_id: 'remote-b', is_active: true, profile: 'default' })
+    )
+    const merged = mergeSidebarCandidateRows(
+      [shelf, loaded],
+      [shelf],
+      item => sessionRowKey(item),
+      item => sessionOwnerKey(item, item.id, 'local')
+    )
+
+    expect(filterPortalSessions(merged, ['working'], {}).map(item => item.id)).toEqual(['running', 'older-gateway'])
   })
 
   it('blocks pin-hint bleed across non-foreground, null-descriptor, and mismatched-socket scopes (A6)', async () => {

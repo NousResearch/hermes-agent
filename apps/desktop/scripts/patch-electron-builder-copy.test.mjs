@@ -35,15 +35,9 @@ function listing(root) {
 async function builderPreloads(out) {
   const electron = path.join(out, 'electron.zip')
   fs.writeFileSync(electron, 'fixture archive')
-  const toolsets = { sevenZip: path.join(out, 'sevenZip'), icons: path.join(out, 'icons') }
-  // Windows admission also requires the signing kit and a .NET root, even for --dir.
-  const windows = process.platform === 'win32'
-    ? { makeappx: 'makeappx.exe', signtool: 'signtool.exe', dlib: null, dotnetRoot: path.join(out, 'dotnet') }
-    : null
-  if (windows) toolsets.winCodeSign = path.join(out, 'winCodeSign')
-  for (const dir of [...Object.values(toolsets), windows?.dotnetRoot].filter(Boolean)) fs.mkdirSync(dir)
+  const toolsets = {}
   const target = `${process.platform}-${process.arch}`
-  const manifest = await publishPackagingInputs({ source, out, target, formats: ['dir'], electron, toolsets, windows })
+  const manifest = await publishPackagingInputs({ source, out, target, formats: ['dir'], electron, toolsets })
   const nativeDeps = path.join(out, 'native')
   write(path.join(nativeDeps, 'node-pty/package.json'), '{}')
   recordNativeInputs({ source, out: nativeDeps, platform: process.platform, arch: process.arch })
@@ -52,7 +46,17 @@ async function builderPreloads(out) {
     args = launched
     return { status: 0 }
   }
-  expect(runElectronBuilder(['--prepared', manifest, '--native-deps', nativeDeps, '--dir'], { spawn })).toBe(0)
+  const signingKeys = ['AZURE_SIGN_ENDPOINT', 'AZURE_CLIENT_ID', 'AZURE_SIGN_ACCOUNT', 'AZURE_SIGN_PROFILE', 'WIN_CSC_LINK', 'CSC_LINK']
+  const saved = signingKeys.map(key => [key, Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined])
+  for (const key of signingKeys) process.env[key] = ''
+  try {
+    expect(runElectronBuilder(['--prepared', manifest, '--native-deps', nativeDeps, '--dir'], { spawn, envDir: out })).toBe(0)
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
   return args.slice(
     0,
     args.findIndex((arg, index) => index % 2 === 0 && !['--import', '--require'].includes(arg))

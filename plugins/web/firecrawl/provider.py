@@ -134,6 +134,32 @@ class _KeylessFirecrawlClient:
         return self._post("/v2/scrape", payload)
 
 
+class _SelfHostedFirecrawlClient(_KeylessFirecrawlClient):
+    """Minimal REST client for a self-hosted Firecrawl (``FIRECRAWL_API_URL``).
+
+    The pinned ``firecrawl-py`` SDK fills ``max_age`` / ``store_in_cache`` defaults into every
+    ``/v2/scrape`` body, and current self-hosted Firecrawl images reject those keys with HTTP 400
+    ``Unrecognized keys: "storeInCache", "maxAge"`` (firecrawl/firecrawl#6133). The SDK has no
+    switch to omit them, so the self-hosted route posts the REST body itself — only the fields the
+    caller set. A key, when also configured, is sent as a bearer token.
+    """
+
+    def __init__(self, api_url: str, api_key: str = ""):
+        super().__init__(api_url=api_url)
+        self.api_key = api_key
+
+    def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        response = httpx.post(f"{self.api_url}{path}", json=payload, headers=headers, timeout=60.0)
+        try:
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise httpx.HTTPStatusError(f"HTTP {response.status_code}: {response.text.strip()[:300]}", request=exc.request, response=response) from exc
+        return response.json()
+
+
 def _get_firecrawl_gateway_url() -> str:
     return _gateway.build_vendor_gateway_url("firecrawl")
 
@@ -216,7 +242,15 @@ def _get_firecrawl_client(capability: Optional[str] = None) -> Any:
     cached = getattr(wt, "_firecrawl_client", None)
     if cached is not None and getattr(wt, "_firecrawl_client_config", None) == client_config:
         return cached
-    wt._firecrawl_client = _KeylessFirecrawlClient(api_url=kwargs["api_url"]) if client_mode == "keyless" else Firecrawl(**kwargs)
+    if client_mode == "keyless":
+        client = _KeylessFirecrawlClient(api_url=kwargs["api_url"])
+    elif client_config[0] == "direct" and kwargs.get("api_url"):
+        # Self-hosted (FIRECRAWL_API_URL): skip the SDK, whose max_age/store_in_cache defaults
+        # current self-hosted Firecrawl rejects with HTTP 400 (#162509).
+        client = _SelfHostedFirecrawlClient(api_url=kwargs["api_url"], api_key=kwargs.get("api_key", ""))
+    else:
+        client = Firecrawl(**kwargs)
+    wt._firecrawl_client = client
     wt._firecrawl_client_config = client_config
     return wt._firecrawl_client
 

@@ -17,6 +17,8 @@ These tests pin the expanded whitelist so it doesn't regress.
 from __future__ import annotations
 
 
+import pytest
+
 from gateway.run import _build_replay_entry
 
 
@@ -182,3 +184,21 @@ def test_a_compaction_of_replayed_history_keeps_what_is_hidden_and_what_is_a_not
     assert [row.get("display_kind") for row in replayed] == [None, None, "process_complete", "hidden"]
     assert replayed[2]["display_metadata"] == {"display_text": "Background process finished"}
     assert not any("display_kind" in row or "display_metadata" in row for row in map(without_persistence_fields, replayed))
+
+
+@pytest.mark.parametrize("hidden", ["", "[SILENT]"], ids=["interrupt placeholder", "silent reply"])
+def test_a_visible_reply_after_a_hidden_row_stays_visible(hidden):
+    """Two assistant rows in a row are merged on replay; a compaction then saves the merged row."""
+    from gateway.run import _build_gateway_agent_history
+    from session_rules.turns import repair_message_sequence
+
+    replayed, _ = _build_gateway_agent_history([
+        {"role": "user", "content": "ask"},
+        {"role": "assistant", "content": hidden, "display_kind": "hidden", "api_content": hidden or "(interrupted)"},
+        {"role": "assistant", "content": "The answer."},
+    ])
+    repair_message_sequence(None, replayed)
+
+    assert [row["role"] for row in replayed] == ["user", "assistant"]
+    assert "The answer." in replayed[1]["content"]
+    assert "display_kind" not in replayed[1]

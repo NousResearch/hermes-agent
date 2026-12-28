@@ -37,6 +37,26 @@ it('a wake that ends silent leaves no thought, and earlier replies keep theirs',
   ).toEqual(['reasoning+text'])
 })
 
+it('a progress note or an early idle report does not save the thought of a silent wake', () => {
+  expect(
+    shownAfterWake([
+      ['reasoning.delta', { text: 'Let me check.' }],
+      ['message.delta', { text: 'Checking the log.' }],
+      ['message.interim', { text: 'Checking the log.' }],
+      ['reasoning.delta', { text: 'Nothing new.' }],
+      ['message.complete', { silent: true, status: 'complete', text: '' }]
+    ])
+  ).toEqual(['reasoning+text', 'text'])
+  cleanup()
+  expect(
+    shownAfterWake([
+      ['reasoning.delta', { text: 'Nothing new.' }],
+      ['session.info', { running: false }],
+      ['message.complete', { silent: true, status: 'complete', text: '' }]
+    ])
+  ).toEqual(['reasoning+text'])
+})
+
 it('a silent wake that ran a tool keeps the tool row, and a wake that answers keeps its thought', () => {
   expect(
     shownAfterWake([

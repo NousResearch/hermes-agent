@@ -148,9 +148,16 @@ function dropSilentThought({ deps, payload }: GatewayEventContext, sessionId: st
   }
 }
 
+/** Only this turn's bubbles: the streaming one (or the one a heartbeat already settled) and, while the turn is live,
+ *  those after its `message.start`. A progress note seals a bubble early, so one turn can have several. */
 function withoutStreamedThought(state: ClientSessionState): ClientSessionState {
-  const messages = state.messages.flatMap(message => {
-    if (!state.streamId || message.id !== state.streamId) {
+  const streamId = state.streamId ?? state.heartbeatSettledStreamId
+  const anchor = state.turnLive ? state.messages.findIndex(message => message.id === state.turnAnchorId) : -1
+
+  const messages = state.messages.flatMap((message, index) => {
+    const ofThisTurn = (streamId && message.id === streamId) || (anchor >= 0 && index > anchor)
+
+    if (!ofThisTurn || message.role !== 'assistant') {
       return [message]
     }
 

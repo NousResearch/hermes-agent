@@ -27,7 +27,7 @@ from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
-from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources, unhide_merged_reply
 
 logger = logging.getLogger(__name__)
 
@@ -1511,8 +1511,6 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
         joined = "\n".join(p for p in (prev_content.strip(), new_content.strip()) if p)
         prev["content"] = joined
         # A falsy new_content leaves ``joined`` == prev_content; that is not a rewrite.
-        # "") strips to nothing and ``joined`` collapses back to ``prev_content`` unchanged -- that must NOT
-        # count as a rewrite.
         content_rewritten = joined != prev_content
     elif not prev_content and new_content is not None:
         prev["content"] = new_content
@@ -1540,6 +1538,7 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     # invariant for no reason.
     if content_rewritten:
         drop_stale_api_content(prev)
+        unhide_merged_reply(prev, msg)
     # The persist marker asserts the whole row is durable (content, tool_calls, reasoning sidecar), so
     # any merged field stales it; pop it or the flush scan identity-skips the merged dict and the DB
     # keeps the pre-merge row. The caller recomputes the flush cursor for the surviving sequence.

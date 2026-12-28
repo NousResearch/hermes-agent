@@ -19,6 +19,7 @@ vi.mock('@/hermes', async importOriginal => {
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $pinnedSessionIds } from '@/store/layout'
+import { journaledPendingSessions, readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { $sessions } from '@/store/session'
 
@@ -199,6 +200,26 @@ describe('__runDeadSessionPrunePass', () => {
 
     expect(getQueuedPrompts('__new__:7759f487').map(entry => entry.text)).toEqual(['a first message'])
     expect(getSessionMock).not.toHaveBeenCalledWith('__new__:7759f487', undefined)
+  })
+
+  it('forgets the pending submissions of a dead session and keeps live ones', async () => {
+    // #155582: a send journaled for a chat deleted elsewhere stayed unsettled for good, so every gateway
+    // open re-read that chat from its owner, across restarts.
+    $sessions.set([row('unrelated')])
+    trackPendingSubmission('dead-sent-session', { id: 'sub-dead', status: 'queued', text: 'go' })
+    trackPendingSubmission('live-sent-session', { id: 'sub-live', status: 'queued', text: 'stay' })
+    getSessionMock.mockImplementation(async (id, profileName) => {
+      if (id === 'live-sent-session') {
+        return row(id, { profile: profileName ?? 'default' })
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect(journaledPendingSessions()).toEqual(['live-sent-session'])
+    expect(readPendingSubmissions('dead-sent-session')).toEqual({})
   })
 
   it('skips ids already covered by loaded sidebar rows', async () => {

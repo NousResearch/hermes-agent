@@ -16,6 +16,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 from tests.cron.test_cron_memory_contract import _run_job_patches
 from tests.cron.test_scheduler import _run_owned_job
+from tests.tools.cronjob_approval_support import _CREATE, _asking, _mode_off, cron_store_env
 
 _ON = "privacy:\n  private_memory: true\n"
 _OWNER, _GUEST = "111", "222"
@@ -327,3 +328,56 @@ def test_the_memory_tool_comes_back_when_a_chat_is_allowed_it_again(home):
     finally:
         for agent in agents:
             agent.close()
+
+
+@pytest.fixture
+def cron_store(tmp_path, monkeypatch):
+    yield from cron_store_env(tmp_path, monkeypatch)
+
+
+def _in_turn(withheld, call):
+    """The cronjob tool as a turn of an agent with (or without) the owner's memory calls it."""
+    from tools.cronjob_turn_proposals import turn_job_proposals
+    from tools.registry import registry
+
+    with turn_job_proposals(SimpleNamespace(session_id="s", withhold_saved_memory=withheld)) as turn:
+        result = json.loads(registry.dispatch("cronjob_manage", call))
+        turn.result = {"completed": True}
+    assert result["success"] is True, result
+    return result
+
+
+@pytest.mark.parametrize("card", [False, True], ids=["saved-at-once", "kept-on-the-turn-end-card"])
+@pytest.mark.parametrize("withheld", [True, False])
+def test_a_job_without_an_origin_follows_the_turn_that_made_it(runner, home, cron_store, monkeypatch, card, withheld):
+    """/bg, a room turn and a cron run leave no origin on the jobs they make."""
+    if card:
+        _asking(monkeypatch, "once")
+    else:
+        _mode_off(monkeypatch)
+    _in_turn(withheld, _CREATE)
+    job, = cron_store.load_jobs()
+    assert job["origin"] is None and ("withhold_saved_memory" in job) is withheld
+    assert _job_withholds(runner, job, []) is withheld
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    assert _job_withholds(runner, job, []) is False
+
+
+@pytest.mark.parametrize("withheld,edit,marked", [
+    (True, {"prompt": "Tell a joke."}, True), (True, {"deliver": "telegram:-100"}, True),
+    (True, {"schedule": "every 2h"}, False), (False, {"prompt": "Tell a joke."}, False),
+], ids=["what-it-does", "where-it-reports", "when-it-runs", "by-the-owner"])
+def test_an_edit_from_a_withheld_chat_takes_the_memory_from_the_job(home, cron_store, monkeypatch, withheld, edit, marked):
+    _mode_off(monkeypatch)
+    job = cron_store.create_job(prompt="Water", schedule="every day at 8am")
+    _in_turn(withheld, {"action": "update", "job_id": job["id"], **edit})
+    assert (cron_store.get_job(job["id"]).get("withhold_saved_memory") is True) is marked
+
+
+def test_a_turn_inside_a_withheld_turn_is_withheld(home):
+    from tools.cronjob_turn_proposals import memory_withheld, turn_job_proposals
+
+    outer, inner = SimpleNamespace(session_id="a", withhold_saved_memory=True), SimpleNamespace(session_id="b")
+    with turn_job_proposals(outer), turn_job_proposals(inner):
+        assert memory_withheld() is True
+    assert memory_withheld() is False

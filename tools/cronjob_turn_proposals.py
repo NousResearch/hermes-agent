@@ -52,6 +52,7 @@ class TurnProposals:
     """The turn's deferred proposals, in the order the model made them; ``result`` is the turn's envelope."""
     proposals: list[_Proposal] = field(default_factory=list)
     result: Any = None
+    memory_withheld: bool = False  # the turn runs without the owner's saved memory (``privacy.private_memory``)
 
 
 _turn: contextvars.ContextVar[Optional[TurnProposals]] = contextvars.ContextVar("cron_turn_proposals", default=None)
@@ -64,7 +65,7 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
     """Collect this turn's proposed jobs (a nested turn, a subagent's, collects its own); on the way out,
     while the turn's approval context is still bound, show their one card (``finish``). A turn that
     raised or ended interrupted or failed shows none."""
-    turn = TurnProposals()
+    turn = TurnProposals(memory_withheld=memory_withheld() or getattr(agent, "withhold_saved_memory", False) is True)
     if getattr(agent, "_job_card_settling", False) is True:
         agent._job_card_settling = False  # a cached agent's new loop reads steers again
     token = _turn.set(turn)
@@ -104,6 +105,13 @@ def _offer_repeat(agent: Any, result: dict[str, Any]) -> None:
         agent.clear_interrupt()  # that Stop ended the offer: left set, it would cancel the next message
 
 
+def memory_withheld() -> bool:
+    """Whether the running turn, or one it runs inside, is withheld the owner's saved memory. A job it makes
+    or changes must run without it too (``cron.job_args.withholds_saved_memory``)."""
+    turn = _turn.get()
+    return turn is not None and turn.memory_withheld
+
+
 def replaying() -> Optional[dict]:
     """While ``finish`` saves a job the user kept (their consent was the card): the record the card showed."""
     return _replaying.get()
@@ -117,7 +125,7 @@ def keep_shown_run(job: dict[str, Any], shown: dict[str, Any]) -> None:
     chat") is taken from the record the card listed, the one the user kept. The caller re-checks the
     result's reach (``outward_reasons``) and folder (``changed_since_card``) after this."""
     for key in ("schedule", "schedule_display", "next_run_at", "enabled_toolsets", "model", "provider", "workdir",
-                "origin", "deliver", "failure_deliver"):
+                "origin", "deliver", "failure_deliver", "withhold_saved_memory"):
         if key in shown:
             job[key] = shown[key]
 

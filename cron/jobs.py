@@ -1815,7 +1815,7 @@ def create_job(
     wrap_response: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
     approve: Optional[Callable[[dict[str, Any]], None]] = None,
-    owner_plugin: Optional[str] = None,
+    owner_plugin: Optional[str] = None, withhold_saved_memory: Optional[bool] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1914,7 +1914,7 @@ def create_job(
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
         ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
-        ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin),
+        ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin), ("withhold_saved_memory", withhold_saved_memory),
     ):
         if value is not None:
             job[key] = value

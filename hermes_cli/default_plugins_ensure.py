@@ -519,18 +519,12 @@ def ensure_defaults(
     # so slow catalog HTTP fetches are strictly bounded by --timeout.
     live_sig = _dp._live_cache_signature() if allowed_homes else None  # taken before the parse it settles
     cached_entries = _dp._cached_default_entries() if allowed_homes else []
-    # Past the TTL but settled for the stale copy's default set: answer from it and refresh in the
-    # background, so a start never waits on the catalog download + parse (only on a pending default).
-    if (cached_entries is None and homes is None and not unreadable_homes
-            and _dp._settled_on_stale_cache(root, allowed_homes)):
-        try:
-            refreshing = _dp.refresh_in_background()
-        except OSError as exc:  # owed, not settled: the next start retries the refresh
-            emit(f"default plugins ensure failed: could not start the catalog refresh: {exc}")
-            return ENSURE_EXIT_OWED, _ensure_payload("owed", [], [], [str(exc)], t0)
-        if refreshing:
-            emit("default plugins: the plugin catalog cache is past its TTL; refreshing it in the background")
-        return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
+    # Missing or past the TTL with nothing a start waits for known to be pending: answer now and refresh
+    # in the background, so a start never waits on the catalog download (only on a pending default).
+    if cached_entries is None and homes is None and not unreadable_homes:
+        later = _dp._pending_without_live_catalog(root, allowed_homes)
+        if later is not None:
+            return _refresh_and_go_on(later, emit, t0)
     pending_before: Optional[list[str]] = None
     if cached_entries is not None:
         pending_before = _dp._pending_names(allowed_homes, cached_entries)
@@ -549,6 +543,22 @@ def ensure_defaults(
 
     subset_home = target_homes[0] if homes is not None and len(target_homes) == 1 else None
     return _run_installer(root, subset_home, pending_before, emit, t0, budget)
+
+
+def _refresh_and_go_on(later: list[str], emit: Callable[[str], None], t0: float) -> tuple[int, dict]:
+    """The start's answer while a background pass downloads the catalog and installs *later*, the platform
+    defaults still pending. Owed when that pass cannot run now, so the next start checks again."""
+    from hermes_cli import default_plugins as _dp
+
+    try:
+        refreshing = _dp.refresh_in_background()
+    except OSError as exc:
+        emit(f"default plugins ensure failed: could not start the catalog refresh: {exc}")
+        return ENSURE_EXIT_OWED, _ensure_payload("owed", later, [], [str(exc)], t0)
+    if refreshing:
+        emit("default plugins: the plugin catalog copy is missing or past its TTL; refreshing it in the background")
+        return _outcome_exit(later, {"background": later}, t0)
+    return _outcome_exit(later, {"owed": later}, t0)
 
 
 def _run_installer(root: Path, subset_home: Optional[Path], pending_before: Optional[list[str]],

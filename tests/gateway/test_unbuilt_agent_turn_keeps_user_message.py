@@ -110,12 +110,16 @@ def test_refused_queued_message_is_saved_once_and_the_one_before_it_is_not_repea
 
 
 def test_message_stopped_before_its_agent_ran_stays_in_the_chat(tmp_path):
-    """Stop during the wait for tool servers (or for the turn's lease): the user's row and one closing row
-    are stored, and the live reply does not say the stored line a second time."""
+    """Stop during the wait for tool servers (or for the turn's lease): the message stays on screen marked as
+    not processed, also as a chat's first one, and a resend reaches the model once, not beside its stopped
+    twin. The live reply says it was not processed."""
     from agent.turn_facade_lease import STOPPED_BEFORE_START
-    from gateway.run import GatewayRunner
+    from gateway.run import GatewayRunner, _build_gateway_agent_history
     from gateway.session_results import execution_result
     from gateway.session_settlement_recovery import completion_payload
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+    from persistence.conversation.sessions import SessionQuery
+    from tests.agent.test_replay_cleanup import _send, _SendAgent
 
     source = SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")
 
@@ -136,11 +140,17 @@ def test_message_stopped_before_its_agent_ran_stays_in_the_chat(tmp_path):
         finally:
             execution_result.reset(token)
         db = store._persistence_for_session_id(sid)
-        rows = [(m["role"], m["content"], m["display_kind"]) for m in transcript_rows(db, sid) if m["role"] != "session_meta"]
+        shown = [(m["role"], m["content"], (m["display_metadata"] or {}).get("content_refused"))
+                 for m in transcript_rows(db, sid, TranscriptRead(view=TranscriptView.DISPLAY))]
+        listed = [row.as_list_row()["id"] for row in db.sessions.list_sessions(SessionQuery(min_message_count=1))]
+        history, _ = _build_gateway_agent_history(store.load_transcript(sid))
+        request = _send(_SendAgent(), [*history, {"role": "user", "content": "my question"}])
         close_stores_under(db.scope.profile_dir)
-        return rows, completion_payload({"admission_id": "a", "request_id": "r"}, {"outcome": "interrupted"},
-                                        STOPPED_BEFORE_START, captured)
+        return request, shown, listed == [sid], completion_payload(
+            {"admission_id": "a", "request_id": "r"}, {"outcome": "interrupted"}, STOPPED_BEFORE_START, captured)
 
-    rows, complete = asyncio.run(check())
-    assert rows == [("user", "my question", None), ("assistant", STOPPED_BEFORE_START, FAILED_TURN_DISPLAY_KIND)]
-    assert complete["status"] == "interrupted" and complete["text"] == ""
+    request, shown, listed, complete = asyncio.run(check())
+    assert str(request).count("my question") == 1 and STOPPED_BEFORE_START not in str(request)
+    assert shown == [("user", "my question", {"notice": STOPPED_BEFORE_START})]
+    assert listed, "a new chat whose first message was stopped left the chat list"
+    assert complete["status"] == "interrupted" and complete["text"] == STOPPED_BEFORE_START

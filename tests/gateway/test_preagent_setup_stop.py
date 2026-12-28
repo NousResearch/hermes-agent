@@ -279,6 +279,7 @@ async def test_a_viewers_stop_ends_setup_and_the_message_stays_in_the_chat(monke
     import gateway.run_turn_setup_guard as guard
     from gateway.session import SessionStore
     from persistence_assembly import close_stores_under
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
     from tests.fixtures.storage_read import transcript_rows
     from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
 
@@ -314,6 +315,7 @@ async def test_a_viewers_stop_ends_setup_and_the_message_stays_in_the_chat(monke
             await asyncio.wait_for(authority.sessions["s"].task, 5)
 
     handle = store._persistence_for_session_id(sid)
-    rows = [(m["role"], m["content"]) for m in transcript_rows(handle, sid) if m["role"] != "session_meta"]
+    rows = [(m["role"], m["content"], m["display_metadata"]["content_refused"]["notice"])
+            for m in transcript_rows(handle, sid, TranscriptRead(view=TranscriptView.DISPLAY))]
     close_stores_under(handle.scope.profile_dir)
-    assert rows == [("user", "hello"), ("assistant", "Stopped before this turn started. Your message was not processed.")]
+    assert rows == [("user", "hello", "Stopped before this turn started. Your message was not processed.")]

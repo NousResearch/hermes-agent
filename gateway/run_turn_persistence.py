@@ -11,6 +11,7 @@ import os
 import queue
 import threading
 import time
+import uuid
 from agent.i18n import t
 from agent.turn_facade_lease import STOPPED_BEFORE_START_EXIT
 from agent.turn_failure_copy import failed_turn_notice
@@ -659,18 +660,35 @@ class GatewayTurnPersistenceMixin:
             result["final_response"] if stopped else self._hmwa_failed_turn_notice(result), stopped=stopped)
 
     async def _hmwa_store_unrun_message(self, sid, row, notice, *, stopped):
-        """The user row of a turn no agent ran, closed by *notice*: left open, it would be merged into the
-        next request."""
+        """The user row of a turn no agent ran. A stopped message stays on screen marked with *notice* and out
+        of the model's history (a resend would reach it twice); any other is closed by *notice*: left open, it
+        would be merged into the next request."""
         store, message_id = self.async_session_store, row.get("message_id")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if not row.get("content") or (message_id and await store.has_platform_message_id(sid, message_id)):
             return
-        await store.append_to_transcript(sid, row)
+        metadata = {"gateway_input_owner": uuid.uuid4().hex, **(row.get("display_metadata") or {})}
+        await store.append_to_transcript(sid, {**row, "display_metadata": metadata})
+        # A row with a display kind is no one's typed message: showing it would surface machinery.
+        if (stopped and not row.get("display_kind")
+                and await self._hmwa_show_only(sid, metadata["gateway_input_owner"], notice)):
+            return  # no closing row: the live reply says the notice
         await self._hmwa_close_failed_turn(sid, notice)
         if stopped:
             from gateway.session_results import execution_result
             captured = (execution_result.get() or {}).get("result")
             if isinstance(captured, dict):
                 captured["stored_notice"] = notice  # ``completion_payload``: the stored row says it
+
+    async def _hmwa_show_only(self, sid, owner, notice):
+        """Keep *owner*'s stored message for display only, as a refused one is. False when it could not be."""
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        try:
+            located = await store.live_input_row(sid, owner)
+            return located is not None and bool(await store.retain_refused_turn_for_display(
+                located[0], notice=notice, boundary_row_id=located[1]))
+        except Exception:  # health: allow BLE001 -- the message is stored; its closing row still follows
+            logger.warning("Could not take the stopped message of %s out of the model history", sid, exc_info=True)
+            return False
 
     async def hmwa_keep_message_of_ended_setup(self, event, session_id, notice, *, stopped):
         """A turn ended in setup (a Stop, or its deadline) keeps the message it accepted. Bounded: setup may

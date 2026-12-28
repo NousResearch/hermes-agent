@@ -56,7 +56,7 @@ _SETUP_JS = r"""
   const NOTICE = '[role=alert],[role=status],[aria-live=polite],[aria-live=assertive]';
   const INPUT = {checkbox:'checkbox', radio:'radio', range:'slider', number:'spinbutton', search:'searchbox',
     submit:'button', reset:'button', button:'button', image:'button', file:'file', color:'color'};
-  const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), notices: new Set(), at: 0, moved: false};
+  const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), notices: new Set(), told: new Map(), at: 0, moved: false};
   const flat = s => String(s ?? '').replace(/\s+/g, ' ').trim();
   const cut = (s, n) => { s = flat(s); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; };
   // The nearest of an element and what it is drawn inside, through slots and shadow roots, that passes the test.
@@ -94,17 +94,19 @@ _SETUP_JS = r"""
     if (t === 'TEXTAREA' || el.isContentEditable) return 'textbox'; return 'button'; };
   const text = el => [el, ...slotted(el)].map(n => n.innerText ?? n.textContent).join(' ');
   const field = el => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
-  const fullName = el => {
+  // What the page calls an element. Without own, not what it holds: the text of an editor is its value.
+  const label = (el, own = true) => {
     const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(id => el.getRootNode().getElementById?.(id)).filter(Boolean).map(text).join(' ');
-    const label = [...(el.labels || [])].map(l => { const c = l.cloneNode(true);
+    const drawn = [...(el.labels || [])].map(l => { const c = l.cloneNode(true);
       c.querySelectorAll('select,textarea,option').forEach(x => x.remove()); return [c, ...slotted(l)].map(n => n.textContent).join(' '); }).join(' ');
-    const img = field(el) ? null : el.querySelector('[aria-label],img[alt],svg title');
-    for (const s of [by, el.getAttribute('aria-label'), label, field(el) ? '' : text(el),
+    const img = field(el) || !own ? null : el.querySelector('[aria-label],img[alt],svg title');
+    for (const s of [by, el.getAttribute('aria-label'), drawn, field(el) || !own ? '' : text(el),
         /^(submit|reset|button)$/.test(el.type) ? el.value : '', el.placeholder,
-        img && (img.getAttribute('aria-label') || img.alt || img.textContent), el.title, el.alt, el.name])
+        img && (img.getAttribute('aria-label') || img.alt || img.textContent), el.title, el.alt])
       if (flat(s)) return flat(s);
     return ''; };
+  const fullName = el => label(el) || flat(el.name);
   const name = el => cut(fullName(el), 80);
   // Everything a page says about a field, joined and uncut: any part of it may be what tells the field's kind.
   const words = el => {
@@ -162,6 +164,28 @@ _SETUP_JS = r"""
   };
   const keep = s => { H.last = new Map(s.items.map(i => [i.ref, i.line])); H.notices = s.notices; };
   const find = id => { const el = H.refs.get(id)?.deref(); return el && el.isConnected ? el : null; };
+  // Who a control is, to notice a page that draws another record or field into the same element. Its state and value
+  // are not part of that.
+  const who = el => { const kind = role(el).replace(/^(searchbox|combobox)$/, 'textbox');
+    const holds = field(el) || (kind === 'textbox' && el.isContentEditable);
+    return {kind, holds, name: cut(label(el, !holds), 80), attr: flat(el.name), says: role(el) + ' ' + JSON.stringify(name(el))}; };
+  // Called for the refs a reader is shown, and only those: a change nobody was told of stays a change.
+  const tell = refs => { for (const id of refs) H.told.set(id, who(find(id))); };
+  // A name without the counts in it: "Cart (2)", "Cart" and "2 items", "1 item". A long number or a "#7" names a thing.
+  const uncounted = s => flat(s.replace(/(?:[(\[]|(?<![#\w-]))\d{1,3}(?:[.,:]\d{1,3})*(?!\d)\+?[)\]]?(?:(\s+\p{L}{2,}?)s?(?!\p{L}))?/gu, '$1'));
+  // Null while this is the control the reader was shown, else what it was and is.
+  const other = (id, el) => {
+    const was = H.told.get(id), now = who(el);
+    if (!was) return null;
+    const no = {error: 'other', was: was.says, now: now.says};
+    if (was.kind !== now.kind) return no;
+    if (was.name && was.name === now.name) return null;
+    // A field may lose its visible name, as when its placeholder goes on focus: its own name then decides.
+    if ((was.holds && now.holds && !(was.name && now.name)) || was.name === now.name) return was.attr === now.attr ? null : no;
+    if (uncounted(was.name) !== uncounted(now.name)) return no;
+    // Only the count differs. Where others were listed that differ in nothing else, it tells them apart: "Row 1", "Row 2".
+    return [...H.told].some(([k, o]) => k !== id && o.kind === was.kind && o.name !== was.name && /\d/.test(o.name) &&
+      uncounted(o.name) === uncounted(was.name) && find(k)) ? no : null; };
   // The page in reading order: its controls, and its visible text one line per block. A control's own text and a
   // field's label are already on the control's line.
   const inside = (n, test) => !!n && ((n.nodeType === 1 && test(n)) || inside(n.assignedSlot, test) || inside(n.parentElement, test));
@@ -196,6 +220,7 @@ _SETUP_JS = r"""
     const show = new Set(hits.slice(0, max));
     let left = budget, cutText = 0;
     const lines = [];
+    tell([...show].map(i => i.ref));
     for (const i of all) {
       if (i.ref) { if (show.has(i)) lines.push(i.ref + ' ' + i.line); }
       else if (i.line.length <= left) { left -= i.line.length; lines.push(i.line); }
@@ -216,10 +241,11 @@ _SETUP_JS = r"""
       if (n >= 0) { redrawn.push(added.splice(n, 1)[0]); gone.splice(gone.indexOf(g), 1); }
     }
     const row = ([k, v]) => k + ' ' + v;
-    const part = a => ({n: a.length, lines: a.slice(0, max)});
+    const part = a => ({n: a.length, lines: a.slice(0, max).map(row)});
+    const changed = [...now].filter(([k, v]) => old.has(k) && old.get(k) !== v);
+    for (const a of [changed, added, redrawn]) tell(a.slice(0, max).map(([k]) => k));
     return {held: id ? held(id, value) : null, notices: [...s.notices].filter(t => !seen.has(t)),
-      changed: part([...now].filter(([k, v]) => old.has(k) && old.get(k) !== v).map(([k, v]) => k + ' ' + v)),
-      added: part(added.map(row)), gone: part(gone.map(row)), redrawn: part(redrawn.map(row))};
+      changed: part(changed), added: part(added), gone: part(gone), redrawn: part(redrawn)};
   };
   const off = el => el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
   // The element a click at this point of a document reaches, through open shadow roots.
@@ -236,6 +262,7 @@ _SETUP_JS = r"""
   // With own, another control inside this one counts as in the way: it would get the click.
   const reach = (id, own, scroll = true) => {
     const el = find(id); if (!el) return {error: 'stale'};
+    const no = other(id, el); if (no) return no;
     const f = face(el); if (!f) return {error: 'hidden'};
     if (off(el)) return {error: 'disabled'};
     if (scroll) f.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
@@ -328,10 +355,11 @@ _SETUP_JS = r"""
     el.focus();  // its handlers may redraw, lock or rebuild the control: nothing read before this counts
     if (performance.now() - start > 2000) return {error: 'focus'};  // a dialog held it, and the caller has gone
     if (!el.isConnected) return {error: 'stale'};
+    const no = other(id, el); if (no) return no;
     if (locked(el)) return {error: 'disabled'};
     if (select) {
-      const {o, ...no} = option(el, value);
-      if (!o) return no;
+      const {o, ...none} = option(el, value);
+      if (!o) return none;
       if (o.disabled || o.parentElement.disabled) return {error: 'disabled'};
       o.selected = true; fire(el); return {done: true};  // where several are allowed, the others stay chosen
     }
@@ -465,6 +493,9 @@ class _Page:
             return answer
         if error == "covered":
             raise RuntimeError(f"{ref} is covered by {answer['by']!r}. Nothing was done; close or finish that first")
+        if error == "other":
+            raise RuntimeError(f"{ref} was listed as {answer['was']} and is now {answer['now']}: the page uses it for something "
+                               "else. Nothing was done; call page_list() again before using it")
         if error == "range":
             raise RuntimeError(f"{ref} was not changed: it takes a number from {answer['min']} to {answer['max']}, "
                                + ("any step" if answer["step"] == "any" else f"in steps of {answer['step']}"))

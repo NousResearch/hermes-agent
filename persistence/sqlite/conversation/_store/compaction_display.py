@@ -194,6 +194,67 @@ def rewind_repaired_replies(conn, session_id: str, target_id: int) -> None:
             conn.executemany("UPDATE messages SET compacted = 0 WHERE id = ?", [(i,) for i in ids])
 
 
+def retire_pre_compaction_rows(conn, session_id: str, target_row_id: int) -> None:
+    """Retire archived pre-compaction rows belonging to a rewound/replaced turn or later.
+
+    A mid-reply compaction archives earlier steps of the active reply as ``active=0, compacted=1``
+    and carries the user prompt forward at a higher row id. Callers must run this before marking the
+    active suffix ``active = 0`` so the surviving-UID guard and target origin id stay exact. Compute
+    the origin cutoff across all active non-summary rows in the suffix (so a merged ``user;user``
+    turn starting at a newer row still finds an earlier carried row's birth id), using each row's
+    earliest ``id`` per ``message_uid`` (falling back to ``COALESCE(display_order, id)``) so earlier
+    turns carried forward in one compaction and archived in a later one stay visible.
+    """
+    rows = conn.execute(
+        "SELECT id, display_order, message_uid, absorbed_message_uids FROM messages "
+        "WHERE session_id = ? AND active = 1 AND id >= ? AND COALESCE(_compressed_summary, 0) = 0",
+        (session_id, target_row_id),
+    ).fetchall()
+    if not rows:
+        return
+    birth_candidates = [int(target_row_id)]
+    target_uids: list[str] = []
+    for row in rows:
+        birth_candidates.append(int(row["id"]))
+        if row["display_order"] is not None:
+            birth_candidates.append(int(row["display_order"]))
+        if row["message_uid"]:
+            target_uids.append(row["message_uid"])
+        raw_absorbed = row["absorbed_message_uids"]
+        if raw_absorbed:
+            try:
+                absorbed = json.loads(raw_absorbed)
+            except (TypeError, ValueError):
+                absorbed = None
+            if isinstance(absorbed, list):
+                target_uids.extend(uid for uid in absorbed if isinstance(uid, str) and uid)
+    if target_uids:
+        earliest = conn.execute(
+            "SELECT MIN(id) FROM messages WHERE session_id = ? AND message_uid IN (SELECT value FROM json_each(?))",
+            (session_id, json.dumps(list(dict.fromkeys(target_uids)))),
+        ).fetchone()[0]
+        if earliest is not None:
+            birth_candidates.append(int(earliest))
+    target_birth = min(birth_candidates)
+    conn.execute(
+        "UPDATE messages SET compacted = 0 "
+        "WHERE session_id = ? AND active = 0 AND compacted = 1 "
+        "AND (message_uid IS NULL OR message_uid = '' OR NOT EXISTS ("
+        "  SELECT 1 FROM messages surviving "
+        "  WHERE surviving.session_id = messages.session_id "
+        "    AND surviving.active = 1 AND surviving.id < ? "
+        "    AND surviving.message_uid = messages.message_uid"
+        ")) "
+        "AND COALESCE(("
+        "  SELECT MIN(orig.id) FROM messages orig "
+        "  WHERE orig.session_id = messages.session_id "
+        "    AND messages.message_uid IS NOT NULL AND messages.message_uid != '' "
+        "    AND orig.message_uid = messages.message_uid"
+        "), COALESCE(display_order, id)) >= ?",
+        (session_id, target_row_id, target_birth),
+    )
+
+
 def joined_replies(conn, session_id: str) -> dict[int, list[int]]:
     """``{live model-only join: the archived replies the chat shows in its place}``."""
     joins = conn.execute(

@@ -54,8 +54,11 @@ def outlive_attempt(env: MutableMapping[str, str]) -> None:
 
 def _attempt_processes(services: set[int]) -> tuple[set[int], set, set[int]]:
     """What this attempt started, as (groups that are all its own, processes in any other group), and the
-    groups that hold one of *services*. Windows has no groups: every process is on its own."""
+    groups that hold a host service: one of *services*, or a gateway, which only `python -m gateway.run`
+    puts in the ledger. Windows has no groups: every process is on its own."""
     import psutil
+
+    from gateway.status import looks_like_gateway_runtime_command_line
     marked: dict[psutil.Process, int] = {}
     shared, serving = {0}, set()
     for proc in psutil.process_iter():
@@ -63,14 +66,13 @@ def _attempt_processes(services: set[int]) -> tuple[set[int], set, set[int]]:
             continue
         try:
             group = os.getpgid(proc.pid) if os.name != "nt" else 0
-            if proc.pid in services:
-                serving.add(group)
-                continue
             try:
                 ours = proc.environ().get(TURN_LINEAGE_ENV) == _attempt
             except psutil.AccessDenied:
                 ours = False
-            if ours:
+            if proc.pid in services or ours and looks_like_gateway_runtime_command_line(" ".join(proc.cmdline())):
+                serving.add(group)
+            elif ours:
                 marked[proc] = group
             elif group and proc.status() != psutil.STATUS_ZOMBIE:  # a zombie has no environment left
                 shared.add(group)

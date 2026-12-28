@@ -994,8 +994,10 @@ def _start_gateway_own_process_env() -> None:
     ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
     on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
     """
+    from agent.turn_lineage import outlive_attempt
     from gateway.systemd_scope import drop_inherited_oom_preference
     drop_inherited_oom_preference()
+    outlive_attempt(os.environ)  # what this gateway starts is not the card's whose command started it
     os.environ["HERMES_EXEC_ASK"] = "1"
     for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
         os.environ.pop(key, None)

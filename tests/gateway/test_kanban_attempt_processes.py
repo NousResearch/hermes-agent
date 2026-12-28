@@ -26,7 +26,8 @@ from terminal_backends.process_registry import process_registry
 
 SLEEP = [sys.executable, "-c", "import time; print(flush=True); time.sleep(120)"]
 SERVICE = [sys.executable, "-c", "import time; from hermes_cli.process_identity import register_self; "
-           "register_self('gateway'); print(flush=True); time.sleep(120)"]
+           "register_self('serve'); print(flush=True); time.sleep(120)"]
+GATEWAY = [sys.executable, sys.argv[2], "gateway", "run"]  # as `hermes gateway run`: in no ledger
 DAEMON = [sys.executable, "-c", "import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', "
           "'import time; time.sleep(120)'], start_new_session=True, stdout=subprocess.DEVNULL); print(p.pid, flush=True)"]
 
@@ -55,15 +56,15 @@ board = sqlite3.connect(sys.argv[1], isolation_level=None)
 board.execute("CREATE TABLE task_runs (id, worker_pid, worker_started_at)")
 board.execute("INSERT INTO task_runs VALUES (1, NULL, NULL)")
 _watch_submitter(Path(sys.argv[1]), 1)
-shell, gateway = in_one_group(SERVICE)
-fg_shell, fg_gateway = supervised_service()
+shell, gateway = in_one_group(GATEWAY)
+fg_shell, fg_service = supervised_service()
 mixed_shell, unmarked = in_one_group(["env", "-u", "HERMES_TURN_LINEAGE", "sleep", "120"])
 IGNORES_TERM = [sys.executable, "-c", "import signal, time; signal.signal(15, signal.SIG_IGN); print(flush=True); time.sleep(120)"]
 pids = {
     "shell_beside_gateway": shell,
     "KEEP gateway_in_shell_group": gateway,
-    "command_beside_gateway": fg_shell,
-    "KEEP gateway_in_command_group": fg_gateway,
+    "command_beside_service": fg_shell,
+    "KEEP service_in_command_group": fg_service,
     "shell_beside_unmarked": mixed_shell,
     "KEEP unmarked_in_shell_group": unmarked,
     "ignores_term": start(IGNORES_TERM, start_new_session=True)[0].pid,
@@ -73,9 +74,9 @@ pids = {
     "background_job": job(False),
     "KEEP persisted_job": job(True),
     "KEEP other_attempt": start(SLEEP, other, start_new_session=True)[0].pid,
-    "KEEP host_gateway": start(SERVICE, start_new_session=True)[0].pid,
+    "KEEP host_service": start(SERVICE, start_new_session=True)[0].pid,
 }
-while not {gateway, fg_gateway, pids["KEEP host_gateway"]} <= host_service_pids():
+while not {fg_service, pids["KEEP host_service"]} <= host_service_pids():
     time.sleep(.05)
 sys.__stdout__.write(json.dumps(pids) + "\\n")
 sys.__stdout__.flush()
@@ -98,7 +99,9 @@ def _alive(pid):
 def test_an_ended_attempt_takes_exactly_its_own_processes(tmp_path):
     env = dict(os.environ, HERMES_HOME=str(tmp_path), PYTHONPATH=str(Path(__file__).resolve().parents[2]))
     env.pop("HERMES_TURN_LINEAGE", None)
-    worker = subprocess.Popen([sys.executable, "-c", _WORKER, str(tmp_path / "board.db")], env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+    hermes = tmp_path / "hermes"
+    hermes.write_text("import time; time.sleep(120)", encoding="utf-8")
+    worker = subprocess.Popen([sys.executable, "-c", _WORKER, str(tmp_path / "board.db"), str(hermes)], env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8",
                               **WORKER_POPEN)
     pids = {}
     try:

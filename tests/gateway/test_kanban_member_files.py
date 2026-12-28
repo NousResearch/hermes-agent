@@ -13,6 +13,7 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.session import build_session_key
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_workspace as kbw
 from tests.gateway.test_slash_access_dispatch import _make_event, _make_runner, _make_source
 
 GATED = {"allow_admin_from": ["111"], "user_allowed_commands": ["kanban"]}
@@ -222,3 +223,27 @@ async def test_a_handoff_cannot_register_a_host_file_as_an_attachment(host_file,
     with kbc.connect_closing() as conn:
         assert kb.list_attachments(conn, card) == []
         assert kb.latest_run(conn, card).metadata == {"tests": 3}
+
+
+@pytest.mark.asyncio
+async def test_only_the_copies_a_handoff_made_become_attachments(host_file, monkeypatch):
+    """Next to a workspace file that is copied, a path that merely starts with the attachments dir was
+    registered as well, and removing that attachment deleted the file it leads to."""
+    chat = _Chat(monkeypatch, GATED)
+    card = await chat.new_card(MEMBER)
+    with kbc.connect_closing() as conn:
+        workspace = kbw.resolve_workspace(kb.get_task(conn, card))
+        kbw.set_workspace_path(conn, card, workspace)
+    (workspace / "out.txt").write_text("made here", encoding="utf-8")
+    folder = kb.task_attachments_dir(card).resolve()
+    outside = folder.joinpath(*[".."] * (len(folder.parts) - 1), *host_file.resolve().parts[1:])
+    meta = json.dumps({"artifacts": [str(workspace / "out.txt"), str(outside)]})
+
+    await chat.say(f"/kanban complete {card} --summary done --metadata '{meta}'", MEMBER)
+
+    with kbc.connect_closing() as conn:
+        attached = [a.stored_path for a in kb.list_attachments(conn, card)]
+    assert attached == [str(folder / "out.txt")]
+    for number in (1, 2):
+        await chat.say(f"/kanban attach-rm {number}", MEMBER)
+    assert host_file.read_text(encoding="utf-8") == "HOST-FILE"

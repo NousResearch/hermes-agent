@@ -948,8 +948,15 @@ async function agentHostPreviewTarget(
   rawTarget: string,
   scope?: DesktopFsSessionScope
 ): Promise<PreviewTarget | null> {
-  const path = rawTarget.trim()
-  const hostPath = await resolveAgentHostPath(path, scope)
+  let path = rawTarget.trim()
+  let hostPath = await resolveAgentHostPath(path, scope)
+  const file = hostPath ? null : withoutLineReference(path)
+
+  if (file) {
+    path = file
+    hostPath = await resolveAgentHostPath(file, scope)
+  }
+
   const target = hostPath ? await window.hermesDesktop?.normalizePreviewTarget?.(hostPath) : null
 
   return target

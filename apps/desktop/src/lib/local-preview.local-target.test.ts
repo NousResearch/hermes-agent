@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { isDesktopFsRemoteMode, resolveAgentHostPath } = vi.hoisted(() => ({
   isDesktopFsRemoteMode: vi.fn((_scope?: unknown) => false),
-  resolveAgentHostPath: vi.fn(async (): Promise<null | string> => null)
+  resolveAgentHostPath: vi.fn(async (_path?: string): Promise<null | string> => null)
 }))
 
 vi.mock('@/lib/agent-path', () => ({ resolveAgentHostPath }))
@@ -91,6 +91,18 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
       source: '/workspace/report.md'
     })
     expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md', { sessionId: 'sess-1' })
+
+    // A line link names no file as written; edits must be saved to the file, not to `report.md:42`.
+    resolveAgentHostPath.mockImplementation(async (path?: string) =>
+      path === '/workspace/report.md' ? hostTarget.path : null
+    )
+    await expect(
+      normalizeOrLocalPreviewTarget('/workspace/report.md:42', null, { sessionId: 'sess-1' })
+    ).resolves.toMatchObject({
+      agentFile: { path: '/workspace/report.md' },
+      path: hostTarget.path,
+      source: '/workspace/report.md:42'
+    })
   })
 
   it('treats a null main-process result as authoritative in local mode', async () => {

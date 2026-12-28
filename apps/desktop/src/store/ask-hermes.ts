@@ -1,11 +1,16 @@
 import { atom } from 'nanostores'
 
-import { $focusedAgentOwner, type FocusedAgentOwner } from './focused-agent'
+/** The agent a question goes to, and its machine (null: the window's own). */
+export interface AskOwner {
+  connectionId: null | string
+  profile: string
+  targetProfile?: string
+}
 
 /** A question handed to Hermes from a search box (⌘K, Settings), not yet sent. */
 export interface HermesQuestion {
-  /** The agent of the chat on screen when the row was chosen; null leaves it to the new chat. */
-  owner: FocusedAgentOwner | null
+  /** The agent the row named when it was chosen. */
+  owner: AskOwner
   text: string
 }
 
@@ -13,9 +18,9 @@ export interface HermesQuestion {
  *  over from an earlier run of the app must not be sent on its own later. */
 export const $hermesQuestions = atom<readonly HermesQuestion[]>([])
 
-/** Send `text` as the first message of a new chat (use-ask-hermes-run.ts). Call it only for a row the
- *  person chose: it costs a model call. */
-export function askHermes(text: string, owner = $focusedAgentOwner.get()): void {
+/** Send `text` to `owner` as the first message of a new chat (use-ask-hermes-run.ts). Call it only for
+ *  a row the person chose: it costs a model call. */
+export function askHermes(text: string, owner: AskOwner): void {
   const trimmed = text.trim()
 
   if (trimmed) {

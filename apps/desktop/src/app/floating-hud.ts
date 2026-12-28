@@ -49,5 +49,7 @@ export const HUD_NOTE = '-ml-1'
 // because these notes are one word.
 export const HUD_NOTE_VARIANT = {
   muted: 'truncate text-muted-foreground/80',
+  // Never gives way to a long label: the row must not be chosen without it.
+  kept: 'shrink-0 text-muted-foreground/80',
   state: 'shrink-0 underline decoration-current/50 underline-offset-2'
 } as const

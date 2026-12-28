@@ -11,6 +11,7 @@ import { $signUpRequired } from '@/store/visitor-access'
 
 import { SettingsCard } from '../settings/settings-card'
 
+import { useAskDestination } from './ask-destination'
 import { useAskHermesCopy } from './ask-hermes-copy'
 
 const AskIcon = codiconIcon('comment-discussion')
@@ -28,7 +29,15 @@ const ROW_SOURCES = new Set<unknown>([
 const ASK_PAGES = new Set<null | string>([null, 'settings'])
 
 interface AskHermesGroup {
-  items: { disabled: boolean; icon: IconComponent; id: string; label: string; run: () => void }[]
+  items: {
+    detail?: string
+    detailVariant: 'kept'
+    disabled: boolean
+    icon: IconComponent
+    id: string
+    label: string
+    run: () => void
+  }[]
 }
 
 /** Whether rows that could match the typed text may still arrive. */
@@ -60,6 +69,7 @@ export function useWithAskHermes<Group extends { items: unknown[] }>(
   const copy = useAskHermesCopy()
   const loading = useRowsLoading()
   const canAsk = useCanAskHermes()
+  const destination = useAskDestination()
   const text = search.trim()
   const waits = loading && matches.length === 0
 
@@ -69,20 +79,24 @@ export function useWithAskHermes<Group extends { items: unknown[] }>(
     }
 
     const row = {
+      detail: destination.label,
+      detailVariant: 'kept' as const,
       disabled: waits,
       icon: AskIcon,
       id: waits ? 'ask-hermes-loading' : 'ask-hermes',
       label: copy.row(text),
-      run: () => askHermes(text)
+      // The agent this row names, whatever comes to the front before it is chosen.
+      run: () => askHermes(text, destination.owner)
     }
 
     return [...matches, { items: [row] }]
-  }, [canAsk, copy, matches, page, text, waits])
+  }, [canAsk, copy, destination, matches, page, text, waits])
 }
 
 /** The same row under a Settings page's own search results. */
 export function AskHermesSettingsRow({ onSelect, query }: { onSelect?: () => void; query: string }) {
   const copy = useAskHermesCopy()
+  const destination = useAskDestination()
   const text = query.trim()
 
   if (!useCanAskHermes() || !text) {
@@ -96,7 +110,7 @@ export function AskHermesSettingsRow({ onSelect, query }: { onSelect?: () => voi
         data-slot="ask-hermes"
         onClick={() => {
           onSelect?.()
-          askHermes(text)
+          askHermes(text, destination.owner)
         }}
         type="button"
       >
@@ -104,6 +118,11 @@ export function AskHermesSettingsRow({ onSelect, query }: { onSelect?: () => voi
         <span className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] text-foreground">
           {copy.row(text)}
         </span>
+        {destination.label && (
+          <span className="shrink-0 text-[length:var(--conversation-caption-font-size)] text-muted-foreground">
+            {destination.label}
+          </span>
+        )}
       </button>
     </SettingsCard>
   )

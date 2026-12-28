@@ -148,8 +148,6 @@ import {
 } from './url-refs'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
-
-
 /** The composer's layout branch, kept out of ChatBar's own branch count. */
 function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
   return composerInputWidthClass(redesigned || stacked)
@@ -417,17 +415,20 @@ function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | stri
   return !sessionLoading && isBrowsingHistory(sessionId)
 }
 
-function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
-  awaitingInput: boolean
-  busy: boolean
-  exitQueuedEdit: (action: 'cancel' | 'save') => boolean
-  haltRun: () => unknown
-  pendingReply: boolean
-  queueEdit: boolean
-  replySessionKey: null | string | undefined
-  sessionLoading: boolean
-  voiceStatus: 'idle' | 'recording' | 'transcribing'
-}): void {
+function handleComposerEscape(
+  event: KeyboardEvent<HTMLDivElement>,
+  state: {
+    awaitingInput: boolean
+    busy: boolean
+    exitQueuedEdit: (action: 'cancel' | 'save') => boolean
+    haltRun: () => unknown
+    pendingReply: boolean
+    queueEdit: boolean
+    replySessionKey: null | string | undefined
+    sessionLoading: boolean
+    voiceStatus: 'idle' | 'recording' | 'transcribing'
+  }
+): void {
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
     event.preventDefault()
@@ -535,9 +536,7 @@ export const ChatBar = memo(function ChatBar({
   const activeQueueSessionKey = useComposerQueueScopeKey(queueSessionKey, sessionId, freshDraftKey)
   // Same durable key the transcript's message actions file a pending reply under.
   const replySessionKey = scope.sessionKey
-  const pendingReply = useStoreSelector($replyTargets, targets =>
-    Boolean(replySessionKey && targets[replySessionKey])
-  )
+  const pendingReply = useStoreSelector($replyTargets, targets => Boolean(replySessionKey && targets[replySessionKey]))
   const guidedChat = useSetupChatView()
   const statusDrawer = useStatusDrawer(activeQueueSessionKey, { compact: compactSheet.enabled, setupChat: guidedChat })
   const { codingDrawerId, collapsed: statusDrawerCollapsed, statusDrawerId, toggle: toggleStatusDrawer } = statusDrawer
@@ -625,7 +624,9 @@ export const ChatBar = memo(function ChatBar({
   const { t } = useI18n()
   const connectionUnusable = composerConnectionUnusable(connection)
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
-    gatewayDisabled, profile, connectionUnusable
+    gatewayDisabled,
+    profile,
+    connectionUnusable
   )
   // Runtime-bound controls (send, model/effort switch, queue actions) stay off
   // while the next chat's runtime is still coming up: the props beside them are
@@ -739,7 +740,9 @@ export const ChatBar = memo(function ChatBar({
   const dropHeldEnterRef = useRef<(() => void) | undefined>(undefined)
 
   const haltRun = useCallback(() => {
-    if (sessionLoading) { return }
+    if (sessionLoading) {
+      return
+    }
 
     // Every explicit halt says so once, whether it came from the Stop button or an Escape.
     announceComposer(t.composer.stopAnnouncement)
@@ -763,7 +766,11 @@ export const ChatBar = memo(function ChatBar({
 
   const hasComposerPayload = hasText || attachments.length > 0
   const { cardWaiting } = useCardWaitingSubmit(sessionId ?? null, busy, hasComposerPayload)
-  const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
+  const replyPaused = queueableReplyPause(
+    useReplyPaused(activeQueueSessionKey, sessionId),
+    connectionUnusable,
+    backendTransition
+  )
 
   const { busyAction, canSteer, canSubmit } = deriveBusySubmitState({
     attachmentCount: attachments.length,
@@ -789,17 +796,30 @@ export const ChatBar = memo(function ChatBar({
 
   const drop = useComposerDrop({
     fileGeneration: draft.fileGeneration,
-    cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
+    cwd,
+    inputDisabled,
+    insertInlineRefs,
+    onAttachDroppedItems,
+    recordUndoPoint,
+    requestMainFocus,
+    sessionId,
     queueEntryId: queueEdit?.entryId,
     sessionKey: activeQueueSessionKey
   })
   const { dragActive, handleDragEnter, handleDragLeave, handleDragOver, handleDrop } = drop
   const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
-  const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
+  const exitQueuedEdit = (action: 'cancel' | 'save') =>
+    (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
 
   const blockEnter = composerEnterGuard({
-    blockPendingPaste, disabled, replyPaused, sessionLoading, placeholder,
-    notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
+    blockPendingPaste,
+    disabled,
+    replyPaused,
+    sessionLoading,
+    placeholder,
+    notice: connection?.notice,
+    loading: t.assistant.thread.loadingSession,
+    title: t.settings.quickEntry.sendFailed
   })
 
   const { dropHeldEnter, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
@@ -1555,7 +1575,11 @@ export const ChatBar = memo(function ChatBar({
     <ComposerControls
       autoSpeak={autoSpeak}
       busy={busy}
-      {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
+      {...pausedReplyControls(
+        activePausedReply(replyPaused, sessionLoading),
+        busyAction,
+        canSteer ? () => steerDraft('steer') : undefined
+      )}
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
@@ -1927,7 +1951,10 @@ export const ChatBar = memo(function ChatBar({
                       draftRef={draftRef}
                       guidedChat={guidedChat}
                       input={input}
-                      inputRowClass={cn('composer-input-row grid w-full', controlRowGridClass(singleColumn, redesigned || stacked))}
+                      inputRowClass={cn(
+                        'composer-input-row grid w-full',
+                        controlRowGridClass(singleColumn, redesigned || stacked)
+                      )}
                       model={state.model}
                       onChangeCwd={onChangeCwd}
                       onRemoveAttachment={onRemoveAttachment}

@@ -158,7 +158,7 @@ describe('failureText', () => {
     const lines = [
       '  Warnings (2 files skipped):',
       '  memories/MEMORY.md: [Errno 13] Permission denied',
-      "  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path",
+      '  _external/.honcho/config.json: left out because no memory provider installed when this import started declares this path',
       '',
       "Import incomplete: 2 file(s) were not restored (see Warnings above). This import installed memory provider plugin 'honcho'; running the same import again may restore 1 of them.",
       '  hermes -p default import --force --keep-host -- /cloud/backups/transfer-upload.zip',
@@ -168,7 +168,7 @@ describe('failureText', () => {
     expect(failureText(lines).split('\n')).toEqual([
       'Warnings (2 files skipped):',
       'memories/MEMORY.md: [Errno 13] Permission denied',
-      "_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path"
+      '_external/.honcho/config.json: left out because no memory provider installed when this import started declares this path'
     ])
   })
 })

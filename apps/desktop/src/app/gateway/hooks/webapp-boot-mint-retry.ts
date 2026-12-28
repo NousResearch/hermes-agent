@@ -120,7 +120,9 @@ export async function decideBootRetry(input: BootRetryDecisionInput): Promise<Bo
 
   if (input.stage === 'dialing' || (await input.bootFailureIsRetryable())) {
     return {
-      delayMs: reconnectBackoffDelayMs(input.attempt, { baseDelayMs: input.defaultBaseDelayMs ?? BOOT_RETRY_BASE_DELAY_MS }),
+      delayMs: reconnectBackoffDelayMs(input.attempt, {
+        baseDelayMs: input.defaultBaseDelayMs ?? BOOT_RETRY_BASE_DELAY_MS
+      }),
       retry: true
     }
   }

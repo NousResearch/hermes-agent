@@ -497,6 +497,8 @@ def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, mon
      {"env": {"GOOGLE_APPLICATION_CREDENTIALS": "${HOME}/.config/gcloud/sa.json"}}),
     ("token: /8f3kd9sKd0alsQ7mZx41", {"token": "***"}),
     ("token: ${HOME}/8f3kd9sKd0alsQ7mZx41", {"token": "***"}),
+    ("token: 'C:\\8f3kd9sKd0alsQ7mZx41'", {"token": "***"}),
+    ("api_key: ${MY_KEY:-short12}", {"api_key": "***"}),
     ("token: default\napi_key: Bearer ${MY_KEY}", {"token": "default", "api_key": "Bearer ${MY_KEY}"}),
     (f"api_key: {{primary: [{_OPAQUE}]}}", {"api_key": {"primary": ["***"]}}),
     ("args: ['--token=short12', '--verbose']", {"args": ["--token=***", "--verbose"]}),
@@ -533,6 +535,19 @@ def test_export_judges_a_config_field_on_its_key_and_parsed_value(tmp_path, monk
     config = hermes_yaml.safe_load(text)
     config.pop("model", None)
     assert config == expected
+
+
+@pytest.mark.parametrize("path", [
+    r"C:\Users\u\sa.json", "C:/Users/u/sa.json", r"${USERPROFILE}\gcloud\sa.json", r"\\srv\share\sa.json", "${A}${B}/sa.json"])
+def test_export_keeps_a_windows_or_referenced_path_of_a_credential_file(tmp_path, monkeypatch, path):
+    import hermes_yaml
+
+    _scrubme(tmp_path, monkeypatch,
+             f"env: {{GOOGLE_APPLICATION_CREDENTIALS: '{path}'}}\nbase_url: https://llm.example.test/v1\n")
+
+    text = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["config.yaml"].decode("utf-8")
+
+    assert hermes_yaml.safe_load(text)["env"] == {"GOOGLE_APPLICATION_CREDENTIALS": path}
 
 
 def test_export_scrubs_the_rest_of_a_config_beside_a_masked_list(tmp_path, monkeypatch):

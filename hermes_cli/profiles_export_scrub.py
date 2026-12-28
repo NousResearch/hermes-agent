@@ -99,9 +99,10 @@ def _mask_secret_envelopes(text: str) -> str:
 
 # What a credential field may hold that is no credential: nothing, a reference config loading resolves
 # (``${VAR}``, ``Bearer ${VAR}``, ``op://…``), a template or env lookup, a docs sample, a switch.
-# ``$VAR`` is not on the list: config loading does not expand it, so there it is the literal value.
+# ``$VAR`` and ``${VAR:-default}`` are not on the list: config loading expands neither, so there each is
+# the literal value.
 _NOT_A_CREDENTIAL_RE = re.compile(
-    r"\s*|\*\*\*|(?:[a-z]+\s+)?(?:\$\{[^}]+\}|\{\{[^}]+\}\})|op://.+|(?:os\.(?:getenv|environ)|process\.env)\b.*"
+    r"\s*|\*\*\*|(?:[a-z]+\s+)?(?:\$\{(?![^}]*:-[^}])[^}]+\}|\{\{[^}]+\}\})|op://.+|(?:os\.(?:getenv|environ)|process\.env)\b.*"
     r"|<[a-z]+(?:[ _-][a-z]+)*>|true|false|yes|no|on|off|null|none|default", re.IGNORECASE)
 # Beside a credential: the name of an env var, a host with or without a port.
 _NAME_OR_HOST_RE = re.compile(
@@ -191,7 +192,8 @@ def _is_literal_credential(name: str, value: object, role: str) -> bool:
     if not role or value is None or isinstance(value, bool):
         return False
     text = getattr(value, "value", value)  # ``!!str 123`` loads as a TaggedScalar
-    path = re.sub(r"^\$\{[^}]+\}(?=/)", "", text) if isinstance(text, str) else ""  # ``${HOME}/…``
+    # ``${HOME}/…``, ``C:\Users\…`` and ``\\server\share`` are judged like ``/home/…``.
+    path = re.sub(r"^(?:(?:\$\{[^}]+\})+|[A-Za-z]:)(?=[\\/])", "", text).replace("\\", "/") if isinstance(text, str) else ""
     if role == _NAMED and path.startswith(("/", "~/")):
         line = f"{name or 'token'}: {path}"
     elif role == _NAMED:

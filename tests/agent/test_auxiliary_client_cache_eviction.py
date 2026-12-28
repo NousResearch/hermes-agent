@@ -90,10 +90,7 @@ def test_pool_rotation_evicts_client_built_with_revoked_credential(monkeypatch):
     pool.mark_exhausted_and_rotate.assert_called_once()
 
 
-@pytest.mark.parametrize("turns", [0, 1], ids=["one-login", "other-login"])
-def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tmp_path):
-    """An ``auto`` client is cached under ``auto`` and keyed on the chat's login, but Codex builds it with the pool's next pick.
-    When that login ran out, rotation dropped only ``openai-codex`` clients: the retry sent the spent login again."""
+def _compression_route(monkeypatch, tmp_path, strategy, summary):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.delenv("HERMES_CODEX_BASE_URL", raising=False)
     monkeypatch.setattr(aux, "_client_cache", {})
@@ -101,7 +98,7 @@ def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tm
     first, second = (_jwt(name, name, now + 7200) for name in ("first", "second"))
     _write_store(tmp_path, {"access_token": first, "refresh_token": "rt-1"}, _iso(now), {"access_token": second, "refresh_token": "rt-2"})
     (tmp_path / "config.yaml").write_text(json.dumps({
-        "model": {"provider": "openai-codex", "default": "gpt-5"}, "credential_pool_strategies": {"openai-codex": "round_robin"}}), encoding="utf-8")
+        "model": {"provider": "openai-codex", "default": "gpt-5"}, "credential_pool_strategies": {"openai-codex": strategy}}), encoding="utf-8")
     sent, spent = [], set()
 
     def send(client, kwargs, **_route):
@@ -111,13 +108,22 @@ def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tm
             error.status_code = 429
             error.body = {"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached", "resets_at": int(now) + 3600}}
             raise error
-        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="summary", tool_calls=None), finish_reason="stop")])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=summary(), tool_calls=None), finish_reason="stop")])
+
+    monkeypatch.setattr(aux, "_relay_sync_completion", send)
+    return first, sent, spent
+
+
+@pytest.mark.parametrize("turns", [0, 1], ids=["one-login", "other-login"])
+def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tmp_path):
+    """An ``auto`` client is cached under ``auto`` and keyed on the chat's login, but Codex builds it with the pool's next pick.
+    When that login ran out, rotation dropped only ``openai-codex`` clients: the retry sent the spent login again."""
+    first, sent, spent = _compression_route(monkeypatch, tmp_path, "round_robin", lambda: "summary")
 
     def summarize():
         return aux.call_llm(task="compression", messages=[{"role": "user", "content": "hi"}], main_runtime={
             "provider": "openai-codex", "model": "gpt-5", "base_url": DEFAULT_CODEX_BASE_URL, "api_key": first, "api_mode": "codex_responses"})
 
-    monkeypatch.setattr(aux, "_relay_sync_completion", send)
     for _ in range(turns):  # another session's turn moves round_robin on
         load_pool("openai-codex").select()
     summarize()
@@ -129,6 +135,44 @@ def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tm
     del sent[:]
     summarize()
     assert not spent & set(sent), "a later call went back to the spent login"
+
+
+@pytest.mark.parametrize("strategy", ["round_robin", "fill_first"])
+def test_compaction_keeps_the_generated_summary_after_rotation(strategy, monkeypatch, tmp_path, request):
+    """A completed compaction can still lose its summary: check the saved text, not just the retry."""
+    from agent.context_compressor import ContextCompressor
+
+    def summary():
+        return f"## Goal\nHandoff {turn}\n" + "\n".join(f"- Preserve decision {i} for the next turn." for i in range(25))
+
+    _, sent, spent = _compression_route(monkeypatch, tmp_path, strategy, summary)
+    pool = load_pool("openai-codex")
+    if strategy == "fill_first":
+        # A sibling already holds the first login. Chat leases the second; auto still prefers the first.
+        sibling = pool.acquire_lease()
+        assert sibling
+        request.addfinalizer(lambda: pool.release_lease(sibling))
+        chat = pool.acquire_lease()
+        assert chat and chat != sibling
+        request.addfinalizer(lambda: pool.release_lease(chat))
+        entry = next(e for e in pool.entries() if e.id == chat)
+    else:
+        entry = pool.select()  # auto will take the next pick
+    compressor = ContextCompressor(model="gpt-5", provider="openai-codex", api_key=entry.runtime_api_key,
+                                   base_url=DEFAULT_CODEX_BASE_URL, api_mode="codex_responses", quiet_mode=True)
+    for turn in (1, 2, 3):
+        sent.clear()
+        history = [{"role": role, "content": f"Turn {turn}, item {i}: " + "project notes " * 200}
+                   for i in range(70) for role in ("user", "assistant")]
+        result = compressor.compress(history, current_tokens=190_000, force=True)
+        assert any(f"Handoff {turn}" in m["content"] for m in result)
+        if turn == 1:
+            assert sent[-1] != entry.runtime_api_key
+            spent.add(sent[-1])
+        elif turn == 2:
+            assert sent[0] in spent and sent[-1] not in spent
+        else:
+            assert sent and spent.isdisjoint(sent)
 
 
 @pytest.mark.parametrize("eviction", ["same-route", "other-provider", "other-profile"])

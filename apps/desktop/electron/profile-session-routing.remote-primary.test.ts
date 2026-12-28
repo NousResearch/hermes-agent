@@ -9,7 +9,7 @@ import {
 } from './profile-session-routing'
 
 // A remote URL gateway as the registry primary with This device saved beside it (a laptop whose
-// Desktop points at a home server). The e2e twin is e2e/core/remote-primary-sidebar-machines.spec.ts.
+// Desktop points at a home server).
 
 test('a window on a URL primary keeps This device listed (remote primary, local secondary)', async () => {
   // The registry primary "studio" is a URL gateway the primary backend serves, so it is never a pooled

@@ -240,11 +240,12 @@ async def test_skipped_attachment_notice_is_the_only_message_and_not_for_a_bot(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("streamed", [True, False])
+@pytest.mark.parametrize("streamed, admitted", [(True, False), (False, False), (False, True)])
 @pytest.mark.parametrize("terminal_is_bot, notices", [(False, 1), (True, 0)])
 async def test_queued_chain_notice_follows_the_author_its_last_reply_answers(
-        workspace, monkeypatch, tmp_path, streamed, terminal_is_bot, notices):
-    """A reply to a queued chain answers its last message, so that author decides, not the opener."""
+        workspace, monkeypatch, tmp_path, streamed, admitted, terminal_is_bot, notices):
+    """A reply to a queued chain answers its last message, so that author decides, not the opener.
+    An ``admitted`` turn runs on a restored copy; the adapter sends from the event it still holds."""
     from tests.gateway.test_gateway_silence_tokens import _runner
 
     def source(is_bot):
@@ -268,7 +269,13 @@ async def test_queued_chain_notice_follows_the_author_its_last_reply_answers(
         opener, opener.source, "agent:main:telegram:group:c", 1)
     assert (response is None) == streamed
     if response:
-        await _reply(adapter, opener, response)
+        waiting = opener
+        if admitted:
+            from types import SimpleNamespace
+            from gateway.session_ingress import _hand_over_turn_marker
+            waiting = MessageEvent(text="send it", source=opener.source, message_id="42")
+            await _hand_over_turn_marker(SimpleNamespace(marker_adopters={"row": waiting}), "row", opener)
+        await _reply(adapter, waiting, response)
     assert warning.await_count == notices
 
 

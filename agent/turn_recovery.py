@@ -17,11 +17,11 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.anthropic_credentials import is_native_anthropic_host
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
+from agent.anthropic_credentials import is_native_anthropic_host
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
@@ -1240,10 +1240,7 @@ def max_retries_exhausted_result(
     conversation_history: Any, api_call_count: int, approx_tokens: int, provider: Any,
     base_url: Any, model: Any, delivered: str = "",
 ) -> dict[str, Any]:
-    """Terminal path once retries, transport recovery and fallback all failed: flush the
-    trace, emit the billing / rate-limit / generic status, print stream-drop or thinking-timeout
-    guidance (the latter wins), persist, build the result with ``failure_reason`` /
-    ``failure_retryable`` / ``billing_block``."""
+    """Persist the turn and report the failure once retries, transport recovery and fallback are exhausted."""
     # Result/guidance helpers stay in the loop module (tests import + patch them there).
     from agent.conversation_loop import (
         _billing_block_dict, _billing_or_entitlement_message, _billing_terminal_label,
@@ -1329,8 +1326,7 @@ def max_retries_exhausted_result(
             provider, base_url, model, _billing_guidance, unverified=_billing_unverified
         )
     else:
-        # Every surface reads final_response (the 💡 lines above are CLI-only), so the chat
-        # text carries the plain what-happened + next step itself.
+        # Only the CLI shows the hints above; every surface needs the next step in final_response.
         _final_response = exhausted_copy(
             classified.reason.value, label=provider_label_for(provider), attempts=attempts, error=api_error,
             summary=_final_summary, reset_seconds=_retry_reset_seconds(agent, api_error, classified, base_url),
@@ -1542,11 +1538,7 @@ def compute_error_backoff(
 
 
 def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any) -> bool:
-    """True when an attended session on the free model meets a cooldown longer than a person
-    sits through. The free tier's pause is service-wide: a 600 s retry met a second 429 while its
-    1069 s window ran, so the caller ends the attempt cycle now (fallback, or the reset time and
-    the sign-in / model doors). Unattended runs keep waiting. The separate Claude subscription
-    cutoff uses the plan's reset rather than just the request's ``Retry-After``."""
+    """End an attended free-model turn rather than wait out a long service-wide cooldown."""
     from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model

@@ -26,9 +26,7 @@ export function registerPrimaryGatewayRecovery(
   }
 }
 
-export function recoverRegisteredPrimaryGateway(
-  gateway: HermesGateway
-): Promise<PrimaryGatewayRecoveryResult> | null {
+export function recoverRegisteredPrimaryGateway(gateway: HermesGateway): Promise<PrimaryGatewayRecoveryResult> | null {
   const handler = primaryRecoveryHandlers.get(gateway)
 
   return handler ? handler() : null
@@ -81,7 +79,9 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
 
     return inFlight
       .catch(() => undefined)
-      .then(() => (activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
+      .then(() =>
+        activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined
+      )
   }
 
   const handler = activeHandler

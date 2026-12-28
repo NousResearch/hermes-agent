@@ -1612,6 +1612,8 @@ def _deliver_standalone(
             target_errors.append(f"relay delivery to {t.where} failed")
         delivery_errors.extend(target_errors)
         return
+    if _hold_for_peer(t, content, media_files, target_errors, delivery_errors):
+        return True
     result, err = _standalone_send(t, content, media_files)
     partial = False
     if err is None and result and result.get("error"):
@@ -1994,5 +1996,5 @@ from cron.scheduler_delivery_media import _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (
-    _queue_for_live_reconnect, _standalone_send)
+    _hold_for_peer, _queue_for_live_reconnect, _standalone_send)
 from cron import scheduler_delivery_unloaded as _unloaded

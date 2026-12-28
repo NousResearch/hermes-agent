@@ -192,3 +192,13 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
 from cron import scheduler as _sched
 from cron import scheduler_delivery as _delivery
 from cron import scheduler_script as _script
+
+
+def _hold_for_peer(t: _TargetDelivery, content: str, media_files: list, target_errors: list, delivery_errors: list) -> bool:
+    """The live adapter refused the text until the recipient writes again: owe it now. The standalone sender
+    talks to the same platform, and its own failure would only hide why the text has to wait."""
+    from gateway.delivery_ledger import is_peer_wait
+    if not is_peer_wait(t.live_error) or not _queue_for_live_reconnect(t, content, media_files, delivery_errors):
+        return False
+    delivery_errors.extend(target_errors)
+    return True

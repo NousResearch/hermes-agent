@@ -4,11 +4,13 @@ Entitlement-failure detection, xAI subscription decoration, structured-detail co
 redaction of provider error payloads.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import functools
 import json
 import re
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
+from agent.redaction.cut import hidden_head
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -37,6 +39,15 @@ def is_provider_stream_parse_error(error: BaseException) -> bool:
     """True for a provider stream-parse ``ValueError`` (see ``PROVIDER_STREAM_PARSE_MARKERS``)."""
     return (isinstance(error, ValueError) and not isinstance(error, (UnicodeEncodeError, json.JSONDecodeError))
             and any(marker in str(error).lower() for marker in PROVIDER_STREAM_PARSE_MARKERS))
+
+
+def html_page_title(text: str) -> Optional[str]:
+    """The ``<title>`` of an HTML page found in *text*, ``""`` when the page has none; None when *text*
+    carries no HTML page."""
+    if not re.search(r"<!doctype|<html", text, re.IGNORECASE):
+        return None
+    m = re.search(r"<title[^>]*>([^<]+)</title>", text, re.IGNORECASE)
+    return " ".join(m.group(1).split()) if m else ""
 
 
 # Offline DNS failures are wrapped in a generic "Connection error" by SDKs — inspect the chain.
@@ -73,12 +84,28 @@ def _http_prefix(error: Exception) -> str:
     return f"HTTP {status_code}: " if status_code else ""
 
 
+class _BindsAgentProvider:
+    """Static-style method that also receives ``provider=<agent.provider>`` when called on an agent.
+
+    Class access (``ApiErrorSummaryMixin._summarize_api_error(err)``) returns the plain function, and
+    callers keep the one-argument call shape, so one-argument stubs set on an instance still work.
+    """
+
+    def __init__(self, func):
+        self._func = func
+
+    def __get__(self, obj, objtype=None):
+        if obj is None:
+            return self._func
+        return functools.partial(self._func, provider=getattr(obj, "provider", None))
+
+
 class ApiErrorSummaryMixin:
     """Provider error -> user/log-safe summary (see module docstring)."""
 
     @staticmethod
     def _is_entitlement_failure(
-        error_context: Optional[Dict[str, Any]], status_code: Optional[int]
+        error_context: Optional[dict[str, Any]], status_code: Optional[int]
     ) -> bool:
         """Detect subscription/entitlement 401/403s that masquerade as auth failures.
 
@@ -151,12 +178,12 @@ class ApiErrorSummaryMixin:
             return ""
         return str(value)
 
-    @staticmethod
-    def _summarize_api_error(error: Exception) -> str:
+    @_BindsAgentProvider
+    def _summarize_api_error(error: Exception, provider: Optional[str] = None) -> str:
         """Extract a human-readable one-liner from an API error.
 
-        Cloudflare HTML pages → ``<title>``; network/DNS failures (even SDK-wrapped) → offline hint; else
-        truncated str(error).
+        Cloudflare HTML pages → ``<title>``; network/DNS failures (even SDK-wrapped) → offline hint;
+        transport timeouts → connect/read phase plus the setting to raise; else truncated str(error).
         """
         raw = str(error)
 
@@ -171,24 +198,28 @@ class ApiErrorSummaryMixin:
                 )
             current = current.__cause__ or current.__context__
 
+        from agent.timeout_error_summary import summarize_timeout_error
+        timeout_summary = summarize_timeout_error(error, provider)
+        if timeout_summary is not None:
+            return timeout_summary
+
         if is_provider_stream_parse_error(error):
             return f"Malformed provider streaming response: {raw[:300]}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
-        if "<!DOCTYPE" in raw or "<html" in raw:
-            m = re.search(r"<title[^>]*>([^<]+)</title>", raw, re.IGNORECASE)
-            title = m.group(1).strip() if m else "HTML error page (title not found)"
+        title = html_page_title(raw)
+        if title is not None:
             ray = re.search(r"Cloudflare Ray ID:\s*<strong[^>]*>([^<]+)</strong>", raw)
             parts = [prefix[:-2]] if prefix else []
-            parts.append(title)
+            parts.append(title or "HTML error page (title not found)")
             if ray:
                 parts.append(f"Ray {ray.group(1).strip()}")
             return " — ".join(parts)
 
         # GeminiAPIError already composes a clean one-liner with guidance; don't re-extract the raw body.
         if type(error).__name__ == "GeminiAPIError":
-            return redact_sensitive_text(raw[:1000])
+            return hidden_head(raw, 1000, redact_sensitive_text)
 
         # JSON body errors from OpenAI/Anthropic SDKs
         body = getattr(error, "body", None)
@@ -217,10 +248,10 @@ class ApiErrorSummaryMixin:
                 if isinstance(payload, dict):
                     err = payload.get("error")
                     if isinstance(err, dict) and err.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(err['message'])[:300]}")
+                        return hidden_head(f"{prefix}{err['message']}", len(prefix) + 300, redact_sensitive_text)
                     if payload.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(payload['message'])[:300]}")
-                return redact_sensitive_text(f"{prefix}{snippet[:300]}")
+                        return hidden_head(f"{prefix}{payload['message']}", len(prefix) + 300, redact_sensitive_text)
+                return hidden_head(f"{prefix}{snippet}", len(prefix) + 300, redact_sensitive_text)
 
         # Fallback: truncate the raw string but give more room than 200 chars
         return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")

@@ -38,7 +38,7 @@ def multiplex_home(tmp_path, monkeypatch):
 def _probe(seen: dict):
     def probe() -> int:
         from hermes_cli.auth_nous import _nous_portal_env_override
-        seen["scope_installed"] = secret_scope._SECRET_SCOPE.get() is not None
+        seen["scope_installed"] = secret_scope.current_secret_scope() is not None
         seen["portal_override"] = _nous_portal_env_override()
         return 1
     return probe
@@ -59,7 +59,7 @@ def _run_warmup(monkeypatch, *, multiplex: bool) -> dict:
         await _Runner(multiplex=multiplex)._warm_turn_prerequisites()
         # Same task as the warm-up (asyncio.run copies the context, so the caller's view proves nothing).
         from hermes_constants import get_hermes_home_override
-        seen["scope_after"] = secret_scope._SECRET_SCOPE.get()
+        seen["scope_after"] = secret_scope.current_secret_scope()
         seen["home_override_after"] = get_hermes_home_override()
 
     asyncio.run(drive())
@@ -89,12 +89,18 @@ def test_single_profile_warmup_keeps_environ_semantics(tmp_path, monkeypatch):
     assert seen["portal_override"] == PORTAL
 
 
-def test_multiplex_free_tier_bootstrap_runs_inside_the_launch_profile_scope(multiplex_home, monkeypatch):
-    """The free-tier bootstrap mints the Portal identity at boot through the same override; it is the
-    sibling unscoped executor hop and gets the same binding."""
+def test_background_warmup_tail_reads_skills_inside_the_launch_profile_scope(multiplex_home, monkeypatch):
+    """The tail outlives the required warm-up's binding, so it needs its own on its executor thread."""
+    from agent import process_bootstrap, skill_commands
     seen: dict = {}
-    runner = _Runner(multiplex=True)
-    runner._start_free_tier_bootstrap = _probe(seen)
-    asyncio.run(runner._run_free_tier_bootstrap())
-    assert seen["scope_installed"] is True
-    assert seen["portal_override"] == PORTAL
+    monkeypatch.setattr(gateway_run, "_warm_turn_machinery_sync", lambda: 1)
+    monkeypatch.setattr(process_bootstrap, "warm_openai_sdk", lambda: None)
+    monkeypatch.setattr(skill_commands, "warm_auto_load_lookup", _probe(seen))
+
+    async def drive() -> None:
+        runner = _Runner(multiplex=True)
+        await runner._warm_turn_prerequisites()
+        await runner._sdk_warmup_task
+
+    asyncio.run(drive())
+    assert seen == {"scope_installed": True, "portal_override": PORTAL}

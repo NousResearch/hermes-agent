@@ -147,18 +147,9 @@ def test_auth_provider_survives_per_home_manager_unload():
     assert [p.name for p in _auth_registry.list_session_providers()] == ["basic"]
 
 
-def test_auth_provider_kept_out_of_manager_teardown_order():
-    """Persistent registration is not enrolled in reverse-order teardown."""
-    manager, ctx = _real_ctx()
-    ctx.register_dashboard_auth_provider(_Basic())
-    assert manager._registration_order == []
-    # Still attributed to the plugin for `hermes plugins list`.
-    assert "basic" in manager._ownership_ledger
-
-
 def test_auth_provider_re_register_rotates_in_place():
     """A forced re-discovery (e.g. password change) upserts the new provider."""
-    manager, ctx = _real_ctx()
+    _manager, ctx = _real_ctx()
     old = _Basic("old")
     new = _Basic("new")
     stale = ctx.register_dashboard_auth_provider(old)

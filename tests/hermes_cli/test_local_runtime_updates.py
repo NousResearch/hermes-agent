@@ -8,6 +8,9 @@ import pm
 from pm import paths
 from pm.lock import Facts, Lockfile
 from pm.store import tree_digest
+from tests.hermes_cli import test_local_download_jobs
+
+client = test_local_download_jobs.client
 
 
 @pytest.fixture
@@ -57,6 +60,65 @@ def test_status_uses_pm_pin_and_ignores_legacy_tag(runtime_env, monkeypatch):
     assert not lm.local_models_status()["update_available"]
 
 
+@pytest.mark.parametrize("enabled, staged, stop_during_install", [
+    (True, True, None), (False, True, None), (True, False, None),
+    (True, True, "current"), (True, True, "other"),
+])
+def test_install_after_bundle_upgrade_resumes_only_enabled_staged_models(
+    runtime_env, client, tmp_path, monkeypatch, enabled, staged, stop_during_install,
+):
+    from hermes_cli.local_runtime import bootstrap, supervisor
+    from hermes_cli.web_routers import local_models as lm
+
+    store, lock = runtime_env
+    shipped = tmp_path / "payload" / "tools"
+    shipped.mkdir(parents=True)
+    (shipped.parent / "manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(paths, "store_root", lambda: shipped)
+    assert paths.writable_store_root() == store
+    store.parent.mkdir(parents=True, exist_ok=True)
+    (store.parent / "config.yaml").write_text(
+        f"local_runtime:\n  backend: cpu\n  enabled: {str(enabled).lower()}\nmodel:\n  provider: llamacpp\n  default: mine\n",
+        encoding="utf-8",
+    )
+    if staged:
+        bootstrap.models_dir().mkdir(parents=True, exist_ok=True)
+        (bootstrap.models_dir() / "mine.gguf").write_bytes(b"GGUF")
+    installs, starts = [], []
+
+    def install(name, **kwargs):
+        installs.append((name, kwargs["explicit"]))
+        if stop_during_install == "current":
+            lm._set_runtime_enabled(False)
+        elif stop_during_install == "other":
+            other = store.parent / "profiles" / "other"
+            other.mkdir(parents=True)
+            (other / "config.yaml").write_text("local_runtime:\n  enabled: true\n", encoding="utf-8")
+            with lm._config_profile_scope("other"):
+                lm._stop_server()
+                assert not lm._runtime_section()["enabled"]
+        record_engine(store, lock.version(name), "a" * 64)
+
+    monkeypatch.setattr(pm, "ensure", install)
+    monkeypatch.setattr(bootstrap, "_SUPERVISOR", None)
+    monkeypatch.setattr(bootstrap, "_SERVING_ENGINE", None)
+    monkeypatch.setattr(bootstrap, "_generate_presets", lambda *args, **kwargs: None)
+    monkeypatch.setattr(bootstrap, "_start_idle_sweeper", lambda *args: None)
+    monkeypatch.setattr(supervisor.LlamaServerSupervisor, "start", lambda self: starts.append(self.binary))
+    assert bootstrap.ensure_local_runtime(lm.config_mod.load_config()) is None
+    assert not installs and not starts
+    job = client.post("/api/local-models/runtime/install", json={}).json()
+    result = test_local_download_jobs.poll(client, job["job_id"])
+    assert result["status"] == "done", result
+    assert installs == [("llamacpp-cpu", True)]
+    should_start = enabled and staged and not stop_during_install
+    assert starts == ([pm.installed_package("llamacpp-cpu").binary] if should_start else [])
+    status = lm.local_models_status()
+    assert status["active_model_id"] == "mine"
+    assert status["enabled"] is (enabled and stop_during_install != "current")
+    assert not list(shipped.iterdir())
+
+
 def test_boot_uses_previous_pm_engine_without_installing(runtime_env, monkeypatch):
     from hermes_cli.local_runtime import bootstrap, endpoint, supervisor
 
@@ -64,7 +126,7 @@ def test_boot_uses_previous_pm_engine_without_installing(runtime_env, monkeypatc
     binary = record_engine(store, "10362")
     monkeypatch.setattr(bootstrap, "_SUPERVISOR", None)
     monkeypatch.setattr(endpoint, "_state_endpoint", lambda: None)
-    monkeypatch.setattr(bootstrap, "_generate_presets", lambda *args: None)
+    monkeypatch.setattr(bootstrap, "_generate_presets", lambda *args, **kwargs: None)
     monkeypatch.setattr(bootstrap, "_start_idle_sweeper", lambda *args: None)
 
     def forbidden(*args, **kwargs):

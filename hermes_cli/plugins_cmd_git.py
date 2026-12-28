@@ -8,6 +8,7 @@ imported late here, never at module level).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import threading
@@ -264,8 +265,12 @@ def _run_plugin_git(
     a network verb talks to; it runs anonymously first and a stored user credential for that host
     is attached only when the remote refuses anonymous access (private repos)."""
     from hermes_cli.git_credentials import run_git_with_credential_fallback
+    from hermes_cli.update_custody import GIT_NO_DETACH
+
+    # Fetches (including lazy ones during checkout) must not leave a repack writing
+    # into a staging or preview clone after its caller starts removing it.
     return run_git_with_credential_fallback(
-        [git_exe, *args], auth_url, env=noninteractive_git_env(), capture_output=True, text=True,
+        [git_exe, *GIT_NO_DETACH, *args], auth_url, env=noninteractive_git_env(), capture_output=True, text=True,
         encoding='utf-8', errors='replace', timeout=timeout, cwd=str(target))
 
 
@@ -324,6 +329,26 @@ def _autostash_dirty_tree(git_exe: str, target: Path) -> tuple[str, str]:
     return post_stash, ""
 
 
+def _foreign_checkout_error(git_exe: str, target: Path) -> str:
+    """Why *target* is not its own git checkout, or "" when git resolves it to itself.
+
+    A damaged plugin .git makes git walk up to an enclosing repo (a git-managed home); stashing,
+    resetting or checking out there would act on the user's files, not the plugin (#146032)."""
+    top = _pc()._run_plugin_git(git_exe, target, "rev-parse", "--show-toplevel")
+    if top.returncode == 0 and os.path.normcase(os.path.realpath(top.stdout.strip())) == os.path.normcase(
+            os.path.realpath(target)):
+        return ""
+    return (f"{target} is not its own git checkout (git resolves it to "
+            f"{top.stdout.strip() or 'no repository'}); reinstall the plugin from its source.")
+
+
+def _refuse_foreign_checkout(git_exe: str, target: Path) -> None:
+    """Raise PluginOperationError unless git resolves *target* to itself."""
+    foreign = _foreign_checkout_error(git_exe, target)
+    if foreign:
+        raise _pc().PluginOperationError(foreign)
+
+
 def _git_pull_plugin_dir(target: Path) -> tuple[bool, str]:
     """``git pull --ff-only`` a plugin checkout, autostashing local edits (users patch installed
     plugins in place, and a plain ff-only pull would then refuse forever).
@@ -338,6 +363,9 @@ def _git_pull_plugin_dir(target: Path) -> tuple[bool, str]:
     if not git_exe:
         return False, "git is not installed or not in PATH."
     try:
+        foreign = _foreign_checkout_error(git_exe, target)
+        if foreign:
+            return False, foreign
         stash_sha, err = _autostash_dirty_tree(git_exe, target)
         if err:
             return False, err

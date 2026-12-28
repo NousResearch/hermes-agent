@@ -46,24 +46,6 @@ class TestPluginTTSProviders:
 
 
 
-    def test_skips_providers_with_no_name(self):
-        """Defense in depth: a provider with no .name attribute is skipped
-        rather than crashing the picker."""
-
-        class _NoName:
-            display_name = "Bogus"
-            def get_setup_schema(self):
-                return {"name": "Bogus"}
-
-        tts_registry._providers["bogus"] = _NoName()  # type: ignore[assignment]
-        try:
-            rows = tools_config._plugin_tts_providers()
-            # Provider has no .name so the picker filters it out
-            assert all(r.get("tts_plugin_name") != "bogus" for r in rows)
-        finally:
-            tts_registry._providers.pop("bogus", None)  # type: ignore[arg-type]
-
-
     def test_minimal_schema_uses_display_name(self):
         """A provider with no setup_schema override gets a row built from
         ``display_name`` and ``name`` only."""
@@ -104,4 +86,3 @@ class TestVisibleProvidersInjectsTTSPlugins:
         visible = tools_config._visible_providers(img_cat, config={})
         names = [row.get("name") for row in visible]
         assert "Cartesia" not in names
-

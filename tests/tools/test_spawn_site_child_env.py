@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tests.tools._child_env_fixtures import child_env  # noqa: F401
+from tests.tools._child_env_fixtures import child_env
 
 _TIER1 = ("TELEGRAM_BOT_TOKEN", "GATEWAY_RELAY_SECRET")
 _PROVIDER = "OPENAI_API_KEY"
@@ -82,7 +82,7 @@ def test_third_party_children_never_see_hermes_credentials(child_env, monkeypatc
     elif site == "lsp_npm_install":
         from agent.lsp import install
 
-        with patch.object(install, "find_node_executable", return_value=str(probe)):
+        with patch("pm.npm_command", side_effect=lambda env: (str(probe), env)):
             install._install_npm("probe-language-server", "probe")
     elif site == "buzz_cli":
         from plugins.platforms.buzz.adapter import _exec_buzz

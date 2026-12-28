@@ -10,7 +10,7 @@ from cron.worker_bootstrap import worker_bootstrap as _boot_external_worker
 
 _boot_external_worker()
 
-from cron.jobs import (  # noqa: E402
+from cron.jobs import (
     create_job,
     get_job,
     list_jobs,
@@ -22,18 +22,32 @@ from cron.jobs import (  # noqa: E402
     rearm_oneshot,
     JOBS_FILE,
 )
-from cron.scheduler import tick  # noqa: E402
+from cron.scheduler import tick
+
+# Everything a run does after its body (status + next run, execution ledger, incidents, failure
+# copy, response/media repair, the worker's delivery queue) runs minutes after the job started. A
+# process spanning an in-place `hermes update` would resolve a first-time import there against the
+# NEW file on disk while its cached siblings are OLD (`cannot import name ...`), after the output
+# was written and before it was recorded or delivered. Load that tail with the package so it stays
+# on the generation this process booted on (tests/cron/test_completion_tail_imports.py).
+from cron import (
+    delivery_outcome, delivery_queue, incidents, lifecycle_guard, notepad, occurrences, quota_hold,
+    scheduler_authority, scheduler_failure_copy, scheduler_worker_failure, unreachable_retry,
+)
+from gateway import media_policy, media_repair, response_filters
+from gateway.outbound import send  # explicit `deliver: <platform>:<chat>` targets resolve and send here
+from hermes_cli import sqlite_util
 
 __all__ = [
+    "JOBS_FILE",
     "create_job",
     "get_job",
     "list_jobs",
-    "remove_job",
-    "update_job",
     "pause_job",
-    "resume_job",
-    "trigger_job",
     "rearm_oneshot",
+    "remove_job",
+    "resume_job",
     "tick",
-    "JOBS_FILE",
+    "trigger_job",
+    "update_job",
 ]

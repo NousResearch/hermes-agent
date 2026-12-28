@@ -31,6 +31,27 @@ def cli_stub(monkeypatch):
     return cli, emitted
 
 
+def test_deltas_do_not_read_back_the_whole_turn(cli_stub):
+    cli, _ = cli_stub
+    reads = []
+
+    class CountReads(type(cli)):
+        def __getattribute__(self, name):
+            if name == "_streamed_text_this_turn":
+                reads.append(name)
+            return super().__getattribute__(name)
+
+    cli.__class__ = CountReads
+    cli._streamed_text_this_turn = ""
+    for text in ("First", " line.\n", None, "日本", "語\n"):
+        cli._stream_delta(text)
+    assert not reads
+    assert cli._streamed_text_this_turn == "First line.\n日本語\n"
+    cli._streamed_text_this_turn = ""
+    cli._stream_delta("Next turn.\n")
+    assert cli._streamed_text_this_turn == "Next turn.\n"
+
+
 def test_answer_streams_before_turn_end_after_reasoning(cli_stub):
     """#47116: with show_reasoning on, the reasoning box closes on the first content token so the
     answer streams mid-turn instead of being held until end of turn."""

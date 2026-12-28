@@ -1,18 +1,18 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
-import { normalizeSvgSize, svgSize } from './svg-image'
-
-// Real mermaid 11.16 render output shape (verified against the installed
-// package): width="100%" + inline style="max-width: Npx" + viewBox.
-const MERMAID_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" class="flowchart" style="max-width: 260.34375px;" viewBox="0 0 260.34375 70" role="graphics-document document"><g><rect x="0" y="0" width="260.34375" height="70" fill="#eee"/></g></svg>`
+import { svgImageSrc, svgSize } from './svg-image'
 
 describe('svgSize', () => {
   it('reads explicit pixel width/height', () => {
     expect(svgSize('<svg width="312" height="90"><rect/></svg>')).toEqual({ width: 312, height: 90 })
   })
 
-  it('falls back to the viewBox when width is a percentage (mermaid)', () => {
-    expect(svgSize(MERMAID_SVG)).toEqual({ width: 260.34375, height: 70 })
+  it('falls back to the viewBox when width is a percentage', () => {
+    expect(svgSize('<svg width="100%" viewBox="0 0 260.34375 70"><rect/></svg>')).toEqual({
+      width: 260.34375,
+      height: 70
+    })
   })
 
   it('falls back to the viewBox when width/height are absent', () => {
@@ -31,36 +31,29 @@ describe('svgSize', () => {
   })
 })
 
-describe('normalizeSvgSize', () => {
-  it('replaces a 100% width with the viewBox pixel size', () => {
-    const out = normalizeSvgSize(MERMAID_SVG)
+describe('svgImageSrc', () => {
+  const decode = (src: null | string) =>
+    decodeURIComponent((src ?? '').replace(/^data:image\/svg\+xml;charset=utf-8,/, ''))
 
-    expect(out).toContain('width="260.34375"')
-    expect(out).toContain('height="70"')
-    expect(out).not.toContain('width="100%"')
-    expect(out).toContain('viewBox="0 0 260.34375 70"')
-    expect(out).toContain('role="graphics-document document"')
+  it('keeps <style>, <use> and SMIL, which only an image can render without leaking into the app', () => {
+    const svg = `<svg viewBox="0 0 160 60"><style>.a{fill:#10b981}</style><defs><circle id="c" r="9"/></defs><use href="#c"/><rect class="a" width="9" height="9"><animate attributeName="fill" to="#7c3aed" dur="1s"/></rect></svg>`
+    const out = decode(svgImageSrc(svg))
+
+    expect(out).toContain('xmlns="http://www.w3.org/2000/svg"')
+    expect(out).toMatch(/<style>\.a\{fill:#10b981\}<\/style>/)
+    expect(out).toContain('<use href="#c"')
+    expect(out).toContain('<animate')
   })
 
-  it('leaves an explicit pixel height when only width is a percentage', () => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="70" viewBox="0 0 500 200"><rect/></svg>'
+  it('drops comments, whose `--` XML rejects, so a divider comment still renders', () => {
+    const svg = `<svg viewBox="0 0 9 9"><!-- ---- chart ---- --><rect width="9" height="9"/><!-- end ---></svg>`
+    const doc = new DOMParser().parseFromString(decode(svgImageSrc(svg)), 'image/svg+xml')
 
-    const out = normalizeSvgSize(svg)
-
-    expect(out).toContain('width="500"')
-    expect(out).toContain('height="70"')
-    expect(out).not.toContain('height="200"')
+    expect(doc.querySelector('parsererror')).toBeNull()
+    expect(doc.querySelector('svg > rect')).not.toBeNull()
   })
 
-  it('leaves svgs without a percentage width untouched', () => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="312" viewBox="0 0 312 90"><rect/></svg>'
-
-    expect(normalizeSvgSize(svg)).toBe(svg)
-  })
-
-  it('leaves svgs with a percentage width but no viewBox untouched', () => {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100%"><rect/></svg>'
-
-    expect(normalizeSvgSize(svg)).toBe(svg)
+  it('returns null for text with no svg in it', () => {
+    expect(svgImageSrc('just a fence')).toBeNull()
   })
 })

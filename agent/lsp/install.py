@@ -1,12 +1,12 @@
-"""Auto-installation of LSP server binaries.
+"""Installation of LSP server binaries.
 
 Installs go to a Hermes-owned staging dir, ``<HERMES_HOME>/lsp/bin/``, so the
-user's global toolchain stays untouched.  Strategies: ``auto`` (install with
-the best available package manager), ``manual`` / ``off`` (probe only; a
-missing binary skips the server and ``hermes lsp status`` reports it).
-Installs run synchronously the first time a server is needed, serialized
-per-package; every failure path returns ``None`` so the tool layer falls
-back to its in-process syntax checker.
+user's global toolchain stays untouched.  Strategies: ``manual`` / ``off`` (the
+default: probe the staging dir and PATH only; a missing binary skips the server
+and ``hermes lsp status`` reports it), ``auto`` (install with the best available
+package manager the first time a server is needed).  ``hermes lsp install``
+always installs.  Installs are serialized per profile and package; every failure
+path returns ``None`` so the tool layer falls back to its other linters.
 """
 from __future__ import annotations
 
@@ -19,47 +19,56 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_constants import find_node_executable, with_hermes_node_path
+from hermes_constants import find_node_executable, hermes_home_key, with_hermes_node_path
 
 logger = logging.getLogger("agent.lsp.install")
 
 
-def _recipe(strategy: str, pkg: str, bin_name: str, **extra: Any) -> Dict[str, Any]:
+def _recipe(strategy: str, pkg: str, bin_name: str, **extra: Any) -> dict[str, Any]:
     return {"strategy": strategy, "pkg": pkg, "bin": bin_name, **extra}
 
 
-def _npm(pkg: str, bin_name: str, **extra: Any) -> Dict[str, Any]:
+def _npm(pkg: str, bin_name: str, **extra: Any) -> dict[str, Any]:
     return _recipe("npm", pkg, bin_name, **extra)
 
 
-def _manual(bin_name: str) -> Dict[str, Any]:
+def _manual(bin_name: str) -> dict[str, Any]:
     return _recipe("manual", "", bin_name)
 
 
 # TypeScript 7+ is the Go-native port and ships no ``lib/tsserver.js`` /
 # ``lib/typescript.js``, so JS-based servers cannot load it as their SDK.
-TYPESCRIPT_SDK_PKG = "typescript@6"
+TYPESCRIPT_SDK_PKG = "typescript@6.0.3"
 
+# Every installer spec is an exact version: auto-install fetches from the
+# registry on first use, so a bare name or a range takes whatever upstream
+# published last.  Bump by hand to a release at least 14 days old (the JS
+# minimum-release-age rule in pm/AGENTS.md).  Transitive deps still float
+# (there is no lockfile under ``<HERMES_HOME>/lsp``).
 # Recipe key → {strategy, pkg, bin[, extra_pkgs]}.  After install we look for
 # ``bin`` in ``<HERMES_HOME>/lsp/bin/`` first, then on PATH.  ``extra_pkgs``
 # are sibling npm packages a server needs in the same node_modules tree.
-INSTALL_RECIPES: Dict[str, Dict[str, Any]] = {
-    "pyright": _npm("pyright", "pyright-langserver"),
+INSTALL_RECIPES: dict[str, dict[str, Any]] = {
+    # Python recipes follow the Python dependency release-age rule (pinned releases older than 3 days).
+    "ty": _recipe("pip", "ty==0.0.112", "ty"),
+    "pyright": _npm("pyright@1.1.414", "pyright-langserver"),
+    # The launcher execs the @tsrs/<platform> binary npm installs beside it (servers._tsrs_native).
+    "tsrs": _npm("tsrs@7.1.0-beta.tsrs3", "tsrs"),
     # tsserver must be importable from the same node_modules tree or
     # initialize() fails with "Could not find a valid TypeScript installation".
-    "typescript-language-server": _npm("typescript-language-server", "typescript-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),
+    "typescript-language-server": _npm("typescript-language-server@6.0.2", "typescript-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),
     # 3.x forwards every TypeScript request to a client-hosted tsserver
     # (``tsserver/request`` tunnel) that a generic LSP client does not run, so
     # it never publishes diagnostics; 2.x self-hosts TypeScript from
     # ``initializationOptions.typescript.tsdk`` (see servers._spawn_vue).
-    "@vue/language-server": _npm("@vue/language-server@2", "vue-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),
-    "svelte-language-server": _npm("svelte-language-server", "svelteserver"),
-    "@astrojs/language-server": _npm("@astrojs/language-server", "astro-ls"),
-    "yaml-language-server": _npm("yaml-language-server", "yaml-language-server"),
-    "bash-language-server": _npm("bash-language-server", "bash-language-server"),
-    "intelephense": _npm("intelephense", "intelephense"),
-    "dockerfile-language-server-nodejs": _npm("dockerfile-language-server-nodejs", "docker-langserver"),
-    "gopls": _recipe("go", "golang.org/x/tools/gopls@latest", "gopls"),
+    "@vue/language-server": _npm("@vue/language-server@2.2.12", "vue-language-server", extra_pkgs=[TYPESCRIPT_SDK_PKG]),
+    "svelte-language-server": _npm("svelte-language-server@0.18.5", "svelteserver"),
+    "@astrojs/language-server": _npm("@astrojs/language-server@2.17.3", "astro-ls"),
+    "yaml-language-server": _npm("yaml-language-server@2.0.0", "yaml-language-server"),
+    "bash-language-server": _npm("bash-language-server@5.8.1", "bash-language-server"),
+    "intelephense": _npm("intelephense@1.18.5", "intelephense"),
+    "dockerfile-language-server-nodejs": _npm("dockerfile-language-server-nodejs@0.15.0", "docker-langserver"),
+    "gopls": _recipe("go", "golang.org/x/tools/gopls@v0.24.0", "gopls"),
     # Manual: rust-analyzer (via rustup) and clangd (ships with LLVM) are far too
     # heavy to bootstrap; LuaLS is platform-specific GitHub release binaries.
     "rust-analyzer": _manual("rust-analyzer"),
@@ -72,8 +81,10 @@ INSTALL_RECIPES: Dict[str, Dict[str, Any]] = {
     "powershell": _manual("pwsh"),
 }
 
-_install_locks: Dict[str, threading.Lock] = {}
-_install_results: Dict[str, Optional[str]] = {}
+# Keyed by (hermes_home_key(), pkg): each profile stages into its own <HERMES_HOME>/lsp, so one profile's
+# install result must never answer for another multiplexed in the same process.
+_install_locks: dict[tuple[str, str], threading.Lock] = {}
+_install_results: dict[tuple[str, str], Optional[str]] = {}
 _install_lock_meta = threading.Lock()
 _WINDOWS_WRAPPER_SUFFIXES = (".cmd", ".exe", ".bat")
 
@@ -101,7 +112,7 @@ def _native_binary_candidates(base: Path, *, is_windows: Optional[bool] = None) 
     """
     if not (_is_windows() if is_windows is None else is_windows):
         return [base]
-    cands: Dict[str, Path] = {}
+    cands: dict[str, Path] = {}
     for c in (*(Path(str(base) + s) for s in _WINDOWS_WRAPPER_SUFFIXES), base):
         cands.setdefault(str(c).lower(), c)
     return list(cands.values())
@@ -145,18 +156,26 @@ def try_install(pkg: str, strategy: str = "auto") -> Optional[str]:
     """Try to install ``pkg``; return the binary path or ``None``.
 
     Only ``"auto"`` installs; ``"manual"``/``"off"`` just probe for an existing
-    binary.  Results are cached per package and concurrent calls are serialized.
+    binary.  Results are cached per profile and package; concurrent calls are serialized.
     """
     if strategy != "auto":
         return _existing_binary(INSTALL_RECIPES.get(pkg, {}).get("bin", pkg))
-    if pkg in _install_results:
-        return _install_results[pkg]
+    key = (hermes_home_key(), pkg)
+    if key in _install_results:
+        return _install_results[key]
     with _install_lock_meta:
-        lock = _install_locks.setdefault(pkg, threading.Lock())
+        lock = _install_locks.setdefault(key, threading.Lock())
     with lock:
-        if pkg not in _install_results:
-            _install_results[pkg] = _do_install(pkg)
-        return _install_results[pkg]
+        if key not in _install_results:
+            _install_results[key] = _do_install(pkg)
+        return _install_results[key]
+
+
+def reset_install_cache() -> None:
+    """Forget every cached install result (test isolation; a later ``try_install`` probes again)."""
+    with _install_lock_meta:
+        _install_results.clear()
+        _install_locks.clear()
 
 
 def _do_install(pkg: str) -> Optional[str]:
@@ -212,7 +231,7 @@ def _link_into_bin(target: Path) -> str:
 
 # Node package manager → argv that installs into ``<staging>/node_modules`` (``lsp.package_manager``).
 # Every manager keeps the staging-dir semantics: nothing touches the user's project or global tree.
-_NODE_PM_ARGV: Dict[str, Callable[[str], list]] = {
+_NODE_PM_ARGV: dict[str, Callable[[str], list]] = {
     "npm": lambda staging: ["install", "--prefix", staging, "--silent", "--no-fund", "--no-audit"],
     "pnpm": lambda staging: ["add", "--dir", staging],
     # Global ``--cwd`` (before the command) is accepted by both Yarn Classic and Yarn Berry; Berry's
@@ -226,7 +245,7 @@ def _node_package_manager() -> Optional[str]:
     try:
         from hermes_cli.config import load_config_readonly
         lsp_cfg = load_config_readonly().get("lsp") or {}
-    except Exception:  # noqa: BLE001 — installer must not die on a broken config; npm is the historical default
+    except Exception:
         return "npm"
     pm = str(lsp_cfg.get("package_manager") or "npm").strip().lower() if isinstance(lsp_cfg, dict) else "npm"
     if pm not in _NODE_PM_ARGV:
@@ -239,32 +258,36 @@ def _node_package_manager() -> Optional[str]:
 def _install_npm(pkg: str, bin_name: str, extra_pkgs: Optional[list] = None) -> Optional[str]:
     """Install with the configured Node package manager into ``<staging>`` and link
     ``node_modules/.bin/<bin_name>`` into ``lsp/bin/``."""
+    import pm as pm_store
+
     pm = _node_package_manager()
     if pm is None:
         return None
-    # npm is Hermes's own PM-managed copy, never the user's; pnpm/yarn are an explicit user choice.
-    pm_bin = find_node_executable(pm)
-    if pm_bin is None and pm == "npm":
-        try:
-            import pm as pm_store
+    from terminal_backends.local import hermes_subprocess_env
 
-            pm_store.ensure("npm")
-            pm_bin = find_node_executable("npm")
-        except Exception as exc:  # noqa: BLE001 — a refused/failed PM install skips this server, never the session
-            logger.warning("[install] cannot install %s: managed npm unavailable (%s)", pkg, exc)
-            return None
-    if pm_bin is None:
-        # Deliberately no silent fallback to npm: a pnpm/yarn choice is usually a supply-chain policy.
-        logger.warning("[install] cannot install %s: lsp.package_manager is %r but no usable %s was found "
-                       "(install it, or set lsp.package_manager: npm)", pkg, pm, pm)
+    try:
+        if pm == "npm":
+            pm_bin, env = pm_store.npm_command(hermes_subprocess_env())
+        else:
+            pm_bin = find_node_executable(pm)
+            if pm_bin is None:
+                # A configured pnpm/yarn choice must never silently fall back to npm.
+                logger.warning("[install] cannot install %s: lsp.package_manager is %r but no usable %s was found "
+                               "(install it, or set lsp.package_manager: npm)", pkg, pm, pm)
+                return None
+            env = with_hermes_node_path(hermes_subprocess_env())
+    except (pm_store.InstallError, OSError) as exc:
+        logger.warning("[install] cannot prepare %s for %s: %s", pm, pkg, exc)
+        return None
+    except Exception as exc:
+        logger.warning("[install] cannot prepare %s for %s: %s", pm, pkg, exc, exc_info=True)
         return None
     staging = hermes_lsp_bin_dir().parent  # <HERMES_HOME>/lsp/
     install_targets = [pkg] + list(extra_pkgs or [])
     cmd = [pm_bin, *_NODE_PM_ARGV[pm](str(staging)), *install_targets]
     logger.info("[install] %s %s", pm, " ".join(cmd[1:]))
-    from tools.environments.local import hermes_subprocess_env
     # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
-    if not _run_installer(pm, pkg, cmd, timeout=300, env=with_hermes_node_path(hermes_subprocess_env())):
+    if not _run_installer(pm, pkg, cmd, timeout=300, env=env):
         return None
     found = _first_existing(staging / "node_modules" / ".bin" / bin_name)
     if found is not None:
@@ -283,7 +306,7 @@ def _install_go(pkg: str, bin_name: str) -> Optional[str]:
         return None
     staging = hermes_lsp_bin_dir()
     logger.info("[install] go install %s (GOBIN=%s)", pkg, staging)
-    from tools.environments.local import hermes_subprocess_env
+    from terminal_backends.local import hermes_subprocess_env
     env = {**hermes_subprocess_env(), "GOBIN": str(staging)}
     if not _run_installer("go", pkg, [go, "install", pkg], timeout=600, env=env):
         return None
@@ -306,7 +329,7 @@ def _install_pip(pkg: str, bin_name: str) -> Optional[str]:
 
 
 # strategy → installer(recipe, bin_name).  ``manual`` is handled before dispatch.
-_INSTALLERS: Dict[str, Callable[[Dict[str, Any], str], Optional[str]]] = {
+_INSTALLERS: dict[str, Callable[[dict[str, Any], str], Optional[str]]] = {
     "npm": lambda r, b: _install_npm(r["pkg"], b, extra_pkgs=r.get("extra_pkgs") or []),
     "go": lambda r, b: _install_go(r["pkg"], b),
     "pip": lambda r, b: _install_pip(r["pkg"], b),
@@ -321,4 +344,4 @@ def detect_status(pkg: str) -> str:
     return "manual-only" if recipe and recipe.get("strategy") == "manual" else "missing"
 
 
-__all__ = ["INSTALL_RECIPES", "try_install", "detect_status", "hermes_lsp_bin_dir"]
+__all__ = ["INSTALL_RECIPES", "detect_status", "hermes_lsp_bin_dir", "reset_install_cache", "try_install"]

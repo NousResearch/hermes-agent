@@ -1,10 +1,10 @@
-// Billing overlay (`/topup`, credit purchases, card step-up). Owned namespace: `billing`.
+// Billing overlay (`/billing topup`, credit purchases, card step-up). Owned namespace: `billing`.
 // Leaves are strings or `(...args) => string`; packs supply `{0}`, `{1}` positional
 // placeholders, so keep argument order stable and comment it when >1 arg.
 //
 // Amounts passed in are already formatted (`$25`, `$12.00`) — currency formatting
 // is a value, not a translatable literal. Hotkey chords (Enter/Esc/↑/↓) and
-// slash commands (/topup) stay as-is inside the surrounding keyed sentence.
+// slash commands (/billing topup) stay as-is inside the surrounding keyed sentence.
 
 export const billingEn = {
   billing: {
@@ -60,14 +60,27 @@ export const billingEn = {
       payNow: (amount: string) => `Pay ${amount} now`,
       hint: '↑/↓ select · Enter confirm · Y/N quick · Esc back'
     },
+    // Keep going on credits (window plans only; the portal sends the setting only there).
+    keepGoing: {
+      title: 'Keep going on credits?',
+      body: 'Use your credits when included usage runs out.',
+      offNote: 'Off: Hermes waits for the reset.',
+      turnOn: 'Turn on',
+      rowTurnOn: 'Keep going on credits: turn on',
+      rowTurnOff: 'Keep going on credits: turn off',
+      onLine: 'Keep going on credits: on (uses your credits when included usage runs out)',
+      offLine: 'Keep going on credits: off (Hermes waits for the reset)',
+      turnedOn: '✅ Keep going on credits: on. Uses your credits when included usage runs out.',
+      turnedOff: '✅ Keep going on credits: off. Hermes waits for the reset.'
+    },
     stepUp: {
       openingBrowser: 'Opening your browser to allow Remote Spending…',
       notAllowed:
         "! Couldn't allow Remote Spending — someone with billing permissions (owner, admin, or finance admin) has to approve it. Your card was not charged.",
       allowedResuming: '✓ Remote Spending allowed — resuming your purchase.',
       stillNeedsApproval:
-        '! Remote Spending still needs approval — run /topup to try again. Your card was not charged.',
-      declined: 'No charge made. Run /topup when you want to allow Remote Spending.',
+        '! Remote Spending still needs approval — run /billing topup to try again. Your card was not charged.',
+      declined: 'No charge made. Run /billing topup when you want to allow Remote Spending.',
       title: 'Allow Remote Spending',
       waitingForBrowser: 'Waiting for your browser…',
       approveInPage: 'Approve in the page that just opened.',

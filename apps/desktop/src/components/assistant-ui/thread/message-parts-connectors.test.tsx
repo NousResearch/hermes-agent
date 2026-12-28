@@ -10,7 +10,6 @@ import { $connectionRequests, type ConnectionRequest, setConnectionRequest } fro
 import { $gateway } from '@/store/gateway'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
-// jsdom has no preload bridge, so isOnboardingEnabled() is false here: the card must not depend on it.
 // Runtime id (events, operation store) and stored id (owner hints) differ in the app.
 const SESSION_ID = 'runtime-1'
 const STORED_ID = 'stored-1'
@@ -88,6 +87,7 @@ function view(sessionId: string, storedId: string): SessionView {
     $reasoningEffortWire: atom(''),
     $runtimeId: atom(sessionId),
     $storedId: atom(storedId),
+    $transcriptStoredId: atom(storedId),
     $turnStartedAt: atom(null),
     kind: 'primary'
   }
@@ -121,5 +121,12 @@ describe('manage_connections routing outside guided onboarding', () => {
       expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2)
     })
     expect(screen.queryByText(/running manage connections/i)).toBeNull()
+
+    // A row waiting on one decision carries no empty circle and no catalog type badge.
+    for (const row of window.document.querySelectorAll('[data-connector-row]')) {
+      expect(row.querySelector('[role="status"] svg')).toBeNull()
+    }
+    expect(screen.queryByText('Plugin')).toBeNull()
+    expect(screen.queryByText('Skill')).toBeNull()
   })
 })

@@ -1,7 +1,7 @@
 import { getLocalModelsJobs, getLocalModelsStatus } from '@/hermes'
 import type { Translations } from '@/i18n/types'
 import { queryClient } from '@/lib/query-client'
-import { localSetupDue } from '@/lib/tips/local-cta'
+import { localTipDue } from '@/lib/tips/local-cta'
 import { $activeGatewayRoute } from '@/store/gateway'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localRuntimeInstallBusy, startLocalRuntimeInstall } from '@/store/local-runtime-jobs'
@@ -42,6 +42,45 @@ const closeWhenBusy = (): void => {
 
 queryClient.getQueryCache().subscribe(closeWhenBusy)
 queryClient.getMutationCache().subscribe(closeWhenBusy)
+
+function isSnapshotOfferable(now: number): boolean {
+  if (!snapshot || localRuntimeInstallBusy()) {
+    return false
+  }
+
+  const { status, jobs } = snapshot
+
+  if (jobs.some(job => job.status === 'running' && (job.kind === 'runtime-install' || job.kind === 'quickstart'))) {
+    return false
+  }
+
+  if (!status || !status.enabled || !status.runtime_installed || !status.update_available) {
+    return false
+  }
+
+  const tipId = `local-runtime-update:${status.configured_tag}`
+
+  return !$retiredTips.get().includes(tipId) && localTipDue(now, $tipShownAt.get()[tipId])
+}
+
+/** How long `useTipRotation` should sleep before re-checking local-runtime
+ *  updates. When a fresh cached snapshot is not offerable (e.g. already up to
+ *  date or in cooldown), sleep until the cache expires instead of waking every
+ *  second to hit-test the model pill anchor. */
+export function localRuntimeUpdateNextCheckMs(minMs: number, now = Date.now()): number {
+  if (!snapshot) {
+    return minMs
+  }
+
+  const maxAge = snapshot.status ? 60_000 : 5_000
+  const remaining = maxAge - (now - snapshot.readAt)
+
+  if (remaining <= 0 || isSnapshotOfferable(now)) {
+    return minMs
+  }
+
+  return Math.max(minMs, remaining + 50)
+}
 
 export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocalModels: () => void): boolean {
   if (
@@ -97,7 +136,7 @@ export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocal
 
   const tipId = `local-runtime-update:${status.configured_tag}`
 
-  if ($retiredTips.get().includes(tipId) || !localSetupDue(Date.now(), $tipShownAt.get()[tipId])) {
+  if ($retiredTips.get().includes(tipId) || !localTipDue(Date.now(), $tipShownAt.get()[tipId])) {
     return false
   }
 

@@ -101,8 +101,9 @@ def test_non_running_value_ignored(
             f"bogus value {bogus!r} should not seed a state file: {r.stdout}"
         )
         subprocess.run(
-            ["docker", "rm", "-f", name],
+            ["docker", "rm", "-f", "-v", name],
             capture_output=True, timeout=10,
+            check=False,
         )
 
 
@@ -128,8 +129,9 @@ def _cleanup_bind_mount(built_image: str, container_name: str, host_dir: Path) -
     before the temp dir is cleaned up.
     """
     subprocess.run(
-        ["docker", "rm", "-f", container_name],
+        ["docker", "rm", "-f", "-v", container_name],
         capture_output=True, timeout=10,
+        check=False,
     )
     subprocess.run(
         ["docker", "run", "--rm",
@@ -137,6 +139,7 @@ def _cleanup_bind_mount(built_image: str, container_name: str, host_dir: Path) -
          "--entrypoint", "sh", built_image,
          "-c", "chown -R 0:0 /clean 2>/dev/null; rm -rf /clean/* /clean/.* 2>/dev/null; chown 0:0 /clean; true"],
         capture_output=True, timeout=15,
+        check=False,
     )
 
 
@@ -185,6 +188,7 @@ def test_does_not_seed_gateway_state_through_symlink(
         r = subprocess.run(
             ["docker", "logs", container_name],
             capture_output=True, text=True, timeout=10,
+            check=False,
         )
         combined = r.stdout + r.stderr
         assert "refusing" in combined and "gateway_state.json" in combined, (

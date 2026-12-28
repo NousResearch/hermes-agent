@@ -11,6 +11,10 @@ export interface ToolPart {
   interrupted?: boolean
   isError?: boolean
   result?: unknown
+  resultBytes?: number
+  resultChars?: number
+  resultRowId?: number
+  resultTruncated?: boolean
   timestamp?: number
   toolCallId?: string
   toolName: string
@@ -42,6 +46,8 @@ export interface ToolView {
   icon?: string
   imageUrl?: string
   inlineDiff: string
+  /** Where a failed app call stopped (not sent / outcome unknown / ran); absent for every other row. */
+  outcomeLabel?: string
   previewTarget?: string
   /** Set for tools whose output naturally contains ANSI escape codes
    *  (terminal/execute_code) so the renderer knows to run them through

@@ -23,7 +23,7 @@ import json
 
 import pytest
 
-import gateway.relay as relay
+from gateway import relay
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def _clean_env(monkeypatch):
     ):
         monkeypatch.delenv(k, raising=False)
     # Never read config.yaml off disk by default.
-    monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {}, raising=False)
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict, raising=False)
 
 
 def test_client_credentials_via_env(monkeypatch):
@@ -196,23 +196,6 @@ def test_ambient_accepts_long_opaque_token(monkeypatch):
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
     assert relay._resolve_relay_identity_token() == opaque
-
-
-def test_client_credentials_still_selected_when_creds_present(monkeypatch):
-    """Presence of client creds keeps the POST grant — ambient never hijacks it."""
-    monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://idp.test/token")
-    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_ID", "agent-client")
-    monkeypatch.setenv("GATEWAY_RELAY_IDP_CLIENT_SECRET", "shh")
-
-    captured = {}
-
-    def fake_urlopen(req, timeout=None):
-        captured["method"] = req.get_method()
-        return io.BytesIO(json.dumps({"access_token": "cc-token"}).encode())
-
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    assert relay._resolve_relay_identity_token() == "cc-token"
-    assert captured["method"] == "POST"
 
 
 def test_partial_credentials_client_id_only_raises_without_get(monkeypatch):

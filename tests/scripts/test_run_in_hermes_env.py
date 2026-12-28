@@ -50,7 +50,7 @@ def _shim(path: Path) -> None:
     """Quote in posix form: a /bin/sh script treats backslashes in an unquoted
     word as escapes (same pattern as tests/pm/activation_support.py)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\nexec '%s' \"$@\"\n" % posix(Path(sys.executable)), encoding="utf-8")
+    path.write_text(f"#!/bin/sh\nexec '{posix(Path(sys.executable))}' \"$@\"\n", encoding="utf-8")
     path.chmod(0o755)
 
 
@@ -99,11 +99,15 @@ def _run_in(root: Path, *command: str, sentinel: str | None = "{root}/state/fact
     """Drive the runner as a caller would; the shim dir is on PATH like any tool dir."""
     env = {**os.environ, "PATH": f"{posix(root / 'shim')}{os.pathsep}{os.environ.get('PATH', '')}"}
     env.pop("__HERMES_ACTIVATED", None)
+    env.pop("__HERMES_TEST_PYTHON", None)
     if sentinel is not None:
         env["__HERMES_ACTIVATED"] = sentinel.replace("{root}", posix(root))
+        # Activation exports both; the test interpreter it names must still exist.
+        env["__HERMES_TEST_PYTHON"] = posix(root / ".venv" / "bin" / "python")
     return subprocess.run(
         [bash(), posix(root / "scripts" / RUNNER.name), *command],
         capture_output=True, text=True, cwd=posix(root), env=env, timeout=60,
+        check=False,
     )
 
 

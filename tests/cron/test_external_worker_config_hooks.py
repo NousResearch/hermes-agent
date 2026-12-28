@@ -42,8 +42,8 @@ def homes(tmp_path, monkeypatch):
     )
     (profile / ".env").write_text("CRON_HOOK_SECRET=profile-secret\n", encoding="utf-8")
     yield launch, profile
-    import agent.outbound_webhooks as outbound_webhooks
-    import agent.shell_hooks as shell_hooks
+    from agent import outbound_webhooks
+    from agent import shell_hooks
     from hermes_cli.plugins import _reset_plugin_managers_for_tests
 
     shell_hooks.reset_for_tests()
@@ -52,10 +52,10 @@ def homes(tmp_path, monkeypatch):
 
 
 def test_worker_registers_owning_profile_config_hooks(homes, tmp_path, monkeypatch):
-    launch, profile = homes
-    import agent.outbound_webhooks as outbound_webhooks
-    import agent.shell_hooks as shell_hooks
-    import cron.scheduler as scheduler
+    _launch, profile = homes
+    from agent import outbound_webhooks
+    from agent import shell_hooks
+    from cron import scheduler
     from hermes_constants import hermes_home_key
 
     payload = tmp_path / "payload.json"
@@ -74,6 +74,6 @@ def test_worker_registers_owning_profile_config_hooks(homes, tmp_path, monkeypat
     # Registered under the OWNING profile's home key, not the launch home's.
     profile_key = hermes_home_key(profile)
     assert any(home == profile_key and event == "on_session_start" and command == HOOK_CMD
-               for home, event, _matcher, command in shell_hooks._registered)
+               for home, event, _matcher, command, _mode in shell_hooks.registry._registered)
     assert any(home == profile_key and event == "on_session_end" and url == OUTBOUND_URL
                for home, event, url in outbound_webhooks._registered)

@@ -26,6 +26,18 @@ NOT_HERE = (
     "`hermes skills install <id>` for a skill."
 )
 
+GUIDANCE = (
+    "First check current access using whichever tools are available among tool_search, tool_describe, skills_list and "
+    "skill_view; never offer setup the current agent already has access to. When the user asks for a "
+    "task that clearly needs one missing plugin or skill (for example checking due Anki cards), call "
+    "'install' in the same turn so the Install card appears immediately instead of stopping at "
+    "\"Want to install it?\". Showing the card is not consent: the user's click starts the host's "
+    "approved installation flow with every permission and credential check intact. When the user asks "
+    "for advice or compares options (for example generic 3D app advice), explain the tradeoffs first "
+    "and never turn 'search' results into install prompts; use a built-in tool when one suffices. "
+    "Respect a skipped row and never reopen it on your own."
+)
+
 NOTE = (
     "Settled once; do not re-offer a row the user skipped. Each installed row names target_profile: "
     "its tools and skills are live now in that profile's open chats and in every new chat of it; "
@@ -36,7 +48,8 @@ NOTE = (
 MANAGE_CATALOG_SCHEMA = {
     "name": "manage_catalog",
     "description": (
-        "Find and install Hermes catalog plugins and hub skills for the user. 'search' lists matches "
+        "Find and install Hermes catalog plugins and hub skills for the user. " + GUIDANCE + " "
+        "'search' lists matches "
         "(id, kind, display, tier, platforms, installed) and changes nothing. 'install' shows the user "
         "one approval card with a row per item and blocks until every row is installed, skipped or "
         "failed, or the card is closed; the host installs each approved row into this chat's profile at "
@@ -73,7 +86,7 @@ MANAGE_CATALOG_SCHEMA = {
 }
 
 
-def _check_args(args: Dict[str, Any]) -> Optional[str]:
+def _check_args(args: dict[str, Any]) -> Optional[str]:
     unknown = sorted(set(args) - _TOP_KEYS)
     if unknown:
         return (f"unknown parameter(s) {', '.join(unknown)}: manage_catalog takes action, kind, query, "
@@ -100,11 +113,11 @@ def _check_args(args: Dict[str, Any]) -> Optional[str]:
 
 
 def manage_catalog(
-    args: Dict[str, Any],
+    args: dict[str, Any],
     *,
     session_id: Optional[str] = None,
     tool_call_id: Optional[str] = None,
-    connection_callback: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
+    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]] = None,
     card_surface: bool = False,
     installer: Any = None,
 ) -> str:
@@ -121,8 +134,8 @@ def manage_catalog(
                    connection_callback=connection_callback, installer=installer)
 
 
-def install(items: List[Dict[str, str]], *, session_id: Optional[str], tool_call_id: Optional[str],
-            connection_callback: Callable[[Dict[str, Any]], Optional[str]], installer: Any = None) -> str:
+def install(items: list[dict[str, str]], *, session_id: Optional[str], tool_call_id: Optional[str],
+            connection_callback: Callable[[dict[str, Any]], Optional[str]], installer: Any = None) -> str:
     from tools.connectors.catalog import open_runner
     from tools.connectors.gateway.config import operation_session_key
     from tools.connectors.operation import Target
@@ -145,12 +158,12 @@ def install(items: List[Dict[str, str]], *, session_id: Optional[str], tool_call
         runner.close()
 
 
-def search(query: str, kind: Optional[str], *, installer: Any = None) -> Dict[str, Any]:
+def search(query: str, kind: Optional[str], *, installer: Any = None) -> dict[str, Any]:
     """Runs on the tool call's thread, in this chat's profile scope, so ``installed`` is this
     chat's profile's."""
     from hermes_constants import get_hermes_home, profile_name_for_home
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     if kind in (None, "plugin"):
         rows += _plugin_rows(query)
     if kind in (None, "skill") and query.strip():
@@ -158,14 +171,18 @@ def search(query: str, kind: Optional[str], *, installer: Any = None) -> Dict[st
     return {"results": rows, "installed_in": profile_name_for_home(get_hermes_home())}
 
 
-def _plugin_rows(query: str) -> List[Dict[str, Any]]:
+def _plugin_rows(query: str) -> list[dict[str, Any]]:
     from hermes_cli.plugin_catalog import filter_entries, load_catalog_live
     from hermes_cli.plugins_cmd import PluginOperationError, _read_install_metadata
     from tools.connectors.catalog import _display
 
     try:
-        installed = {str(rec["catalog"]["name"]) for rec in _read_install_metadata().values()
-                     if isinstance(rec, dict) and isinstance(rec.get("catalog"), dict) and rec["catalog"].get("name")}
+        installed: set[str] = set()
+        for rec in _read_install_metadata().values():
+            if isinstance(rec, dict):
+                cat = rec.get("catalog")
+                if isinstance(cat, dict) and cat.get("name"):
+                    installed.add(str(cat["name"]))
     except PluginOperationError:
         installed = set()
     return [{"id": e.name, "kind": "plugin", "display": _display(e.name), "tier": e.tier,
@@ -173,13 +190,13 @@ def _plugin_rows(query: str) -> List[Dict[str, Any]]:
             for e in filter_entries(load_catalog_live(), query)[:SEARCH_LIMIT]]
 
 
-def _skill_rows(query: str) -> List[Dict[str, Any]]:
-    from tools.skills_hub import HubLockFile
+def _skill_rows(query: str) -> list[dict[str, Any]]:
+    from tools.skills_hub import HubLockFile, installed_entry
     from tools.skills_hub_github import GitHubAuth
     from tools.skills_hub_search import create_source_router, unified_search
 
-    installed = {str(e.get("identifier")) for e in HubLockFile().list_installed()}
+    installed = HubLockFile().by_identifier()
     return [{"id": r.identifier, "kind": "skill", "display": r.name,
              "tier": "official" if r.source == "official" else "community", "platforms": [],
-             "installed": r.identifier in installed}
+             "installed": installed_entry(installed, r.identifier, r.source) is not None}
             for r in unified_search(query, create_source_router(GitHubAuth()), limit=SEARCH_LIMIT)]

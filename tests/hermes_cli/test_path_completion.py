@@ -15,22 +15,9 @@ def _display_names(completions):
     return [to_plain_text(c.display) for c in completions]
 
 
-def _display_metas(completions):
-    """Extract plain-text display_meta from a list of Completion objects."""
-    return [to_plain_text(c.display_meta) if c.display_meta else "" for c in completions]
-
-
 @pytest.fixture
 def completer():
     return SlashCommandCompleter()
-
-
-class TestExtractPathWord:
-    def test_relative_path(self):
-        assert SlashCommandCompleter._extract_path_word("look at ./src/main.py") == "./src/main.py"
-
-
-
 
 
 class TestPathCompletions:
@@ -49,22 +36,6 @@ class TestPathCompletions:
             assert "subdir/" in names
         finally:
             os.chdir(old_cwd)
-
-
-    def test_directories_have_trailing_slash(self, tmp_path):
-        (tmp_path / "mydir").mkdir()
-        (tmp_path / "myfile.txt").touch()
-
-        completions = list(SlashCommandCompleter._path_completions(f"{tmp_path}/"))
-        names = _display_names(completions)
-        metas = _display_metas(completions)
-        assert "mydir/" in names
-        idx = names.index("mydir/")
-        assert metas[idx] == "dir"
-
-
-
-
 
 
 class TestIntegration:

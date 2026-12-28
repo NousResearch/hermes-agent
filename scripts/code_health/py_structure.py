@@ -98,9 +98,7 @@ def _self_references(node: ast.AST, name: str) -> list[ast.Name | ast.Attribute]
             if isinstance(child, _SCOPES):
                 if not _binds(child, name):
                     todo.append(child)
-            elif isinstance(child, ast.Name) and child.id == name and isinstance(child.ctx, ast.Load):
-                refs.append(child)
-            elif (isinstance(child, ast.Attribute) and child.attr == name
+            elif isinstance(child, ast.Name) and child.id == name and isinstance(child.ctx, ast.Load) or (isinstance(child, ast.Attribute) and child.attr == name
                   and isinstance(child.ctx, ast.Load)
                   and isinstance(child.value, ast.Name) and child.value.id in ("self", "cls")):
                 refs.append(child)
@@ -126,7 +124,7 @@ def body_hash(node: ast.AST) -> str:
     finally:
         for ref, original in saved:
             _rename(ref, original)
-    return hashlib.sha1(dumped.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(dumped.encode("utf-8"), usedforsecurity=False).hexdigest()[:16]
 
 
 def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:
@@ -136,7 +134,7 @@ def _rename(ref: ast.Name | ast.Attribute, value: str) -> None:
         ref.attr = value
 
 
-def _first_line(node: ast.AST) -> int:
+def _first_line(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> int:
     """A def/class starts at its first decorator: decorator code belongs to it (and moves
     with it), not to the module."""
     return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])

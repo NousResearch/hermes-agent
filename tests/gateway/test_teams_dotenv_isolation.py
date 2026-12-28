@@ -164,7 +164,7 @@ class TestTeamsAdapterImportDoesNotLeakDotenv:
     def test_teams_summary_writer_import_does_not_load_cwd_dotenv(
         self, tmp_path, monkeypatch
     ):
-        """teams_pipeline/runtime.py imports TeamsSummaryWriter directly."""
+        """The teams-pipeline plugin imports TeamsSummaryWriter directly."""
         _plant_cwd_dotenv(tmp_path, monkeypatch)
         _install_fake_teams_sdk(monkeypatch)
         _purge_teams_adapter_modules()
@@ -198,7 +198,7 @@ class TestTeamsAdapterImportDoesNotLeakDotenv:
         with teams_adapter._suppress_third_party_dotenv():
             dotenv.load_dotenv(dotenv.find_dotenv(usecwd=True))
             # Also exercise the real bind importer under the same suppress.
-            from microsoft_teams.apps import App  # noqa: F401
+            from microsoft_teams.apps import App
 
         assert CANARY_KEY not in os.environ
 

@@ -39,8 +39,26 @@ time.sleep(300)
 
 def _alive(pid: int) -> bool:
     out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], text=True, encoding="utf-8", errors="replace",
-                         capture_output=True).stdout
+                         capture_output=True, check=False).stdout
     return str(pid) in out
+
+
+@contextlib.contextmanager
+def _held_process(pid: int):
+    """A SYNCHRONIZE handle to *pid*, opened while it runs. Waiting on it asks about that process
+    object: a PID number can be reused by another process once it is free, so ``tasklist`` can
+    answer "alive" for a stranger right after the child died."""
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32  # ty: ignore[missing-attribute] -- Windows-only module
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.WaitForSingleObject.restype = ctypes.c_uint
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    assert handle, f"could not open a handle to live PID {pid}"
+    try:
+        yield lambda seconds: kernel32.WaitForSingleObject(ctypes.c_void_p(handle), int(seconds * 1000)) == 0
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
 
 
 def test_killed_owner_takes_its_tree_down_and_frees_the_lock(tmp_path):
@@ -50,17 +68,15 @@ def test_killed_owner_takes_its_tree_down_and_frees_the_lock(tmp_path):
                              stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True, encoding="utf-8")
     try:
         child = int(owner.stdout.readline().strip())
-        assert _alive(child)
-        assert update_in_progress(install), "the owner's msvcrt lock is not visible"
-        refused = UpdateLock(path=tmp_path / "other-home-marker", install_root=install)
-        assert refused.acquire() is False, "a second update of one checkout was not refused"
+        with _held_process(child) as exits_within:
+            assert not exits_within(0), "fixture: the update-tree child must be running"
+            assert update_in_progress(install), "the owner's msvcrt lock is not visible"
+            refused = UpdateLock(path=tmp_path / "other-home-marker", install_root=install)
+            assert refused.acquire() is False, "a second update of one checkout was not refused"
 
-        subprocess.run(["taskkill", "/F", "/PID", str(owner.pid)], capture_output=True, check=False)
-        owner.wait(timeout=30)
-        deadline = time.time() + 15
-        while _alive(child) and time.time() < deadline:
-            time.sleep(0.2)
-        assert not _alive(child), "the update-tree child outlived its killed owner"
+            subprocess.run(["taskkill", "/F", "/PID", str(owner.pid)], capture_output=True, check=False)
+            owner.wait(timeout=30)
+            assert exits_within(15), "the update-tree child outlived its killed owner"
         assert not update_in_progress(install), "the lock stayed held after the whole tree died"
         fresh = UpdateLock(path=tmp_path / "other-home-marker", install_root=install)
         assert fresh.acquire() is True
@@ -317,7 +333,7 @@ def test_a_git_child_the_job_refuses_never_runs_unfenced(tmp_path):
     outcome = _writer_fenced_or_refused(
         tmp_path, install, [_GIT_REFUSED_OWNER, str(REPO_ROOT), str(install), str(tmp_path / "m")])
     if outcome == "refused":  # refused before it ran: the checkout is untouched
-        stash = subprocess.run(["git", "-C", str(install), "stash", "list"], capture_output=True)
+        stash = subprocess.run(["git", "-C", str(install), "stash", "list"], capture_output=True, check=False)
         assert stash.stdout == b"", stash
 
 
@@ -336,7 +352,7 @@ def test_a_refused_job_join_never_runs_the_command(tmp_path):
     launcher.write_text(_JOIN_JOB, encoding="utf-8")
     report = tmp_path / "report.txt"
     out = subprocess.run([sys.executable, "-I", "-S", str(launcher), "0", str(report), sys.executable, "-c", child],
-                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+                         capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     assert out.returncode == _REFUSED_EXIT, out
     assert "built" not in out.stdout
     assert _CUSTODY_UNAVAILABLE in out.stderr
@@ -385,7 +401,7 @@ def _escaping_job_launch(tmp_path: Path, *, process_limit: int = 0):
     info.lpAttributeList = {"handle_list": [job]}
     out = subprocess.run([sys.executable, "-I", "-S", str(launcher), str(job), str(tmp_path / "report.txt"),
                           sys.executable, "-c", "print('built')"], startupinfo=info, capture_output=True,
-                         text=True, encoding="utf-8", errors="replace", timeout=60)
+                         text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
     usage = _Accounting()
     assert kernel32.QueryInformationJobObject(job, 1, ctypes.byref(usage), ctypes.sizeof(usage), None), \
         ctypes.get_last_error()
@@ -502,7 +518,7 @@ def test_a_refusal_the_readers_swallow_is_what_the_update_reports(tmp_path):
     out = subprocess.run([sys.executable, "-c", _SWALLOWING_OWNER.replace("REFUSE_JOBS", refuse), str(REPO_ROOT),
                           str(install)], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                          errors="replace", timeout=120,
-                         env={**os.environ, "HERMES_HOME": str(home), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+                         env={**os.environ, "HERMES_HOME": str(home), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}, check=False)
     text = out.stdout + out.stderr
     assert out.returncode == 1, text
     assert "`hermes update` stopped: Windows would not put `git` in this update's process job" in text, text
@@ -589,7 +605,7 @@ def test_a_build_descendant_left_by_its_leader_never_writes_after_a_normal_relea
     assert lock.acquire()
     try:
         with contained_command(leader, root=install) as (argv, custody):
-            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, **custody)
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, **custody, check=False)
     finally:
         lock.release()
     assert done.returncode == 3, done

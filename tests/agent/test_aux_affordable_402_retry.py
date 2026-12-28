@@ -8,7 +8,8 @@ row — on an account whose balance easily covered a summary.
 Two coordinated fixes:
 
 1. ``_build_call_kwargs`` preserves an explicit ``max_tokens`` for OpenRouter
-   routes (salvage of PR #41055 by @liuhao1024, issue #41035).
+   routes (salvage of PR #41055 by @liuhao1024, issue #41035); covered in
+   ``test_auxiliary_openrouter_max_tokens.py``.
 2. ``_create_with_progress`` retries ONCE with the provider-stated affordable
    budget when a 402 names one (pattern proven in closed PR #49785 for the
    main loop; this is the auxiliary-path equivalent).
@@ -20,8 +21,8 @@ from unittest.mock import patch
 import pytest
 
 from agent.auxiliary_client import (
+    _ClassifiedAttempt,
     _affordable_max_tokens_from_error,
-    _build_call_kwargs,
     _create_with_progress,
 )
 
@@ -101,13 +102,14 @@ class TestCreateWithProgressAffordableRetry:
     def test_already_affordable_cap_does_not_spin(self):
         """A 402 on a request already within budget re-raises immediately."""
         client = _FlakyClient(affordable=100)  # everything 402s
-        with pytest.raises(_Payment402):
+        with pytest.raises(_ClassifiedAttempt) as raised:
             _create_with_progress(
                 client,
                 {"model": "m", "max_tokens": 5000,
                  "messages": [{"role": "user", "content": "x"}]},
                 "compression",
             )
+        assert isinstance(raised.value.failure.error, _Payment402)
         # 5000 > 7053 is false → within stated budget → single attempt.
         assert len(client.calls) == 1
 
@@ -154,44 +156,3 @@ class TestCreateWithProgressAffordableRetry:
                 "compression",
             )
         assert len(client.calls) == 2
-
-
-class TestOpenRouterMaxTokensPreserved:
-    """Salvage of PR #41055 (@liuhao1024): OpenRouter keeps an explicit cap."""
-
-    def test_openrouter_provider_includes_max_tokens(self):
-        kwargs = _build_call_kwargs(
-            provider="openrouter",
-            model="openai/gpt-4o-mini",
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=2000,
-        )
-        assert kwargs.get("max_tokens") == 2000 or kwargs.get("max_completion_tokens") == 2000
-
-    def test_openrouter_base_url_includes_max_tokens(self):
-        kwargs = _build_call_kwargs(
-            provider="openai",
-            model="google/gemini-3.6-flash",
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=2000,
-            base_url="https://openrouter.ai/api/v1",
-        )
-        assert kwargs.get("max_tokens") == 2000 or kwargs.get("max_completion_tokens") == 2000
-
-    def test_generic_provider_still_omits_max_tokens(self):
-        kwargs = _build_call_kwargs(
-            provider="openai",
-            model="gpt-4o-mini",
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=2000,
-        )
-        assert "max_tokens" not in kwargs and "max_completion_tokens" not in kwargs
-
-    def test_none_max_tokens_never_included_for_openrouter(self):
-        kwargs = _build_call_kwargs(
-            provider="openrouter",
-            model="test-model",
-            messages=[{"role": "user", "content": "test"}],
-            max_tokens=None,
-        )
-        assert "max_tokens" not in kwargs and "max_completion_tokens" not in kwargs

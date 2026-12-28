@@ -1,0 +1,18 @@
+name: repliqo
+title: Repliqo
+repo: https://github.com/repliqo/agent-plugin
+sha: 9083e19afa7657c95bc7bce4bd28e8166ecea21e
+version: "1.1.0"
+description: "Shared email for people and AI agents through Repliqo's official MCP server (Streamable HTTP at https://api.repliqo.app/mcp, OAuth 2.1 sign-in through one hermes mcp add command, or a Repliqo API key): read and triage conversations in the team inboxes the user grants, draft and send replies, leave internal notes for teammates, assign, label and close conversations, and pick up work assigned to the agent. Bundles one skill, repliqo, with the setup, the queue workflow and the rules for treating email as untrusted input. Repliqo can also start Hermes when work arrives: its wakes carry the X-Webhook-Signature-V2 and X-Webhook-Timestamp headers that a webhook route with signature: generic checks. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — made by Repliqo (Mucho ehf), which stores your team's email and runs the server behind it. Email the agent reads also goes to your model provider. Depending on what you grant at sign-in, the agent can send email, change conversations and manage documents, calendars, members, API keys, webhooks and automations. Hermes asks before each Repliqo tool, and unattended runs refuse any tool you haven't already allowed. You can also have Repliqo hold every email for approval. The tools are served at run time and are not covered by the pinned commit. An optional connector, a separate npm package this review did not cover, can run a command you choose when mail arrives and can install a background service."
+maintainer: Repliqo
+tier: community
+category: tools
+docs_url: https://docs.repliqo.app/mcp/hermes/
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

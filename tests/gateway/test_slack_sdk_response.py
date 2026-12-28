@@ -21,7 +21,7 @@ import pytest
 # Import the real response class first: the mock installer below fills
 # sys.modules with MagicMocks, which would mask an installed slack_sdk.
 try:
-    from slack_sdk.web.async_slack_response import (  # noqa: E402
+    from slack_sdk.web.async_slack_response import (
         AsyncSlackResponse as _AsyncSlackResponse,
     )
 except Exception:  # pragma: no cover - slack extra not installed
@@ -59,11 +59,11 @@ def _ensure_slack_mock():
 
 _ensure_slack_mock()
 
-import plugins.platforms.slack.adapter as _slack_mod  # noqa: E402
+import plugins.platforms.slack.adapter as _slack_mod
 
 _slack_mod.SLACK_AVAILABLE = True
 
-from plugins.platforms.slack.adapter import (  # noqa: E402
+from plugins.platforms.slack.adapter import (
     SlackAdapter,
     _slack_response_payload,
     _standalone_send,
@@ -196,10 +196,10 @@ class TestSendPaths:
             return_value=make_response({"ok": True})
         )
         adapter._get_client = lambda *_a, **_kw: client
-        result = asyncio.run(
-            adapter._post_ephemeral_fallback("C_GEN", {"user_id": "U_HUMAN"}, "hi")
+        delivered, _error = asyncio.run(
+            adapter._post_ephemeral_fallback("C_GEN", {"user_id": "U_HUMAN"}, ["hi"])
         )
-        assert result.success is True
+        assert delivered == 1
 
     @response_shape
     def test_ephemeral_error_is_surfaced(self, make_response):
@@ -209,11 +209,11 @@ class TestSendPaths:
             return_value=make_response({"ok": False, "error": "channel_not_found"})
         )
         adapter._get_client = lambda *_a, **_kw: client
-        result = asyncio.run(
-            adapter._post_ephemeral_fallback("C_GEN", {"user_id": "U_HUMAN"}, "hi")
+        delivered, error = asyncio.run(
+            adapter._post_ephemeral_fallback("C_GEN", {"user_id": "U_HUMAN"}, ["hi"])
         )
-        assert result.success is False
-        assert "channel_not_found" in result.error
+        assert delivered == 0
+        assert "channel_not_found" in error
 
     @response_shape
     def test_upload_returns_the_message_id(self, make_response, tmp_path):

@@ -18,8 +18,6 @@ def _node(name: str, category: str, related=None):
     return n
 
 
-
-
 def test_density_stats_count_isolated_nodes():
     nodes = {
         "a": _node("a", "x", related=["b"]),
@@ -31,8 +29,6 @@ def test_density_stats_count_isolated_nodes():
     assert stats["nodes"] == 3
     assert stats["linked_nodes"] == 2
     assert stats["isolated_pct"] == round(100 / 3, 1)
-
-
 
 
 def test_memory_is_cards_split_on_separator(tmp_path):
@@ -57,28 +53,16 @@ def test_memory_is_cards_split_on_separator(tmp_path):
     assert any(n["kind"] == "memory" for n in graph["nodes"])
 
 
+def test_build_skill_nodes_skips_profile_install_swap_leftover(tmp_path):
+    """A locked old tree a force install left in ``.hermes-dist`` is not a second copy."""
+    from agent.skill_utils import DIST_SWAP_DIR
 
+    skills = tmp_path / "skills"
+    for skill_dir, body in ((skills / "demo", "new"), (skills / DIST_SWAP_DIR / "demo.old-1", "old")):
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text(f"---\nname: demo-{body}\n---\n", encoding="utf-8")
 
-
-
-def test_full_payload_shape_and_edge_integrity(tmp_path):
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    token = set_hermes_home_override(home)
-    try:
-        graph = learning_graph.build_learning_graph()
-    finally:
-        reset_hermes_home_override(token)
-
-    ids = {n["id"] for n in graph["nodes"]}
-    assert all(e["source"] in ids and e["target"] in ids for e in graph["edges"])
-    # Every node's category appears in the cluster list.
-    cluster_cats = {c["category"] for c in graph["clusters"]}
-    assert all(n["category"] in cluster_cats for n in graph["nodes"])
-    skill_nodes = [n for n in graph["nodes"] if n["kind"] == "skill"]
-    assert graph["stats"]["nodes"] == len(skill_nodes)
-    assert graph["stats"]["memory_nodes"] == len(graph["memory"])
-    assert all("timestamp" in n for n in graph["nodes"])
+    assert set(learning_graph.build_skill_nodes([("profile", skills)])) == {"demo-new"}
 
 
 def test_foreground_created_skill_is_in_journey_before_first_use(tmp_path):

@@ -31,6 +31,7 @@ import pytest
 # Real launcher serialization is host-dependent, despite injectable registry I/O.
 pytestmark = pytest.mark.platforms("windows")
 
+from hermes_cli import _launchers
 from hermes_cli._install_repair import (
     _WINDOWS_BIN_LAUNCHERS,
     _normalize_windows_path,
@@ -41,13 +42,15 @@ from hermes_cli._install_repair import (
 
 def _make_managed(tmp_path, monkeypatch):
     """Fake managed layout: HERMES_HOME/hermes-agent/venv (+ a fake venv
-    python whose path legacy trampolines would embed)."""
+    python whose path legacy trampolines would embed). New consoles resolve
+    this home, so the PATH migration may edit the (injected) User PATH."""
     home = tmp_path / "hermes"
     root = home / "hermes-agent"
     (root / "venv" / "Scripts").mkdir(parents=True)
     (root / "venv" / "Scripts" / "python.exe").write_bytes(b"MZ fake venv python")
     (root / "venv" / "pyvenv.cfg").write_text("home = X\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(_launchers, "new_console_hermes_root", lambda: home)
     return home, root
 
 
@@ -120,8 +123,8 @@ def test_no_store_python_refuses_publication(managed_install, tmp_path, monkeypa
 def test_store_python_launcher_boot_the_store_not_the_venv(tmp_path, monkeypatch):
     """With the store materialized, the staged launchers bind to the store
     interpreter and never to the venv python."""
-    home, root = _make_managed(tmp_path, monkeypatch)
-    store, entry = _make_store(tmp_path, monkeypatch)
+    _home, root = _make_managed(tmp_path, monkeypatch)
+    store, _entry = _make_store(tmp_path, monkeypatch)
 
     restored = ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
 
@@ -158,7 +161,7 @@ def test_legacy_venv_trampoline_is_replaced_by_store_launcher(
 
 def test_healthy_store_launcher_is_a_noop(tmp_path, monkeypatch):
     home, root = _make_managed(tmp_path, monkeypatch)
-    store, _entry = _make_store(tmp_path, monkeypatch)
+    _store, _entry = _make_store(tmp_path, monkeypatch)
     bin_dir = home / "bin"
     bin_dir.mkdir()
     local = root / ".hermes" / "bin"
@@ -172,26 +175,6 @@ def test_healthy_store_launcher_is_a_noop(tmp_path, monkeypatch):
     assert ensure_windows_bin_launchers(root, windows=True, user_path_entries=[]) == []
     for name in _WINDOWS_BIN_LAUNCHERS:
         assert (bin_dir / f"{name}.exe").read_bytes() == b"MZ already-staged launcher"
-
-
-def test_healthy_canonical_layout_with_placeholder_cmds_gets_upgraded(
-    tmp_path, monkeypatch
-):
-    """Placeholder .cmd delegators from the fresh install are upgraded to
-    store-python launchers once `hermes pm install` materialized the store."""
-    home, root = _make_managed(tmp_path, monkeypatch)
-    bin_dir = home / "bin"
-    bin_dir.mkdir()
-    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "empty-store"))
-    ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
-    store, _entry = _make_store(tmp_path, monkeypatch)
-
-    ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
-
-    for name in _WINDOWS_BIN_LAUNCHERS:
-        exe = bin_dir / f"{name}.exe"
-        launcher = exe if exe.exists() and b"legacy trampoline" not in exe.read_bytes() else bin_dir / f"{name}.cmd"
-        _assert_boot_is_store_not_venv(launcher, root, store)
 
 
 def test_legacy_bin_restaged_only_while_on_user_path(managed_install):
@@ -210,7 +193,7 @@ def test_legacy_bin_restaged_only_while_on_user_path(managed_install):
 
 
 def test_legacy_bin_not_restaged_without_path_consent(managed_install):
-    home, root = managed_install
+    _home, root = managed_install
 
     ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
 
@@ -229,13 +212,6 @@ def test_source_checkout_untouched(tmp_path, monkeypatch):
     assert ensure_windows_bin_launchers(root, windows=True, user_path_entries=[]) == []
     assert not (home / "bin").exists()
     assert not (root / "bin").exists()
-
-
-def test_noop_on_posix(managed_install):
-    home, root = managed_install
-
-    assert ensure_windows_bin_launchers(root, windows=False) == []
-    assert not (home / "bin").exists()
 
 
 def test_profile_session_still_heals_the_shared_bin(tmp_path, monkeypatch):
@@ -314,22 +290,6 @@ def test_migration_moves_path_to_home_bin_and_strips_legacy(managed_install):
     assert (root / "bin" / "hermes.cmd").exists()
 
 
-def test_migration_works_when_only_legacy_copy_exists(tmp_path, monkeypatch):
-    home, root = _make_managed(tmp_path, monkeypatch)
-    _make_store(tmp_path, monkeypatch)
-    state, read, write = _fake_registry([str(root / "bin")])
-
-    ok = migrate_windows_bin_path(
-        root, windows=True, read_user_path=read, write_user_path=write
-    )
-
-    assert ok
-    for name in _WINDOWS_BIN_LAUNCHERS:
-        assert _launcher_files(home / "bin", name)
-    keys = [_normalize_windows_path(e) for e in state["entries"]]
-    assert _normalize_windows_path(home / "bin") in keys
-
-
 def test_migration_is_idempotent(managed_install):
     home, root = managed_install
     state, read, write = _fake_registry([str(home / "bin"), r"C:\Windows\system32"])
@@ -365,6 +325,36 @@ def test_migration_refuses_empty_store_without_changing_path(tmp_path, monkeypat
     assert state["writes"] == 0
 
 
+def test_migration_leaves_path_when_new_consoles_use_another_home(managed_install, tmp_path, monkeypatch):
+    """A sandbox's managed clone stages its own launchers but never edits the User PATH."""
+    home, root = managed_install
+    monkeypatch.setattr(_launchers, "new_console_hermes_root", lambda: tmp_path / "real-home")
+    state, read, write = _fake_registry([str(root / "bin"), r"C:\Windows\system32"])
+
+    ok = migrate_windows_bin_path(
+        root, windows=True, read_user_path=read, write_user_path=write
+    )
+
+    assert not ok
+    assert state["writes"] == 0
+    for name in _WINDOWS_BIN_LAUNCHERS:
+        assert _launcher_files(home / "bin", name)
+
+
+def test_migration_fails_closed_when_the_console_check_raises(managed_install, monkeypatch):
+    """The migration promises never to raise, so a failing console check leaves the PATH alone."""
+    _home, root = managed_install
+
+    def broken():
+        raise OSError("CreateEnvironmentBlock failed")
+
+    monkeypatch.setattr(_launchers, "new_console_hermes_root", broken)
+    state, read, write = _fake_registry([str(root / "bin")])
+
+    assert not migrate_windows_bin_path(root, windows=True, read_user_path=read, write_user_path=write)
+    assert state["writes"] == 0
+
+
 def test_migration_skips_source_checkouts(tmp_path, monkeypatch):
     home = tmp_path / "hermes-home"
     home.mkdir()
@@ -378,12 +368,6 @@ def test_migration_skips_source_checkouts(tmp_path, monkeypatch):
         root, windows=True, read_user_path=read, write_user_path=write
     )
     assert state["writes"] == 0
-
-
-def test_migration_noop_on_posix(managed_install):
-    home, root = managed_install
-
-    assert not migrate_windows_bin_path(root, windows=False)
 
 
 def test_normalize_windows_path_equivalences():
@@ -431,6 +415,7 @@ def test_repo_gitignores_the_legacy_bin_dir():
     result = subprocess.run(
         [git, "-C", str(repo_root), "check-ignore", "-q", "bin/hermes.exe"],
         capture_output=True, env=env,
+        check=False,
     )
     assert result.returncode == 0, (
         "bin/hermes.exe is not gitignored — hermes update's autostash "

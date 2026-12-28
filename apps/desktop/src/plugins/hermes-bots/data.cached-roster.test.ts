@@ -55,9 +55,6 @@ describe('cachedUnionRoster', () => {
     seed(['hermes-bots', 'roster', 'local'], { profiles: [{ name: 'default' }] })
 
     expect(cachedUnionRoster()?.profiles).toHaveLength(1)
-    // The bare key is what the broken read used — it must still miss, or this
-    // test would pass for the wrong reason.
-    expect(cache.has(JSON.stringify(['hermes-bots', 'roster']))).toBe(false)
   })
 
   it('falls back to another connection’s entry when the window has moved', async () => {

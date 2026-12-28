@@ -2,7 +2,7 @@
 
 import asyncio
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 
@@ -31,13 +31,7 @@ class TestIRCProtocolHelpers:
         assert msg["prefix"] == ""
 
 
-    def test_extract_nick_full_prefix(self):
-        assert _extract_nick("nick!user@host") == "nick"
-
-
 # ── IRC Adapter ──────────────────────────────────────────────────────────
-
-
 
 
 class TestIRCAdapterLockConflict:
@@ -87,20 +81,20 @@ class TestIRCAdapterSend:
 
 
     @pytest.mark.asyncio
-    async def test_send_success(self, adapter):
-        writer = MagicMock()
-        writer.is_closing = MagicMock(return_value=False)
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        adapter._writer = writer
+    @pytest.mark.parametrize("content", ["hello\rQUIT :bye\x00 world", "hello\r\nworld\x00"])
+    async def test_send_frames_each_line_once_without_cr_or_nul(self, adapter, monkeypatch, content):
+        monkeypatch.setattr(_irc_mod.asyncio, "sleep", AsyncMock())
+        conn = _FakeIRCConnection([])
+        adapter._writer = conn
 
-        result = await adapter.send("#test", "hello world")
-        assert result.success is True
-        assert result.message_id is not None
-        # Verify PRIVMSG was sent
-        writer.write.assert_called()
-        sent_data = writer.write.call_args[0][0]
-        assert b"PRIVMSG #test :hello world" in sent_data
+        assert (await adapter.send("#test", content)).success is True
+        assert conn.writes, "nothing was written"
+        for wire in conn.writes:
+            assert wire.startswith(b"PRIVMSG #test :")
+            assert wire.endswith(b"\r\n")
+            assert not any(ch in wire[:-2] for ch in (b"\r", b"\n", b"\x00"))
+        sent = b" ".join(conn.writes)
+        assert b"hello" in sent and b"world" in sent
 
 
 class TestIRCAdapterMessageParsing:
@@ -134,7 +128,6 @@ class TestIRCAdapterMessageParsing:
 
         # Mock handle_message to capture the event
         dispatched = []
-        original_dispatch = adapter._dispatch_message
 
         async def capture_dispatch(**kwargs):
             dispatched.append(kwargs)
@@ -220,7 +213,7 @@ class TestIRCAdapterSplitting:
         adapter._current_nick = "bot"
         lines = adapter._split_message(text, "#test")
         for line in lines:
-            overhead = len(f"PRIVMSG #test :{line}\r\n".encode("utf-8"))
+            overhead = len(f"PRIVMSG #test :{line}\r\n".encode())
             assert overhead <= 512, f"line over 512 bytes: {overhead}"
 
 
@@ -266,8 +259,6 @@ class TestIRCRequirements:
 
 
 # ── Plugin registration ──────────────────────────────────────────────────
-
-
 
 
 # ── _standalone_send (out-of-process cron delivery) ──────────────────────
@@ -377,7 +368,7 @@ class TestIRCStandaloneSend:
             try:
                 return await coro
             except asyncio.IncompleteReadError:
-                raise asyncio.TimeoutError()
+                raise TimeoutError()
 
         monkeypatch.setattr(_irc_mod.asyncio, "wait_for", _fast_timeout)
 
@@ -483,4 +474,3 @@ class TestMultiplexProfileScope:
         # Nor may the registry auto-enable IRC for this profile off the default's channel.
         assert _env_enablement() is None
         assert is_connected(PlatformConfig(enabled=True, extra={})) is False
-

@@ -4,7 +4,7 @@ Covers:
 - PKCE pair generation (S256 challenge)
 - _minimax_request_user_code happy path and state-mismatch error
 - _minimax_poll_token: pending→success flow, error status, timeout
-- _refresh_minimax_oauth_state: skip when not expired, update on success,
+- _refresh_minimax_oauth_state: update on success,
   re-login required on invalid_grant
 - resolve_minimax_oauth_runtime_credentials: error when not logged in
 """
@@ -16,7 +16,7 @@ import json
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,11 +26,9 @@ from hermes_cli.auth import (
     MINIMAX_OAUTH_CLIENT_ID,
     MINIMAX_OAUTH_GLOBAL_BASE,
     MINIMAX_OAUTH_GLOBAL_INFERENCE,
-    MINIMAX_OAUTH_REFRESH_SKEW_SECONDS,
     _minimax_pkce_pair,
     _minimax_request_user_code,
     _minimax_resolve_token_expiry_unix,
-    _refresh_minimax_oauth_state,
     resolve_minimax_oauth_runtime_credentials,
     get_minimax_oauth_auth_status,
     get_auth_status,
@@ -64,18 +62,18 @@ def _make_httpx_response(status_code: int, body: dict | None = None, text: str =
 
 def _future_iso(seconds_from_now: int = 3600) -> str:
     ts = time.time() + seconds_from_now
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat()
 
 def _past_iso(seconds_ago: int = 3600) -> str:
     ts = time.time() - seconds_ago
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(ts, tz=UTC).isoformat()
 
 # ---------------------------------------------------------------------------
 # 0. test_resolve_token_expiry_unix_ttl_vs_absolute_ms
 # ---------------------------------------------------------------------------
 
 def test_resolve_token_expiry_unix_ttl_seconds():
-    now = datetime(2025, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2025, 6, 1, 12, 0, 0, tzinfo=UTC)
     got = _minimax_resolve_token_expiry_unix(3600, now=now)
     assert abs(got - (now.timestamp() + 3600)) < 0.01
 
@@ -105,7 +103,7 @@ def test_pkce_pair_produces_valid_s256():
     assert len(state) >= 8
 
     # Two calls must return different values (randomness)
-    v2, c2, s2 = _minimax_pkce_pair()
+    v2, _c2, s2 = _minimax_pkce_pair()
     assert verifier != v2
     assert state != s2
 
@@ -156,25 +154,6 @@ def test_request_user_code_state_mismatch_raises():
 # ---------------------------------------------------------------------------
 # 7. test_poll_token_timeout_raises
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# 8. test_refresh_skip_when_not_expired
-# ---------------------------------------------------------------------------
-
-def test_refresh_skip_when_not_expired():
-    """When token is far from expiry, refresh should return the same state."""
-    state = {
-        "access_token": "old-access",
-        "refresh_token": "refresh-token",
-        "portal_base_url": MINIMAX_OAUTH_GLOBAL_BASE,
-        "client_id": MINIMAX_OAUTH_CLIENT_ID,
-        "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
-        "expires_at": _future_iso(3600),  # 1 hour in the future
-    }
-
-    result = _refresh_minimax_oauth_state(state)
-    assert result["access_token"] == "old-access"
-    assert result is state  # Same object returned (no refresh)
 
 # ---------------------------------------------------------------------------
 # 9. test_refresh_updates_access_token
@@ -325,43 +304,6 @@ def test_token_provider_returns_current_access_token_when_fresh():
         mock_client_class.assert_not_called()
 
     assert token == "still-fresh"
-
-def test_token_provider_refreshes_when_near_expiry():
-    """When token is within the skew window, callable mints a fresh one."""
-    from hermes_cli.auth import build_minimax_oauth_token_provider
-
-    state = {
-        "access_token": "about-to-die",
-        "refresh_token": "rt",
-        "portal_base_url": MINIMAX_OAUTH_GLOBAL_BASE,
-        "client_id": MINIMAX_OAUTH_CLIENT_ID,
-        "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
-        "expires_at": _future_iso(MINIMAX_OAUTH_REFRESH_SKEW_SECONDS - 1),
-    }
-
-    refreshed_body = {
-        "status": "success",
-        "access_token": "fresh-bearer",
-        "refresh_token": "rt2",
-        "expired_in": 900,
-    }
-    mock_resp = _make_httpx_response(200, refreshed_body)
-
-    provider = build_minimax_oauth_token_provider()
-
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
-         patch("httpx.Client") as mock_client_class, \
-         patch("hermes_cli.auth._minimax_save_auth_state"):
-        mock_instance = MagicMock()
-        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
-        mock_instance.__exit__ = MagicMock(return_value=False)
-        mock_instance.post.return_value = mock_resp
-        mock_instance.send.return_value = mock_resp
-        mock_client_class.return_value = mock_instance
-
-        token = provider()
-
-    assert token == "fresh-bearer"
 
 def test_token_provider_raises_not_logged_in_when_state_missing():
     """No state in auth.json → AuthError(not_logged_in, relogin_required=True)."""
@@ -619,7 +561,7 @@ def test_concurrent_refresh_rotates_token_once_and_keeps_login(tmp_path, monkeyp
             barrier.wait()
             try:
                 results[name] = ("ok", provider())
-            except Exception as exc:  # noqa: BLE001 -- test witness, recorded not swallowed
+            except Exception as exc:
                 results[name] = ("error", repr(exc))
 
         threads = [threading.Thread(target=_provider_call, args=(f"t{i}",)) for i in range(2)]

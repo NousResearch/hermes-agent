@@ -462,7 +462,6 @@ def _make_runner(adapter):
     runner._fallback_model = None
     runner._session_db = None
     runner._running_agents = {}
-    runner._session_run_generation = {}
     runner.session_store = SimpleNamespace(_entries={}, _save=lambda: None)
     runner.hooks = SimpleNamespace(loaded_hooks=False)
     runner.config = SimpleNamespace(
@@ -471,31 +470,6 @@ def _make_runner(adapter):
         stt_enabled=False,
     )
     return runner
-
-
-def test_tool_progress_mode_reads_profile_scope_not_process_environ(monkeypatch, tmp_path):
-    """HERMES_TOOL_PROGRESS_MODE must resolve through the active profile's secret scope, not
-    process-wide ``os.environ``. Under gateway multiplexing ``os.environ`` carries whichever
-    profile's ``.env`` loaded last, so a raw ``os.getenv`` here would leak that profile's setting
-    into every other profile's turns (#116898)."""
-    from agent import secret_scope
-
-    gateway_run = importlib.import_module("gateway.run")
-    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
-
-    # Simulates a leaked env var from whichever profile's process env loaded last.
-    monkeypatch.setenv("HERMES_TOOL_PROGRESS_MODE", "off")
-    # This profile's OWN scoped value, which must win over the leaked process env.
-    token = secret_scope.set_secret_scope({"HERMES_TOOL_PROGRESS_MODE": "all"})
-    try:
-        adapter = ProgressCaptureAdapter(platform=Platform.SLACK)
-        runner = _make_runner(adapter)
-        source = SessionSource(platform=Platform.SLACK, chat_id="D1", chat_type="dm", thread_id=None)
-        disp = runner._run_agent_display_settings(source)
-    finally:
-        secret_scope.reset_secret_scope(token)
-
-    assert disp.progress_mode == "all"
 
 
 def test_tool_progress_mode_follows_profile_through_the_real_scoping_seam(monkeypatch, tmp_path):
@@ -1794,8 +1768,8 @@ async def test_base_processing_stops_typing_before_hung_post_delivery_callback(
     adapter._active_sessions[session_key] = asyncio.Event()
     adapter._post_delivery_callbacks[session_key] = _post_delivery_cb
 
-    await asyncio.wait_for(
-        adapter._process_message_background(event, session_key), timeout=1.0
+    await asyncio.wait_for(  # a hang bound, not a latency budget: the ledger's first write builds state.db
+        adapter._process_message_background(event, session_key), timeout=30.0
     )
 
     assert [call["content"] for call in adapter.sent] == ["done"]
@@ -1827,7 +1801,7 @@ async def test_run_agent_drops_tool_progress_after_generation_invalidation(monke
     fake_run_agent = types.ModuleType("run_agent")
     fake_run_agent.AIAgent = DelayedProgressAgent
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-    import tools.terminal_tool  # noqa: F401 - register terminal tool metadata
+    import tools.terminal_tool
 
     adapter = ProgressCaptureAdapter(platform=Platform.DISCORD)
     runner = _make_runner(adapter)
@@ -1842,7 +1816,7 @@ async def test_run_agent_drops_tool_progress_after_generation_invalidation(monke
         thread_id=None,
     )
     session_key = "agent:main:discord:dm:dm-1"
-    runner._session_run_generation[session_key] = 1
+    runner._session_state(session_key).persistent.run_generation = 1
 
     original_send = adapter.send
     invalidated = {"done": False}
@@ -1903,7 +1877,7 @@ async def test_run_agent_drops_interim_commentary_after_generation_invalidation(
         thread_id=None,
     )
     session_key = "agent:main:discord:dm:dm-2"
-    runner._session_run_generation[session_key] = 1
+    runner._session_state(session_key).persistent.run_generation = 1
 
     original_send = adapter.send
     invalidated = {"done": False}
@@ -2025,7 +1999,7 @@ async def test_terminal_progress_renders_fenced_code_block(monkeypatch, tmp_path
     fake_run_agent = types.ModuleType("run_agent")
     fake_run_agent.AIAgent = TerminalCommandAgent
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-    import tools.terminal_tool  # noqa: F401 - register terminal emoji
+    import tools.terminal_tool
 
     adapter = CodeBlockProgressAdapter(platform=Platform.TELEGRAM)
     runner = _make_runner(adapter)
@@ -2078,7 +2052,7 @@ async def test_terminal_progress_verbose_shows_full_command(monkeypatch, tmp_pat
     fake_run_agent = types.ModuleType("run_agent")
     fake_run_agent.AIAgent = TerminalCommandAgent
     monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-    import tools.terminal_tool  # noqa: F401 - register terminal emoji
+    import tools.terminal_tool
 
     adapter = CodeBlockProgressAdapter(platform=Platform.TELEGRAM)
     runner = _make_runner(adapter)

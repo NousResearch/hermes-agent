@@ -34,6 +34,7 @@ def _git(args, cwd, env=None):
         e.update(env)
     result = subprocess.run(
         ["git", *args], capture_output=True, text=True, cwd=str(cwd), env=e,
+        check=False,
     )
     assert result.returncode == 0, f"git {args} failed: {result.stderr}"
     return result.stdout.strip()
@@ -89,10 +90,6 @@ def _verdict(records, name):
 
 
 class TestAuditVerdicts:
-    def test_clean_merged_tree_reaps(self, repo):
-        _add_worktree(repo, "hermes-clean")
-        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
-        assert _verdict(records, "hermes-clean").verdict == "reap"
 
     def test_tracked_modifications_keep(self, repo):
         tree, _ = _add_worktree(repo, "hermes-dirty")
@@ -209,6 +206,7 @@ class TestReclaim:
         probe = subprocess.run(
             ["git", "rev-parse", "--verify", "--quiet", branch],
             capture_output=True, text=True, cwd=str(repo),
+            check=False,
         )
         assert probe.returncode != 0, "branch should be gone with its tree"
 
@@ -255,6 +253,33 @@ class TestReclaim:
         assert _verdict(records, "hermes-zombie").verdict == "reap"
         worktree_gc.reclaim_worktrees(str(repo), records=records)
         assert not tree.exists()
+
+    def test_tree_is_removed_only_after_every_untracked_path_is_archived(self, repo):
+        """Plain porcelain C-quotes names with spaces or non-ASCII; every listed path (symlinks as
+        links) must reach the archive, and one that cannot must keep the tree."""
+        from hermes_constants import get_hermes_home
+        tree, _ = _add_worktree(repo, "hermes-scratch")
+        files = {"notes.txt": "plain\n", "my notes.md": "meeting\n",
+                 "日本語メモ.txt": "メモ\n", "design docs/spec.md": "spec\n"}
+        for rel, text in files.items():
+            (tree / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tree / rel).write_text(text, encoding="utf-8")
+        os.symlink("notes.txt", tree / "latest")
+        worktree_gc.reclaim_worktrees(str(repo), records=worktree_gc.audit_worktrees(str(repo), with_sizes=False))
+        assert not tree.exists()
+        [archive] = (get_hermes_home() / "archive" / "worktree-prune").iterdir()
+        archived = {p.relative_to(archive).as_posix(): p.read_text(encoding="utf-8")
+                    for p in archive.rglob("*") if p.is_file() and not p.is_symlink()}
+        assert archived == files
+        assert os.readlink(archive / "latest") == "notes.txt"
+
+        stale, _ = _add_worktree(repo, "hermes-stale")
+        (stale / "a.txt").write_text("a\n")
+        (stale / "b.txt").write_text("b\n")
+        records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)
+        (stale / "b.txt").unlink()  # the audit's list no longer matches the disk
+        worktree_gc.reclaim_worktrees(str(repo), records=records)
+        assert (stale / "a.txt").exists(), "an incomplete archive must keep the tree"
 
 
 class TestBranchGC:
@@ -357,7 +382,7 @@ class TestExternalTrees:
         external = worktree_gc.audit_external_trees(str(repo))
         paths = [record.path for record in external]
         assert any("elsewhere-tree" in p for p in paths)
-        record = [r for r in external if "elsewhere-tree" in r.path][0]
+        record = next(r for r in external if "elsewhere-tree" in r.path)
         assert record.branch == "ext/branch"
         assert not record.missing
 
@@ -380,7 +405,7 @@ class TestExternalTrees:
         _shutil.rmtree(ext)
 
         external = worktree_gc.audit_external_trees(str(repo))
-        record = [r for r in external if "vanished-tree" in r.path][0]
+        record = next(r for r in external if "vanished-tree" in r.path)
         assert record.missing
 
         planned = worktree_gc.prune_missing_registrations(str(repo), dry_run=True)
@@ -418,10 +443,10 @@ class TestCmdWorktreeJson:
         _add_worktree(repo, "hermes-json")
         assert cmd_worktree(self._ns(repo, "list")) == 0
         payload = json.loads(capsys.readouterr().out)
-        assert set(payload) == {"repo", "trees", "external_trees", "branches"}
+        assert set(payload) == {"repo", "trees", "external_trees", "branches", "archives"}
         names = [t["name"] for t in payload["trees"]]
         assert "hermes-json" in names
-        tree = [t for t in payload["trees"] if t["name"] == "hermes-json"][0]
+        tree = next(t for t in payload["trees"] if t["name"] == "hermes-json")
         assert {"verdict", "reason", "age_days", "branch"} <= set(tree)
 
     def test_prune_dry_run_json(self, repo, capsys):

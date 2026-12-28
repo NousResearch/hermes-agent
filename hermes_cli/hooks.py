@@ -36,38 +36,30 @@ def _cmd_list(_args) -> None:
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
         print("See `hermes hooks --help` or")
-        print("    website/docs/user-guide/features/hooks.md")
+        print("    apps/docs/content/en/user-guide/features/hooks.md")
         print("for the config schema and worked examples.")
         return
 
     if not specs:
         print("No shell hooks configured in ~/.hermes/config.yaml.")
     else:
-        by_event: Dict[str, List] = {}
+        by_event: dict[str, list] = {}
         for spec in specs:
             by_event.setdefault(spec.event, []).append(spec)
-        approved = {
-            (e.get("event"), e.get("command"))
-            for e in shell_hooks.load_allowlist().get("approvals", [])
-            if isinstance(e, dict)
-        }
+        approved = shell_hooks.allowlisted_pairs()
         print(f"Configured shell hooks ({len(specs)} total):\n")
         for event in sorted(by_event):
             print(f"  [{event}]")
             for spec in by_event[event]:
                 is_approved = (spec.event, spec.command) in approved
                 status = "✓ allowed" if is_approved else "✗ not allowlisted"
-                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s, {status})")
+                mode = ", async_rewake" if spec.async_rewake else ""
+                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s{mode}, {status})")
                 entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
                 if entry and entry.get("approved_at"):
                     print(f"      approved_at: {entry['approved_at']}")
-                    drift, mtime_at, mtime_now = _mtime_drift(shell_hooks, spec, entry)
-                    if drift is True:
-                        print(
-                            f"      ⚠ script modified since approval "
-                            f"(was {mtime_at}, now {mtime_now}) — "
-                            f"run `hermes hooks doctor` to re-validate"
-                        )
+                    if changed := shell_hooks.script_change_since_approval(entry, spec.command):
+                        print(f"      ⚠ {changed} — it does not run until approved again (`hermes hooks doctor`)")
             print()
 
     if outbound:
@@ -84,18 +76,6 @@ def _matcher_part(obj) -> str:
     return f" matcher={obj.matcher!r}" if obj.matcher else ""
 
 
-def _mtime_drift(shell_hooks, spec, entry) -> tuple[bool | None, str, str]:
-    """``(drift, mtime_at, mtime_now)``: True if the script changed since approval, False if
-    unchanged, None when either mtime is unknown."""
-    mtime_now = shell_hooks.script_mtime_iso(spec.command)
-    mtime_at = entry.get("script_mtime_at_approval")
-    if not (mtime_now and mtime_at):
-        return None, mtime_at, mtime_now
-    if mtime_now > mtime_at:
-        return True, mtime_at, mtime_now
-    return (False if mtime_now == mtime_at else None), mtime_at, mtime_now
-
-
 # ---------------------------------------------------------------------------
 # test
 # ---------------------------------------------------------------------------
@@ -105,6 +85,10 @@ def _mtime_drift(shell_hooks, spec, entry) -> tuple[bool | None, str, str]:
 # stdin a script sees under `hooks test` / `hooks doctor` has the runtime shape.
 _DEFAULT_PAYLOADS = {
     "pre_tool_call": {
+        "tool_name": "terminal", "args": {"command": "echo hello"},
+        "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
+    },
+    "on_tool_start": {
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
     },
@@ -124,13 +108,20 @@ _DEFAULT_PAYLOADS = {
         "changed_paths": ["src/app.tsx"],
     },
     "on_session_start": {"session_id": "test-session"},
+    "on_session_open": {"session_id": "test-session", "platform": "cli", "reason": "create"},
     "on_session_end": {
         "session_id": "test-session", "task_id": "test-task", "turn_id": "test-turn",
         "completed": True, "failed": False, "interrupted": False,
         "turn_exit_reason": "text_response(stop)", "model": "gpt-4", "platform": "cli",
+        "conversation_id": "test-session",
+    },
+    "on_steer_drained": {
+        "session_id": "test-session", "turn_id": "test-turn", "platform": "cli",
+        "text": "use the staging database", "stage": "after_tools",
     },
     "on_session_finalize": {"session_id": "test-session"},
     "on_session_reset": {"session_id": "test-session"},
+    "on_session_delete": {"session_id": "test-session", "reason": "delete", "profile": "default"},
     "pre_api_request": {
         "session_id": "test-session", "task_id": "test-task", "platform": "cli",
         "model": "claude-sonnet-4-6", "provider": "anthropic",
@@ -168,6 +159,12 @@ _DEFAULT_PAYLOADS = {
         "started_at": 1756000000.0, "ended_at": 1756000000.42, "finish_reason": "stop",
         "response_model": "claude-haiku-4-5", "usage": {"input_tokens": 256, "output_tokens": 12},
         "assistant_content_chars": 40, "assistant_tool_call_count": 0, "error": None, "error_type": None,
+    },
+    "post_curator_run": {
+        "run_dir": "/home/user/.hermes/logs/curator/20260101-000000",
+        "run_json_path": "/home/user/.hermes/logs/curator/20260101-000000/run.json",
+        "report_md_path": "/home/user/.hermes/logs/curator/20260101-000000/REPORT.md",
+        "dry_run": False,
     },
     "subagent_stop": {
         "parent_session_id": "parent-sess", "child_role": None,
@@ -211,7 +208,10 @@ def _cmd_test(args) -> None:
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
     if for_tool:
-        specs = [s for s in specs if s.event not in {"pre_tool_call", "post_tool_call"} or s.matches_tool(for_tool)]
+        specs = [
+            s for s in specs
+            if s.event not in {"pre_tool_call", "on_tool_start", "post_tool_call"} or s.matches_tool(for_tool)
+        ]
     if not specs:
         print(f"No shell hooks configured for event: {event}")
         if for_tool:
@@ -221,11 +221,14 @@ def _cmd_test(args) -> None:
     print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
     for spec in specs:
         print(f"  → {spec.command}")
+        if spec.async_rewake and spec.timeout > shell_hooks.MAX_TIMEOUT_SECONDS:
+            print(f"      (async_rewake: runs in the foreground here, capped at {shell_hooks.MAX_TIMEOUT_SECONDS}s "
+                  f"instead of {spec.timeout}s)")
         _print_run_result(shell_hooks.run_once(spec, payload))
         print()
 
 
-def _print_run_result(result: Dict[str, Any]) -> None:
+def _print_run_result(result: dict[str, Any]) -> None:
     if result.get("error"):
         print(f"      ✗ error: {result['error']}")
     elif result.get("timed_out"):
@@ -236,11 +239,15 @@ def _print_run_result(result: Dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(text, 400)}")
-    # run_once always sets ``parsed`` (agent/shell_hooks.py::_evaluate_result), so it is available even
+    # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
     parsed = result.get("parsed")
-    if parsed:
+    if parsed and "wake" in parsed:
+        wake = parsed["wake"]
+        print(f"      wake (async_rewake, exit 2): {_truncate(wake, 400) or '<no output>'}" if wake is not None
+              else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")
+    elif parsed:
         print(f"      parsed (Hermes wire shape): {json.dumps(parsed)}")
     else:
         print("      parsed: <none — hook contributed nothing to the dispatcher>")
@@ -263,8 +270,9 @@ def _cmd_revoke(args) -> None:
         return
     print(f"Removed {removed} allowlist entry/entries for: {args.command}")
     print(
-        "Note: currently running CLI / gateway processes keep their "
-        "already-registered callbacks until they restart."
+        "Note: a running gateway stops running it within about 30 seconds (unless "
+        "--accept-hooks / HERMES_ACCEPT_HOOKS / hooks_auto_accept approves every hook there); "
+        "other running processes keep it until they restart."
     )
 
 
@@ -302,16 +310,14 @@ def _doctor_one(spec, shell_hooks) -> int:
         problems += 1
         print("      ✗ not allowlisted — hook will NOT fire at runtime "
               "(run with --accept-hooks once, or confirm at the TTY prompt)")
-    # 3. Mtime drift
-    if entry and entry.get("script_mtime_at_approval"):
-        drift, mtime_at, mtime_now = _mtime_drift(shell_hooks, spec, entry)
-        if drift is True:
-            problems += 1
-            print(f"      ⚠ script modified since approval "
-                  f"(was {mtime_at}, now {mtime_now}) — review changes, "
-                  f"then `hermes hooks revoke` + re-approve to refresh")
-        elif drift is False:
-            print("      ✓ script unchanged since approval")
+    # 3. The script is still the one approved (sha256 pinned at approval; older approvals: their mtime)
+    changed = shell_hooks.script_change_since_approval(entry, spec.command) if entry else None
+    if changed:
+        problems += 1
+        print(f"      ✗ {changed}: it does not run (a fail_closed hook blocks) until approved again "
+              f"(review it, then `hermes hooks revoke` + approve at the next `hermes` prompt, or --accept-hooks)")
+    elif entry:
+        print("      ✓ script unchanged since approval")
     # 4. JSON smoke test on a synthetic payload — ONLY when already allowlisted. Otherwise doctor
     # would execute every script in a freshly-pulled config before the user reviewed it, which
     # contradicts the documented workflow ("spot newly-added hooks *before they register*").
@@ -319,6 +325,12 @@ def _doctor_one(spec, shell_hooks) -> int:
         print("      ℹ skipped JSON smoke test — not allowlisted yet. "
               "Approve the hook first (via TTY prompt or --accept-hooks), "
               "then re-run `hermes hooks doctor`.")
+    elif changed:
+        print("      ℹ skipped JSON smoke test — the script is not the approved one.")
+    elif spec.async_rewake:
+        # It may wait for hours by design, and a synthetic firing would reach whatever it waits on.
+        print(f"      ℹ skipped smoke test: async_rewake hook (runs in the background, up to {spec.timeout}s). "
+              f"Fire it with `hermes hooks test {spec.event}` to see the wake it would deliver.")
     elif shell_hooks.script_is_executable(spec.command):
         result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
         if result.get("timed_out"):

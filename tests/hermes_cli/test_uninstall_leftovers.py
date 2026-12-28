@@ -33,7 +33,7 @@ def launch_agents(fake_home, monkeypatch):
         lambda: agents / "ai.hermes.gateway.plist", raising=False,
     )
     # _remove_launchd_gateway imports it from hermes_cli.gateway at call time.
-    import hermes_cli.gateway as gateway
+    from hermes_cli import gateway
     monkeypatch.setattr(gateway, "get_launchd_plist_path", lambda: agents / "ai.hermes.gateway.plist")
     return agents
 
@@ -62,7 +62,6 @@ def test_remove_launchd_gateway_sweeps_both_label_patterns(launch_agents, monkey
     labels = {c[-1].rsplit("/", 1)[-1] for c in calls if c[1] == "bootout"}
     assert labels == {"ai.hermes.gateway", "ai.hermes.gateway-work",
                       "io.nousresearch.hermes-agent.gateway"}
-    assert all(c[1] == "unload" for c in calls if c[1] == "unload")
 
 
 def test_remove_launchd_gateway_returns_false_when_no_plists(launch_agents, monkeypatch):

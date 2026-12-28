@@ -129,7 +129,6 @@ def test_get_status_does_not_block_event_loop():
     import httpx
 
     results: dict[str, float] = {}
-    errors: list[str] = []
 
     async def _run():
         transport = httpx.ASGITransport(app=web_server_mod.app)
@@ -177,7 +176,3 @@ def test_get_status_does_not_block_event_loop():
     assert results.get("status_code") == 200, (
         f"/api/status returned {results.get('status_code')} instead of 200"
     )
-
-# ---------------------------------------------------------------------------
-# Test 3 — no orphan accumulation: concurrent probes all receive 200
-# ---------------------------------------------------------------------------

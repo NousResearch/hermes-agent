@@ -3243,6 +3243,7 @@ export const ruOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Обновления субагентов задерживаются · ${seconds} с`,
     hideStack: 'Скрыть панель состояния',
     showStack: 'Показать панель состояния',
     agents: 'Агенты',

@@ -16,6 +16,8 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent.subagents.spawn import (
     _run_single_child,
     delegate_task,
@@ -73,6 +75,51 @@ class TestValidateOutput:
         ok, errors = validate_output("", ADDRESS_SCHEMA)
         assert ok is False
         assert errors
+
+    def test_fenced_json_with_trailing_prose_is_accepted(self):
+        """A fenced answer followed by prose that itself contains a brace: the old extractor cut to
+        the LAST closer in the text, so the span ran past the payload into the prose and the answer
+        came back "Response is not valid JSON: Extra data: line 2 column 1" — burning the one
+        bounded retry on a correct answer."""
+        text = '```json\n{"city": "Oslo"}\n```\n\nNote: the `{city}` block above is the answer.\n'
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
+        assert errors == []
+
+    def test_bare_json_with_trailing_prose_brace_is_accepted(self):
+        """Same class, unfenced, in the shape the child loop actually appends: the
+        file-mutation-verifier footer carries "Run `git status` to confirm {…}"."""
+        text = (
+            '{"city": "Lima"}\n\n'
+            "\u26a0\ufe0f File-mutation verifier: 1 file(s) were NOT modified this turn despite any "
+            "wording above. Run `git status` or `read_file` to confirm {see above}.\n"
+        )
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
+
+    def test_leading_prose_brace_before_json_is_accepted(self):
+        """Prose BEFORE the payload, with its own brace, must not derail the span either."""
+        ok, errors = validate_output('Findings (cross-ref {x}):\n{"city": "Kyiv"}\n', ADDRESS_SCHEMA)
+        assert ok is True, errors
+
+    @pytest.mark.parametrize("text", [
+        'See [1]: {"city": "Oslo"}', 'See [1]: {"city": "Oslo", "tags": []}', 'See [1] and [2]: {"city": "Oslo"}',
+        "[INFO] x\n" * 300 + '{"city": "Oslo"}',
+    ], ids=["citation", "citation_and_array", "two_citations", "log_tags"])
+    def test_brackets_before_the_answer_are_not_the_answer(self, text):
+        ok, errors = validate_output(text, ADDRESS_SCHEMA)
+        assert ok is True, errors
+
+    def test_array_answer_after_a_format_note_is_accepted(self):
+        ok, errors = validate_output('Format was {"k": ...} as asked:\n["a", "b"]', {"type": "array"})
+        assert ok is True, errors
+
+    @pytest.mark.parametrize("text", [
+        '{result: {"city": "Lima"}, "error": "incomplete"}', '[{"city": "Lima"}, {"city": "Os',
+        '{"city": "Lima"}\n{"city": "Oslo"}',
+    ], ids=["broken_wrapper", "cut_off_array", "two_answers"])
+    def test_part_of_an_answer_is_not_accepted_as_the_answer(self, text):
+        assert validate_output(text, ADDRESS_SCHEMA)[0] is False
 
 
 class TestPromptPlumbing:
@@ -303,6 +350,33 @@ class TestRunSingleChildSchemaValidation:
         result = {"final_response": "not json", "messages": history}
         _validate_child_output_schema(child, result, 0, "child-0", None)
         assert result["messages"] == [*history, child.opener, reply]
+
+    def test_answer_followed_by_verifier_footer_is_not_a_failure(self):
+        """End-to-end invariant for the audit trail: a child whose final text is valid JSON plus the
+        loop's file-mutation-verifier footer (which contains a brace) must be recorded as a SCHEMA
+        PASS on the first try — no failed status, no burned retry. Status-based watchers counted
+        these as verifier failures while the sign-off was consumed."""
+        text = (
+            '{"city": "Berlin"}\n\n'
+            "\u26a0\ufe0f File-mutation verifier: 1 file(s) were NOT modified this turn. "
+            "Run `git status` to confirm {see above}.\n"
+        )
+        child = _StubChild([text])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert entry["status"] == "completed"
+        assert entry["schema_valid"] is True
+        assert "schema_errors" not in entry
+        assert "schema_note" not in entry
+        assert len(child.calls) == 1  # the answer was understood; no correction turn spent
+
+    def test_schema_valid_entry_still_completed(self):
+        """Guard: schema_valid=True keeps status="completed" untouched."""
+        child = _StubChild(['{"city": "Berlin"}'])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert entry["status"] == "completed"
+        assert "error" not in entry
 
     def test_retry_turn_runs_in_delegated_child_context(self, monkeypatch):
         """The retry is a second run_conversation on the child, issued from the parent's

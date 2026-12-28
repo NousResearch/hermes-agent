@@ -140,6 +140,7 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.recheck_detached_hold',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                               'prompt.send_queued_next',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})

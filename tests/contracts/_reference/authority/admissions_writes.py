@@ -207,6 +207,25 @@ class AdmissionWritesMixin:
             state.require_epoch(staged.authority, epoch)
             return rows.requeue_transfer(staged.authority, admission_id, epoch, generation)
 
+    def _resume_hold(self, authority: dict[str, Any], session_id: str) -> bool:
+        """Release the hold unless an ``unknown`` admission or worker fences it; True when that fence kept it."""
+        if (any(row["status"] == "unknown" for row in rows.session_rows(authority, session_id))
+                or "unknown" in self._worker_states(authority, self._tables(), rows._bound_id(session_id))):
+            return True
+        rows.release_hold(authority, session_id)
+        return False
+
+    def send_next(self, *, epoch: int, admission_id: str) -> tuple[AdmissionRecord, bool]:
+        state = self._state()
+        with state.transaction() as staged:
+            authority = staged.authority
+            state.require_epoch(authority, epoch)
+            row = rows.admission(authority, admission_id)
+            if row["status"] != "queued":
+                raise AuthorityRefusal("admission_started")
+            row["intent"] = "redirect"
+            return rows.record(row), self._resume_hold(authority, row["target_session_id"])
+
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> str:
         state = self._state()
         with state.transaction() as staged:

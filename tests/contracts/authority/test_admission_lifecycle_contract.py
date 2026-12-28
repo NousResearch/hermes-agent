@@ -119,6 +119,25 @@ def test_return_claim_refuses_once_a_worker_or_a_steer_is_bound(backend, scope_a
     assert store.admissions.get(admission_id=first.admission_id).status == "started"
 
 
+def test_send_next_puts_a_queued_row_first_and_releases_the_hold(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    first, second = _admit(store, epoch, "r1"), _admit(store, epoch, "r2")
+    store.admissions.hold_queue(epoch=epoch, session_id=SESSION, request_ids=["r1", "r2"])
+    row, kept = store.admissions.send_next(epoch=epoch, admission_id=second.admission_id)
+    assert (row.status, row.seq, row.intent, kept) == ("queued", second.seq, "redirect", False)
+    assert store.admissions.queue_hold(session_id=SESSION) == frozenset()
+    # CONTRACT: an exact retry of the original submit still replays the row.
+    replay, created = store.admissions.admit(epoch=epoch, principal_id=second.principal_id, session_id=SESSION,
+                                             request_id="r2", payload=second.payload)
+    assert (replay.admission_id, created) == (second.admission_id, False)
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert claimed.admission_id == second.admission_id
+    with pytest.raises(AuthorityRefusal, match="^admission_started$"):
+        store.admissions.send_next(epoch=epoch, admission_id=second.admission_id)
+    assert store.admissions.get(admission_id=first.admission_id).status == "queued"
+
+
 def test_steer_transfers_a_queued_row_and_settle_decides_it(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

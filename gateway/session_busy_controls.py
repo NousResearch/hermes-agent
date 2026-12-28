@@ -59,22 +59,27 @@ async def accept_person_input(authority, actor, request, row, *, stops, kept, re
     stores it after this commit). A viewer's own input also dismisses a waiting job suggestion, by the
     rule ``dismiss_if_input_waits`` reads: a hosted room's task shares this path but waits its turn.
     Only ``resumed`` input (``resumes_hold``) touches the hold."""
-    from gateway.session_queue_hold import lift
     ref = request.ref
     if is_viewer_input(row):
         dismiss_job_suggestions(authority, ref)
-    if not resumed:
-        return
+    if resumed:
+        await resume_and_interrupt(authority, actor, ref, request.interrupt_admission_id, stops=stops, kept=kept)
+
+
+async def resume_and_interrupt(authority, actor, ref, interrupt_admission_id, *, stops, kept):
+    """A write that resumed the queue committed: lift the view's hold by the rules of
+    ``accept_person_input``, then interrupt *interrupt_admission_id* only while it still runs."""
+    from gateway.session_queue_hold import lift
     live = authority.sessions[ref.session_id]
     # A kept hold stays in the view too: an unread view still reads it before the head's preflight.
     # Otherwise even an empty view counts the lift, so a read in flight is discarded.
     if not kept and live.hold_stops == stops:
         lift(live)
-    if not request.interrupt_admission_id or authority.runner._draining:
+    if not interrupt_admission_id or authority.runner._draining:
         return
     from gateway.session_managed_worker import interrupt_managed
     execution = live.event_stream.execution
-    if execution.get('admission_id') != request.interrupt_admission_id:
+    if execution.get('admission_id') != interrupt_admission_id:
         return
     generation = execution['execution_generation']
     try:

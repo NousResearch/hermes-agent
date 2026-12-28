@@ -382,6 +382,40 @@ async def test_attachment_interrupt_runs_before_existing_queue_without_replacing
         assert [db.admissions.get(admission_id=r.admission_id).request_id for r in waiting] == ['B', 'C']
 
 
+@pytest.mark.asyncio
+async def test_send_next_runs_the_queued_message_first_and_the_rest_in_order(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    with db:
+        await _submit(authority, 'A')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        queued = {name: await _submit(authority, name) for name in ('B', 'C')}
+        try:
+            reply = await _call(conn, 'prompt.send_queued_next', admission_id=queued['C'].admission_id)
+            assert 'error' not in reply, reply
+            assert turn.release.is_set(), 'the reply being written was not interrupted'
+        finally:
+            turn.release.set()
+            await asyncio.wait_for(authority.sessions['s'].task, 30)
+        assert turn.ran == ['A', 'C', 'B']
+        assert authority.persistence.admissions.get(
+            admission_id=queued['C'].admission_id).request_id == 'C', 'the same message, not a copy'
+
+
+@pytest.mark.asyncio
+async def test_send_next_on_a_stopped_queue_resumes_it(tmp_path, monkeypatch):
+    db, authority, turn, frames, conn = await _stop_with_queued_follow_up(tmp_path, monkeypatch, hold_queue=True)
+    with db:
+        follow_up = authority.persistence.admissions.find(principal_id='human', session_id='s', request_id='follow-up')
+        reply = await _call(conn, 'prompt.send_queued_next', admission_id=follow_up.admission_id)
+        assert 'error' not in reply, reply
+        await asyncio.wait_for(authority.sessions['s'].task, 30)
+        assert not authority.persistence.admissions.queue_hold(session_id='s'), 'a restart would pause it again'
+    assert turn.ran == ['running', 'follow-up']
+    assert _held(frames) is False
+
+
 def _next_owner(tmp_path, name):
     """The owner a restart brings up on the same store: a new epoch, the old one's started work
     recovered, and a view of the hold that has read nothing yet."""

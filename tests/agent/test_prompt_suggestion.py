@@ -136,12 +136,14 @@ def test_a_provider_that_declares_its_cache_keeps_the_request_on_a_local_address
     assert take_capture(parent) is not None
 
 
-@pytest.mark.parametrize("declared, expected", [
-    ({}, None),
-    ({"process_runs_own_tools": True}, None),
-    ({"process_runs_own_tools": False}, "now write the tests"),
+@pytest.mark.parametrize("declared, args_override, expected", [
+    ({}, "", None),
+    ({"process_runs_own_tools": True}, "", None),
+    ({"process_runs_own_tools": False}, "", "now write the tests"),
+    ({"process_runs_own_tools": False}, "--tools Bash", None),
 ])
-def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(provider, monkeypatch, declared, expected):
+def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(
+        provider, monkeypatch, declared, args_override, expected):
     import providers
     from providers.base import ProviderProfile
 
@@ -150,7 +152,9 @@ def test_an_external_process_predicts_only_when_it_runs_no_tools_of_its_own(prov
             return provider.client
 
     profile = _ProcessProfile(name="test-process", auth_type="external_process", base_url="process://test-process",
-                              process_command="test-process", supports_streaming=False)
+                              process_command="test-process", process_args_env_var="TEST_PROCESS_ARGS",
+                              supports_streaming=False)
+    monkeypatch.setenv("TEST_PROCESS_ARGS", args_override)
     profile.prompt_cache_spec = "anthropic_spec"
     for name, value in declared.items():  # as an out-of-tree plugin declares it: after construction
         setattr(profile, name, value)

@@ -42,10 +42,11 @@ class ParserBudgetExceeded(Exception):
 
 
 class _Budget:
-    __slots__ = ("memo", "remaining")
+    __slots__ = ("memo", "remaining", "walks")
 
     def __init__(self, limit: int) -> None:
         self.remaining = limit
+        self.walks: dict[tuple, Any] | None = None
         # (fn, *args) -> result of a pure scanner call: every command-start and word pass re-asks
         # for the same substitution ends and command words, and only a fresh call is real work.
         self.memo: dict[tuple, object] = {}
@@ -62,7 +63,13 @@ def parser_budget(command: str):
     if _active.get() is not None:
         yield
         return
-    token = _active.set(_Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command)))
+    budget = _Budget(MAX_SCAN_UNITS + SCAN_UNITS_PER_CHAR * len(command))
+    # Give the independent hardline, sudo and content scans the same accounting.
+    # A command the hardline scan read fully must not lose later content findings
+    # just because a second scan pays for the same shell walks repeatedly.
+    if len(command) >= _MIN_WALK_CHARS:
+        budget.walks = {}
+    token = _active.set(budget)
     try:
         yield
     finally:
@@ -78,6 +85,54 @@ def charge(units: int) -> None:
     budget = _active.get()
     if budget is not None:
         budget.spend(units)
+
+
+# Retain a bounded set of exact, long inputs for one detection call only (#169499).
+# The ordinary parser budget still pays for each miss and for replayed items.
+_MIN_WALK_CHARS = 8192
+_MAX_WALKS = 64
+_MAX_ITEMS = 256
+
+
+def _walk_cache(command: str):
+    current = active()
+    return current.walks if current is not None and len(command) >= _MIN_WALK_CHARS else None
+
+
+def reuse_value(fn, command: str, *args):
+    cache = _walk_cache(command)
+    if cache is None:
+        return fn(command, *args)
+    key = (fn, command, *args)
+    if key in cache:
+        charge(1)
+        return cache[key]
+    result = fn(command, *args)
+    if len(cache) < _MAX_WALKS:
+        cache[key] = result
+    return result
+
+
+def reuse_walk(fn, command: str):
+    # Stay lazy: early exit or an exception must never publish a partial walk.
+    cache = _walk_cache(command)
+    if cache is None:
+        yield from fn(command)
+        return
+    key = (fn, command)
+    if key in cache:
+        charge(1)
+        for item in cache[key]:
+            charge(1)
+            yield item
+        return
+    items = []
+    for item in fn(command):
+        yield item
+        if len(items) <= _MAX_ITEMS:
+            items.append(item)
+    if len(items) <= _MAX_ITEMS and len(cache) < _MAX_WALKS:
+        cache[key] = tuple(items)
 
 
 def memo(fn, *args):

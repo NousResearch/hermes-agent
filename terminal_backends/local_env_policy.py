@@ -5,6 +5,7 @@ names are Hermes-managed credentials. The env *builders* applying it (``_make_ru
 import functools
 import logging
 import os
+import pathlib
 import re
 import sys
 import threading
@@ -12,8 +13,10 @@ from typing import Any, Iterable, Optional
 
 from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
-from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
-from hermes_constants import hermes_home_key
+from hermes_cli.config import (
+    _ENV_REF_RE, _env_ref_var_name, _expand_env_vars, FailedConfigRead,
+    read_raw_config_readonly)
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +93,14 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     # them, and no OPTIONAL_ENV_VARS row declares them any more.
     "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",
     "HINDSIGHT_LLM_API_KEY",
+    # Microsoft Graph identifiers beside the adapter secrets below
+    # (``MSGRAPH_CLIENT_SECRET`` / ``MSGRAPH_WEBHOOK_CLIENT_STATE`` are Tier 1
+    # adapter secrets): the tenant/client ids name the app registration the
+    # secret belongs to, so they travel with it, not to children (#173089).
+    "MS_GRAPH_CLIENT_ID", "MSGRAPH_CLIENT_ID", "MSGRAPH_TENANT_ID",
+    # Obsidian MCP key (#173089): also Tier 1 below; listed here so
+    # env_passthrough registration refuses it like other credentials.
+    "MCP_OBSIDIAN_API_KEY",
 })
 
 
@@ -270,7 +281,7 @@ def _home_declared_key_env() -> frozenset:
     """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
     fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
     ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
-    skipped but for its ``headers``. A custom endpoint's key lives under a name the operator chose, which neither
+    skipped but for its ``headers``/``url``. A custom endpoint's key lives under a name the operator chose, which neither
     ``PROVIDER_REGISTRY`` nor ``OPTIONAL_ENV_VARS`` can know, so it reached terminal children and
     the persisted session snapshot (#147329). Provider tier, not internal: a credentialed child
     still drives the endpoint.
@@ -296,7 +307,41 @@ def _home_declared_key_env() -> frozenset:
         if failed and cached is not None:
             names, templates = names | cached[1], templates | cached[2]
         cached = _HOME_DECLARED_KEY_ENV_CACHE[key] = (None if failed else raw, names, templates)
-    return cached[1] | _expanded_key_env_pointers(cached[2])
+    # Portable plugin mcp.json refs carry their own stamp cache: a plugin
+    # install/edit must take effect without a config.yaml change. Managed
+    # overlay refs are collected here too (not only in
+    # hermes_consumed_credentials): a header/url declared only by the admin
+    # overlay is still a Hermes credential for terminal/execute_code.
+    managed_refs = _managed_config_credential_refs(key)
+    return (cached[1] | _expanded_key_env_pointers(cached[2])
+            | _portable_plugin_mcp_env_refs() | managed_refs)
+
+
+_MANAGED_REFS_CACHE: dict[str, frozenset] = {}
+_MANAGED_REFS_LOCK = threading.Lock()
+
+
+def _managed_config_credential_refs(home_key: str) -> frozenset:
+    return _managed_refs_snapshot(home_key)[0]
+
+
+def _managed_refs_snapshot(home_key: str) -> tuple:
+    """``(refs, read_ok)`` for the managed overlay, serialized so a stale
+    read cannot overwrite a newer publication. Strict read: a legitimate
+    absence is ``{}``, but an unreadable/unparsable overlay keeps the refs
+    this home already withheld and reports ``read_ok=False`` so implicit
+    forwarding can fail closed on the very read that extracted refs."""
+    from hermes_cli.managed_scope import load_managed_config  # health: allow PLC0415 -- import-time stale-module bridge; keep terminal import light
+    with _MANAGED_REFS_LOCK:
+        try:
+            refs = frozenset(n.upper() for n in _config_credential_env_refs(
+                load_managed_config(strict=True)))
+        except Exception:
+            logger.warning("Could not read managed overlay; keeping known withheld names",
+                           exc_info=True)
+            return _MANAGED_REFS_CACHE.get(home_key, frozenset()), False
+        _MANAGED_REFS_CACHE[home_key] = refs
+        return refs, True
 
 
 def _expanded_key_env_pointers(templates: frozenset) -> frozenset:
@@ -325,13 +370,22 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
     names (adapter secrets, config-declared key holders) default to :func:`_per_call_secret_env`;
     loops pass ``_registered`` so they are read once per env, not once per key."""
     upper = name.upper()
+    base = _NUMBERED_SIBLING_RE.sub("", upper)
+    # The Microsoft Graph integration reads its whole ``MS_GRAPH_*`` family
+    # (token, refresh token, client secret, tenant/client ids, and operator
+    # settings beside them) as one credential set (#173089). This is a
+    # deliberate, named exception to declared-names-only, like ``BUZZ_*``:
+    # the prefix is the integration's, not a generic shape. A stdio MCP
+    # server that needs one declares it in its own ``env:`` — explicit
+    # entries are applied after the implicit-forward filter.
+    if upper.startswith("MS_GRAPH_") or base.startswith("MS_GRAPH_"):
+        return True
     if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST:
         return True
     if _registered is None:
         _registered = _per_call_secret_env()
     if upper in _registered:
         return True
-    base = _NUMBERED_SIBLING_RE.sub("", upper)
     return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
 
 
@@ -529,13 +583,260 @@ def _config_declared_key_envs(node: Any) -> set:
 _CONFIG_CREDENTIAL_FIELD_RE = re.compile(r"(?:^|_)(?:key|token|secret|password)$", re.IGNORECASE)
 
 
+_PORTABLE_MCP_REFS_CACHE: dict[str, tuple] = {}
+_PORTABLE_SCAN_INCOMPLETE: dict[str, bool] = {}
+_PORTABLE_SCAN_LOCK = threading.Lock()
+
+
+def _portable_scan_incomplete() -> bool:
+    return _PORTABLE_SCAN_INCOMPLETE.get(hermes_home_key(get_hermes_home()), False)
+
+
+def _portable_plugin_mcp_env_refs(raw_config: Any = None) -> frozenset:
+    """Env names referenced by enabled portable plugins' ``mcp.json`` servers
+    (``<HERMES_HOME>/plugins/*/mcp.json``): ``headers``/``url`` refs of remote
+    servers, upper-folded. Stdio ``env`` refs stay uncollected, as in
+    config.yaml: that is the server's input, not a Hermes credential.
+
+    Selection mirrors the loader exactly: ``plugins.enabled`` /
+    ``plugins.disabled`` from the effective config (managed overlay
+    included), manifest winners, and :func:`gate_manifest` identity, so a
+    plugin the loader activates is the plugin whose header names are
+    withheld from terminal / execute_code children and from other stdio
+    servers' implicit secret-source forwarding (#173089). The declaring
+    server still receives its explicit ``env:`` entry.
+
+    Cached per home on the selection lists plus a stat stamp of every
+    plugin manifest that can change the winner set, so an install, edit or
+    removal is seen on the next spawn. A partial scan (unreadable or
+    unparsable manifest / ``mcp.json``) is not cached and never releases
+    names this home already withheld (fail closed)."""
+    return _portable_scan_snapshot()[0]
+
+
+def _portable_scan_snapshot() -> tuple:
+    """``(refs, incomplete)`` from one serialized scan: the pair is a
+    coherent snapshot, so a concurrent complete scan cannot clear the
+    partial flag for a caller still holding partial refs."""
+    with _PORTABLE_SCAN_LOCK:
+        refs = _portable_plugin_mcp_env_refs_locked()
+        return refs, _PORTABLE_SCAN_INCOMPLETE.get(hermes_home_key(get_hermes_home()), False)
+
+
+def _portable_plugin_mcp_env_refs_locked() -> frozenset:
+    home = get_hermes_home()
+    key = hermes_home_key(home)
+    cached = _PORTABLE_MCP_REFS_CACHE.get(key)
+    try:
+        # Selection from the very reads whose integrity is verified: raw
+        # profile config plus the strict managed overlay (managed wins at
+        # the leaf, as in the loader's merged config). A silent overlay or
+        # raw failure is a partial scan, never a verified disable.
+        from hermes_cli.managed_scope import load_managed_config  # health: allow PLC0415 -- import-time stale-module bridge; keep terminal import light
+        managed = load_managed_config(strict=True)
+        raw = read_raw_config_readonly()
+        if isinstance(raw, FailedConfigRead):
+            raise OSError("raw config read failed; selection integrity unproven")
+        raw_plugins = raw.get("plugins") if isinstance(raw, dict) else None
+        managed_plugins = managed.get("plugins") if isinstance(managed, dict) else None
+        plugins_cfg = {}
+        for section in (raw_plugins, managed_plugins):
+            if isinstance(section, dict):
+                plugins_cfg.update(section)
+    except Exception:
+        logger.warning("Could not read effective config for portable plugin scan", exc_info=True)
+        _PORTABLE_SCAN_INCOMPLETE[key] = True
+        return cached[1] if cached is not None else frozenset()
+
+    def _names(value: Any) -> frozenset:
+        expanded = _expand_env_vars(value)
+        return frozenset(v for v in expanded if isinstance(v, str)) if isinstance(expanded, list) else frozenset()
+
+    enabled, disabled = _names(plugins_cfg.get("enabled")), _names(plugins_cfg.get("disabled"))
+    stamp_entries, stamp_error = _portable_plugin_stamp(home)
+    stamp = (enabled, disabled, os.environ.get("HERMES_ENABLE_PROJECT_PLUGINS", ""), stamp_entries)
+    if (cached is not None and cached[0] == stamp and not stamp_error
+            and not _PORTABLE_SCAN_INCOMPLETE.get(key, False)):
+        return cached[1]
+    if not enabled and not _bundled_portable_mcp_present():
+        _PORTABLE_MCP_REFS_CACHE[key] = (stamp, frozenset(), frozenset(), frozenset())
+        _PORTABLE_SCAN_INCOMPLETE[key] = False
+        return frozenset()
+    try:
+        from hermes_cli.agent_plugins import _discover_mcp  # health: allow PLC0415 -- plugin discovery is heavy; only needed for enabled portable plugins
+        from hermes_cli.plugins_discovery import (  # health: allow PLC0415 -- plugin discovery is heavy; only needed for enabled portable plugins
+            collect_directory_manifests, gate_manifest, resolve_manifest_winners)
+
+        def ref_name(value: str) -> set:
+            return {n for ref in _ENV_REF_RE.finditer(value) if (n := _env_ref_var_name(ref.group(1)))}
+
+        names: set = set()
+        incomplete = stamp_error
+        winners = resolve_manifest_winners(collect_directory_manifests(home))
+        for lookup_key, manifest in winners.items():
+            if not manifest.portable:
+                continue
+            gate = gate_manifest(manifest, set(disabled), set(enabled), frozenset(winners))
+            if gate.action not in {"load", "load_now", "defer"}:
+                continue
+            if not manifest.path:
+                incomplete = True
+                continue
+            diagnostics: list = []
+            servers = _discover_mcp(
+                pathlib.Path(manifest.path),
+                home / "plugin-data" / (manifest.data_namespace or lookup_key),
+                diagnostics, create_data=False)
+            # Only file-level diagnostics (scope "mcp": unreadable or
+            # unparsable mcp.json) make the scan incomplete. A per-server
+            # diagnostic (scope "mcp:<name>", e.g. an unsupported sse
+            # transport) means the loader rejects that one server and never
+            # sends its headers/url, so it must not retain every candidate
+            # or disable implicit secret-source forwarding for stdio.
+            if any(getattr(d, "scope", None) == "mcp" for d in diagnostics):
+                incomplete = True
+            for server in servers.values():
+                headers = server.get("headers")
+                if isinstance(headers, dict):
+                    names |= set().union(*(ref_name(v) for v in headers.values() if isinstance(v, str)))
+                url = server.get("url")
+                if isinstance(url, str):
+                    names |= ref_name(url)
+        # A portable package whose manifest failed to parse never becomes a
+        # winner; if its directory is named in ``enabled`` the scan is
+        # partial, not empty.
+        winner_paths = {str(pathlib.Path(m.path)) for m in winners.values() if m.path}
+        identities = frozenset((str(pathlib.Path(m.path)), m.name)
+                               for m in winners.values() if m.path and m.portable)
+        known_identities = cached[3] if cached is not None and len(cached) > 3 else frozenset()
+        accounted = {lookup_key for lookup_key in winners} | {m.name for m in winners.values()}
+        for root in _user_plugin_roots(home):
+            if (root / "plugin.json").exists() and str(root) not in winner_paths and (
+                    root.name in enabled or root.parent.name + "/" + root.name in enabled
+                    or any(path == str(root) and name in enabled
+                           for path, name in known_identities)
+                    # Identity undeterminable (unparsable manifest) and some
+                    # enabled name is not accounted for by a winner: cannot
+                    # exclude that this package is the selected one.
+                    or not enabled <= accounted):
+                incomplete = True
+        result = frozenset(n.upper() for n in names)
+    except Exception:
+        logger.warning("Could not scan portable plugin mcp.json files; keeping known withheld names",
+                       exc_info=True)
+        _PORTABLE_SCAN_INCOMPLETE[key] = True
+        return cached[1] if cached is not None else frozenset()
+    if incomplete:
+        # Keep a conservative set across consecutive partial scans: names
+        # found by any partial scan stay withheld until a complete scan (or
+        # a verified disable, which changes the selection stamp) releases
+        # them. The stamp is not updated, so the next spawn rescans.
+        conservative = result | (cached[2] if cached is not None and len(cached) > 2 else frozenset())
+        known = identities | (cached[3] if cached is not None and len(cached) > 3 else frozenset())
+        _PORTABLE_MCP_REFS_CACHE[key] = (
+            cached[0] if cached is not None else None, conservative, conservative, known)
+        _PORTABLE_SCAN_INCOMPLETE[key] = True
+        logger.warning("Portable plugin mcp.json scan incomplete; keeping known withheld names")
+        return conservative
+    _PORTABLE_MCP_REFS_CACHE[key] = (stamp, result, result, identities)
+    _PORTABLE_SCAN_INCOMPLETE[key] = False
+    return result
+
+
+@functools.lru_cache(maxsize=1)
+def _bundled_portable_mcp_present() -> bool:
+    """Whether any bundled portable package ships an ``mcp.json`` (none
+    today): bundled backends/platforms can auto-load without
+    ``plugins.enabled``, so the empty-selection shortcut is only sound
+    while this is False. Bundled content is static per install."""
+    try:
+        from hermes_cli.plugin_identity import bundled_plugins_dir  # health: allow PLC0415 -- only needed for the empty-selection shortcut
+        return any(bundled_plugins_dir().glob("*/mcp.json")) or \
+            any(bundled_plugins_dir().glob("*/*/mcp.json"))
+    except Exception:  # health: allow BLE001 -- fail closed: an unreadable bundled tree must not enable the empty-selection shortcut
+        return True
+
+
+def _plugin_search_dirs(home) -> tuple:
+    """User + project plugin dirs. A deleted cwd (the shell's directory was
+    removed under a long-lived process) has no project plugins; it must not
+    stop env scrubbing for every spawn."""
+    try:
+        return home / "plugins", pathlib.Path.cwd() / ".hermes" / "plugins"
+    except OSError:
+        return (home / "plugins",)
+
+
+def _user_plugin_roots(home) -> list:
+    """User/project plugin directories, flat and one category level deep,
+    matching directory discovery."""
+    roots = []
+    for plugins_dir in _plugin_search_dirs(home):
+        try:
+            children = sorted(plugins_dir.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if not child.is_dir():
+                continue
+            roots.append(child)
+            try:
+                roots.extend(sorted(p for p in child.iterdir() if p.is_dir()))
+            except OSError:
+                continue
+    return roots
+
+
+def _portable_plugin_stamp(home) -> tuple:
+    """Stat stamp of every user/project plugin manifest that can change the
+    winner set (``plugin.json`` / ``plugin.yaml`` / ``plugin.yml`` /
+    ``mcp.json``): changes when one is added, removed or edited, including
+    a same-size replacement (inode + ctime). Returns ``(entries, had_error)``:
+    an access error is not legitimate absence and marks the scan partial."""
+    entries = []
+    had_error = False
+    for plugins_dir in _plugin_search_dirs(home):
+        try:
+            children = list(plugins_dir.iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError:
+            had_error = True
+            continue
+        for child in children:
+            if child.is_dir():
+                try:
+                    list(child.iterdir())
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    had_error = True
+    for root in _user_plugin_roots(home):
+        for filename in ("plugin.json", "plugin.yaml", "plugin.yml", "mcp.json"):
+            path = root / filename
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                continue
+            except OSError:
+                had_error = True
+                continue
+            entries.append((str(path), st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
+    return tuple(entries), had_error
+
+
 def _config_credential_env_refs(node: Any) -> set:
     """Every env name a credential field (:data:`_CONFIG_CREDENTIAL_FIELD_RE`) anywhere in the RAW
     *node* references as ``${VAR}`` / ``${env:VAR}``, whole-value or embedded
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
-    top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get.
-    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them."""
+    top-level ``mcp_servers`` block is skipped by the credential-field walk. Its ``headers``/``url`` refs and nested credential fields (``oauth.client_secret``,
+    ``identity_header.value``, ``client_cert[2]`` passphrase) are collected (Hermes' own
+    HTTP client sends them, no child reads them). Its ``env:`` refs
+    stay uncollected: a stdio server's ``env:`` is that server's input, not a Hermes credential
+    (pinned by ``test_profile_key_env_scrub``). ``plugins.*.headers`` in config.yaml has no
+    production consumer, so it is not collected here; portable plugins' ``mcp.json`` headers/url
+    are collected by :func:`_portable_plugin_mcp_env_refs` instead (#173089)."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
 
     def ref_name(value: str) -> set:
@@ -559,9 +860,25 @@ def _config_credential_env_refs(node: Any) -> set:
     names = walk({k: v for k, v in node.items() if k != "mcp_servers"})
     servers = node.get("mcp_servers")
     for server in servers.values() if isinstance(servers, dict) else ():
-        headers = server.get("headers") if isinstance(server, dict) else None
+        if not isinstance(server, dict):
+            continue
+        # Credential fields nested in a server entry (``oauth.client_secret``
+        # and friends) are interpolated by Hermes' own MCP client, like
+        # headers/url; only the stdio ``env:`` input stays uncollected.
+        names |= walk({k: v for k, v in server.items() if k != "env"})
+        identity = server.get("identity_header")
+        if isinstance(identity, dict) and isinstance(identity.get("value"), str):
+            names |= ref_name(identity["value"])
+        client_cert = server.get("client_cert")
+        if isinstance(client_cert, (list, tuple)) and len(client_cert) >= 3 \
+                and isinstance(client_cert[2], str):
+            names |= ref_name(client_cert[2])  # TLS key passphrase
+        headers = server.get("headers")
         if isinstance(headers, dict):
             names |= set().union(*(ref_name(v) for v in headers.values() if isinstance(v, str)))
+        url = server.get("url")
+        if isinstance(url, str):
+            names |= ref_name(url)
     # ``model.api`` is read as the main model's key (runtime_provider_backends); elsewhere ``api``
     # is a base-URL alias, so only this one site counts.
     model = node.get("model")
@@ -603,7 +920,6 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     from agent.secret_sources.registry import _active_profile_name, _profile_alias_target
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.managed_scope import load_managed_config
     from hermes_cli.profile_channels import credential_env_keys
     from hermes_constants import get_hermes_home
 
@@ -616,14 +932,30 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     # ``mcp_servers`` is skipped as in :func:`_config_credential_env_refs`: a server's own ``env:``
     # entry named like a pointer (``api_key_env: VENDOR_TOKEN``) is not a Hermes credential.
     effective = {k: v for k, v in load_config_readonly().items() if k != "mcp_servers"}
+    raw = _raw_config_behind_effective()
+    portable_refs, portable_incomplete = _portable_scan_snapshot()
+    managed_refs, managed_ok = _managed_refs_snapshot(hermes_home_key(get_hermes_home()))
+    if portable_incomplete or not managed_ok:
+        # A portable scan that could not read every enabled plugin cannot
+        # prove an arbitrary secret-source name is not a header credential:
+        # withhold implicit forwarding entirely (explicit env still lands).
+        return frozenset(names)
     declared = (pool_rows | _config_declared_key_envs(effective)
-                | _config_credential_env_refs(_raw_config_behind_effective())
-                | _config_credential_env_refs(load_managed_config()))
+                | _config_credential_env_refs(raw)
+                | managed_refs
+                | portable_refs)
     profile = _active_profile_name(get_hermes_home())
+
+    declared_upper = frozenset(n.upper() for n in declared)
 
     def consumed(name: str) -> bool:
         upper = name.upper()
-        return name in declared or _is_always_strip(name) or _is_hermes_internal_secret(name) or any(
+        # Case-folded and numbered-sibling matching, like the blocklist: a
+        # secret source supplying ``slot`` / ``SLOT_2`` for a header's
+        # ``${SLOT}`` is the same credential (Windows env is case-insensitive).
+        if upper in declared_upper or _NUMBERED_SIBLING_RE.sub("", upper) in declared_upper:
+            return True
+        return _is_always_strip(name) or _is_hermes_internal_secret(name) or any(
             _is_provider_env_blocklisted(candidate, registered) or candidate in adapter_keys
             for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper)))
 
@@ -756,6 +1088,10 @@ def _is_op_vault_auth(key: str) -> bool:
 # (claude/codex/gemini). Not provider credentials — no child needs them and they are the
 # highest-value secrets to keep from a compromised dependency. Provider keys = Tier 2.
 _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
+    # Integration credentials no child consumes (#173089): the Obsidian MCP
+    # key and the Microsoft Graph token set. Tier 1, not provider tier, so a
+    # credentialed CLI (claude/codex) never inherits them either.
+    "MCP_OBSIDIAN_API_KEY", "MS_GRAPH_TOKEN", "MS_GRAPH_REFRESH_TOKEN", "MS_GRAPH_CLIENT_SECRET",
     # GitHub auth
     "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY_PATH",
     "GITHUB_APP_INSTALLATION_ID",
@@ -787,5 +1123,10 @@ _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRI
 
 
 def _is_always_strip(key: str) -> bool:
-    """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus 1Password's :func:`_is_op_vault_auth` names."""
-    return key.upper() in _ALWAYS_STRIP_FOLDED or _is_op_vault_auth(key)
+    """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus 1Password's :func:`_is_op_vault_auth` names.
+    A trailing ``_<digits>`` sibling (``MCP_OBSIDIAN_API_KEY_2``) is the same
+    credential, matching the provider blocklist's numbered-sibling rule."""
+    upper = key.upper()
+    return (upper in _ALWAYS_STRIP_FOLDED
+            or _NUMBERED_SIBLING_RE.sub("", upper) in _ALWAYS_STRIP_FOLDED
+            or _is_op_vault_auth(key))

@@ -126,6 +126,19 @@ it('editing one header keeps those only the route has, whatever their case', asy
   expect(Object.keys(state.config.remote.headers)).toEqual(['X-Proxy', 'X-Team'])
 })
 
+it('adding a gateway that signs in keeps the headers only the route has', () => {
+  const plain = (value: string) => ({ 'X-Proxy': { encoding: 'plain', value } })
+  const config = { mode: 'remote', remote: { url: URL, authMode: 'oauth', headers: plain('proxy') } }
+  expect(routeAfterEdit(config, undefined, row(list(signIn)), same)).toBeNull()
+})
+
+it('a token the Webapp saved that cannot be read leaves a working sign-in alone', () => {
+  const { io, state } = disk()
+  followEditedGateway(list(signIn), list(), 'gw', { ...io, encode: () => null })
+  expect(state.config).toEqual(stale())
+  expect(io.log).toHaveBeenCalledWith(expect.stringContaining('cannot be read'))
+})
+
 it('removing one header stores no other secret again', () => {
   const plain = (value: string) => ({ encoding: 'plain', value })
   const sealed = (value: string) => ({ encoding: 'safeStorage', value })

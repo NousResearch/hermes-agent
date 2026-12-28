@@ -470,7 +470,7 @@ import {
   requestWithOauthFallback,
   withoutInteractiveOauthLogin
 } from './oauth-rest-request'
-import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oauth-session-recovery'
+import { requestWithSessionCookieRecovery, type SessionCookieOwner, sessionCookiesIn } from './oauth-session-recovery'
 import { wireOauthSessionResponse } from './oauth-session-response'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
@@ -8985,7 +8985,7 @@ async function resolveRemoteBackend(
 
     connection = await dialUrlRoute<any>(route, registry, {
       dial: to => buildRemoteConnection(to.url, to.authMode, tokenOf(to), to.source, undefined, to.kind === 'cloud' ? 'cloud' : 'url', undefined, to.headers),
-      hasSignIn: async url => _nativeTokenCache.urls().includes(url) || hasLiveOauthSession(url),
+      hasSignIn: async url => _nativeTokenCache.urls().includes(url) || sessionCookiesIn(remoteSessionCookies.cookieHeaderFor(resolveOauthPartitionForUrl(url), `${url}/api/`) || '').size > 0 || hasLiveOauthSession(url),
       verify: dialed => fetchJsonForBackend(dialed, '/api/config', { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS }),
       log: rememberLog
     })

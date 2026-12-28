@@ -1,10 +1,10 @@
 name: glass-and-grain
 title: Glass and Grain
 repo: https://github.com/Biohazard-VFX/glass-and-grain
-sha: f8b08db9e1c92e3333a204b09482d5884a2f6a3d
+sha: 10fa9f993d1e3fdd997bed27eb3dfdff8e825244
 subdir: plugins/glass-and-grain
-version: "0.1.0"
-description: "Look up cinema cameras, lenses and film stocks, match a plate to possible recording modes, check lens coverage and get Petzval profiles. One portable skill and a hosted read-only MCP server. No credentials or local code. Tool arguments go to https://glassandgrain.dev/mcp on Cloudflare. Remote tools may change independently of the pin."
+version: "0.1.1"
+description: "Use Glass and Grain to match plate dimensions to camera modes, check lens coverage and look up film stocks and Petzval profiles. Disclosure: When you choose Glass and Grain, the skill sends tool arguments to https://glassandgrain.dev/mcp or reads public JSON from https://glassandgrain.dev/api/v1/ if MCP is unavailable; Biohazard VFX operates both on Cloudflare. No login, credentials, local code, hooks, telemetry or background processes. Hosted tools can change independently of the pin."
 maintainer: Biohazard VFX
 tier: community
 category: tools

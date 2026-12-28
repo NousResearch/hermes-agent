@@ -1,0 +1,29 @@
+name: carbon-twin
+title: "Carbon Twin"
+repo: https://github.com/michaelzm/carbon-twin
+sha: d635438e483c070d8891dd41f6d623dd65bff01f
+version: "0.3.1"
+description: "Your agent, in your words: learns how you write from your chats and answers the same way. Every message is compared with the way an average person would have put it. What is typical of you (words, slang, capitals, punctuation, rhythm, ways of reacting) is kept as long as it predicts your next messages, and forgotten when you stop doing it. Every round it tests itself on new messages and says how much it sounds like you. No training and no second model. /twin shows what it has learned and lets you correct it. Recognises 13 languages, tested on real people's messages in English and German. Disclosure — works in direct messenger chats (or on the platforms you list), never in groups or scheduled jobs; keeps your last 800 messages there, their average versions and the learned profile in one SQLite file in its plugin data folder, readable only by the user Hermes runs as, with the sender stored as a hash; from a background thread, while the chat is quiet, makes about eight short calls per learning round to the model Hermes already uses, once a day and after each chat during the first days; adds a style card to your message before each reply, and changes capitals, punctuation and some spellings of the finished reply; reads your older chats on the same platform once, only after you confirm it with /twin import yes (or set read_archive); no network access of its own, no telemetry, no shell commands, no credentials."
+maintainer: michaelzm
+tier: community
+category: general
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/michaelzm/carbon-twin#readme
+image: https://raw.githubusercontent.com/michaelzm/carbon-twin/d635438e483c070d8891dd41f6d623dd65bff01f/docs/images/social-preview.png
+screenshots:
+  - https://raw.githubusercontent.com/michaelzm/carbon-twin/d635438e483c070d8891dd41f6d623dd65bff01f/docs/images/voices.png
+  - https://raw.githubusercontent.com/michaelzm/carbon-twin/d635438e483c070d8891dd41f6d623dd65bff01f/docs/images/world.png
+  - https://raw.githubusercontent.com/michaelzm/carbon-twin/d635438e483c070d8891dd41f6d623dd65bff01f/docs/images/loop.png
+  - https://raw.githubusercontent.com/michaelzm/carbon-twin/d635438e483c070d8891dd41f6d623dd65bff01f/docs/images/likeness.png
+readme: true
+platforms: []
+known_issues:
+  - "Languages written without spaces between words (Chinese, Japanese, Thai) are not supported yet."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_llm_call
+    - pre_llm_call
+    - transform_llm_output
+  provides_middleware: []
+  requires_env: []

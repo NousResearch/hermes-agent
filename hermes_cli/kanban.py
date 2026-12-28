@@ -1032,10 +1032,11 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def _acts_for_a_person() -> bool:
-    """False in a scheduled job, its script, or a board worker: nobody is there to decide about a held card."""
+    """False in a scheduled job, its script, anything they start, or a board worker: nobody is there to
+    decide about a held card."""
+    from agent.session_client_env import CRON_SCRIPT_ENV, session_env
     from gateway.session_context import get_session_env
-    cron_script = os.environ.get("HERMES_CRON_SCRIPT")  # health: allow HX002 -- set by the scheduler on its script child, not a setting
-    return not (os.environ.get("HERMES_KANBAN_TASK") or cron_script
+    return not (os.environ.get("HERMES_KANBAN_TASK") or session_env(CRON_SCRIPT_ENV)
                 or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
 
 

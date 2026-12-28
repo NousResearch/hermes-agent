@@ -38,7 +38,6 @@ from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
 from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_path, _safe_attachment_name
-from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked
 
 log = logging.getLogger(__name__)
 
@@ -669,7 +668,8 @@ def _drag_to(conn, task_id: str, s: str) -> bool:
     ``review_reopened`` event) instead of a raw write; ``triage`` needs no current-state query."""
     current = kanban_db.get_task(conn, task_id) if s != "triage" else None
     if s == "ready" and current and current.status in ("blocked", "scheduled"):
-        return kanban_db.unblock_task(conn, task_id)
+        # A person moved this card; the bulk route has already refused a held one.
+        return kanban_db.unblock_task(conn, task_id, allow_loop_parked=True)
     if current is not None and current.status == "review":
         return kanban_db.reopen_review_task(conn, task_id)
     return _set_status_direct(conn, task_id, s)
@@ -914,17 +914,6 @@ def delete_link(parent_id: str = Query(...), child_id: str = Query(...), board: 
         return {"ok": bool(kanban_db.unlink_tasks(conn, parent_id, child_id))}
 
 
-# Moves that hand a card to a worker or to automatic decomposition.
-_QUEUE_STATUSES = frozenset({"triage", "todo", "ready"})
-
-
-def _waits_for_a_person(conn, task_id: str) -> bool:
-    """Held after repeated blocks and still open: a move of many cards must not decide about it.
-    ``todo``/``ready``/``review`` cover a held card an older version already moved on."""
-    task = kanban_db.get_task(conn, task_id)
-    return task is not None and task.status in {*_QUEUE_STATUSES, "review"} and is_loop_parked(conn, task_id)
-
-
 def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str], entry: dict) -> None:
     """Apply the bulk patch to one task, recording refusals in ``entry`` without aborting the
     remaining ops — except a rejected status verb (``_StatusRejected`` propagates)."""
@@ -932,8 +921,8 @@ def _bulk_apply_one(conn, tid: str, payload: BulkTaskBody, board: Optional[str],
         entry.update(ok=False, error="archive refused")
     if payload.status is not None and not payload.archive:
         s = payload.status
-        if s in _QUEUE_STATUSES and _waits_for_a_person(conn, tid):
-            entry.update(ok=False, error=HELD_REASON)
+        if held := kanban_db.bulk_move_refusal(conn, tid, s):
+            entry.update(ok=False, error=held)
         elif not _apply_status(conn, tid, s, payload, f"unknown status {s!r}"):
             entry.update(ok=False, error=_open_parent_refusal(conn, tid, s) or f"transition to {s!r} refused")
     if payload.assignee is not None:

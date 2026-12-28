@@ -46,9 +46,14 @@ def without_deferred(task_ids: list[str]) -> list[str]:
 
 def record_failure(task_id: str, reason: str, *, retry: bool = True) -> Optional[dict]:
     """Store one failed attempt; ``retry=False`` waits for the card to change instead of for a time.
-    None when the card already left triage."""
+    None when nothing is to be recorded: the card left triage, is held, or was refused a graph it does not
+    own because it had left triage for a moment."""
     with kbc.connect_closing() as conn, kb.write_txn(conn):
-        if kb._task_status(conn, task_id) != "triage":
+        if kb._task_status(conn, task_id) != "triage" or kb.is_loop_parked(conn, task_id):
+            return None
+        if not retry and not conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'decomposed' LIMIT 1", (task_id,),
+        ).fetchone():
             return None
         attempt = int(_last_failure(conn, task_id).get("attempt") or 0) + 1
         # The exponent is bounded so a card failing for weeks cannot build a huge integer.

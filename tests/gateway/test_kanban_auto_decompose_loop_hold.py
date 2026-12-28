@@ -431,6 +431,16 @@ def test_recompute_restores_recoverable_triage(board, monkeypatch, source):
     ("unblocked", "null", False),
     ("promoted_manual", None, True),
     ("triage_escalation_recovered", None, True),
+    ("completed", None, True),
+    ("review_requested", {"summary": "ready"}, True),
+    ("decomposed", {"child_ids": ["child"]}, True),
+    ("decomposed", {"child_ids": []}, False),
+    ("decomposed", "malformed", False),
+    ("dependency_wait", {"kind": "dependency", "source_status": "ready"}, True),
+    ("dependency_wait", {"reason": "parent_not_done", "parent": "earlier"}, False),
+    ("reclaimed", {"manual": True}, True),
+    ("reclaimed", {"reason": "orphaned_running"}, False),
+    ("specified", {"changed_fields": ["body"]}, False),
 ])
 def test_legacy_release_payload_classification(board, kind, payload, release):
     with kbc.connect_closing() as conn:
@@ -451,7 +461,8 @@ def test_explicit_unblock_still_releases_hold(board):
         # explicit API must work before automatic reconciliation as well.
         with kb.write_txn(conn):
             conn.execute("UPDATE tasks SET status='blocked' WHERE id=?", (tid,))
-        assert kb.unblock_task(conn, tid)
+        assert not kb.unblock_task(conn, tid)
+        assert kb.unblock_task(conn, tid, allow_loop_parked=True)
         assert not kb.is_loop_parked(conn, tid)
         assert tid in _dispatch(conn)
 

@@ -139,3 +139,16 @@ def test_a_scheduled_script_cannot_release_a_held_card(board, tmp_path, kind):
     said = run_job({**job, "no_agent": True})[2] if kind == "script-only" else _build_job_prompt(job)
     assert f"cannot unblock {held}" in said
     assert kb.get_task(board.conn, held).status == "triage"
+
+
+@pytest.mark.parametrize("status", ["blocked", "scheduled"])
+def test_a_held_card_an_older_version_moved_on_still_waits(board, monkeypatch, status):
+    held, fresh = _held(board.conn), kb.create_task(board.conn, title="fresh", assignee="default")
+    with kb.write_txn(board.conn):
+        board.conn.execute("UPDATE tasks SET status = ? WHERE id IN (?, ?)", (status, held, fresh))
+    monkeypatch.setenv("HERMES_CRON_SCRIPT", "1")
+    assert _kanban("unblock", held) == 1 and _kanban("unblock", fresh) == 0
+    monkeypatch.delenv("HERMES_CRON_SCRIPT")
+    moved = board_ui.bulk_update(board_ui.BulkTaskBody(ids=[held], status="ready"), board=None)["results"]
+    assert not moved[0]["ok"] and kb.get_task(board.conn, held).status == status
+    assert board_ui._drag_to(board.conn, held, "ready") and kb.claim_task(board.conn, held)

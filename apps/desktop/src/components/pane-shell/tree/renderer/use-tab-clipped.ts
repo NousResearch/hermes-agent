@@ -1,4 +1,4 @@
-import { type RefObject, useLayoutEffect, useState } from 'react'
+import { type RefCallback, useCallback, useState } from 'react'
 
 /** A fractional zoom leaves a fully shown tab a pixel or so short of its own width. */
 const EPSILON = 2
@@ -11,35 +11,42 @@ export function isTabClipped(shown: number, tab: number, strip: number): boolean
   return shown < Math.min(tab, strip) - EPSILON
 }
 
-/** Follows scrolling, resizes and neighbours coming and going, without reading layout itself. */
-export function useTabClipped(tabRef: RefObject<HTMLElement | null>, enabled: boolean): boolean {
+/** Follows scrolling, resizes and neighbours coming and going, without reading layout itself.
+ *  Give the returned ref to the tab. It follows the element, not the component: a chat's tab gets a
+ *  menu around it with its first message, which replaces its DOM node without drawing the tab again. */
+export function useTabClipped(enabled: boolean): [clipped: boolean, tabRef: RefCallback<HTMLElement>] {
   const [clipped, setClipped] = useState(false)
 
-  useLayoutEffect(() => {
-    const tab = tabRef.current
-    const strip = tab?.closest("[role='tablist']")
+  const tabRef = useCallback(
+    (tab: HTMLElement | null) => {
+      const strip = tab?.closest("[role='tablist']")
 
-    if (!enabled || !tab || !strip || typeof IntersectionObserver !== 'function') {
-      setClipped(false)
+      if (!enabled || !tab || !strip || typeof IntersectionObserver !== 'function') {
+        return
+      }
 
-      return
-    }
+      const observer = new IntersectionObserver(
+        entries => {
+          const entry = entries.at(-1)
 
-    const observer = new IntersectionObserver(
-      entries => {
-        const entry = entries.at(-1)
+          if (entry?.rootBounds) {
+            setClipped(
+              isTabClipped(entry.intersectionRect.width, entry.boundingClientRect.width, entry.rootBounds.width)
+            )
+          }
+        },
+        { root: strip, threshold: STEPS }
+      )
 
-        if (entry?.rootBounds) {
-          setClipped(isTabClipped(entry.intersectionRect.width, entry.boundingClientRect.width, entry.rootBounds.width))
-        }
-      },
-      { root: strip, threshold: STEPS }
-    )
+      observer.observe(tab)
 
-    observer.observe(tab)
+      return () => {
+        observer.disconnect()
+        setClipped(false)
+      }
+    },
+    [enabled]
+  )
 
-    return () => observer.disconnect()
-  }, [enabled, tabRef])
-
-  return clipped
+  return [clipped, tabRef]
 }

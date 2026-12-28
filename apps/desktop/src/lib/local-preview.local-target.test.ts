@@ -15,6 +15,7 @@ const { isDesktopFsRemoteMode, resolveAgentHostPath } = vi.hoisted(() => ({
 vi.mock('@/lib/agent-path', () => ({ resolveAgentHostPath }))
 
 vi.mock('@/lib/desktop-fs', () => ({
+  desktopFsSessionOwner: () => ({ profile: 'work' }),
   isDesktopFsRemoteMode,
   readDesktopDir: vi.fn(),
   readDesktopFileDataUrl: vi.fn(),
@@ -84,9 +85,11 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
     } as never
     resolveAgentHostPath.mockResolvedValueOnce(hostTarget.path)
 
-    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md', null, { sessionId: 'sess-1' })).resolves.toEqual(
-      hostTarget
-    )
+    await expect(normalizeOrLocalPreviewTarget('/workspace/report.md', null, { sessionId: 'sess-1' })).resolves.toEqual({
+      ...hostTarget,
+      agentFile: { owner: { profile: 'work' }, path: '/workspace/report.md', sessionId: 'sess-1' },
+      source: '/workspace/report.md'
+    })
     expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md', { sessionId: 'sess-1' })
   })
 

@@ -417,9 +417,9 @@ def test_the_first_reader_of_a_broken_file_names_the_settings_in_force(tmp_path,
     home.mkdir()
     config_path = home / "config.yaml"
 
-    def run(code):
-        return subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[2], timeout=120,
-                              env={**os.environ, "HERMES_HOME": str(home)}, capture_output=True, text=True, check=True)
+    def run(code, *argv, **env):
+        return subprocess.run([sys.executable, "-c", code, *argv], cwd=Path(__file__).resolve().parents[2], timeout=120,
+                              env={**os.environ, "HERMES_HOME": str(home), **env}, capture_output=True, text=True, check=True)
 
     if had_good_run:
         config_path.write_text("agent:\n  max_turns: 7\n", encoding="utf-8")
@@ -436,5 +436,8 @@ def test_the_first_reader_of_a_broken_file_names_the_settings_in_force(tmp_path,
     if had_good_run:
         [good_copy] = (home / "backups" / "config").glob("config.yaml.good.*")
         assert f"running on your last good settings ({good_copy})" in warning
+        raw_read = "from hermes_cli.config import read_raw_config; read_raw_config()"
+        for ignored in (run(raw_read, "--safe-mode"), run(raw_read, HERMES_IGNORE_USER_CONFIG="1")):
+            assert "running on default settings" in " ".join(ignored.stderr.split())
     else:
         assert "running on default settings" in warning

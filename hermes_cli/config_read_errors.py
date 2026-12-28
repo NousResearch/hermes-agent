@@ -77,7 +77,11 @@ def _fallback_in_force(config_path: Path) -> str:
     """The settings ``load_config`` serves while *config_path* does not parse: the choice
     ``hermes_cli.config._last_known_good_fallback`` makes, for a reader that makes none itself."""
     from hermes_cli import config
+    from hermes_cli.boot_bootstrap import _argv_ignores_config
+    from hermes_cli.config_backend import user_config_ignored
     from hermes_cli.config_backups import load_newest_good_backup
+    if user_config_ignored() or _argv_ignores_config(sys.argv[1:]):  # the flags act after the startup read
+        return "defaults"
     if str(config_path) in config._LAST_EXPANDED_CONFIG_BY_PATH:
         served = config._LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path))
         return "last-known-good" if served is not None else "defaults"

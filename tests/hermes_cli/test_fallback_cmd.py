@@ -141,6 +141,16 @@ class TestAddCommand:
         assert entry["key_env"] == "HERMES_CUSTOM_LAB_API_KEY" and "api_key" not in entry
         assert resolve_entry_api_key(get_fallback_chain(load_config())[0]) == secret
 
+    def test_cancelled_picker_does_not_add_a_templated_primary(self, isolated_home, monkeypatch):
+        """Cancelling leaves ``model`` as it was; its ``${URL}`` is still the primary's address."""
+        monkeypatch.setenv("LAB_URL", "http://127.0.0.1:9/v1")
+        model = {"provider": "custom", "default": "lab-model", "base_url": "${LAB_URL}", "api_key": "${LAB_KEY}"}
+        _write_config(isolated_home, {"model": model})
+        with patch("hermes_cli.main.select_provider_and_model"), patch("hermes_cli.main._require_tty"):
+            from hermes_cli.fallback_cmd import cmd_fallback_add
+            cmd_fallback_add(types.SimpleNamespace())
+        assert not _read_config(isolated_home).get("fallback_providers")
+
     def test_add_appends_new_entry(self, isolated_home):
         _write_config(isolated_home, {
             "model": {"provider": "anthropic", "default": "claude-sonnet-4-6"},

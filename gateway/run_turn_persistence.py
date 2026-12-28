@@ -324,6 +324,28 @@ class GatewayTurnPersistenceMixin:
             logger.debug("runtime_footer build failed: %s", _footer_err)
             return ""
 
+    async def _hmwa_footered_reply(self, agent_result, source, session_id, response, turn_seconds, silent):
+        """``(footer_line, reply)``: the reply with its footer, unless streaming already sent the text (the
+        footer then goes out as a trailing send).
+
+        A local viewer draws the chat again from the stored rows, so its footer is display metadata on the
+        reply's own row (the model never reads it) and shows only when that row took it: live and reopened
+        then agree. A turn that stored no finished reply (failed, stopped) has none."""
+        footer = self._hmwa_runtime_footer_line(agent_result, source, turn_seconds)
+        if not footer or not response or silent:
+            return footer, response
+        if source.platform == Platform.LOCAL:
+            row_id = (agent_result.get("persisted_turn") or {}).get("final_assistant_row_id")
+            if row_id is None or not await self.async_session_store.set_reply_footer(session_id, row_id, footer):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return "", response
+            from gateway.session_results import execution_result
+            captured = (execution_result.get() or {}).get("result")
+            if isinstance(captured, dict):
+                captured["runtime_footer"] = footer  # ``completion_payload`` names it to the viewers
+        from gateway.runtime_footer import FooteredReply
+        # Its send may put it on a photo caption (#74547).
+        return footer, response if agent_result.get("already_sent") else FooteredReply(response, footer)
+
     async def _hmwa_post_turn_hooks(self, hook_ctx, agent_result, response):
         """agent:end hook, process-watcher scheduling, and watch-notification drain."""
         await self.hooks.emit("agent:end", {

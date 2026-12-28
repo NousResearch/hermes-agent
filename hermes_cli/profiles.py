@@ -23,7 +23,10 @@ from hermes_cli import config_backend as _config_backend, projects_db
 from hermes_cli.plugin_identity import plugin_working_copies
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
-from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, release_held_by_this_process, wait_profile_unowned
+from hermes_cli.profiles_remove import (
+    ProfileOwnsRoomsError, _rmtree_make_writable, _rmtree_with_retry, delete_failed_error,
+    delete_incomplete_message, export_profile_rooms, live_rooms_in_profile, print_delete_summary,
+    record_delete_finished, release_held_by_this_process, wait_profile_unowned)
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
     copy_unless_vanished, scrub_export_secrets as _scrub_export_secrets)
@@ -1630,29 +1633,6 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
         reset_hermes_home_override(token)
 
 
-def _print_delete_summary(canon: str, profile_dir: Path, gw_running: bool, wrapper_path: Optional[Path]) -> None:
-    """Show what ``delete_profile`` is about to remove."""
-    model, provider = _read_config_model(profile_dir)
-    skill_count = _count_skills(profile_dir)
-    dist_name, dist_version, dist_source = _read_distribution_meta(profile_dir)
-    print(f"\nProfile: {canon}")
-    print(f"Path:    {profile_dir}")
-    if model:
-        print(f"Model:   {model}" + (f" ({provider})" if provider else ""))
-    if skill_count:
-        print(f"Skills:  {skill_count}")
-    if dist_name:
-        print(f"Distribution: {dist_name}@{dist_version or '?'}")
-        if dist_source:
-            print(f"Installed from: {dist_source}")
-    print("\nThis will permanently delete:")
-    print("  • All config, API keys, memories, sessions, skills, cron jobs")
-    if wrapper_path is not None:
-        print(f"  • Command alias ({wrapper_path})")
-    if gw_running:
-        print("  ⚠ Gateway is running — it will be stopped.")
-
-
 class ProfileIdentitySettlementPending(RuntimeError):
     """The profile's directory was deleted, but its durable session/routing identity was not
     settled (``hermes_cli.profile_identity.purge_profile_identity`` returned False).
@@ -1672,16 +1652,28 @@ class ProfileIdentitySettlementPending(RuntimeError):
             f"still pending — run: {self.retry_command}")
 
 
-def delete_profile(name: str, yes: bool = False) -> Path:
+def delete_profile(name: str, yes: bool = False, force_with_rooms: bool = False) -> Path:
     """Delete a profile, its wrapper script, and its gateway service (service disabled first
-    to prevent auto-restart, gateway stopped if running)."""
+    to prevent auto-restart, gateway stopped if running).
+
+    A profile whose ``state.db`` is the authority for live hosted rooms refuses the
+    delete (:class:`ProfileOwnsRoomsError`) unless ``force_with_rooms`` is set — the
+    rooms would otherwise vanish for every member with no warning and no export. A
+    forced delete exports the room logs to ``<profiles>/.deleted/`` before removing
+    the directory, so the history survives the profile.
+    """
     canon = normalize_profile_name(name)
     if canon == "default":
         raise ValueError("Cannot delete the default profile (~/.hermes).\nTo remove everything, use: hermes uninstall")
     canon, profile_dir = _existing_profile_dir(canon)
+    rooms = live_rooms_in_profile(profile_dir)
+    if rooms and not force_with_rooms:
+        # Before the summary's confirmation and before any teardown: a refused
+        # delete must leave a running profile exactly as it was.
+        raise ProfileOwnsRoomsError(canon, profile_dir, rooms)
     gw_running = _check_gateway_running(profile_dir)
     wrapper_path = _find_our_wrapper(canon)
-    _print_delete_summary(canon, profile_dir, gw_running, wrapper_path)
+    print_delete_summary(canon, profile_dir, gw_running, wrapper_path, rooms=rooms)
     if not yes:
         print()
         try:
@@ -1744,7 +1736,12 @@ def delete_profile(name: str, yes: bool = False) -> Path:
     if wrapper_path and remove_wrapper_script(canon):
         print(f"✓ Removed {wrapper_path}")
 
-    # 4. Remove profile directory
+    # 4. Remove profile directory. Live hosted rooms go first: their logs are the
+    # one thing in here other machines depend on, so they land beside the tombstone
+    # before the rmtree can take the authoritative copies down with the profile.
+    if rooms:
+        rooms_export = export_profile_rooms(profile_dir, rooms)
+        print(f"✓ Exported {len(rooms)} group chat log(s) to {rooms_export}")
     remove_error: Exception | None = None
     try:
         # A multiplexer still tearing the profile down holds its gateway.lock: never remove a home

@@ -1,10 +1,18 @@
-"""Profile directory removal: wait out the live owner, then rmtree with a short retry."""
+"""Profile directory removal: wait out the live owner, then rmtree with a short retry.
+
+Also the hosted-room safety gate: a profile whose ``state.db`` is the authority for
+live group chats must not be deleted silently — the rooms, their event logs and the
+Desktop's group mirror all live inside the directory being removed, so one delete
+destroys them for every member on every machine.
+"""
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import stat
 import time
 
@@ -135,6 +143,119 @@ def _rmtree_make_writable(func, path, exc):
             with contextlib.suppress(OSError):
                 os.chmod(target, os.stat(target).st_mode | stat.S_IWUSR)
     func(path)
+
+
+class ProfileOwnsRoomsError(RuntimeError):
+    """A delete was refused because the profile is the authority for live hosted rooms.
+
+    Deleting the profile directory would destroy those rooms for every member on
+    every machine — the room records, their event logs and the Desktop's group
+    mirror all live inside the directory. Subclasses ``RuntimeError`` so the CLI's
+    existing fatal-error handling keeps working; carries the rooms for surfaces
+    that can list them (the dashboard's 409).
+    """
+
+    def __init__(self, canon: str, profile_dir: Path, rooms: list[dict]):
+        self.profile = canon
+        self.path = profile_dir
+        self.rooms = rooms
+        names = ", ".join(str(room.get("name") or str(room.get("room_id"))[:8]) for room in rooms)
+        super().__init__(
+            f"Profile '{canon}' is the host for {len(rooms)} group chat(s): {names}. "
+            f"Deleting it removes them for every member. Disband them first, or re-run with "
+            f"--force-with-rooms (the room logs are exported beside the tombstone before "
+            f"anything is removed).")
+
+
+def print_delete_summary(canon: str, profile_dir: Path, gw_running: bool, wrapper_path,
+                         rooms: list[dict] | None = None) -> None:
+    """Show what ``delete_profile`` is about to remove. Live hosted rooms lead the
+    list: they are the only thing in the directory whose loss hits other machines.
+
+    Lived in ``hermes_cli.profiles`` until the room gate grew past that file's
+    line cap; the config readers it calls stay lazily imported to keep this
+    module importable before ``profiles`` finishes loading.
+    """
+    from hermes_cli.profiles import _count_skills, _read_config_model, _read_distribution_meta
+    model, provider = _read_config_model(profile_dir)
+    skill_count = _count_skills(profile_dir)
+    dist_name, dist_version, dist_source = _read_distribution_meta(profile_dir)
+    print(f"\nProfile: {canon}")
+    print(f"Path:    {profile_dir}")
+    if model:
+        print(f"Model:   {model}" + (f" ({provider})" if provider else ""))
+    if skill_count:
+        print(f"Skills:  {skill_count}")
+    if dist_name:
+        print(f"Distribution: {dist_name}@{dist_version or '?'}")
+        if dist_source:
+            print(f"Installed from: {dist_source}")
+    print("\nThis will permanently delete:")
+    print("  • All config, API keys, memories, sessions, skills, cron jobs")
+    for room in rooms or ():
+        label = str(room.get("name") or str(room.get("room_id"))[:8])
+        print(f"  • Group chat '{label}' — for every member, on every machine")
+    if wrapper_path is not None:
+        print(f"  • Command alias ({wrapper_path})")
+    if gw_running:
+        print("  ⚠ Gateway is running — it will be stopped.")
+
+
+def live_rooms_in_profile(profile_dir: Path) -> list[dict]:
+    """Non-disbanded hosted rooms in this profile's own store (placement ``profile``).
+
+    Read-only and best-effort by design: a missing store, an unreadable database
+    or a runtime whose schema predates the hosted-room tables all mean "no
+    rooms" — a delete must never fail because its safety check could not run.
+    Goes through the storage layer's read-only reader, never raw SQL.
+    """
+    import logging
+
+    from persistence_assembly import open_persistence_reader
+    try:
+        with open_persistence_reader(profile_dir) as store:
+            return list(store.hosted_rooms.list_rooms(placement="profile"))
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Room scan of %s failed; treating the profile as hosting no rooms", profile_dir)
+        return []
+
+
+def export_profile_rooms(profile_dir: Path, rooms: list[dict]) -> Path:
+    """Dump every live room and its full event log beside the profile, under
+    ``<profiles>/.deleted/``, before the directory is removed.
+
+    The delete's whole point is that it is irreversible; the rooms it takes down
+    are not, so the logs travel to the one place that survives the rmtree — the
+    tombstone directory ``profile delete`` already maintains. A failed export
+    raises: proceeding without it would repeat the silent loss this exists to
+    prevent. Reads go through the storage layer's read-only reader, page by
+    page within its replay budget.
+    """
+    from persistence_assembly import open_persistence_reader
+    dest_dir = profile_dir.parent / ".deleted"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / f"{profile_dir.name}-rooms-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    events: list[dict] = []
+    with open_persistence_reader(profile_dir) as store:
+        repository = store.hosted_rooms
+        for room in rooms:
+            cursor = 0
+            while True:
+                page = repository.read_events(
+                    placement="profile", room_id=room["room_id"],
+                    since_seq=cursor, limit=1000)
+                events.extend(page["events"])
+                if not page["has_more"]:
+                    break
+                cursor = page["cursor"]
+    dest.write_text(json.dumps({
+        "profile": profile_dir.name,
+        "exported_at": time.time(),
+        "rooms": rooms,
+        "events": events,
+    }, indent=1), encoding="utf-8")
+    return dest
 
 
 def _rmtree_with_retry(profile_dir: Path, onexc_handler) -> None:

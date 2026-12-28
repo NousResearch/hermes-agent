@@ -193,7 +193,7 @@ def test_desktop_overlay_unreadable_document_is_a_500(client, profile_dir):
 def test_delete_missing_profile_is_still_404(client, monkeypatch):
     from hermes_cli import profiles as profiles_mod
 
-    def fake_delete(name, yes=False):
+    def fake_delete(name, yes=False, force_with_rooms=False):
         raise FileNotFoundError(f"Profile '{name}' does not exist.")
 
     monkeypatch.setattr(profiles_mod, "delete_profile", fake_delete)

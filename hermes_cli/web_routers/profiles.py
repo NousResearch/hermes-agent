@@ -130,8 +130,10 @@ def _profile_errors(log_msg: str, *args, not_found=(FileNotFoundError,),
                     bad_request=(ValueError,)):
     """Map hermes_cli.profiles exceptions to HTTP: ``not_found`` -> 404, ``bad_request`` -> 400
     (in that order), anything else is logged with ``log_msg`` -> 500. HTTPException passes, and so
-    does ``ProfileIdentitySettlementPending`` — a typed partial success the calling endpoint (the
-    delete route) owns; it must not flatten into the generic 500."""
+    do ``ProfileIdentitySettlementPending`` (a typed partial success the calling endpoint — the
+    delete route — owns) and ``ProfileOwnsRoomsError`` (a typed refusal the delete route answers
+    with 409): neither must flatten into the generic 500."""
+    from hermes_cli.profiles_remove import ProfileOwnsRoomsError
     try:
         yield
     except HTTPException:
@@ -141,6 +143,8 @@ def _profile_errors(log_msg: str, *args, not_found=(FileNotFoundError,),
     except bad_request as e:
         raise HTTPException(status_code=400, detail=str(e))
     except ProfileIdentitySettlementPending:
+        raise
+    except ProfileOwnsRoomsError:
         raise
     except Exception as e:
         _log.exception(log_msg, *args)
@@ -1365,20 +1369,31 @@ async def rename_profile_endpoint(name: str, body: ProfileRename):
 
 
 @router.delete("/api/profiles/{name}")
-async def delete_profile_endpoint(name: str):
+async def delete_profile_endpoint(name: str, force_with_rooms: bool = Query(False)):
     """The dashboard collects the user's confirmation in its own dialog, so ``yes=True``
     always skips the CLI's interactive prompt.
 
     A delete whose identity settlement stays pending answers ``ok`` with ``settlement_pending``
     and the retry command: the profile directory is already gone, and folding that state into
     the generic 500 made a dashboard client read a completed delete as a failure (its retry
-    then 404'd)."""
+    then 404'd).
+
+    A profile hosting live group chats refuses the delete with **409** (the rooms would
+    vanish for every member) unless ``force_with_rooms=true`` is passed — the same
+    override as the CLI's ``--force-with-rooms``, which also exports the room logs to
+    ``<profiles>/.deleted/`` before removing the directory."""
     from hermes_cli import profiles as profiles_mod
+    from hermes_cli.profiles_remove import ProfileOwnsRoomsError
     try:
         with _profile_errors("DELETE /api/profiles/%s failed", name):
             # Polls a running gateway's PID for up to 10 s, then rmtree()s the directory; on the
             # loop that parks every request past the desktop's 10 s WebSocket ready-probe.
-            path = await run_in_threadpool(profiles_mod.delete_profile, name, yes=True)
+            path = await run_in_threadpool(
+                profiles_mod.delete_profile, name, yes=True, force_with_rooms=force_with_rooms)
+    except ProfileOwnsRoomsError as exc:
+        # The profile is untouched — nothing was stopped or removed — so the caller can
+        # show the room names, let the user disband them, and retry with the override.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ProfileIdentitySettlementPending as exc:
         return {"ok": True, "path": str(exc.path), "identity_settled": False,
                 "settlement_pending": True, "retry_command": exc.retry_command}

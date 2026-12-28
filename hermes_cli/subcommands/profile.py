@@ -64,6 +64,11 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_delete = profile_subparsers.add_parser("delete", help="Delete a profile")
     profile_delete.add_argument("profile_name", help="Profile to delete")
     profile_delete.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")
+    profile_delete.add_argument(
+        "--force-with-rooms", action="store_true",
+        help="Delete even when the profile hosts live group chats. Their room logs are "
+             "exported to <profiles>/.deleted/ first; without this flag the delete is "
+             "refused and names the rooms.")
 
     profile_describe = profile_subparsers.add_parser(
         "describe", help="Read or set a profile's description (used by the kanban orchestrator)")

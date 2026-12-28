@@ -369,7 +369,7 @@ function beginRowGesture(input: {
   onSessionDrag: () => void
   reorderHandle?: HTMLAttributes<HTMLElement>
 }): void {
-  if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
+  if (input.event.button !== 0 || !shellOwnsPress(input.event)) {
     return
   }
 

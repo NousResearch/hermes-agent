@@ -31,7 +31,7 @@ from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.memory_delta import stage_memory_note, wire_content, without_memory_note
 from agent.skills_index_delta import stage_skills_index_note
-from agent.review_signals import memory_review_due
+from agent.review_signals import load_skill_review_count, memory_review_due
 from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
@@ -1655,6 +1655,7 @@ def build_turn_context(
         persist_user_message_uid,
     )
     _hydrate_from_history(agent, conversation_history)
+    load_skill_review_count(agent)
     # Every estimator this turn prices images at the cost learned from this model's real usage.
     bind_image_token_cost(agent)
     # Append the user message now that close persistence is safe.

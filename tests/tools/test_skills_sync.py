@@ -1,5 +1,6 @@
 """Tests for tools/skills_sync.py — manifest-based skill seeding and updating."""
 
+import errno
 import shutil
 import json
 import os
@@ -8,6 +9,7 @@ import pytest
 from pathlib import Path
 from unittest.mock import patch
 
+from agent.skill_utils import iter_installed_skill_mds
 from tools.skills_sync import (
     _get_bundled_dir,
     _read_manifest,
@@ -969,6 +971,53 @@ class TestUpdateBackupRecovery:
             result2 = sync_skills(quiet=True)
         assert "old-skill" in result2["updated"]
         assert result2["user_modified"] == []
+
+    @pytest.mark.parametrize("busy", ["delete", "rename"])
+    def test_a_busy_file_does_not_freeze_the_skill(self, tmp_path, monkeypatch, busy):
+        """The old copy cannot be deleted (NFS), or the skill folder cannot even be renamed (Windows): the skill
+        stays one loadable copy and the next update goes through."""
+        bundled, skills_dir, manifest_file = self._setup(tmp_path)
+        dest = self._seed_synced_copy(skills_dir, manifest_file)
+        real_rename = Path.rename
+
+        def refuse(*_args, **_kwargs):
+            raise PermissionError(errno.EACCES, "file is open")
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            with monkeypatch.context() as held:
+                if busy == "delete":
+                    held.setattr("tools.skills_sync._rmtree_writable", refuse)
+                else:
+                    held.setattr(Path, "rename", lambda path, to: refuse() if path == dest else real_rename(path, to))
+                    held.setattr("os.rename", refuse)
+                    held.setattr("tools.skills_sync._rmtree_writable", refuse)
+                sync_skills(quiet=True)
+            assert (dest / "SKILL.md").read_text() == ("# Old v2 (updated)" if busy == "delete" else "# Old v1")
+            assert [md.parent for md in iter_installed_skill_mds(skills_dir)] == [dest]
+            (bundled / "old-skill" / "SKILL.md").write_text("# v3")
+            assert sync_skills(quiet=True)["updated"] == ["old-skill"]
+        assert (dest / "SKILL.md").read_text() == "# v3"
+
+    @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX directory permissions")
+    @pytest.mark.parametrize("ours", [True, False], ids=["read-only", "owned by root"])
+    def test_a_folder_the_user_cannot_write_never_leaves_a_second_copy(self, tmp_path, monkeypatch, ours):
+        bundled, skills_dir, manifest_file = self._setup(tmp_path)
+        dest = self._seed_synced_copy(skills_dir, manifest_file)
+        dest.chmod(0o555)
+        real_chmod, folder = os.chmod, dest.stat().st_ino
+
+        def not_the_owner(path, *args, **kwargs):
+            if os.stat(path).st_ino == folder:
+                raise PermissionError(errno.EPERM, "not the owner")
+            return real_chmod(path, *args, **kwargs)
+
+        with self._patches(bundled, skills_dir, manifest_file), monkeypatch.context() as held:
+            if not ours:
+                held.setattr("os.chmod", not_the_owner)
+            sync_skills(quiet=True)
+        assert (dest / "SKILL.md").read_text() == ("# Old v2 (updated)" if ours else "# Old v1")
+        assert [md.parent for md in iter_installed_skill_mds(skills_dir)] == [dest]
+        dest.chmod(0o755)
 
 
 class TestCallTimeDirResolution:

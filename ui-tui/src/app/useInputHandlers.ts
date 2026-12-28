@@ -1,6 +1,7 @@
 import { forceRedraw, type Key, useInput } from '@hermes/ink'
 import { sharedControlParams } from '@hermes/shared/gateway-canonical'
 import type { ConfigSetResponse, SharedControlRespondResponse, VoiceRecordResponse } from '@hermes/shared/gateway-types'
+import { position } from '@hermes/shared/prompt-history'
 import { applyCompletion } from '@hermes/shared/slash-input'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
@@ -615,12 +616,18 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
   // A recalled prompt is its text, except the one just stopped: that comes back with its pictures. The
   // draft's own chips wait beside its text, so both sides may use `[[ Image 1 ]]`.
+  const draftTokens = () => {
+    const { sid, tokens } = cRefs.historyDraftTokensRef.current
+
+    return sid === getUiState().sid ? tokens : [] // a picture never follows its draft into another chat
+  }
+
   const showHistory = (index: number) => {
     const h = cRefs.historyRef.current
-    const stopped = stoppedDraft(h, index, getUiState().sid)
+    const stopped = stoppedDraft(position(index), getUiState().sid)
 
     cActions.setHistoryIdx(index)
-    cActions.setComposerTokens(stopped ? [...stopped.tokens] : cRefs.historyDraftTokensRef.current)
+    cActions.setComposerTokens(stopped ? [...stopped.tokens] : draftTokens())
     cActions.setInput(stopped?.display ?? h[index] ?? '')
   }
 
@@ -635,7 +642,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
       if (cur === null) {
         cRefs.historyDraftRef.current = cState.input
-        cRefs.historyDraftTokensRef.current = cRefs.tokensRef.current
+        cRefs.historyDraftTokensRef.current = { sid: getUiState().sid, tokens: cRefs.tokensRef.current }
       }
 
       cActions.setQueueEdit(null)
@@ -652,7 +659,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (next >= h.length) {
       cActions.setHistoryIdx(null)
-      cActions.setComposerTokens(cRefs.historyDraftTokensRef.current)
+      cActions.setComposerTokens(draftTokens())
       cActions.setInput(cRefs.historyDraftRef.current)
     } else {
       showHistory(next)

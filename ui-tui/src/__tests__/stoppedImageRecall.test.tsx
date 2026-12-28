@@ -20,7 +20,9 @@ import { stageImagePath } from '../lib/imageAttachments.js'
 vi.mock('@hermes/shared/prompt-history', () => {
   const entries: string[] = []
 
-  return { append: (text: string) => void (entries.at(-1) !== text && entries.push(text)), load: () => entries }
+  const append = (text: string) => (entries.at(-1) === text ? entries.length : entries.push(text)) - 1
+
+  return { append, load: () => entries, position: (index: number) => index }
 })
 vi.mock('../lib/imageAttachments.js', () => ({ stageClipboardImage: vi.fn(), stageImagePath: vi.fn() }))
 
@@ -110,6 +112,7 @@ function mount() {
   unmount = () => instance.unmount()
 
   return {
+    clearTokens: () => composer.actions.setComposerTokens([]),
     ids,
     prompts,
     input: () => composer.state.input,
@@ -190,13 +193,42 @@ it('the image stays with its message: not in another chat, not mixed into the dr
   expect(chat.prompts.at(-1)).toEqual({ attachments: [image('b')], text: 'new draft' })
 })
 
-/** Two queued messages with a picture each; `started` of them make up the turn the user then stops. */
-async function stopQueued(captions: [string, string], started: number[]) {
+it('a draft image does not follow its text into another chat', async () => {
+  const chat = mount()
+  await chat.type('new draft', 'a')
+  await settle()
+  await chat.key(UP)
+  patchUiState(chatInfo('B'))
+  chat.clearTokens() // as every chat switch does
+  await settle()
+  await chat.key(DOWN)
+  await chat.sendComposer()
+  expect(chat.prompts.at(-1)?.attachments).toBeUndefined()
+})
+
+it('a message stopped after a visit to another live chat still has its image', async () => {
+  const chat = mount()
+  await chat.send('look here', 'a')
+  patchUiState({ ...chatInfo('B'), busy: false })
+  await chat.send('hello')
+  patchUiState({ ...chatInfo('A'), busy: true })
+  await chat.stop()
+  await chat.key(UP)
+  await chat.key(UP)
+  await chat.sendComposer()
+  expect(chat.prompts.at(-1)).toEqual({ attachments: [image('a')], text: 'look here' })
+})
+
+/** Queued messages (caption, picture); the ones numbered in `started` make up the turn the user then stops. */
+async function stopQueued(messages: Array<[string, string?]>, started: number[]) {
   const chat = mount()
   patchUiState({ busyInputMode: 'queue' })
   await chat.send('something long')
-  await chat.send(captions[0], 'first')
-  await chat.send(captions[1], 'second')
+
+  for (const [caption, picture] of messages) {
+    await chat.send(caption, picture)
+  }
+
   turnController.recordMessageComplete({ status: 'complete', text: 'done' } as any)
   turnController.interrupted = false
   patchUiState({ busy: true })
@@ -208,13 +240,23 @@ async function stopQueued(captions: [string, string], started: number[]) {
 }
 
 it('of two queued messages with the same caption, Up restores the image of the one that was stopped', async () => {
-  const chat = await stopQueued(['describe', 'describe'], [1])
+  const chat = await stopQueued([['describe', 'first'], ['describe', 'second']], [1])
+  await chat.sendComposer()
+  expect(chat.prompts.at(-1)).toEqual({ attachments: [image('first')], text: 'describe' })
+})
+
+it('a stopped image stays with its own history entry when a later message has the same words', async () => {
+  const chat = await stopQueued([['describe', 'first'], ['compare'], ['describe', 'second']], [1])
+  expect(chat.input()).toBe('describe')
+  await chat.key(UP)
+  expect(chat.input()).toBe('compare')
+  await chat.key(UP)
   await chat.sendComposer()
   expect(chat.prompts.at(-1)).toEqual({ attachments: [image('first')], text: 'describe' })
 })
 
 it('queued messages that ran as one turn each come back with their own image', async () => {
-  const chat = await stopQueued(['this one', 'that one'], [1, 2])
+  const chat = await stopQueued([['this one', 'first'], ['that one', 'second']], [1, 2])
   expect(chat.input()).toContain('that one')
   await chat.key(UP)
   await chat.sendComposer()

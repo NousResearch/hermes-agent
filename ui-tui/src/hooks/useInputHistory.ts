@@ -7,7 +7,7 @@ export function useInputHistory() {
   const historyRef = useRef<string[]>(inputHistory.load())
   const [historyIdx, setHistoryIdx] = useState<number | null>(null)
   const historyDraftRef = useRef('')
-  const historyDraftTokensRef = useRef<ComposerToken[]>([])
+  const historyDraftTokensRef = useRef<{ sid: null | string; tokens: ComposerToken[] }>({ sid: null, tokens: [] })
 
   return { historyRef, historyIdx, setHistoryIdx, historyDraftRef, historyDraftTokensRef, pushHistory: inputHistory.append }
 }

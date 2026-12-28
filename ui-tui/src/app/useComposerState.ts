@@ -300,7 +300,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     setQueueEdit(null)
     setHistoryIdx(null)
     historyDraftRef.current = ''
-    historyDraftTokensRef.current = []
+    historyDraftTokensRef.current = { sid: null, tokens: [] }
   }, [historyDraftRef, historyDraftTokensRef, setComposerTokens, setHistoryIdx, setInput, setInputBuf, setPasteSpan, setQueueEdit])
 
   /**

@@ -433,7 +433,7 @@ class TurnController {
     }
 
     this.interrupted = true
-    noteTurnStopped()
+    noteTurnStopped(getUiState().sid)
 
     this.closeReasoningSegment()
 
@@ -719,7 +719,7 @@ class TurnController {
     // (#61520), and interruptTurn, which preserves it as `partial`.
     $turnOutcome.set(errorOutcome(reason))
     this.idle()
-    noteTurnEnded()
+    noteTurnEnded(getUiState().sid)
     this.clearReasoning()
     this.clearStatusTimer()
     this.pendingSegmentTools = []
@@ -836,7 +836,7 @@ class TurnController {
     // Before idle() drops busy, so the terminal reads done/error, never a passing idle.
     $turnOutcome.set(completionOutcome(wasInterrupted, payload))
     this.idle()
-    noteTurnEnded()
+    noteTurnEnded(getUiState().sid)
     this.clearReasoning()
     this.turnTools = []
     this.persistedToolLabels.clear()

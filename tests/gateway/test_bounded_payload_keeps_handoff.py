@@ -51,6 +51,21 @@ def test_clipped_payload_keeps_the_handoff_the_request_and_recent_work(head, not
     assert len(bounded) >= 45, "the room is used for recent work"
 
 
+@pytest.mark.parametrize("head", _HEADS.values(), ids=_HEADS)
+def test_no_cut_position_loses_the_handoff(head):
+    """Every limit, so the cut lands before, on and after the handoff, wherever it sits in the chat."""
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
+
+    for before in range(4):
+        rows = [row for i in range(before) for row in ({"role": "user", "content": f"old {i}"}, *_round(f"b{i}"))]
+        rows += [*head, *(row for i in range(4) for row in ({"role": "user", "content": f"new {i}"}, *_round(i)))]
+        handoff = next(row for row in rows if _is_handoff(row))
+        for limit in range(8, len(rows)):
+            bounded = bound_model_input_without_hygiene(rows, limit)
+            assert any(row is handoff for row in bounded), (before, limit)
+            _assert_well_formed(rows, bounded, limit)
+
+
 def test_any_mix_of_summary_checkpoint_and_rounds_keeps_the_newest_summary():
     """Random histories: summary first, then checkpoints anywhere, including on large parallel rounds."""
     from gateway.run_turn_hygiene import bound_model_input_without_hygiene

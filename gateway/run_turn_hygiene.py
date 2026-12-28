@@ -15,6 +15,7 @@ from agent.compaction.persistence.locks import deferred_session, is_in_place_fen
 from agent.i18n import t
 from agent.compaction.modes.prepared import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
+from bisect import bisect_left
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
@@ -81,12 +82,13 @@ def compaction_agent_scope(source: Optional[SessionSource], session_key: str) ->
 _HYGIENE_SETUP_ROLES = ("system", "session_meta")
 
 
-def _handoff_rows(history: list[Any], end: int, test: Callable[[dict], bool]) -> set[int]:
-    """Indices of the newest row before *end* that *test* accepts, with what it needs to stand alone: a
-    row in a tool round keeps the whole round, an assistant row keeps the user row before it (#121880)."""
-    index = next((i for i in range(end - 1, -1, -1) if isinstance(history[i], dict) and test(history[i])), None)
-    if index is None:
+def _handoff_rows(history: list[Any], end: int, marked: list[int]) -> set[int]:
+    """Indices of the newest *marked* row before *end*, with what it needs to stand alone: a row in a
+    tool round keeps the whole round, an assistant row keeps the user row before it (#121880)."""
+    position = bisect_left(marked, end)
+    if not position:
         return set()
+    index = marked[position - 1]
     while index > 0 and history[index].get("role") == "tool":
         index -= 1
     keep = {index}
@@ -109,17 +111,20 @@ def _bound_with_handoff(history: list[Any], head_end: int, room: int) -> list[An
     from session_rules.checkpoints import has_compaction_checkpoint
     from session_rules.turns import _is_context_summary_message
 
-    def is_checkpoint(row: dict) -> bool:
-        return has_compaction_checkpoint(row.get("codex_reasoning_items"))
-
+    summaries = [i for i, row in enumerate(history) if _is_context_summary_message(row)]
+    checkpoints = [i for i, row in enumerate(history) if has_compaction_checkpoint(row.get("codex_reasoning_items"))]
     newest_user = max((i for i, row in enumerate(history) if row.get("role") == "user"), default=None)
-    for tests in ((_is_context_summary_message, is_checkpoint), (_is_context_summary_message,), (is_checkpoint,)):
+    for wanted in ((summaries, checkpoints), (summaries,), (checkpoints,)):
+        if not any(wanted):
+            continue
         for start in range(max(head_end, len(history) - room), len(history)):
             if history[start].get("role") == "tool":
                 continue
-            keep = set().union(*(_handoff_rows(history, start, test) for test in tests))
+            keep = set().union(*(_handoff_rows(history, start, marked) for marked in wanted))
             if not keep:
-                break
+                if history[start].get("role") == "user":
+                    break  # the plain cut starts here and drops no handoff
+                continue
             if newest_user is not None and newest_user < start:
                 keep.add(newest_user)
             keep = {i for i in keep if head_end <= i < start}

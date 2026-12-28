@@ -203,6 +203,45 @@ const nousOnly: VoiceLiveStatus = {
   mode: 'chained'
 }
 
+function portalPanel(selected: string) {
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <LiveVoiceAccess
+        authFor={key => (key === 'voice.voice_chat_mode' ? selected : undefined)}
+        onAuthChange={vi.fn()}
+        portal={{
+          fields: [['voice.gemini_live.voice', { type: 'string' }]],
+          renderField: ([key]) => <input aria-label={key} key={key} />,
+          renderPicker: summary => <span>{summary}</span>
+        }}
+      />
+    </I18nProvider>
+  )
+}
+
+describe('Portal Voice settings', () => {
+  it('keeps prices and requirements visible and opens only the requested setup, including its voice', async () => {
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(nousOnly)
+    portalPanel('auto')
+    const panel = await screen.findByTestId('live-voice-access')
+    expect(panel.querySelectorAll('details:not([open])')).toHaveLength(4)
+    expect(panel.textContent).toContain('$0.05')
+    expect(panel.textContent).toContain('$0.08')
+    const gemini = panel.querySelector('[data-engine="gemini-live"]')!
+    fireEvent.click(gemini.querySelector('summary')!)
+    expect(screen.getByLabelText('voice.gemini_live.voice').closest('details')?.open).toBe(true)
+    expect(panel.querySelectorAll('details[open]')).toHaveLength(1)
+  })
+
+  it('puts a pending manual pick first and keeps already configured accounts open', async () => {
+    portalPanel('elevenlabs-live')
+    const panel = await screen.findByTestId('live-voice-access')
+    expect(panel.querySelector('[data-engine]')?.getAttribute('data-engine')).toBe('elevenlabs-live')
+    expect(panel.querySelectorAll('details[open]')).toHaveLength(4)
+    expect(panel.textContent).toContain('ChatGPT sign-in: connected')
+  })
+})
+
 describe('LiveVoiceAccess: live voice vs Voice Chat', () => {
   it('says the call button starts Voice Chat and what each live engine needs when none is ready', async () => {
     vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(nousOnly)

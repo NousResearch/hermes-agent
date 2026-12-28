@@ -82,6 +82,7 @@ import {
 import { OnboardingSettings } from './onboarding-settings'
 import { PersonalityField } from './personality-field'
 import { PortalSafetySettings } from './portal-safety-fields'
+import { splitLiveVoiceFields } from './portal-voice-engines'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
@@ -928,8 +929,10 @@ function ConfigSettingsInner({
   const agentRowCopy = (key: string) =>
     compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
 
-  const renderField = ([key, field]: [string, ConfigFieldSchema]) => (
-    <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
+  const { engineFields, pageFields } = splitLiveVoiceFields(visibleFields, redesign && activeSectionId === 'voice')
+
+  const renderControl = ([key, field]: [string, ConfigFieldSchema], summary?: string) => (
+    <>
       {key === 'delegation.model' ? (
         <SubagentModelGate scope={writeScope ?? scopeProfile}>
           <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
@@ -965,8 +968,8 @@ function ConfigSettingsInner({
             ) : undefined
           }
           descriptionOverride={
-            compactAgent && key === 'voice.voice_chat_mode'
-              ? agentCopy.voiceModeDescription
+            key === 'voice.voice_chat_mode'
+              ? (summary ?? (compactAgent ? agentCopy.voiceModeDescription : undefined))
               : compactAgent
                 ? agentRows[key]?.[1]
                 : undefined
@@ -992,13 +995,6 @@ function ConfigSettingsInner({
           value={configFieldValue(config, key)}
         />
       )}
-      {key === 'voice.voice_chat_mode' ? (
-        <LiveVoiceAccess
-          authFor={authKey => getNested(config, authKey)}
-          onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value))}
-          profile={scopeProfile}
-        />
-      ) : null}
       {key === 'memory.provider' && isExternalMemoryProvider(getNested(config, key)) ? (
         <ProviderConfigPanel
           key={String(getNested(config, key))}
@@ -1006,8 +1002,36 @@ function ConfigSettingsInner({
           provider={String(getNested(config, key))}
         />
       ) : null}
-    </div>
+    </>
   )
+
+  const renderField = (entry: [string, ConfigFieldSchema]): ReactNode => {
+    const [key] = entry
+    const picker = key === 'voice.voice_chat_mode'
+
+    return (
+      <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
+        {picker && redesign ? null : renderControl(entry)}
+        {picker && (
+          <LiveVoiceAccess
+            authFor={authKey => getNested(config, authKey)}
+            onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value))}
+            portal={
+              redesign
+                ? {
+                    fields: engineFields,
+                    renderField,
+                    renderPicker: summary => renderControl(entry, summary),
+                    savedVoice: loadedConfig?.voice
+                  }
+                : undefined
+            }
+            profile={scopeProfile}
+          />
+        )}
+      </div>
+    )
+  }
 
   const memoryLayers = (
     <MemoryLayersSlot
@@ -1026,7 +1050,7 @@ function ConfigSettingsInner({
   // it; the model section's other rows (the main model's context window) go above it.
   const { contextFields: agentContextFields, mainFields: mainModelFields, trailingFields } = modelPageFields(
     activeSectionId,
-    visibleFields,
+    pageFields,
     agentModel
   )
 

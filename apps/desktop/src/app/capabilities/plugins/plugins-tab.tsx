@@ -69,7 +69,7 @@ import { type CatalogEntry, parseCatalog } from '../catalog/catalog-data'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
-import { useDesktopPluginToggle } from './desktop-toggle'
+import { KanbanToolsetControl } from './kanban-toolset-control'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
@@ -461,7 +461,6 @@ function PackageRow({
   // no agent package behind it) is deleted by Electron. A unified package's
   // desktop half is not offered here: uninstalling the agent half prunes it.
   const desktopRemovable = desktop?.kind === 'disk' && !desktop.packageName && !agent
-  const toggleDesktop = useDesktopPluginToggle()
   // Electron's desktop-half reconcile only walks THIS machine's homes, so a
   // package installed on a remote backend can never materialize here (#114079).
   const remoteBackend = useStore($connection)?.mode === 'remote'
@@ -543,7 +542,7 @@ function PackageRow({
                 onCheckedChange={on => {
                   triggerHaptic('selection')
                   setDesktopBusy(true)
-                  void toggleDesktop(desktop, on, profile, scopeLabel).finally(() => setDesktopBusy(false))
+                  void setPluginEnabled(desktop.id, on).finally(() => setDesktopBusy(false))
                 }}
               />
             ) : pkg.desktopMissing ? (
@@ -559,7 +558,9 @@ function PackageRow({
         )}
 
         <HalfCell label={p.halfAgentIn(scopeLabel)} labelContent={scopeSelector}>
-          {agent ? (
+          {desktop?.id === 'kanban' && !agent && agentControls ? (
+            <KanbanToolsetControl profile={profile} scopeLabel={scopeLabel} />
+          ) : agent ? (
             <>
               {agent.update_available && (
                 <Button
@@ -887,7 +888,6 @@ export const PluginsTab = memo(function PluginsTab({
   const redesigned = useStore($capabilitiesManagedPerAgent)
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
-  const toggleDesktopPlugin = useDesktopPluginToggle()
   const [desktopBusyId, setDesktopBusyId] = useState<string | null>(null)
 
   const desktopRecords = useStore($pluginRecords)
@@ -1079,16 +1079,16 @@ export const PluginsTab = memo(function PluginsTab({
   const toggleListedDesktop = useCallback(
     (record: PluginRecord, on: boolean) => {
       setDesktopBusyId(record.id)
-      void toggleDesktopPlugin(record, on, profile, label).finally(() => setDesktopBusyId(null))
+      void setPluginEnabled(record.id, on).finally(() => setDesktopBusyId(null))
     },
-    [label, profile, toggleDesktopPlugin]
+    []
   )
 
   const packageSwitch = useCallback(
     (pkg: PluginPackage) => {
       const { agent, desktop } = pkg
       // A desktop-only package has no agent half, so its switch is the desktop
-      // plugin's own — plus the toolset it gates on THIS agent's backend.
+      // plugin's own. Agent tools have their own per-profile controls.
       const desktopOnly = Boolean(owner && !agent && desktop)
 
       const setEnabled = (enable: boolean) => {

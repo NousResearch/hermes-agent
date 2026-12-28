@@ -331,7 +331,7 @@ describe('PluginsCollection', () => {
     expect(await openRowMenu('Accent Picker')).toBeTruthy()
   })
 
-  it('toggles kanban for the app and its toolset on this agent’s backend', async () => {
+  it('toggles kanban for the app without changing this agent’s tools', async () => {
     publishPlugin(
       { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
       { activate: () => undefined, deactivate: () => undefined }
@@ -341,7 +341,7 @@ describe('PluginsCollection', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Kanban: Off' }))
 
     await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
-    expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, owner)
+    expect(setToolsetEnabled).not.toHaveBeenCalled()
   })
 
   it('uninstalls a user-installed desktop plugin after confirmation', async () => {

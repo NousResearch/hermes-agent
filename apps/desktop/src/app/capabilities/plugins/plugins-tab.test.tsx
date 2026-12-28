@@ -636,7 +636,7 @@ describe('PluginsTab', () => {
   })
 
   it.each([false, true])(
-    'the Desktop Kanban switch turns the agent’s kanban tools on with the panel (redesigned=%s)',
+    'the Desktop Kanban switch leaves agent tools alone (redesigned=%s)',
     async redesigned => {
       $shellChoice.set(redesigned)
       const status = 'disabled'
@@ -650,7 +650,7 @@ describe('PluginsTab', () => {
         renderPlugins({ agentControls: false, profile: 'workbot', scopeLabel: 'workbot' })
         fireEvent.click(screen.getByRole('switch', { name: 'Desktop: Kanban' }))
         await waitFor(() => expect($pluginDecisions.get().kanban).toBe(status === 'disabled'))
-        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, 'workbot')
+        expect(setToolsetEnabled).not.toHaveBeenCalled()
         expect(getToolsets).not.toHaveBeenCalled()
       } finally {
         dropPlugin('kanban')
@@ -658,6 +658,32 @@ describe('PluginsTab', () => {
       }
     }
   )
+
+  it('changes only the explicitly selected profile toolset, not panel visibility', async () => {
+    publishPlugin(
+      { id: 'kanban', name: 'Kanban', kind: 'bundled', status: 'loaded' },
+      { activate: () => undefined, deactivate: () => undefined }
+    )
+    getToolsets.mockResolvedValue([{ enabled: false, name: 'kanban' }])
+    const owner = { connectionId: 'homelab', profile: 'workbot' }
+    try {
+      renderPlugins({ agentControls: true, profile: owner, scopeLabel: 'workbot' })
+      const control = await screen.findByRole('switch', { name: 'Agent in workbot: Kanban' })
+      await waitFor(() => expect(control.hasAttribute('disabled')).toBe(false))
+      expect(getToolsets).toHaveBeenCalledWith(owner)
+      setToolsetEnabled.mockImplementation(async () => {
+        getToolsets.mockResolvedValue([{ enabled: true, name: 'kanban' }])
+        return { enabled: true, name: 'kanban', ok: true }
+      })
+      fireEvent.click(control)
+      await waitFor(() => expect(control.getAttribute('aria-checked')).toBe('true'))
+      expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, owner)
+      expect($pluginDecisions.get().kanban).toBeUndefined()
+    } finally {
+      dropPlugin('kanban')
+      $pluginDecisions.set({})
+    }
+  })
 
   it('leaves toolsets alone for desktop plugins with no agent toolset', () => {
     $pluginRecords.set({
@@ -1072,7 +1098,7 @@ describe('PluginsTab catalog UX', () => {
       expect(screen.queryByRole('button', { name: 'Uninstall: Accent Picker' })).toBeNull()
     })
 
-    it('turns a bundled plugin on for this window and its toolset on THIS agent’s backend', async () => {
+    it('turns a bundled plugin on for this window without enabling agent tools', async () => {
       $pluginDecisions.set({})
       publishPlugin(
         { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'disabled' },
@@ -1086,11 +1112,7 @@ describe('PluginsTab catalog UX', () => {
         fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
 
         await waitFor(() => expect($pluginDecisions.get().kanban).toBe(true))
-        // The coupled toolset is written on the agent's own machine, not the active one.
-        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', true, {
-          connectionId: 'homelab',
-          profile: 'workbot'
-        })
+        expect(setToolsetEnabled).not.toHaveBeenCalled()
         expect(getToolsets).not.toHaveBeenCalled()
       } finally {
         dropPlugin('kanban')
@@ -1098,7 +1120,7 @@ describe('PluginsTab catalog UX', () => {
       }
     })
 
-    it('turns a bundled plugin off again for this window and its toolset', async () => {
+    it('turns a bundled plugin off again without changing agent tools', async () => {
       $pluginDecisions.set({ kanban: true })
       publishPlugin(
         { id: 'kanban', kind: 'bundled', name: 'Kanban', status: 'loaded' },
@@ -1112,10 +1134,7 @@ describe('PluginsTab catalog UX', () => {
         fireEvent.click(await screen.findByRole('switch', { name: 'Kanban' }))
 
         await waitFor(() => expect($pluginDecisions.get().kanban).toBe(false))
-        expect(setToolsetEnabled).toHaveBeenCalledWith('kanban', false, {
-          connectionId: 'homelab',
-          profile: 'workbot'
-        })
+        expect(setToolsetEnabled).not.toHaveBeenCalled()
       } finally {
         dropPlugin('kanban')
         $pluginDecisions.set({})

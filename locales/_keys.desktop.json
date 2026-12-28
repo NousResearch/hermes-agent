@@ -4370,6 +4370,8 @@
     "redesign.portalStatusBar.open",
     "redesign.portalStatusBar.reorderInstructions",
     "redesign.portalStatusBar.resetOrder",
+    "redesign.rareFields.notShown",
+    "redesign.rareFields.show",
     "redesign.readingWidthLabels.comfortable",
     "redesign.readingWidthLabels.full",
     "redesign.readingWidthLabels.wide",

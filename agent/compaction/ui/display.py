@@ -667,14 +667,23 @@ def display_prompt_tokens(compressor: Any) -> int:
     return max(0, int(getattr(compressor, "last_prompt_tokens", 0) or 0))
 
 
-def context_usage_fields(compressor: Any) -> dict[str, Any]:
+def _anchored_context_reading(agent: Any, messages: list[dict]) -> Optional[tuple[int, str]]:
+    """Prefer a turn-base reading so carried reasoning is not charged twice."""
+    from agent.compaction.context_accounting import anchored_reading
+
+    return (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
+            or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
+
+
+def context_usage_fields(compressor: Any, *, agent: Any = None,
+                         messages: Optional[list[dict]] = None) -> dict[str, Any]:
     """Current occupancy only; lifetime throughput is never a context fallback."""
-    used = display_prompt_tokens(compressor)
+    reading = _anchored_context_reading(agent, messages) if agent is not None and isinstance(messages, list) else None
+    used, source = reading or (display_prompt_tokens(compressor), context_display_source(compressor))
     maximum = getattr(compressor, "context_length", 0) or 0
     if not used or not maximum:
         return {}
     used = min(used, maximum)
-    source = context_display_source(compressor)
     return {"context_used": used, "context_max": maximum,
             "context_percent": max(0, min(100, round(used / maximum * 100))),
             "context_source": source, "context_estimated": source != "provider_usage"}
@@ -738,7 +747,6 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     """Measure the live prompt with the replay decision used to key this snapshot."""
     from agent.prompt_cache_clock import cache_window_payload
     from agent.prompt_cache_lifecycle.miss import miss_payload
-    from agent.compaction.context_accounting import anchored_reading
     from agent.compaction.route_plan import route_plan_for_agent
     from agent.system_prompt import build_system_prompt_parts
 
@@ -762,8 +770,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     # prompt_tokens with replayed thinking that evaporates at the turn boundary, so
     # anchoring on the LAST response makes the meter sawtooth. Fall back to the
     # last-response anchor, then measured, then estimated.
-    reading = (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
-               or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
+    reading = _anchored_context_reading(agent, messages)
     if reading is None:
         measured_used = display_prompt_tokens(comp)
         context_used = measured_used if measured_used > 0 else estimated_total

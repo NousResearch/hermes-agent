@@ -116,8 +116,27 @@ export async function wheelBy(input: PreviewInputHandle, down: number): Promise<
   }
 }
 
-/** Send one key the long way round, so a page watching any of the three sees it. */
+/** Electron's names for the keys the DOM calls something else. It takes a name
+ *  it does not know as text, so 'ArrowDown' used to type "Arr" into a field. */
+const ELECTRON_KEYS = new Map([
+  ['ArrowDown', 'Down'],
+  ['ArrowLeft', 'Left'],
+  ['ArrowRight', 'Right'],
+  ['ArrowUp', 'Up']
+])
+
+/** The named keys that also enter a character. */
+const CHARACTER_KEYS: readonly string[] = ['Enter', 'Return', 'Space']
+
+/** Send one key the way a keyboard does: only a key that enters a character has
+ *  a `char` phase. */
 export async function pressKey(input: PreviewInputHandle, key: string): Promise<void> {
+  if ([...key].length > 1 && !CHARACTER_KEYS.includes(key)) {
+    await pressControlKey(input, ELECTRON_KEYS.get(key) ?? key)
+
+    return
+  }
+
   input.send({ keyCode: key, type: 'keyDown' })
   input.send({ keyCode: key, type: 'char' })
   input.send({ keyCode: key, type: 'keyUp' })

@@ -6,6 +6,7 @@ A reply past ``MAX_MESSAGE_LENGTH`` goes out as several ``sendMessage`` calls. W
 re-send chunk 1 (the reporter saw a duplicated head), never drop the tail.
 """
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -31,6 +32,11 @@ def _adapter(send_message: AsyncMock) -> TelegramAdapter:
 
 def _three_chunk_text() -> str:
     return "\n".join(" ".join(f"w{i * 20 + j}" for j in range(20)) for i in range(80))  # ~9.5k chars, 3 chunks
+
+
+def _reply_to_first_chunk(adapter):
+    return adapter._reply_context(SimpleNamespace(
+        reply_to_message=SimpleNamespace(message_id=1001), chat=SimpleNamespace(id=4242)))[1]
 
 
 @pytest.mark.asyncio
@@ -63,6 +69,8 @@ async def test_split_send_resumes_from_undelivered_tail_without_resending_head(m
     assert result.success is True
     assert [t.split()[0] for t in sent] == [c.split()[0] for c in expected]  # 1, 2, 3 — no duplicate head
     assert result.raw_response["message_ids"] == ["1001"] + [str(1002 + i) for i in range(1, len(expected))]
+    context = _reply_to_first_chunk(adapter)
+    assert "w1599" in context and "Incomplete split delivery" not in context
 
 
 @pytest.mark.asyncio
@@ -88,6 +96,8 @@ async def test_over_cap_flood_returns_partial_overflow_and_arms_cooldown(monkeyp
     raw = result.raw_response
     assert raw["partial_overflow"] is True and raw["delivered_chunks"] == 1 and raw["total_chunks"] == total >= 3
     assert raw["last_message_id"] == "1001" and len(raw["undelivered_chunks"]) == total - 1
+    context = _reply_to_first_chunk(adapter)
+    assert "w0" in context and "w1599" not in context and "Incomplete split delivery" in context
     assert calls["n"] == 2
     # Facet 3: a follow-up send inside the penalty window makes no API call; a different chat still sends.
     again = await adapter.send("4242", "hello again")

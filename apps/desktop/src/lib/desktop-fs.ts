@@ -71,7 +71,7 @@ export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope) {
  *  is remote, or the scope's owner (named, else its session's) is another machine (a local
  *  window's remote agent, HADESK-814). */
 function routesToGateway(scope?: DesktopFsSessionScope): boolean {
-  return !desktopFsReadsThisMachine(scope)
+  return isDesktopFsRemoteMode(scope)
 }
 
 /** Whether "Open containing folder" can work for a session's workspace: only
@@ -129,12 +129,6 @@ export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connecti
  *  there, so its requests go through that connection even from a local-primary window. */
 function readsThisMachine(route: FsRoute): boolean {
   return !isDesktopFsRemoteMode({ owner: route.owner })
-}
-
-/** Whether `scope`'s files are on this computer's disk, so OS-level actions (reveal, trash) and
- *  this machine's own fallbacks apply to them. */
-export function desktopFsReadsThisMachine(scope?: DesktopFsSessionScope): boolean {
-  return readsThisMachine(fsRoute(scope))
 }
 
 /** Canonical key for the exact filesystem backend + profile that a read, write,
@@ -449,7 +443,7 @@ export function captureDesktopFsOperationScope(scope?: DesktopFsSessionScope): D
   return {
     cacheKey: desktopFsCacheKey(connection),
     connectionId: owner.connectionId || undefined,
-    mode: desktopFsReadsThisMachine(scope) ? 'local' : 'remote',
+    mode: isDesktopFsRemoteMode(scope) ? 'remote' : 'local',
     profile: owner.profile || undefined
   }
 }
@@ -467,7 +461,7 @@ function renameSupportTarget(scope?: DesktopFsSessionScope): RemoteFsRenameTarge
 }
 
 export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get(), scope?: DesktopFsSessionScope): boolean {
-  if (desktopFsReadsThisMachine(scope)) {
+  if (!isDesktopFsRemoteMode(scope)) {
     return true
   }
 
@@ -475,7 +469,7 @@ export function canRenameDesktopFiles(remoteMap = $remoteFsRenameByKey.get(), sc
 }
 
 export function watchCurrentRemoteFsRenameSupport(scope?: DesktopFsSessionScope): () => void {
-  if (desktopFsReadsThisMachine(scope)) {
+  if (!isDesktopFsRemoteMode(scope)) {
     return () => undefined
   }
 

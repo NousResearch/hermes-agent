@@ -2,10 +2,10 @@ import ignore from 'ignore'
 
 import type { HermesReadDirEntry, HermesReadDirResult } from '@/global'
 import {
-  desktopFsReadsThisMachine,
   desktopFsRequestRouteKey,
   type DesktopFsSessionScope,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   readDesktopDir,
   readDesktopFileDataUrl
 } from '@/lib/desktop-fs'
@@ -263,7 +263,7 @@ export function projectDirReader(scope?: DesktopFsSessionScope): ProjectDirReade
 
   const reader: ProjectDirReader = {
     clearCache: rootPath => evictCachedUnder(route, rootPath),
-    onThisMachine: desktopFsReadsThisMachine(scope),
+    onThisMachine: !isDesktopFsRemoteMode(scope),
     read: (dirPath, rootPath = dirPath) => listProjectDir(fs, dirPath, rootPath),
     route
   }

@@ -10,7 +10,7 @@ import {
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { translateNow, useI18n } from '@/i18n'
-import { canRenameDesktopFiles, desktopFsReadsThisMachine, type DesktopFsSessionScope } from '@/lib/desktop-fs'
+import { canRenameDesktopFiles, type DesktopFsSessionScope, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { isSubmitEnter } from '@/lib/ime'
 import { $remoteFsRenameByKey } from '@/lib/remote-fs-rename'
 import { pickRevealLabel } from '@/lib/reveal-label'
@@ -72,7 +72,7 @@ export function FileEntryContextMenu({
   // for files on it: the same path on the owner's machine is another file.
   // Rename is enabled there, or on the owner's gateway once it advertises
   // `fs_rename: true`.
-  const localFs = desktopFsReadsThisMachine(scope)
+  const localFs = !isDesktopFsRemoteMode(scope)
   const canRename = canRenameDesktopFiles(remoteRenameMap, scope)
   const remoteDownload = shouldOfferRemoteFileDownload(isDirectory, !localFs)
   const target: FileActionTarget = { isDirectory, name, path }

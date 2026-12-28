@@ -117,3 +117,21 @@ async def test_one_message_per_tool_sends_every_rapid_line():
     await _end_turn(task)
 
     assert (adapter.sent, adapter.edits) == (["first tool", "second tool", "third tool"], [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("line_held, sent", [
+    (True, ["first tool", "second tool", "third tool"]),  # the last line waits out the throttle
+    (False, ["first tool", "second tool\nthird tool"]),  # both later lines are still unsent
+])
+async def test_one_message_per_tool_keeps_the_last_lines_when_the_turn_ends_early(line_held, sent):
+    adapter = BubbleAdapter()
+    task, progress, _agent = await _open_bubble(adapter, "separate")
+
+    progress.put("second tool")
+    progress.put("third tool")
+    if line_held:
+        await async_wait_until(progress.empty, timeout=30)
+    await _end_turn(task)
+
+    assert (adapter.sent, adapter.edits) == (sent, [])

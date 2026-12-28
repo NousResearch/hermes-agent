@@ -88,6 +88,12 @@ leaves its tab open when it ends. When [real-profile
 browsing](#real-profile-browsing-use-your-own-logins) is on, the tool also
 exposes a `local` flag (see that section).
 
+An [API server](./api-server.md) client that sends its own `conversation_history`
+to `/v1/responses` or `/v1/runs` starts a new conversation, and so a new tab, with
+every request, even when it repeats the same `conversation` name. Send the same
+`X-Hermes-Session-Key` header with each request (or, on `/v1/runs`, the same
+`session_id`) to stay on one tab.
+
 :::note
 `browser_exec` executes model-written Python on your machine, so it is only
 offered to sessions that also have the `terminal` toolset. A platform

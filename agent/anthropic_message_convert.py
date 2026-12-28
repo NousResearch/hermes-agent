@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
-from agent.anthropic_endpoints import _is_deepseek_anthropic_endpoint, _is_nous_portal_endpoint
+from agent.anthropic_endpoints import _is_nous_portal_endpoint
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 from session_rules.replay_blocks import without_closed_summary_reasoning
 
@@ -620,7 +620,7 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
     when the model keeps prior thinking, else on every turn of the in-flight tool loop (the API
     requires those back and strips older turns itself; cutting at the latest assistant message
     broke the loop's earlier steps). Unknown relays cannot verify signatures and strip all; Kimi
-    replays as-is; DeepSeek needs unsigned blocks round-tripped but rejects signed ones.
+    replays as-is; DeepSeek needs every thinking block back, without signatures.
     """
     route = anthropic_thinking_route(base_url, model)
     # The latest assistant turn always keeps its thinking, even once a new user message closes its loop.
@@ -631,24 +631,14 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
         if route == "kimi":
             pass  # shared cleanup below still strips cache markers + the flag
         elif route == "deepseek":
-            if _is_deepseek_anthropic_endpoint(base_url):
-                # DeepSeek's own ``/anthropic`` signs its thinking blocks with a UUID in ``signature``
-                # (not an Anthropic-proprietary signature) and REQUIRES them round-tripped: dropping one
-                # makes the next call 400 "The `content[].thinking` in the thinking mode must be passed
-                # back to the API". Verified live against api.deepseek.com/anthropic — the same tool-loop
-                # request is 200 with the block present (signed or unsigned, even with empty ``thinking``
-                # text) and 400 with it absent. ``redacted_thinking`` is the one shape it cannot parse
-                # (422 "unknown variant `redacted_thinking`"), so only that variant is dropped.
-                new_content = [b for b in m["content"] if _block_type(b) != "redacted_thinking"]
-                m["content"] = new_content or [_text_block("(empty)")]
-            else:
-                # A relay fronting a DeepSeek id: it cannot verify Anthropic signatures, so keep the
-                # unchanged strip-signed / keep-unsigned policy of #17510.
-                new_content = [
-                    b for b in m["content"]
-                    if _block_type(b) not in _THINKING_TYPES or not (b.get("signature") or b.get("data"))
-                ]
-                m["content"] = new_content or [_text_block("(empty)")]
+            # DeepSeek signs its own blocks (a UUID) and answers 400 "The `content[].thinking` in the thinking
+            # mode must be passed back to the API" when one is missing, on its own host and behind a relay
+            # (#178097). So every block goes back, unsigned: it takes that shape whichever vendor signed the
+            # block, and a Claude signature means nothing to it. It has no ``redacted_thinking`` (422).
+            m["content"] = [
+                {k: v for k, v in b.items() if k != "signature"} if _block_type(b) == "thinking" else b
+                for b in m["content"] if _block_type(b) != "redacted_thinking"
+            ] or [_text_block("(empty)")]
         elif route == "third_party" or (idx < loop_start and not preserve_prior):
             m["content"] = _strip_thinking(m["content"]) or [_text_block("(thinking elided)")]
         else:

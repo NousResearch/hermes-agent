@@ -68,7 +68,7 @@ describe('Edit Profile role field', () => {
   it('opens with the bot’s current role', () => {
     open()
 
-    expect((screen.getByPlaceholderText('e.g. Deep Research') as HTMLInputElement).value).toBe('Deep Research')
+    expect((screen.getByRole('textbox', { name: 'Role' }) as HTMLInputElement).value).toBe('Deep Research')
   })
 
   it('saves only the role when only the role changed', async () => {

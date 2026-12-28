@@ -35,6 +35,7 @@ export function TitleRoleFields({ onRole, onTitle, placeholder, role, title, tit
       {labeled(
         b.editor.role,
         <Input
+          aria-label={b.editor.role}
           maxLength={BOT_ROLE_MAX}
           onChange={event => onRole(event.target.value)}
           placeholder={b.editor.rolePlaceholder}

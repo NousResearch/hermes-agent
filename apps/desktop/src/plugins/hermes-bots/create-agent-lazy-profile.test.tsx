@@ -55,7 +55,7 @@ describe('materializing the draft profile', () => {
     await renderDialog(true)
 
     fireEvent.change(screen.getByPlaceholderText('Inbox Triage'), { target: { value: 'Scout' } })
-    fireEvent.change(screen.getByPlaceholderText('e.g. Deep Research'), { target: { value: '  Deep   Research ' } })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Role' }), { target: { value: '  Deep   Research ' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create bot' }))
 
     await waitFor(() => expect(createCalls()).toHaveLength(1))

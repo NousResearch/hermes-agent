@@ -23,6 +23,36 @@ pytest.importorskip("vodozemac")
 
 from plugins.platforms.matrix import olm_vodozemac as vz
 
+
+@pytest.fixture(autouse=True, scope="module")
+def _fresh_matrix_modules():
+    """CI runs many files in one process, and other Matrix tests leave a fake ``mautrix`` or second
+    copies of the plugin's modules loaded. mautrix binds ``olm`` once, so this file loads its own."""
+    import plugins.platforms.matrix as package
+
+    prefix = package.__name__ + "."
+
+    def loaded() -> dict:
+        return {name: module for name, module in sys.modules.items()
+                if name.partition(".")[0] in ("mautrix", "olm", "_libolm") or name.startswith(prefix)}
+
+    def forget() -> None:
+        for name in loaded():
+            del sys.modules[name]
+        # A patched-and-restored sys.modules leaves submodules reachable only as package attributes.
+        for name, value in list(vars(package).items()):
+            if isinstance(value, types.ModuleType) and value.__name__.startswith(prefix):
+                delattr(package, name)
+
+    modules, attributes = loaded(), dict(vars(package))
+    forget()
+    sys.modules[vz.__name__] = package.olm_vodozemac = vz
+    yield
+    forget()
+    sys.modules.update(modules)
+    vars(package).update(attributes)
+
+
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "matrix_libolm_pickles.json").read_text())
 PASS = FIXTURES["passphrase"]
 _TS = "2026-10-01 12:00:00"  # timestamp columns as mautrix/aiosqlite store them

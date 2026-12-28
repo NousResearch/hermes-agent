@@ -259,12 +259,13 @@ Slack and the autocomplete picker lists them with their descriptions.
 
 Slack allows at most **25 slash commands per app**, and Hermes has more
 commands than that. The generated manifest (see Step 1, Option A) therefore
-declares `/hermes` plus the 24 most-used recurring commands (`/new`,
+declares `/hermes` plus up to 24 of the most-used commands (`/new`,
 `/stop`, `/btw`, `/queue`, `/steer`, `/model`, `/resume`, `/approve`, ...).
 Every other command is reached through `/hermes <command>` — for example
 `/hermes usage`, `/hermes title My session`, `/hermes help` — or with the
 `!` prefix (`!usage`). An app created when Slack allowed more commands keeps
-its extra slashes declared, and Hermes still answers them. In Socket Mode,
+its extra slashes declared, and Hermes still answers them; one that has since been
+renamed (`/sessions`, `/topup`) replies with the new name. In Socket Mode,
 Slack routes the command event through the WebSocket regardless of the
 manifest's `url` field.
 

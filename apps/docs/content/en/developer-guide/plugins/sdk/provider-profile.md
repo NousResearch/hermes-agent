@@ -118,6 +118,14 @@ Whether `fetch_account_usage` accepts a callable API key.
 ProviderProfile.supports_callable_usage_key: bool = False
 ```
 
+### ProviderProfile.supports_vertex_oauth_bearer [#provider-profile-supports-vertex-oauth-bearer]
+
+Whether `create_client` accepts a Vertex AI OAuth token, as a string or a callable, on a `…/publishers/google` base.
+
+```python
+ProviderProfile.supports_vertex_oauth_bearer: bool = False
+```
+
 ### ProviderProfile.fetch_account_usage [#provider-profile-fetch-account-usage]
 
 Return an account-usage snapshot for this provider, if available.

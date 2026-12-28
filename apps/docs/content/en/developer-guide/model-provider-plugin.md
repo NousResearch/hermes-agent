@@ -553,7 +553,7 @@ Look at these bundled plugins for idioms:
 | Plugin | Why look |
 |---|---|
 | `plugins/model-providers/openrouter/` | Aggregator with provider preferences, public model catalog |
-| `plugins/model-providers/vertex/` | Gemini `thinking_config` translation (OpenAI-compat nested form) |
+| `plugins/model-providers/vertex/` | Per-model endpoint: hands native Gemini to the `gemini` profile's client, keeps the OpenAI-compatible form for the rest |
 | `plugins/model-providers/kimi-coding/` | `OMIT_TEMPERATURE`, `extra_body.thinking`, top-level `reasoning_effort`, key-prefix `runtime_base_url` |
 | `plugins/model-providers/zai/` | `runtime_base_url` can probe for a regional endpoint and cache successful results |
 | `plugins/model-providers/qwen-oauth/` | Message normalization, `cache_control` injection, VL high-res |

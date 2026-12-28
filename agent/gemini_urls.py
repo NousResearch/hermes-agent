@@ -47,15 +47,27 @@ def is_gemini_studio_base_url(base_url: Any) -> bool:
 
 
 def is_vertex_express_base_url(base_url: str) -> bool:
-    """An aiplatform host speaking the native API with an API key: the bare express surface, or its
-    ``…/projects/{p}/locations/{l}`` form, which reaches models served only in ``global`` (Gemini 4).
-    The OAuth Vertex provider's ``…/endpoints/openapi`` base is OpenAI-compatible and must stay off
-    the native adapter."""
+    """An aiplatform host speaking the native API: the bare express surface, or its
+    ``…/projects/{p}/locations/{l}`` form, which reaches models served only in ``global`` (Gemini 4)
+    and which the OAuth ``vertex`` provider shares for Gemini. The URL does not say which credential
+    goes with it: see ``uses_vertex_oauth_bearer``. An ``…/endpoints/openapi`` base is
+    OpenAI-compatible and must stay off the native adapter."""
     normalized = str(base_url or "").strip().lower()
     host = _base_url_hostname(normalized)
     # Vertex project URLs also use {region}-aiplatform.googleapis.com.
     vertex = host == _VERTEX_EXPRESS_HOST or host.endswith(f"-{_VERTEX_EXPRESS_HOST}")
     return vertex and "/endpoints/" not in normalized
+
+
+def uses_vertex_oauth_bearer(base_url: str, api_key: str) -> bool:
+    """True when ``api_key`` is a Google OAuth2 access token, sent as ``Authorization: Bearer``.
+    A project-scoped aiplatform base alone is not proof: Vertex express keys (``AIza…`` / ``AQ.…``)
+    use that form too, and Vertex rejects them as bearers."""
+    key = str(api_key or "").strip()
+    if key.startswith("ya29."):
+        return True
+    return (is_vertex_express_base_url(base_url) and "/projects/" in str(base_url).lower()
+            and not key.startswith(("AIza", "AQ.")))
 
 
 def normalize_gemini_base_url(base_url: Optional[str]) -> str:
@@ -102,7 +114,12 @@ def is_gemini_openai_compat_base_url(base_url: Any) -> bool:
 
 
 def gemini_accepts_parameters_json_schema(base_url: str) -> bool:
-    """``FunctionDeclaration.parametersJsonSchema`` exists only in the ``v1beta`` surface of
-    generativelanguage (absent from ``v1`` / ``v1alpha`` content.proto); other versions and
-    unknown proxies get the legacy ``parameters`` subset."""
-    return str(base_url or "").strip().rstrip("/").lower().endswith("/v1beta")
+    """``FunctionDeclaration.parametersJsonSchema`` is sent to the ``v1beta`` surface of
+    generativelanguage (absent from ``v1`` / ``v1alpha`` content.proto) and to Vertex AI's ``v1beta1``
+    ``…/publishers/google``; other versions (Vertex ``v1`` included) and unknown proxies get the
+    legacy ``parameters`` subset."""
+    normalized = str(base_url or "").strip().rstrip("/").lower()
+    if normalized.endswith("/v1beta"):
+        return True
+    return (is_vertex_express_base_url(normalized) and "/v1beta1/" in normalized
+            and normalized.endswith("/publishers/google"))

@@ -460,7 +460,7 @@ See the [AWS Bedrock guide](../guides/aws-bedrock.md) for a walkthrough of IAM s
 
 ### Google Vertex AI
 
-Gemini models on Google Cloud Vertex AI via Vertex's OpenAI-compatible endpoint. Authentication is **OAuth2** — a short-lived access token (~1 hour) minted from a service-account JSON or Application Default Credentials (ADC). There is **no static API key**; Hermes mints and auto-refreshes the token for you, including re-minting on a mid-session `401`.
+Gemini models on Google Cloud Vertex AI via the native `generateContent` API; other Model Garden models (`meta/...` and so on) via Vertex's OpenAI-compatible endpoint. Hermes [picks the endpoint from the model](../guides/google-vertex.md#endpoints). Authentication is **OAuth2** — a short-lived access token (~1 hour) minted from a service-account JSON or Application Default Credentials (ADC). There is **no static API key**; Hermes mints and auto-refreshes the token for you, including re-minting on a mid-session `401`.
 
 ```bash
 # Service account JSON (recommended for servers / gateways)

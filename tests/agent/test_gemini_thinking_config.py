@@ -14,6 +14,7 @@ from agent.transports.chat_completions import (
     _build_gemini_thinking_config,
     _snake_case_gemini_thinking_config,
 )
+from tests.fakes.gemini_profile import install_gemini_plugin
 
 
 @pytest.mark.parametrize(
@@ -135,9 +136,10 @@ def test_gemini_provider_sends_xhigh_only_to_the_models_that_take_it(model, effo
         ("google/gemini-4-argon", "max", "high"),
     ],
 )
-def test_vertex_provider_sends_xhigh_only_to_the_models_that_take_it(model, effort, level):
+def test_vertex_provider_sends_xhigh_only_to_the_models_that_take_it(monkeypatch, model, effort, level):
     from providers import get_provider_profile
 
+    install_gemini_plugin(monkeypatch, "absent")  # a capable plugin moves Gemini to the native API
     profile = get_provider_profile("vertex")
     base_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
     body = profile.build_extra_body(model=model, reasoning_config={"enabled": True, "effort": effort}, base_url=base_url)
@@ -245,9 +247,10 @@ def test_prior_gemini_4_models_keep_low_floor(model, reasoning, shown):
 
 
 @pytest.mark.parametrize("model", ("google/gemini-helium", "google/gemini-4-helium"))
-def test_vertex_provider_maps_gemini_helium_minimal_and_xhigh(model):
+def test_vertex_provider_maps_gemini_helium_minimal_and_xhigh(monkeypatch, model):
     from providers import get_provider_profile
 
+    install_gemini_plugin(monkeypatch, "absent")  # a capable plugin moves Gemini to the native API
     profile = get_provider_profile("vertex")
     assert profile is not None
     base_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"

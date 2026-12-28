@@ -425,6 +425,11 @@ class ProviderProfile:
     supports_callable_usage_key: ClassVar[bool] = False
     """Whether `fetch_account_usage` accepts a callable API key."""
 
+    # Read on the ``gemini`` profile only. The Google plugin updates separately from Hermes, and a version
+    # without this sends the token as an API key (401) and cannot take a callable one.
+    supports_vertex_oauth_bearer: ClassVar[bool] = False
+    """Whether `create_client` accepts a Vertex AI OAuth token, as a string or a callable, on a `…/publishers/google` base."""
+
     def fetch_account_usage(
         self, *, base_url: str | None = None, api_key: str | None = None
     ) -> AccountUsageSnapshot | AccountUsage | None:

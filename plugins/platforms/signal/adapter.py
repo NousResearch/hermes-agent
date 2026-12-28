@@ -728,7 +728,7 @@ class SignalAdapter(BasePlatformAdapter):
         if (result := await self._rpc("send", params)) is None:
             if e := self._last_rpc_exc:
                 return None, failed_send(e, error=f"{fail_error}: {str(e) or type(e).__name__}")
-            return None, SendResult(success=False, error=fail_error, raw_response={"never_landed": True})
+            return None, SendResult(success=False, error=fail_error)  # signal-cli's own error: often a lost answer
         success, err_msg = self._validate_send_result(result)
         if not success:
             return None, SendResult(success=False, error=err_msg, raw_response=result)

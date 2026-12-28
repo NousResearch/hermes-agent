@@ -556,9 +556,13 @@ def failed_send(exc: Optional[BaseException] = None, *, status: Optional[int] = 
     status = _answered_status(exc, status) or 0
     answered = status >= 400 and status not in (408, 502, 504)
     return SendResult(success=False, error=error, raw_response={
-        "never_landed": (answered or (exc is not None and request_never_left(exc)))
-        and not BasePlatformAdapter._is_timeout_error(error),
+        "never_landed": (not status and exc is not None and request_never_left(exc))
+        or (answered and not BasePlatformAdapter._is_timeout_error(error)),
         "rejected": answered and status < 500 and status != 429})
+
+
+_PART_RETRY_DELAYS = (2.0, 4.0)  # seconds; a wait the platform asks for comes first
+_PART_RETRY_MAX_WAIT = 60.0
 
 
 async def send_chunks(chunks: Sequence[Any], send_one: Callable[[Any], Awaitable[Any]], *,
@@ -570,13 +574,20 @@ async def send_chunks(chunks: Sequence[Any], send_one: Callable[[Any], Awaitable
     ``BasePlatformAdapter._is_partial_delivery`` reads, so no caller (send retry, plain-text
     fallback, cron standalone fallback) re-sends the head the recipient already has, and
     ``SendResult.resume(skip=0)`` to send the parts that did not, leaving out the first ``skip``.
-    The failed chunk itself may be repeated unannounced only when it ``never_landed``
-    (``failed_send``); otherwise the result is ``delivery_uncertain``.
+    A chunk that ``never_landed`` (``failed_send``) is repeated here, so every caller gets the rest of its
+    message; one that may have landed is not, and the result is ``delivery_uncertain``.
     """
     from gateway.platforms.base import SendResult
     done = list(landed)
     for pos, chunk in enumerate(chunks):
         result = await send_one(chunk)
+        for delay in _PART_RETRY_DELAYS if done else ():
+            raw = result.raw_response if isinstance(result.raw_response, dict) else {}
+            wait = delay if result.retry_after is None else result.retry_after
+            if result.success or raw.get("never_landed") is not True or raw.get("rejected") or wait > _PART_RETRY_MAX_WAIT:
+                break
+            await asyncio.sleep(wait)
+            result = await send_one(chunk)
         if result.success:
             done.append(result)
             continue

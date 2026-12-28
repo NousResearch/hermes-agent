@@ -12,8 +12,9 @@ import pytest_asyncio
 from aiohttp import web
 
 from gateway import delivery_ledger
-from gateway.config import Platform, PlatformConfig
-from gateway.platforms import base
+from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.delivery import DeliveryRouter, DeliveryTarget, DeliveryTransport, PartialDeliveryError
+from gateway.platforms import helpers
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import reply_file_off
 from gateway.run import GatewayRunner
@@ -91,7 +92,7 @@ async def _signal(chat, start):
     from plugins.platforms.signal.adapter import SignalAdapter
     port = await start(chat, lambda body: body["params"].get("message") if body["method"] == "send" else None,
                        {"result": {"timestamp": 1, "results": [{"type": "SUCCESS"}]}},
-                       lambda: web.json_response({"error": {"code": -32603, "message": "Failed to send message"}}))
+                       lambda: web.json_response({"error": "unavailable"}, status=503))
     adapter = SignalAdapter(PlatformConfig(
         enabled=True, extra={"http_url": f"http://127.0.0.1:{port}", "account": "+15550001111"}))
     adapter.client = httpx.AsyncClient()
@@ -177,7 +178,7 @@ async def _teams(chat, _start):
 @pytest.mark.parametrize("failure", ["refused", "unanswered"])
 @pytest.mark.parametrize("make", [_whatsapp, _signal, _mattermost, _matrix, _matrix_encrypted, _slack, _discord, _teams])
 async def test_failed_part_never_repeats_the_others_nor_hides_the_rest(make, failure, http_chat, monkeypatch):
-    monkeypatch.setattr(base.random, "uniform", lambda *_: 0)
+    monkeypatch.setattr(helpers, "_PART_RETRY_DELAYS", (0, 0))
     chat = Chat(failure)
     adapter, close = await make(chat, http_chat)
     try:
@@ -199,7 +200,7 @@ async def test_failed_part_never_repeats_the_others_nor_hides_the_rest(make, fai
 async def test_redelivery_sends_only_what_did_not_arrive(failure, http_chat, monkeypatch):
     """The real ledger row and redelivery: what surely landed is not repeated, and the "may be a duplicate" note
     appears only when the first part sent after it may already be there."""
-    monkeypatch.setattr(base.random, "uniform", lambda *_: 0)
+    monkeypatch.setattr(helpers, "_PART_RETRY_DELAYS", ())  # the platform stays down longer than the quick retries
     chat = Chat(failure)
     adapter, close = await _signal(chat, http_chat)
     runner = GatewayRunner.__new__(GatewayRunner)
@@ -210,10 +211,6 @@ async def test_redelivery_sends_only_what_did_not_arrive(failure, http_chat, mon
     runner._clear_resume_pending_for_claimed_obligations = keep_all
     event = MessageEvent(text="q", message_id="m1", source=SessionSource(
         platform=Platform.SIGNAL, chat_id="+15550002222", chat_type="dm"))
-
-    async def one_attempt(chat_id, content, reply_to=None, metadata=None):
-        return await adapter.send(chat_id, content, reply_to, metadata)
-    adapter._send_with_retry = one_attempt
     try:
         result, _ = await adapter.send_final_ledgered(event, "session", REPLY, {}, reply_to=None)
         assert not result.success
@@ -261,3 +258,38 @@ async def test_mattermost_does_not_read_another_chats_answer():
         await server.cleanup()
     assert refused.raw_response["never_landed"] is True
     assert dropped.raw_response["never_landed"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["refused", "unanswered"])
+async def test_scheduled_message_keeps_its_end(failure, http_chat, monkeypatch):
+    """Cron's lane has no retry of its own and does not send a partly delivered message again."""
+    monkeypatch.setattr(helpers, "_PART_RETRY_DELAYS", (0, 0))
+    chat = Chat(failure)
+    adapter, close = await _whatsapp(chat, http_chat)
+    target = DeliveryTarget(platform=Platform.WHATSAPP, chat_id="15550002222", is_explicit=True)
+    sending = DeliveryRouter(GatewayConfig(), {Platform.WHATSAPP: adapter})._deliver_to_platform(
+        target, REPLY, {}, transport=DeliveryTransport(adapter, None, Platform.WHATSAPP))
+    try:
+        if failure == "refused":
+            assert (await sending).success
+        else:
+            with pytest.raises(PartialDeliveryError):
+                await sending
+    finally:
+        await close()
+    assert chat.lines() == [f"{i:04d}" for i in range(LINES)]
+
+
+@pytest.mark.asyncio
+async def test_irc_does_not_call_lines_sent_after_the_connection_closed(monkeypatch):
+    from plugins.platforms.irc.adapter import IRCAdapter
+    monkeypatch.setattr(helpers, "_PART_RETRY_DELAYS", ())
+    adapter, wire = IRCAdapter(PlatformConfig(enabled=True, extra={"server": "x", "channel": "#c"})), []
+
+    async def drain():
+        adapter._writer = None  # the connection ends after the first line
+    adapter._writer = SimpleNamespace(is_closing=lambda: False, write=wire.append, drain=drain)
+    result = await adapter.send("#c", "one\ntwo\nthree")
+    assert not result.success and not (await result.resume()).success
+    assert len(wire) == 1

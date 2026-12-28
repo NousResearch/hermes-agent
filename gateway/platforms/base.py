@@ -3507,8 +3507,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _send_retry_is_final(self, result: SendResult) -> bool:
         """True when a failed send must be returned as-is: neither a retry nor the plain-text
-        fallback can fix it (a structured auth/target refusal), or either could repeat a part that landed."""
-        return result.resume is not None and bool(result.raw_response.get("delivery_uncertain"))
+        fallback can fix it (a structured auth/target refusal), or ``send_chunks`` already did what was safe."""
+        return result.resume is not None
 
     @staticmethod
     def _is_partial_delivery(result: SendResult) -> bool:

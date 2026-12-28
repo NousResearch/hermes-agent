@@ -209,10 +209,9 @@ class IRCAdapter(BasePlatformAdapter):
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None):
-        if not self._writer or self._writer.is_closing():
-            return SendResult(success=False, error="Not connected")
-
         async def _send_one(line: str) -> SendResult:
+            if not self._writer or self._writer.is_closing():  # per line: _send_raw drops one silently then
+                return failed_send(ConnectionRefusedError("Not connected"))
             try:
                 await self._send_raw(f"PRIVMSG {chat_id} :{line}")
                 await asyncio.sleep(0.3)  # Basic flood protection

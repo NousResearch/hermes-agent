@@ -2567,8 +2567,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if not numbered[0]:
                         raise
                     logger.error("[%s] Split send failed after %d/%d parts: %s", self.name, numbered[0], len(chunks), e)
-                    failed = failed_send(e)  # one that may have landed waits for the ledger's timer, not for a reconnect
-                    return self._failed_send(e) if failed.raw_response["never_landed"] else failed
+                    # Only a dead connection waits for a reconnect; anything else is due on the ledger's timer.
+                    return self._failed_send(e) if request_never_left(e) else failed_send(e)
 
             async def _send_part(i: int, chunk: str) -> SendResult:
                 nonlocal reference

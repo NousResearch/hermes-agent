@@ -14,6 +14,7 @@ Usage:
 import json
 import os
 import random
+import re
 import shutil
 import tempfile
 import time
@@ -31,7 +32,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
 from agent.compaction.stubs import elide_middle
-from agent.redact import redact_sensitive_text
+from agent.redact import contains_secret_prefix, redact_sensitive_text
 from agent.retry_utils import jittered_backoff
 from agent.trajectory import redact_trajectory_value
 from hermes_cli.env_loader import load_hermes_dotenv
@@ -39,6 +40,37 @@ from hermes_cli._startup_fast import project_root_str
 
 # Load .env from HERMES_HOME first, then project root as a dev fallback.
 load_hermes_dotenv(hermes_home=get_hermes_home(), project_env=Path(project_root_str()) / ".env")
+
+
+_ESCAPE_THEN_WORD_RE = re.compile(r"(\\[bfnrt]|(?<![A-Za-z0-9_-]))([A-Za-z0-9][A-Za-z0-9_.+/=-]{9,})")
+
+
+def _scrub_turn(value: Any) -> Any:
+    """``value`` as the summariser, a third-party endpoint, may see it.
+
+    Tool JSON is decoded first: in its raw text a key after an escaped line break is glued to the ``n``. Decoding
+    does not reach every key (JSON inside a JSON string, JSON next to a literal tool tag, object names), so words
+    are checked once more in the result. One word at a time, because a pass over the whole text can match from one
+    tool result into the next and drop what is between.
+    """
+    try:
+        value = redact_trajectory_value(value)
+    except (ValueError, RecursionError):  # tool JSON the decoder refuses (huge number, deep nesting)
+        value = redact_sensitive_text(str(value), force=True)
+    if not isinstance(value, str):
+        return value
+    return _ESCAPE_THEN_WORD_RE.sub(_scrub_word, value)
+
+
+def _scrub_word(m: re.Match[str]) -> str:
+    escape, word = m.groups()
+    if not contains_secret_prefix(word):
+        return m[0]
+    if not escape:
+        return redact_sensitive_text(word, force=True)
+    # ``\tsk-build-scripts`` can be a Windows path as well: the ``_`` asks for the redactor's rule for a key glued
+    # to other text, which wants a random-looking body.
+    return escape + redact_sensitive_text(f"_{word}", force=True)[1:]
 
 
 def _response_finish_reason(response: Any) -> str:
@@ -401,15 +433,10 @@ class TrajectoryCompressor:
         parts = []
         for i in range(start, end):
             turn = trajectory[i]
-            # Turns are raw tool output and the summariser is a third-party endpoint, so credentials
-            # are scrubbed before they leave the process. Each turn on its own (a pass over the joined
-            # text matches from a key marker in one turn to its end in another and drops the turns
-            # between), with tool JSON decoded (a key after an escaped line break is glued to the
-            # ``n``), and before the cut below (which can remove the part a rule matches on).
-            try:
-                value = redact_trajectory_value(turn.get("value", ""))
-            except (ValueError, RecursionError):  # tool JSON the decoder refuses (huge number, deep nesting)
-                value = redact_sensitive_text(str(turn.get("value", "")), force=True)
+            # Each turn on its own (a pass over the joined text matches from a key marker in one turn to its end
+            # in another and drops the turns between), and before the cut below (which can remove the part a rule
+            # matches on).
+            value = _scrub_turn(turn.get("value", ""))
             if len(value) > 3000:
                 value = elide_middle(value, 1500, 500)
             parts.append(f"[Turn {i} - {turn.get('from', 'unknown').upper()}]:\n{value}")

@@ -285,7 +285,59 @@ def test_turns_between_a_key_start_line_and_a_later_end_line_are_kept(monkeypatc
 @_BOTH
 @pytest.mark.parametrize("refused", ["9" * 5000, "[" * 100_000 + "]" * 100_000], ids=["huge-number", "deep-nesting"])
 def test_tool_json_the_decoder_refuses_is_still_summarised_and_scrubbed(monkeypatch, use_async, refused):
-    turn = f'<tool_response>\n{{"note": "request succeeded, key {SECRET}", "content": {refused}}}\n</tool_response>'
+    turn = f'<tool_response>\n{{"note": "request succeeded, key {SECRET} MY_API_SECRET={ENV_VALUE} ", "content": {refused}}}\n</tool_response>'
     prompt = _prompt_for(monkeypatch, use_async, turn)
-    assert SECRET not in prompt
+    assert SECRET not in prompt and ENV_VALUE not in prompt
     assert "request succeeded" in prompt
+
+
+MIXED_KEY = "sk-" + "aB3x" * 10  # a letter-only body such as SECRET's can also be a word in a path
+MIXED_GHP = "ghp_" + "aB3x" * 9
+
+
+def _terminal(output: str) -> str:
+    return _tool_json("tool_response", {"name": "terminal", "content": {"output": output}})
+
+
+@_BOTH
+@pytest.mark.parametrize(("turn", "key"), [
+    (_terminal(f"the block ends with </tool_response>\n{MIXED_KEY}\nrequest succeeded"), MIXED_KEY),
+    (_terminal(f"the block ends with </tool_response>\t{MIXED_GHP}\trequest succeeded"), MIXED_GHP),
+    ("<think>Next is a <tool_call> block.</think>\n"
+     + _tool_json("tool_call", {"name": "terminal", "arguments": {"command": f"request succeeded\n{MIXED_KEY}"}}), MIXED_KEY),
+    (f'<tool_response>\n{{"output": "ok\\n{MIXED_KEY}\\nrequest succeeded", "n": {"9" * 5000}}}\n</tool_response>', MIXED_KEY),
+    (_terminal(json.dumps({"log": f"ok\n{MIXED_KEY}\nrequest succeeded"})), MIXED_KEY),
+    *((_terminal(json.dumps({"log": f"ok{c}{MIXED_KEY} request succeeded"})), MIXED_KEY) for c in "\r\b\f"),
+], ids=["literal-closing-tag", "literal-closing-tag-tab", "literal-opening-tag", "refused-number", "json-in-a-string",
+        "carriage-return", "backspace", "form-feed"])
+def test_a_key_after_an_escape_that_was_not_decoded_is_masked(monkeypatch, use_async, turn, key):
+    prompt = _prompt_for(monkeypatch, use_async, turn + FILLER)
+    assert key not in prompt
+    assert any(f"\\{c}{key[:4]}" in prompt for c in "nrtbf")  # the escape in front of the masked key stays
+    assert "request succeeded" in prompt
+
+
+@_BOTH
+def test_keys_used_as_object_names_are_masked_and_every_entry_is_kept(monkeypatch, use_async):
+    other = SECRET[:8] + "Z" * (len(SECRET) - 12) + SECRET[-4:]  # masks to the same text as SECRET
+    turn = _tool_json("tool_response", {"content": {SECRET: {"used_by": "first owner"}, other: {"used_by": "second owner"}}})
+    prompt = _prompt_for(monkeypatch, use_async, turn + FILLER)
+    assert SECRET not in prompt and other not in prompt
+    assert "first owner" in prompt and "second owner" in prompt
+
+
+@_BOTH
+@pytest.mark.parametrize("markers", [PEM, PGP], ids=["pem", "pgp"])
+def test_a_tool_result_between_key_markers_of_its_neighbours_is_kept(monkeypatch, use_async, markers):
+    turn = "\n".join(map(_terminal, (f"head: {markers[0]}", f"unrelated middle result, key {SECRET}", f"tail: {markers[1]}")))
+    prompt = _prompt_for(monkeypatch, use_async, turn + FILLER)
+    assert "unrelated middle result" in prompt
+    assert SECRET not in prompt
+
+
+@_BOTH
+@pytest.mark.parametrize("path", [
+    r"C:\new\tools\readme.txt", r"C:\projects\tsk-build-scripts\README.md", r"C:\work\rsk-documentation\index.html",
+    r"C:\projects\_sk-build-scripts\README.md"])
+def test_a_windows_path_is_sent_unchanged(monkeypatch, use_async, path):
+    assert path in _prompt_for(monkeypatch, use_async, f"{path} {FILLER}")

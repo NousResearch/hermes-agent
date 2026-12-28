@@ -117,14 +117,16 @@ async def test_no_reasoning_block_when_hidden(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_local_reply_never_carries_the_projected_reasoning_block(monkeypatch):
-    """LOCAL viewers (Desktop/TUI/ACP) read reasoning off their event stream (ACP sends
-    agent_thought_chunk). Projecting the block into the reply makes the final text differ from
-    the streamed answer; the ACP remainder then appends it whole, painting the answer twice."""
+async def test_acp_launched_local_reply_never_carries_the_projected_reasoning_block(monkeypatch):
+    """An ACP session is a LOCAL launch with an acp policy. It reads reasoning off its event
+    stream (ACP sends agent_thought_chunk); projecting the block into the reply made the final
+    text differ from the streamed answer, and the ACP remainder appended it whole."""
     from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
 
     monkeypatch.setattr("gateway.run._load_gateway_config",
                         lambda: {"display": {"show_reasoning": True}})
+    monkeypatch.setattr("gateway.session_setting_commands.local_policy",
+                        lambda _runner, _source: SimpleNamespace(source="acp"))
     runner = SimpleNamespace(_show_reasoning=True)
     for name in ("_show_reasoning_for_source", "_hmwa_reasoning_block"):
         setattr(runner, name, getattr(GatewayTurnPersistenceMixin, name).__get__(runner))

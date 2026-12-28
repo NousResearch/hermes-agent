@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} concluída — {title}{handoff}"
       review_requested: "👀 {head} pronta para revisão — {title}{handoff}"
+      missing_files: "⚠️ Não anexado, não existe esse arquivo no espaço de trabalho da tarefa: {files}"
       changes_default_reason: "o feedback do revisor exige alterações"
       reviewer_suffix: " — revisor @{reviewer}"
       implementer_suffix: " → implementador @{implementer}"
@@ -2469,6 +2470,15 @@ cli:
     bell_context: "esclarecimento"
     label: "Esclarecer"
     timed_out_locked_answers: "(esclarecimento expirou após {timeout}s — respostas travadas retornadas)"
+  mcp_sign_in:
+    question: "Continuar a usar o seu início de sessão anterior em {name}?"
+    still_in_use: "O seu início de sessão anterior em {name} continua em uso."
+    how_to_sign_out: "Para terminar sessão, execute `{command}`."
+    signed_out: "Sessão terminada em {name}."
+    sign_out_failed: "Não foi possível terminar sessão em {name}: {error}"
+    cancelled: "o início de sessão foi cancelado"
+    all_still_in_use: "Ainda com o início de sessão anterior: {names}."
+    still_saved: "O seu início de sessão anterior em {name} continua guardado."
   connect:
     bell_context: "configuração de conexão"
     cannot_restart: "Esta conexão não pode ser iniciada novamente. Cancele e peça ao agente de novo."
@@ -3953,7 +3963,7 @@ tips:
   t235: "delegate_task com acp_command: 'claude' cria o Claude Code como agente filho a partir de qualquer plataforma."
   t236: "A delegação tem um tópico de heartbeat — a atividade do filho é propagada ao pai, evitando tempos limite do gateway."
   t237: "Quando um fornecedor retorna HTTP 402 (pagamento necessário), o cliente auxiliar recorre automaticamente ao próximo."
-  t238: "agent.tool_use_enforcement redireciona modelos que descrevem ações em vez de chamar ferramentas — automático para GPT/Codex."
+  t238: "agent.tool_use_enforcement redireciona modelos que descrevem ações em vez de chamar ferramentas — automático para a maioria das principais famílias de modelos."
   t239: "agent.restart_after_turn_timeout deixa os turnos em andamento terminarem antes de /restart entrar em stop(); restart_drain_timeout é apenas o orçamento de interrupção forçada depois que stop() começa."
   t240: "agent.api_max_retries (padrão 3) controla quantas vezes o agente tenta novamente uma chamada de API que falhou antes de exibir o erro — reduza para um fallback rápido."
   t241: "O gateway mantém instâncias de AIAgent em cache por sessão — destruir esse cache quebra o cache de prompt da Anthropic."

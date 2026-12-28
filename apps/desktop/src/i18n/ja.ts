@@ -30,10 +30,12 @@ import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaPromptCache } from './ja_prompt_cache'
 import { jaReportExport } from './ja_report_export'
+import { jaReviewContext } from './ja_review_context'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
+import { jaVersionHistory } from './ja_version_history'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -1417,6 +1419,9 @@ export const jaOverrides = {
       authenticatedTitle: '認証済み',
       authenticatedMessage: (server, count) => `${server}: ツール ${count} 個`,
       authenticate: '認証',
+      signInKept: server => `${server} への以前のサインインを引き続き使用しています。`,
+      keepSignIn: '維持する',
+      signedOut: server => `${server} からサインアウトしました。`,
       noOutput: 'まだ出力がありません。',
       deepLinkTitle: 'MCP サーバーを追加しますか？',
       deepLinkDescription:
@@ -1439,6 +1444,7 @@ export const jaOverrides = {
     localModels: jaLocalModels,
     providers: {
       connectAccount: 'アカウントを接続',
+      signInCheckFailed: 'このサインインを確認できませんでした',
       haveApiKey: 'API キーをお持ちですか？',
       intro:
         'サブスクリプションでサインインします。API キーのコピーは不要です。Hermes がアプリ内でブラウザーサインインを代行します。',
@@ -2730,6 +2736,7 @@ export const jaOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `1 件のメッセージに添付できる画像は ${limit} 枚までです。余分な画像を削除して、もう一度送信してください。`,
     ...portalComposerCopy.ja,
     message: 'メッセージ',
     switchingProfile: profile => `${profile} に切り替え中…`,
@@ -2737,6 +2744,7 @@ export const jaOverrides = {
     switchProfileFailed: profile => `${profile} に切り替えられませんでした`,
     willSendTo: profile => `${profile} に送信します`,
     placeholderStarting: 'Hermes を起動中...',
+    placeholderPreparingPlugins: '更新後のプラグインを準備中（数分かかります）…',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
     useSuggestion: '提案を使う',
@@ -2968,6 +2976,9 @@ export const jaOverrides = {
     queueStuckTitle: 'キュー内のメッセージを送信できません',
     queueStuckBody:
       'キューに入れたターンの送信が繰り返し失敗しました。まだキューに残っています。もう一度送信してください。',
+    queueUnsavedTitle: 'キュー内のメッセージを保存できません',
+    queueUnsavedBody:
+      'キューに入れたメッセージをこのデバイスに保存できませんでした。メッセージは送信されますが、送信されるまで Hermes を開いたままにしてください。閉じるとメッセージは失われます。',
     queueDroppedTitle: 'キューのエントリを破棄しました',
     queueDroppedBody:
       'このバックグラウンドのエントリは、セッションを繰り返し再開できなかったため破棄されました。キューの他のエントリには影響しません。',
@@ -3170,6 +3181,7 @@ export const jaOverrides = {
       pinnedTo: title => `${title} に固定`,
       pinnedToOtherChat: '別のチャットに固定',
       readOnlyScope: '読み取り専用ビュー — ステージ・復元・コミットは「未コミット」のみ対象です',
+      ...jaReviewContext,
       commit: 'コミット',
       commitAndPush: 'コミットしてプッシュ',
       commitPlaceholder: shortcut => `メッセージ（${shortcut} でコミット）`,
@@ -3747,6 +3759,7 @@ export const jaOverrides = {
     largeBody: (label, size) => `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
     previewAnyway: 'とにかくプレビュー',
     truncated: 'サイズ上限でプレビューを省略しています。',
+    notUtf8: 'このファイルは UTF-8 ではないため、一部の文字を表示できません。ここでは読み取り専用です。',
     noInlineTitle: 'インラインプレビューなし',
     noInlineBody: mimeType => `${mimeType || 'このファイルタイプ'} はコンテキストとして添付できます。`,
     edit: '編集',
@@ -3780,7 +3793,8 @@ export const jaOverrides = {
       sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`
     },
     web: jaPreviewWeb,
-    reportExport: jaReportExport
+    reportExport: jaReportExport,
+    versionHistory: jaVersionHistory
   },
 
   interfaceMode: {

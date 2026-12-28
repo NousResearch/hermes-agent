@@ -339,6 +339,8 @@ export const arAssistant = {
     approval: {
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyAnswered: 'سبق الرد على هذا الطلب. لم يتم تأكيد اختيارك.',
+      permanentUnconfirmed: 'سبق الرد على هذا الطلب. لم يتم تأكيد منح الوصول الدائم.',
       run: 'تشغيل',
       command: 'الأمر',
       moreOptions: 'خيارات إضافية',
@@ -380,6 +382,10 @@ export const arAssistant = {
         allow: 'السماح',
         deny: 'عدم السماح',
         askFailed: 'تعذّر حفظ إجابتك'
+      },
+      fileEdit: {
+        title: 'السماح بهذا التغيير في الملف؟',
+        partial: 'هذا التغيير أطول من أن يُعرض كاملًا: تم حذف الجزء الأوسط.'
       },
       schedule: {
         title: 'جدولة هذه المهمة؟',
@@ -431,6 +437,7 @@ export const arAssistant = {
       notReady: 'غير جاهز',
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyClosed: 'كان هذا السؤال قد أُغلق بالفعل، وربما لم يستخدم Hermes إجابتك. أرسلها كرسالة إذا كانت لا تزال مهمة.',
       loadingQuestion: 'جار تحميل السؤال...',
       other: 'غير ذلك',
       placeholder: 'اكتب إجابتك...',

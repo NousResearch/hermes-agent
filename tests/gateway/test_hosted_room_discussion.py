@@ -9,8 +9,10 @@ import pytest
 from gateway import hosted_room_discussion as discussion
 from gateway import hosted_room_driver as driver
 from gateway import hosted_rooms
+from gateway.hosted_room_policy_checkpoint import HostedRoomPolicyCheckpoint
 from persistence.gateway.hosted_rooms import EventConflictError, HostedTaskIdentity
 from persistence_assembly import Persistence, open_persistence, profile_scope
+from session_rules.hosted_tasks import NOT_REACHED_REASON
 
 
 ROOM_ID = "room-1"
@@ -188,6 +190,31 @@ def test_deferred_member_allows_next_mentioned_member_and_later_terminal_result(
     assert decision.status == "task"
     assert decision.task is not None
     assert decision.task.member.member_id == second.member.member_id
+
+
+def test_a_first_message_its_member_never_got_goes_to_that_members_next_turn(room_db):
+    """The room must not wait for an offline machine, nor lose the first thing said to it."""
+    db, room = room_db
+    checkpoint = HostedRoomPolicyCheckpoint(db, placement="profile")
+
+    def next_turn(latest):  # as the service plans it: from the stored projection, with the input frozen
+        kept = checkpoint.snapshot(room_id=ROOM_ID, latest_seq=latest["seq"])
+        return discussion.plan_next_task(
+            room, list(kept.events), local_profiles=LOCAL_PROFILES, initial_watermarks=kept.watermarks,
+            freeze_input_context=True).task
+
+    first = _append_user(db, event_id="user-1", text="@review FIRST")
+    task = next_turn(first)
+    _append_publication(db, discussion.plan_publication(
+        room, _events(db), task, status="deferred", result={"reason": NOT_REACHED_REASON},
+        execution_generation=1, local_profiles=LOCAL_PROFILES))
+    last = _append_user(db, event_id="user-2", text="@review SECOND")
+
+    following = next_turn(last)
+    assert following.member == task.member
+    assert "FIRST" in following.payload["prompt"] and "SECOND" in following.payload["prompt"]
+    # A full replay agrees with the stored projection.
+    assert "FIRST" in _next_task(room, db).payload["prompt"]
 
 
 def test_distinct_threads_are_planned_fifo_without_skipping(room_db):
@@ -590,6 +617,17 @@ def test_newer_same_thread_user_event_cancels_a_late_result(
     current = _next_task(room, db)
     assert current.payload["source_event_seq"] == latest["seq"]
     assert "Second request." in current.payload["prompt"]
+
+
+def test_a_newer_message_to_another_member_does_not_discard_this_reply(room_db: tuple[Persistence, dict]):
+    db, room = room_db
+    _append_user(db, event_id="user-1", text=f"@{room['members'][0]['handle']} First request.")
+    asked = _next_task(room, db)
+    _append_user(db, event_id="user-2", text=f"@{room['members'][1]['handle']} Something else.")
+
+    publication = discussion.plan_publication(
+        room, _events(db), asked, status="settled", result={"text": "Wanted answer."}, local_profiles=LOCAL_PROFILES)
+    assert [event.kind for event in publication.events] == ["message.member", "turn.settled"]
 
 
 def test_cross_thread_newer_user_does_not_discard_completed_old_reply(

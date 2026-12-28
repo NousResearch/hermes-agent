@@ -23,6 +23,8 @@ def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
 SCHEDULE_PATTERN_KEY = "cron_create"
 # The withdrawal cause when the person typed a new message instead of answering a suggestion card.
 DISMISSED_BY_INPUT = "the user sent a new message instead of answering"
+# The same withdrawal when that message was queued before the card opened: the person never got to answer it.
+INPUT_CAME_FIRST = "the user's next message was already waiting"
 
 
 def is_optional_card(data: dict) -> bool:
@@ -66,7 +68,7 @@ def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: b
         picked = [e for e in entries if e in optional or e.data.get("jobs")]
     elif target == "command":
         picked = required
-    elif approve and required and optional:
+    elif approve and (required or any(e.name_required for e in optional)) and optional:
         return None
     else:
         picked = required or optional

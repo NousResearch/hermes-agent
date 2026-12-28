@@ -7,6 +7,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $windowMachineUpdating } from '@/store/machine-updating'
 import { notify } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { $gatewayState } from '@/store/session'
@@ -25,6 +26,13 @@ import { $gatewayState } from '@/store/session'
 export async function redialWindowMachineForUserOpen(connectionId: null | string | undefined): Promise<void> {
   if (machineOrderKey(connectionId ?? null) !== machineOrderKey(windowMachineRow())) {
     return
+  }
+
+  // No redial reaches a machine that is being updated: the open stops here, on that reason.
+  const updating = $windowMachineUpdating.get()
+
+  if (updating) {
+    throw updating.refusal
   }
 
   await redialParkedCloudWindowMachine()

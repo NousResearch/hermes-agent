@@ -36,6 +36,8 @@ _OFFER_DESCRIPTION = "\n".join((
     "fixed-list reason when a memory write, compression, update or install fails),",
     "model routes (including Welcome or Portal), retries, fallbacks, token totals,",
     "install triggers, interrupted tasks, metrics delivery status, feature use,",
+    "which half of a feature test this machine is in (a new install that shares may",
+    "get a new feature later than others),",
     "daily Desktop layout (classic or redesigned interface, saved sidebar style,",
     "interface density and session list density, including defaults),",
     "which settings differ from their defaults",

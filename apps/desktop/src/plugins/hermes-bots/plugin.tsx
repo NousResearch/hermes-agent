@@ -36,7 +36,8 @@ import {
   $selectedBot,
   $selectedRosterHydrated,
   $selectedRosterKey,
-  focusedMentionProfile
+  focusedMentionProfile,
+  focusedRosterOwner
 } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
@@ -74,7 +75,7 @@ import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
 import { displayName } from './labels'
-import { buildOfferMentionTags } from './mention-match'
+import { buildOfferMentionTags, isRemoteMention, ownMentionForms } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
 import { $activityToasts, bindRosterReads } from './roster-actions'
@@ -122,6 +123,17 @@ interface ComposerDraftPayload {
 /** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
 const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
 
+/** Who the focused chat's agent is. A tab can show another machine's chat while the window's socket
+ *  stays put, so the machine comes from the chat; '' when nothing names it. */
+function focusedMentionOwner() {
+  const owner = focusedRosterOwner($focusedBotOwner.get())
+
+  return {
+    name: owner?.name || focusedMentionProfile(),
+    connectionId: owner?.connectionId || host.state.connectionId?.get?.() || host.activeConnectionId?.() || ''
+  }
+}
+
 export default {
   id: ID,
   name: translateNow('common.bots'),
@@ -168,20 +180,17 @@ export default {
             return []
           }
 
-          const active = focusedMentionProfile()
+          const live = focusedMentionOwner()
           const q = (query || '').toLowerCase()
           const items: MentionCompletionItem[] = []
-
-          const live = {
-            name: active,
-            connectionId: String(host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local')
-          }
 
           const offered = profiles.filter(profile => profile?.name && !isActiveRosterBot(profile, live))
           // Two rows tagging alike (two remote defaults both titled "CoS Bot")
           // cannot share a bare tag — it would resolve to neither. Pin the
           // ambiguous ones to their connection (#103731).
           const { tagCounts, tagFor } = buildOfferMentionTags(offered)
+          const own = profiles.find(profile => profile?.name && isActiveRosterBot(profile, live))
+          const ownForms = own ? ownMentionForms(own) : []
 
           for (const profile of offered) {
             const handle = botHandle(profile.name, profile)
@@ -198,7 +207,10 @@ export default {
               continue
             }
 
-            const qualified = (tagCounts.get(tag.toLowerCase()) || 0) > 1 && profile.connectionId
+            const remote = isRemoteMention(profile, live.connectionId)
+            // A bare tag that is also the chat's own agent's name means that agent, not this row.
+            const shared = (tagCounts.get(tag.toLowerCase()) || 0) > 1 || (remote && ownForms.includes(tag.toLowerCase()))
+            const qualified = shared && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
             const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
@@ -209,7 +221,7 @@ export default {
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
               // same-named row resolves locally, not to the remote bot.
-              ...(profile.remoteSource ? {} : { handles: [`@${profile.name}`] })
+              ...(remote ? {} : { handles: [`@${profile.name}`] })
             })
           }
 
@@ -889,10 +901,7 @@ export default {
             return draft
           }
 
-          const live = {
-            name: focusedMentionProfile(),
-            connectionId: String(host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local')
-          }
+          const live = focusedMentionOwner()
 
           let cached = cachedUnionRoster()
 
@@ -949,8 +958,9 @@ export default {
             // neither resolver accepts — annotate the canonical form instead.
             // The default's canonical form is 'hermes' only while no real
             // 'hermes' profile holds it; then it is 'default' itself.
+            const remote = isRemoteMention(bot, live.connectionId)
             const target =
-              bot.remoteSource && bot.connectionId
+              remote && bot.connectionId
                 ? `${bot.name}@${bot.connectionId}`
                 : botHandle(bot.name, { hermesHandleTaken: bot.hermesHandleTaken })
 
@@ -958,7 +968,7 @@ export default {
             // ('default-this-device') differs from the resolvable handle —
             // otherwise the agent has only the alias to go on and the local
             // path rejects it the same way (#97678).
-            const where = bot.remoteSource
+            const where = remote
               ? ` — on ${bot.connectionLabel || bot.connectionId} (message_agent target: "${target}")`
               : handle !== target
                 ? ` (message_agent target: "${target}")`

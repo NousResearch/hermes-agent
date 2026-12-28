@@ -21,7 +21,10 @@ interface RowSnapshot {
   sessions: { left: number; right: number; width: number }
   sessionsSash: { height: number; width: number; x: number; y: number } | null
   sidebarVar: string
+  supportsWorkspaceAnchor: boolean
+  toastRegion: { left: number; right: number; width: number } | null
   workspace: { left: number; right: number; width: number }
+  workspaceAnchorName: string
   workspaceLeftVar: string
   workspaceRightVar: string
 }
@@ -104,6 +107,13 @@ async function readRow(page: Page): Promise<RowSnapshot> {
         ? (split as { currentCSSZoom?: number }).currentCSSZoom!
         : Number(root.style.getPropertyValue('--browser-ui-scale'))) || 1
 
+    const supportsWorkspaceAnchor =
+      typeof CSS !== 'undefined' &&
+      typeof CSS.supports === 'function' &&
+      CSS.supports('right', 'anchor(--a right, 0px)') &&
+      CSS.supports('width', 'anchor-size(--a width, 0px)')
+    const toastRegionEl = window.document.querySelector<HTMLElement>('.hermes-toast-region')
+
     return {
       containerWidth: split.getBoundingClientRect().width,
       devToolWidth: root.style.getPropertyValue('--developer-tool-panel-width').trim(),
@@ -114,7 +124,10 @@ async function readRow(page: Page): Promise<RowSnapshot> {
       sessions: box(sessionsTrack),
       sessionsSash: sessionsSashEl ? sashBox(sessionsSashEl) : null,
       sidebarVar: root.style.getPropertyValue('--portal-sidebar-width').trim(),
+      supportsWorkspaceAnchor,
+      toastRegion: toastRegionEl ? box(toastRegionEl) : null,
       workspace: box(workspaceTrack),
+      workspaceAnchorName: getComputedStyle(workspaceAnchor).getPropertyValue('anchor-name').trim(),
       workspaceLeftVar: root.style.getPropertyValue('--workspace-left').trim(),
       workspaceRightVar: root.style.getPropertyValue('--workspace-right').trim()
     }
@@ -201,11 +214,23 @@ test('main-window pane dividers track the pointer 1:1 without snapping across We
         expect(Math.abs(afterShrink.overview.width - midShrink.overview.width)).toBeLessThanOrEqual(3)
         expect(afterShrink.overview.width).toBeLessThan(afterWiden.overview.width - 30)
 
-        // 3. Workspace geometry vars stay in layout CSS px rather than screen px.
-        const expectedLeft = Math.round(afterShrink.workspace.left / afterShrink.scale)
-        const expectedRight = Math.round((afterShrink.innerWidth - afterShrink.workspace.right) / afterShrink.scale)
-        expect(Math.abs(Number.parseFloat(afterShrink.workspaceLeftVar) - expectedLeft)).toBeLessThanOrEqual(2)
-        expect(Math.abs(Number.parseFloat(afterShrink.workspaceRightVar) - expectedRight)).toBeLessThanOrEqual(2)
+        // 3. Where CSS anchor positioning is supported, the workspace tracks its own
+        // anchor without writing --workspace-left/right to :root. Otherwise assert the
+        // fallback root vars stay in layout CSS px rather than screen px.
+        if (afterShrink.supportsWorkspaceAnchor) {
+          expect(afterShrink.workspaceAnchorName).toContain('--portal-workspace')
+          expect(afterShrink.workspaceLeftVar).toBe('')
+          expect(afterShrink.workspaceRightVar).toBe('')
+
+          if (afterShrink.toastRegion) {
+            expect(afterShrink.toastRegion.right).toBeLessThanOrEqual(afterShrink.workspace.right + 2)
+          }
+        } else {
+          const expectedLeft = Math.round(afterShrink.workspace.left / afterShrink.scale)
+          const expectedRight = Math.round((afterShrink.innerWidth - afterShrink.workspace.right) / afterShrink.scale)
+          expect(Math.abs(Number.parseFloat(afterShrink.workspaceLeftVar) - expectedLeft)).toBeLessThanOrEqual(2)
+          expect(Math.abs(Number.parseFloat(afterShrink.workspaceRightVar) - expectedRight)).toBeLessThanOrEqual(2)
+        }
 
         // 4. Double-clicking the sash resets --developer-tool-panel-width back to default.
         await page.mouse.dblclick(afterShrink.overviewSash.x + 2, dragY)

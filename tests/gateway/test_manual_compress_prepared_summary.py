@@ -13,8 +13,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import prepared_compaction as pc
-from agent.conversation_compression_manual import CompressRequest
+from agent.compaction.modes import prepared as pc
+from agent.compaction.modes.manual import CompressRequest
 from gateway.run import GatewayRunner
 from tests.agent.test_prepared_compaction import _compressor, _messages, _summary_row
 

@@ -10,6 +10,7 @@ import type {
 } from '@/global'
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
+import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   $remoteFsRenameByKey,
   isRemoteFsRenameSupported,
@@ -269,15 +270,29 @@ export async function readDesktopFileText(
   return remoteFsApi<HermesReadFileTextResult>(url, undefined, route.owner)
 }
 
+export type TextFileSource = Pick<HermesReadFileTextResult, 'exactWrites' | 'path'>
+
+// Desktop and gateway update separately. A Windows gateway without `exactWrites` saves in text mode, which
+// adds a CR before every LF, so CRLF text goes to it as LF.
+function textWriteFields(content: string, source?: TextFileSource) {
+  if (source?.exactWrites) {
+    return { content, exact: true }
+  }
+
+  return { content: isWindowsAbsolutePath(source?.path ?? '') ? content.replace(/\r\n/g, '\n') : content }
+}
+
 // Save UTF-8 text back to a file. Local writes go through the hardened Electron
 // IPC; remote writes hit the dashboard's POST /api/fs/write-text (same path
 // hardening, parent-must-exist, size cap) so the editor behaves identically in
 // both modes. Stale-on-disk detection is the caller's job (re-read before save).
 // A gateway save names the session the file was read for, so it lands where that read did.
+// `source` is the read the text came from: with it, the file's own line endings are kept.
 export async function writeDesktopFileText(
   path: string,
   content: string,
-  scope?: DesktopFsSessionScope
+  scope?: DesktopFsSessionScope,
+  source?: TextFileSource
 ): Promise<{ path: string }> {
   const desktop = bridge()
   const route = fsRoute(scope)
@@ -292,7 +307,7 @@ export async function writeDesktopFileText(
 
   const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
     '/api/fs/write-text',
-    { content, path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
+    { ...textWriteFields(content, source), path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
     route.owner
   )
 
@@ -356,14 +371,20 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   return readDesktopFileDataUrl(path)
 }
 
-export async function desktopGitRoot(path: string): Promise<string | null> {
-  const desktop = bridge()
+export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
+  const explicitConnectionId = scope?.owner?.connectionId?.trim() || ''
+  const explicitLocal = explicitConnectionId === 'local' && hostHas('nativeHostFiles')
+  const explicitRemote = Boolean(explicitConnectionId && explicitConnectionId !== 'local')
 
-  if (!isDesktopFsRemoteMode()) {
-    return desktop.gitRoot ? desktop.gitRoot(path) : null
+  if (explicitLocal || (!isDesktopFsRemoteMode() && !explicitRemote)) {
+    const desktop = typeof window === 'undefined' ? undefined : window.hermesDesktop
+
+    return desktop?.gitRoot ? desktop.gitRoot(path) : null
   }
 
-  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
+  const route = fsRoute(scope)
+
+  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, route.owner)).root
 }
 
 export async function desktopDefaultCwd(scope?: DesktopFsSessionScope): Promise<{ branch: string; cwd: string } | null> {

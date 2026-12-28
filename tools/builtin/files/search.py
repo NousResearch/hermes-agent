@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
@@ -29,6 +30,7 @@ from terminal_backends.local import (
     _msys_to_windows_path,
 )
 from tools import context as tool_interrupt
+from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
 from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
 
 if TYPE_CHECKING:
@@ -462,11 +464,28 @@ _PREVIEW_CHARS = 500
 _MATCH_WINDOW_ROWS = 20
 
 
-def _match_window(segment: str, half: int, span: int) -> Optional[str]:
+@dataclass
+class PreviewMatch(SearchMatch):
+    """A match whose *content* is part of its line, with the line's text next to the cuts."""
+    before: str = field(default="", repr=False, compare=False)
+    after: str = field(default="", repr=False, compare=False)
+    dots: tuple[str, str] = field(default=("", ""), repr=False, compare=False)  # what marks the cuts in *content*
+
+    def seal(self, hide: Hide) -> None:
+        """Leave out the part of a secret a cut of *content* went through."""
+        if self.before or self.after:
+            lead, end = self.dots
+            shown = self.content[len(lead):len(self.content) - len(end)]
+            # Hidden before the dots go back on: "...", put right after a value, reads as already shortened.
+            self.content = lead + hide(seal(self.before, shown, self.after, hide)) + end
+
+
+def _match_window(segment: str, half: int, span: int) -> Optional[tuple[str, tuple[str, str], str, str]]:
     """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
     window's bytes in base64, starting ``span`` bytes before the match unless the file starts
     sooner): the matched line only, ``half`` characters either side of the match start, partial
-    UTF-8 characters at the cut edges dropped. None for an incomplete reply, a line short enough
+    UTF-8 characters at the cut edges dropped; with the marks of its cuts and the window's text
+    before and after it. None for an incomplete reply, a line short enough
     that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
     rel, _, b64 = segment.strip().partition("\n")
     try:
@@ -480,10 +499,12 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
     before = pre[line_start:].decode("utf-8", "ignore")
     after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
     whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
-    if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
+    near = 4 * half  # room for `half` characters of 4-byte UTF-8
+    if b"\0" in pre[line_start:][-near:] + (post if line_end < 0 else post[:line_end])[:near] or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
         return None
     lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
-    return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
+    kept = 2 * half - min(len(before), half)
+    return lead + before[-half:] + after[:kept] + "...", (lead, "..."), before[:-half], after[kept:]
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -548,21 +569,23 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             counts=dict(list(counts.items())[offset:]), total_count=sum(counts.values()),
             truncated=len(lines) > offset + limit or bool(limit_reason), limit_reason=limit_reason,
             warning=warning, **skip)
-    matches = []
+    matches: list[SearchMatch] = []
     for line in lines:
         if line == "--":
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
-            matches.append(SearchMatch(
+            matches.append(PreviewMatch(
                 path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
+                after=m.group(4)[_PREVIEW_CHARS:_PREVIEW_CHARS + CONTEXT_CHARS],
             ))
             continue
         # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS]))
+                matches.append(PreviewMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS],
+                                           after=parsed[2][_PREVIEW_CHARS:_PREVIEW_CHARS + CONTEXT_CHARS]))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -1516,7 +1539,7 @@ class Searcher:
         if not long_rows:
             return
         half = (_PREVIEW_CHARS - 6) // 2
-        span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
+        span = CONTEXT_CHARS  # bytes on each side: what is not shown tells whether a cut goes through a secret
         rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
         reads = []
         for m in long_rows:
@@ -1528,8 +1551,8 @@ class Searcher:
         segments, _, _ = self.shell.fenced_read(*reads)
         for m, out in zip(long_rows, segments or ()):
             window = _match_window(out, half, span)
-            if window:
-                m.content = window
+            if window and isinstance(m, PreviewMatch):
+                m.content, m.dots, m.before, m.after = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

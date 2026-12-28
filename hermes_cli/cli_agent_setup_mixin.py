@@ -138,13 +138,15 @@ def _gateway_open(session_db, session_id):
 
 
 def _user_display_text(content) -> str:
-    """Recap text for a user row; multimodal lists become text parts + ``[image]`` markers."""
+    """Recap text for a user row: the command, not the prompt it sent (``/plan add a cache``);
+    multimodal lists become text parts + ``[image]`` markers."""
+    from session_rules.turns import describe_skill_invocation
     if isinstance(content, list):
         return " ".join(
             part.get("text", "") if part.get("type") == "text" else "[image]"
             for part in content
             if isinstance(part, dict) and part.get("type") in ("text", "image_url"))
-    return "" if content is None else str(content)
+    return "" if content is None else describe_skill_invocation(content, separator=" ") or str(content)
 
 
 def _tool_calls_summary(tool_calls) -> str:
@@ -759,6 +761,7 @@ class CLIAgentSetupMixin:
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             self.agent.reply_before_card_callback = getattr(self, "_reply_before_card", None)
+            self.agent.inline_diff_callback = self._print_inline_diff  # ty: ignore[missing-attribute]
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.
@@ -772,7 +775,7 @@ class CLIAgentSetupMixin:
             # Route agent status output through prompt_toolkit so ANSI escapes aren't garbled by
             # patch_stdout's StdoutProxy (#2262), holding lines while a response box streams so a
             # subagent/background completion notice never splits the reply mid-paragraph.
-            self.agent._print_fn = self._agent_status_print
+            self.agent._print_fn = self._worker_status_print  # ty: ignore[missing-attribute]
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
             # Only the interactive client knows that -t was typed. A profile default,
             # a resumed chat or a finite query is not permission for a startup image.

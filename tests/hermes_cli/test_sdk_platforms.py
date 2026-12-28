@@ -213,6 +213,22 @@ def test_each_adapter_owns_a_card_transport_until_it_is_dropped(install, mode):
     assert asyncio.run(adapters[0].get_chat_info("live"))["name"] == "1"
 
 
+def test_a_connected_hosted_transport_outlives_a_plugin_reload(install):
+    """Adapters whose code did not change stay up when any plugin is installed, updated or toggled."""
+    _loaded(install, "host")
+    adapter = _adapter()
+
+    async def exercise() -> None:
+        assert await adapter.connect()
+        before = _receipt(await adapter.send("room", "one"))
+        plugins.discover_plugins(force=True)
+        after = _receipt(await adapter.send("room", "two"))
+        assert before[:2] == after[:2] and after[-1] == "two"
+        await adapter.disconnect()
+
+    asyncio.run(exercise())
+
+
 def test_public_sdk_version_and_transport_api() -> None:
     from hermes_sdk import API_VERSION, Plugin, platform
 

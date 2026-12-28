@@ -57,7 +57,7 @@ from terminal_backends.config import (
 from terminal_backends.docker_mount_guard import is_within_host_dir
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
-    _record_unavailable_reason, bound_env_type, task_env_type, terminal_backend_unavailable_reason,
+    _record_unavailable_reason, bound_env_type, is_retired_env, task_env_type, terminal_backend_unavailable_reason,
 )
 # display_hermes_home imported lazily at call site (stale-module safety during hermes update)
 from tools.tool_backend_helpers import coerce_modal_mode, managed_nous_tools_enabled
@@ -767,6 +767,8 @@ def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
     if key and isinstance(tag, str) and tag not in backends:
         logger.info("Not reusing the %s environment cached under %s: this call resolves to %s",
                     tag, key[:16], "/".join(sorted(backends)))
+        return None
+    if env is not None and is_retired_env(env):  # the next env created here closes it (``close_retired_env``)
         return None
     return env
 

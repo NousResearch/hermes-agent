@@ -183,9 +183,14 @@ async def read_session_messages_response(adapter, request, *, coerce_bool, error
     if latest_page:
         pagination["has_more"] = page.has_more
         pagination["next_cursor"] = page.next_cursor.encode() if page.next_cursor is not None else None
+    from gateway.platforms.api_server_drain import drain_gate
+    projected = await drain_gate(adapter).to_thread(
+        adapter._messages_response, [m.as_wire_row() for m in page.rows],
+        home=store.scope.profile_dir,
+    )
     return json_response({
         "object": "list", "session_id": resolved_id,
-        "data": [adapter._message_response(m.as_wire_row()) for m in page.rows],
+        "data": projected,
         "pagination": pagination,
     })
 
@@ -207,9 +212,13 @@ async def read_session_single_message_response(adapter, request, *, error_respon
     row = await store.aio.messages.read_display_message(resolved_id, message_id, include_lineage=True)
     if row is None:
         return error_response("Message not found", 404, code="message_not_found")
+    from gateway.platforms.api_server_drain import drain_gate
+    projected = await drain_gate(adapter).to_thread(
+        adapter._messages_response, [row.as_wire_row()], home=store.scope.profile_dir,
+    )
     return json_response({
         "object": "hermes.message",
         "session_id": resolved_id,
-        "data": adapter._message_response(row.as_wire_row()),
+        "data": projected[0],
     })
 

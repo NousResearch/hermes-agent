@@ -142,6 +142,7 @@ interface QueuedStreamDelta {
   offset?: number
   text: string
   type: 'assistant' | 'reasoning'
+  sourceId?: string
 }
 
 // Date.now() alone can collide when an interim seal and the next segment's
@@ -528,7 +529,7 @@ export function useMessageStream({
                 ? dedupeGeneratedImageEchoesInParts(
                     appendAssistantTextPart(next, delta.text, delta.occurredAt, delta.offset)
                   )
-                : appendReasoningPart(next, delta.text, delta.occurredAt),
+                : appendReasoningPart(next, delta.text, delta.occurredAt, delta.sourceId),
             parts
           )
 
@@ -654,7 +655,8 @@ export function useMessageStream({
       key: 'assistant' | 'reasoning',
       delta: string,
       occurredAt = Date.now() / 1000,
-      offset?: number
+      offset?: number,
+      sourceId?: string
     ) => {
       if (!delta) {
         return
@@ -665,10 +667,10 @@ export function useMessageStream({
       // Only a contiguous chunk joins the queued one, so each entry keeps one offset.
       const contiguous = tail?.offset === undefined ? offset === undefined : offset === tail.offset + tail.text.length
 
-      if (tail?.type === key && contiguous) {
+      if (tail?.type === key && contiguous && tail.sourceId === sourceId) {
         tail.text += delta
       } else {
-        queued.push({ occurredAt, offset, text: delta, type: key })
+        queued.push({ occurredAt, offset, sourceId, text: delta, type: key })
       }
 
       queuedDeltasRef.current.set(sessionId, queued)
@@ -749,13 +751,13 @@ export function useMessageStream({
   )
 
   const appendReasoningDelta = useCallback(
-    (sessionId: string, delta: string, replace = false, occurredAt = Date.now() / 1000) => {
+    (sessionId: string, delta: string, replace = false, occurredAt = Date.now() / 1000, sourceId?: string) => {
       if (!delta) {
         return
       }
 
       if (!replace) {
-        queueDelta(sessionId, 'reasoning', delta, occurredAt)
+        queueDelta(sessionId, 'reasoning', delta, occurredAt, undefined, sourceId)
 
         return
       }
@@ -770,12 +772,12 @@ export function useMessageStream({
           }
 
           if (replace) {
-            return [...parts.filter(part => part.type !== 'reasoning'), reasoningPart(delta, occurredAt)]
+            return [...parts.filter(part => part.type !== 'reasoning'), reasoningPart(delta, occurredAt, sourceId)]
           }
 
-          return appendReasoningPart(parts, delta, occurredAt)
+          return appendReasoningPart(parts, delta, occurredAt, sourceId)
         },
-        () => [reasoningPart(delta, occurredAt)],
+        () => [reasoningPart(delta, occurredAt, sourceId)],
         {},
         occurredAt
       )
@@ -1455,6 +1457,32 @@ export function useMessageStream({
     [updateSessionState]
   )
 
+  const completeReasoningSource = useCallback(
+    (sessionId: string, sourceId: string, completedAt = Date.now() / 1000) => {
+      if (!sourceId) {
+        return
+      }
+
+      flushQueuedDeltas(sessionId)
+      updateSessionState(sessionId, state => ({
+        ...state,
+        messages: state.messages.map(message =>
+          message.id !== state.streamId
+            ? message
+            : {
+                ...message,
+                parts: message.parts.map(part =>
+                  part.type === 'reasoning' && part.sourceId === sourceId && part.completedAt === undefined
+                    ? { ...part, completedAt }
+                    : part
+                )
+              }
+        )
+      }))
+    },
+    [flushQueuedDeltas, updateSessionState]
+  )
+
   const handleGatewayEvent = useGatewayEventHandler({
     activeGatewayProfile,
     appendAssistantDelta,
@@ -1463,6 +1491,7 @@ export function useMessageStream({
     compactedTurnRef,
     lastCwdInfoSessionRef,
     nativeSubagentSessionsRef,
+    completeReasoningSource,
     completeAssistantMessage,
     failAssistantMessage,
     flushQueuedDeltas,

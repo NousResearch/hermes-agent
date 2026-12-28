@@ -202,6 +202,7 @@ class StreamDeltaPayload(Payload):
     text: str
     rendered: str | None = None
     verbose: bool | None = None
+    reasoning_id: str | None = None
 
 
 class MessageDeltaPayload(StreamDeltaPayload):
@@ -224,6 +225,17 @@ event("reasoning.started", EmptyPayload,
       doc="The model opened a thinking block; its text may come much later, in one piece, or never.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
 event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
+
+
+class ReasoningLifecyclePayload(Payload):
+    """Boundary for one provider-owned reasoning source in the live stream."""
+
+    reasoning_id: str
+    text: str
+
+
+event("reasoning.start", ReasoningLifecyclePayload, doc="A provider-owned reasoning source began streaming.")
+event("reasoning.end", ReasoningLifecyclePayload, doc="A provider-owned reasoning source finished streaming.")
 
 
 class MessageInterimPayload(Payload):

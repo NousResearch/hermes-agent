@@ -234,7 +234,8 @@ def test_home_startup_and_config_files_ask_under_every_auto_approve_policy(home,
 
 
 def test_the_same_names_inside_a_project_are_ordinary_files(home):
-    for name in (".zshenv", ".gitconfig", ".config/fish/config.fish", "systemd/x.service", ".github/x.yml"):
+    for name in (".zshenv", ".gitconfig", ".config/fish/config.fish", "systemd/x.service", ".github/x.yml",
+                 ".bashrc.d/x.sh", ".config/plasma-workspace/env/x.sh", ".local/share/fish/vendor_conf.d/x.fish"):
         proposal = build_edit_proposal("write_file", {"path": str(home / "proj" / name), "content": "x"})
         assert should_auto_approve_edit(proposal, "workspace_session", str(home / "proj")), name
     checkout = home.parent / "dotfiles"  # a folder beside the home, as deep as the home itself
@@ -326,8 +327,10 @@ def test_startup_files_ask_in_the_home_that_commands_use_and_in_the_users_own(
     monkeypatch.setenv("HERMES_REAL_HOME", str(home))
     monkeypatch.setenv("HOME", str(profile_home))
     monkeypatch.setenv("USERPROFILE", str(profile_home))
-    for path in (folder / name for folder in (home, profile_home) for name in names):
-        assert not approved(path), path
+    for mode in ("profile", "auto", "real"):
+        monkeypatch.setenv("TERMINAL_HOME_MODE", mode)
+        for path in (folder / name for folder in (home, profile_home) for name in names):
+            assert not approved(path), (mode, path)
 
 
 @pytest.mark.platforms("posix")

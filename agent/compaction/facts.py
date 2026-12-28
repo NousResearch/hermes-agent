@@ -5,9 +5,12 @@ words in an error string. Each fact states its own invariant at construction:
 
 * ``CompactionOutcome``: what one attempt left behind. ``is_error`` is true only for the two
   ``failed_*`` kinds: a deferral, a skip or a commit is never an error, so no surface can frame one as
-  a failure or a dropped reply.
+  a failure or a dropped reply. A measurement the record does not carry stays ``None``, never ``0``.
+  The notice text is not stored here: ``agent.compaction.ui.display.compaction_outcome_notice`` formats
+  it from the live fields, so a ``dataclasses.replace`` copy can never carry a stale notice.
 * ``CompactionEvent``: one lifecycle edge (``compacting`` while it runs, then exactly one terminal
-  kind). ``status_kind`` is the ``status.update`` kind viewers already key on.
+  kind). ``status_kind`` is the ``status.update`` kind viewers already key on. ``to_fact``/``from_fact``
+  are the internal precise-event dict; ``status_update`` is the gateway ``status.update`` wire payload.
 * ``ContextSnapshot``: the context-window occupancy a meter shows.
 
 A brand-new module that imports only the standard library, so a process that outlived
@@ -39,11 +42,10 @@ class CompactionOutcome:
 
     kind: OutcomeKind
     reason: str
-    before_tokens: int
-    after_tokens: int
-    compression_count: int
+    before_tokens: int | None
+    after_tokens: int | None
+    compression_count: int | None
     is_error: bool
-    display_notice: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in OUTCOME_KINDS:
@@ -53,12 +55,11 @@ class CompactionOutcome:
 
     @classmethod
     def of(
-        cls, kind: OutcomeKind, *, reason: str = "", before_tokens: int = 0, after_tokens: int = 0,
-        compression_count: int = 0, display_notice: str | None = None,
+        cls, kind: OutcomeKind, *, reason: str = "", before_tokens: int | None = None,
+        after_tokens: int | None = None, compression_count: int | None = None,
     ) -> CompactionOutcome:
-        """An outcome whose ``is_error`` follows from ``kind``."""
-        return cls(kind, reason, before_tokens, after_tokens, compression_count, kind in ERROR_OUTCOME_KINDS,
-                   display_notice)
+        """An outcome whose ``is_error`` follows from ``kind``; an unmeasured count stays ``None``."""
+        return cls(kind, reason, before_tokens, after_tokens, compression_count, kind in ERROR_OUTCOME_KINDS)
 
     @property
     def event_kind(self) -> EventKind:
@@ -87,27 +88,28 @@ class CompactionEvent:
         the TUI and Desktop already clear their compacting state on, whether or not anything was committed."""
         return "compacting" if self.kind == "compacting" else "compacted"
 
-    def to_display_payload(self) -> dict[str, Any]:
-        """The ``status.update`` payload fields: ``kind`` is the viewer's status kind and ``compaction``
-        carries the precise event, so no viewer reads the outcome from the status text."""
+    def to_fact(self) -> dict[str, Any]:
+        """The precise event as a JSON-safe dict for in-process consumers and tests.
+
+        Not a gateway message: ``status.update`` on the wire is exactly ``{kind, text}`` (the contract
+        forbids extra keys and the TUI drops an update without text). Send ``status_update`` instead."""
         return {
-            "kind": self.status_kind,
-            "compaction": {
-                "event": self.kind, "mode": self.mode, "reason": self.reason, "before_tokens": self.before_tokens,
-                "after_tokens": self.after_tokens, "timestamp": self.timestamp,
-            },
+            "event": self.kind, "mode": self.mode, "reason": self.reason, "before_tokens": self.before_tokens,
+            "after_tokens": self.after_tokens, "timestamp": self.timestamp,
         }
 
     @classmethod
-    def from_display_payload(cls, payload: dict[str, Any]) -> CompactionEvent:
-        """The inverse of ``to_display_payload``; raises ``ValueError`` when the status kind and the event
-        disagree."""
-        fact = payload["compaction"]
-        event = cls(fact["event"], fact["mode"], fact["reason"], fact["before_tokens"], fact["after_tokens"],
-                    fact["timestamp"])
-        if payload.get("kind") != event.status_kind:
-            raise ValueError(f"status kind {payload.get('kind')!r} does not match compaction event {event.kind!r}")
-        return event
+    def from_fact(cls, fact: dict[str, Any]) -> CompactionEvent:
+        """The inverse of ``to_fact``."""
+        return cls(fact["event"], fact["mode"], fact["reason"], fact["before_tokens"], fact["after_tokens"],
+                   fact["timestamp"])
+
+    def status_update(self, text: str) -> dict[str, str]:
+        """The gateway ``status.update`` payload for this edge: the viewer's status kind plus the line it
+        shows. ``text`` must be nonempty, since viewers ignore an update without text."""
+        if not text.strip():
+            raise ValueError("a status.update needs nonempty text")
+        return {"kind": self.status_kind, "text": text}
 
 
 @dataclass(frozen=True, slots=True)

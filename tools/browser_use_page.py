@@ -56,7 +56,7 @@ _SETUP_JS = r"""
   const NOTICE = '[role=alert],[role=status],[aria-live=polite],[aria-live=assertive]';
   const INPUT = {checkbox:'checkbox', radio:'radio', range:'slider', number:'spinbutton', search:'searchbox',
     submit:'button', reset:'button', button:'button', image:'button', file:'file', color:'color'};
-  const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), notices: new Set(), told: new Map(), at: 0, moved: false};
+  const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), notices: new Set(), told: new Map(), seen: new Map(), at: 0, moved: false};
   const flat = s => String(s ?? '').replace(/\s+/g, ' ').trim();
   const cut = (s, n) => { s = flat(s); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; };
   // The nearest of an element and what it is drawn inside, through slots and shadow roots, that passes the test.
@@ -168,9 +168,12 @@ _SETUP_JS = r"""
   // are not part of that.
   const who = el => { const kind = role(el).replace(/^(searchbox|combobox)$/, 'textbox');
     const holds = field(el) ? !/^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type) : kind === 'textbox' && el.isContentEditable;
-    return {kind, holds, name: cut(label(el, !holds), 80), attr: flat(el.name), says: role(el) + ' ' + JSON.stringify(name(el))}; };
+    const full = fullName(el), brief = full.length > 80 ? full.slice(0, 39) + '\u2026' + full.slice(-40) : full;  // both ends: either may differ
+    return {kind, holds, name: label(el, !holds), attr: flat(el.name), says: role(el) + ' ' + JSON.stringify(brief)}; };
+  // Every control of the last list or report, shown or not: what tells one of them from the others.
+  const know = s => { H.seen = new Map(s.items.map(i => [i.ref, who(i.el)])); };
   // Called for the refs a reader is shown, and only those: a change nobody was told of stays a change.
-  const tell = refs => { for (const id of refs) H.told.set(id, who(find(id))); };
+  const tell = refs => { for (const id of refs) H.told.set(id, H.seen.get(id)); };
   // A name without what may change on the same control: the counts in it ("Cart (2)", "Cart" and "2 replies", "1 reply")
   // and Show or Hide in front. A long number, a "#7" or a price names a thing.
   const PRICE = /\p{Sc}|\d[.,]\d\d(?![\dKMB])|\b[A-Z]{3}\s?\d|\d\s?[A-Z]{3}\b/u;
@@ -185,7 +188,7 @@ _SETUP_JS = r"""
     const no = {error: 'other', was: was.says, now: now.says};
     if (was.kind !== now.kind) return no;
     if (was.name && was.name === now.name) return null;
-    const others = [...H.told].filter(([k, o]) => k !== id && o.kind === was.kind && find(k)).map(([, o]) => o);
+    const others = [...H.seen].filter(([k, o]) => k !== id && o.kind === was.kind && find(k)).map(([, o]) => o);
     if (was.holds && now.holds) {
       if (was.attr !== now.attr) return no;
       // The name a form sends a field under says which one it is, unless every row has one of that name.
@@ -218,7 +221,7 @@ _SETUP_JS = r"""
     return lines;
   };
   H.list = (want, max, budget) => {
-    const s = scan(); keep(s);
+    const s = scan(); keep(s); know(s);
     const w = flat(want).toLowerCase();
     const all = read(s).filter(i => !w || i.full.toLowerCase().includes(w));
     // Found past the part of a long text that is shown: show the part around it.
@@ -241,7 +244,7 @@ _SETUP_JS = r"""
   H.before = () => { keep(scan()); H.at = performance.now(); H.moved = false; };
   H.quiet = () => ({idle: performance.now() - H.at, moved: H.moved, ready: document.readyState});
   H.after = (max, id, value) => {
-    const old = H.last, seen = H.notices, s = scan(); keep(s);
+    const old = H.last, seen = H.notices, s = scan(); keep(s); know(s);
     const now = new Map(s.items.map(i => [i.ref, i.line]));
     // An app that redraws swaps controls for equal ones: neither new nor gone to a reader, but their refs are.
     const added = [...now].filter(([k]) => !old.has(k)), gone = [...old].filter(([k]) => !now.has(k)), redrawn = [];

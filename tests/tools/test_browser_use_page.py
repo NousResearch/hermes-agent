@@ -176,6 +176,7 @@ click_ref(ref('Delete')); print('then:', js("log.textContent"))
         ("<button id=a>Delete row 1</button><button>Delete row 2</button>", "a.textContent = 'Delete row 2'", "click"),
         ("<button id=a>Yes</button>", "a.setAttribute('role', 'link')", "click"),
         ("<button id=a>Pay $29.99</button>", "a.textContent = 'Pay $79.99'", "click"),
+        (f"<button id=a>{'Card ' * 20}Alice</button>", "a.textContent = a.textContent.replace('Alice', 'Bob')", "click"),
         ("<button id=a>Pay 30 EUR</button>", "a.textContent = 'Pay 80 EUR'", "click"),
         ("<label id=l><input id=a type=checkbox name=del><b id=t>Alice</b></label>", "t.textContent = 'Bob'", "click"),
         ("<input id=a name=qty aria-label='Seats for Alice'><input name=qty aria-label='Seats for Bob'>", "a.ariaLabel = 'Seats for Bob'", "fill"),
@@ -197,6 +198,17 @@ page_list(); act(); print('then:', js("log.textContent"), '.')
         assert out["success"], out
         assert "DONE" not in out["output"] and out["output"].count("is now") == 2 and "log:  ." in out["output"], out
         assert "then: hit" in out["output"], out
+
+    def test_rows_a_filtered_list_left_out_still_tell_a_row_apart(self, page):
+        out = page("""
+js("document.body.innerHTML = `<button id=a onclick=\\"log.textContent='hit'\\">Delete row 1</button><button id=b>Delete row 2</button><p id=log></p>`")
+kept = re.search(r'^([a-z]{5}\\d+) button', page_list(find='row 1'), re.MULTILINE)[1]
+js("a.textContent = 'Delete row 2'; b.textContent = 'Delete row 3'")
+try: click_ref(kept)
+except RuntimeError as e: print(e)
+print('log', js("log.textContent"), '.')
+""")
+        assert "is now button" in out["output"] and "log  ." in out["output"], out
 
     @pytest.mark.parametrize("html, change, then", [
         ("<button id=a>Cart (2)</button><button>Page 1</button>", "a.textContent = 'Cart (3)'", "click"),

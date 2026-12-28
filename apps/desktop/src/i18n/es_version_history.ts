@@ -14,7 +14,7 @@ export const esVersionHistory: VersionHistoryTranslations = {
   unsupportedTitle: 'El historial de versiones no está disponible aquí',
   unsupportedBody: 'Esta conversación se ejecuta en un Hermes más antiguo. Actualízalo para ver y restaurar versiones de archivos.',
   noSessionTitle: 'Abre primero la conversación',
-  noSessionBody: 'Las versiones pertenecen a la conversación que cambió el archivo. Ábrela y vuelve a intentarlo.',
+  noSessionBody: 'Abre una conversación en la misma carpeta del proyecto para ver las versiones guardadas.',
   sandboxTitle: 'No hay versiones de esta carpeta',
   sandboxBody: 'Esta conversación trabaja en un contenedor o por SSH. Hermes solo guarda versiones de carpetas del equipo donde se ejecuta.',
   current: 'Actual',

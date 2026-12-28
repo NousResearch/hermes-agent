@@ -14,7 +14,7 @@ export const zhVersionHistory: VersionHistoryTranslations = {
   unsupportedTitle: '此处无法使用版本历史',
   unsupportedBody: '此对话运行在较旧的 Hermes 上。更新后即可查看和恢复文件版本。',
   noSessionTitle: '请先打开对话',
-  noSessionBody: '版本属于更改该文件的对话。请打开该对话，然后重试。',
+  noSessionBody: '在同一项目文件夹中打开对话，即可查看已保存的版本。',
   sandboxTitle: '此文件夹没有版本',
   sandboxBody: '此对话在容器中或通过 SSH 工作。Hermes 只为其所在电脑上的文件夹保留版本。',
   current: '当前',

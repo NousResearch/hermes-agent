@@ -14,7 +14,7 @@ export const deVersionHistory: VersionHistoryTranslations = {
   unsupportedTitle: 'Der Versionsverlauf ist hier nicht verfügbar',
   unsupportedBody: 'Diese Unterhaltung läuft auf einem älteren Hermes. Aktualisiere es, um Dateiversionen anzusehen und wiederherzustellen.',
   noSessionTitle: 'Öffne zuerst die Unterhaltung',
-  noSessionBody: 'Versionen gehören zu der Unterhaltung, die die Datei geändert hat. Öffne sie und versuche es erneut.',
+  noSessionBody: 'Öffne eine Unterhaltung im selben Projektordner, um die gespeicherten Versionen zu sehen.',
   sandboxTitle: 'Keine Versionen für diesen Ordner',
   sandboxBody: 'Diese Unterhaltung arbeitet in einem Container oder über SSH. Hermes behält Versionen nur für Ordner auf dem Computer, auf dem es läuft.',
   current: 'Aktuell',

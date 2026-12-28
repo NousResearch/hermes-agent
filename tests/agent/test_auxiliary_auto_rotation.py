@@ -2,6 +2,7 @@
 
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -28,7 +29,7 @@ def _compression_route(monkeypatch, tmp_path, strategy, summary):
     def send(client, kwargs, **_route):
         sent.append(client.api_key)
         if client.api_key in spent:
-            error = Exception("Error code: 429 - The usage limit has been reached")
+            error = RuntimeError("Error code: 429 - The usage limit has been reached")
             error.status_code = 429
             error.body = {"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached", "resets_at": int(now) + 3600}}
             raise error
@@ -38,27 +39,48 @@ def _compression_route(monkeypatch, tmp_path, strategy, summary):
     return first, sent, spent
 
 
+def _summarize(chat_key):
+    return aux.call_llm(task="compression", messages=[{"role": "user", "content": "hi"}], main_runtime={
+        "provider": "openai-codex", "model": "gpt-5", "base_url": DEFAULT_CODEX_BASE_URL, "api_key": chat_key, "api_mode": "codex_responses"})
+
+
 @pytest.mark.parametrize("turns", [0, 1], ids=["one-login", "other-login"])
 def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tmp_path):
     """An ``auto`` client is cached under ``auto`` and keyed on the chat's login, but Codex builds it with the pool's next pick.
     When that login ran out, rotation dropped only ``openai-codex`` clients: the retry sent the spent login again."""
     first, sent, spent = _compression_route(monkeypatch, tmp_path, "round_robin", lambda: "summary")
 
-    def summarize():
-        return aux.call_llm(task="compression", messages=[{"role": "user", "content": "hi"}], main_runtime={
-            "provider": "openai-codex", "model": "gpt-5", "base_url": DEFAULT_CODEX_BASE_URL, "api_key": first, "api_mode": "codex_responses"})
-
     for _ in range(turns):  # another session's turn moves round_robin on
         load_pool("openai-codex").select()
-    summarize()
+    _summarize(first)
     spent.add(sent[-1])
     del sent[:]
 
-    assert summarize().choices[0].message.content == "summary"
+    assert _summarize(first).choices[0].message.content == "summary"
     assert sent[-1] not in spent
     del sent[:]
-    summarize()
+    _summarize(first)
     assert not spent & set(sent), "a later call went back to the spent login"
+
+
+def test_auto_route_evicts_the_retry_client_after_a_second_limit(monkeypatch, tmp_path):
+    """Two logins run out in one call. The retry cached the second login's client under ``auto`` too, so the second
+    rotation has to drop it: otherwise the next call opens with a login already known to be spent."""
+    first, sent, spent = _compression_route(monkeypatch, tmp_path, "fill_first", lambda: "summary")
+    pool = load_pool("openai-codex")
+    _, second = pool.entries()
+    third = _jwt("third", "third", time.time() + 7200)
+    pool.add_entry(replace(second, id="third", label="third", access_token=third, refresh_token="rt-3"))
+    spent.update((first, second.runtime_api_key))
+
+    # The chat stays on the healthy login, so the cache key is the same for both calls.
+    with pytest.raises(RuntimeError, match="429 - The usage limit has been reached"):
+        _summarize(third)
+    assert list(dict.fromkeys(sent)) == [first, second.runtime_api_key]  # a key may be retried before the pool rotates
+
+    sent.clear()
+    assert _summarize(third).choices[0].message.content == "summary"
+    assert sent == [third], "the next call went back to a spent login"
 
 
 @pytest.mark.parametrize("strategy", ["round_robin", "fill_first"])
@@ -122,3 +144,31 @@ def test_late_build_cannot_undo_route_eviction(eviction, monkeypatch, tmp_path):
     for _ in range(2):  # the next lookup and a warm hit
         assert aux._get_cached_client("auto", task="compression")[0] is expected
     first.close.assert_not_called()
+
+
+def test_three_login_pool_with_two_consecutive_quota_refusals(monkeypatch, tmp_path):
+    """Three logins, two consecutive quota refusals. The retry after the first refusal must evict that login's client;
+    the second refusal tests the new eviction at :7510–7511: a spent login's ``auto`` client is dropped so the next
+    call opens with a healthy one."""
+    first, sent, spent = _compression_route(monkeypatch, tmp_path, "fill_first", lambda: "summary")
+    pool = load_pool("openai-codex")
+    _, second = pool.entries()
+    third = _jwt("third", "third", time.time() + 7200)
+    pool.add_entry(replace(second, id="third", label="third", access_token=third, refresh_token="rt-3"))
+    spent.update((first, second.runtime_api_key))
+
+    # First refusal: the chat stays on the healthy login.
+    with pytest.raises(RuntimeError, match="429 - The usage limit has been reached"):
+        _summarize(third)
+    assert list(dict.fromkeys(sent)) == [first, second.runtime_api_key]
+
+    sent.clear()
+    # Second refusal: the retry client is evicted so the next call avoids it.
+    with pytest.raises(RuntimeError, match="429 - The usage limit has been reached"):
+        _summarize(third)
+    assert list(dict.fromkeys(sent)) == [first, second.runtime_api_key]
+
+    sent.clear()
+    # Third call: only the healthy login remains.
+    assert _summarize(third).choices[0].message.content == "summary"
+    assert sent == [third], "the next call went back to a spent login"

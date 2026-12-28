@@ -460,6 +460,7 @@ class ClaimedObligation:
     adopted: bool = False
     not_before: Optional[float] = None
     routing_metadata: Optional[str] = None
+    held_since: Optional[float] = None  # creation time of an adopted row that waits for its peer to write
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,6 +497,7 @@ class RetryDue:
     last_error: Optional[str]
     attempts: int
     not_before: float
+    drop: bool = False  # abandon it instead, under the same check
 
 
 @runtime_checkable
@@ -747,6 +749,6 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """One read: the ``failed`` rows on ``platform`` stamped exactly to ``owner`` with the expected profile (``'default'`` for None); ``owner.started_at`` None returns () without a read."""
         ...
 
-    def list_pending_obligation_sessions(self) -> frozenset[str]:
-        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet."""
+    def list_pending_obligation_sessions(self, *, turn_starts: Optional[Mapping[str, float]] = None) -> frozenset[str]:
+        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet. A row waiting for its peer and older than its session's ``turn_starts`` time is left out: it does not answer that turn."""
         ...

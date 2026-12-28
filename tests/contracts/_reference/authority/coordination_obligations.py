@@ -6,7 +6,7 @@ Rows live in the scope store's ``delivery_obligations`` table keyed by obligatio
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
 from persistence.authority.coordination import (
@@ -143,7 +143,7 @@ class ObligationLedger:
             return ClaimedObligation(
                 obligation_id=row["obligation_id"], session_key=row["session_key"], platform=row["platform"], chat_id=row["chat_id"],
                 thread_id=row["thread_id"], content=row["content"], profile=profile, attempts=row["attempts"], adopted=True,
-                not_before=not_before)
+                not_before=not_before, held_since=row["created_at"] if is_peer_wait(row["last_error"]) else None)
         claimed = _claimed_row(row, profile, needs_marker=row["state"] != "pending" or row["attempts"] > 0, flood=flood_row,
                                last_error=row["last_error"])
         row.update(owner_pid=owner.pid, owner_started_at=owner.started_at, attempts=row["attempts"] + 1, updated_at=now,
@@ -163,7 +163,7 @@ class ObligationLedger:
                     or not _stamped(row, owner) or row["updated_at"] != item.updated_at or row["last_error"] != item.last_error
                     or row["attempts"] != item.attempts):
                 continue
-            if _exhausted(row, now):
+            if item.drop or _exhausted(row, now):
                 row.update(state="abandoned", updated_at=now)
                 continue
             if now < item.not_before:
@@ -195,6 +195,8 @@ class ObligationLedger:
                      for row in self._obligations().values()
                      if row["state"] == "failed" and row["platform"] == platform and row["adapter_profile"] == expected_profile and _stamped(row, owner))
 
-    def list_pending_obligation_sessions(self) -> frozenset[str]:
+    def list_pending_obligation_sessions(self, *, turn_starts: Optional[Mapping[str, float]] = None) -> frozenset[str]:
+        starts = turn_starts or {}
         return frozenset(row["session_key"] for row in self._obligations().values()
-                         if row["state"] in ("pending", "attempting", "failed"))
+                         if row["state"] in ("pending", "attempting", "failed")
+                         and not (is_peer_wait(row["last_error"]) and row["created_at"] < starts.get(row["session_key"], 0.0)))

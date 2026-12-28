@@ -9,6 +9,7 @@ import pytest
 
 from persistence.authority.coordination import (
     OBLIGATION_FLOOD_MARKER,
+    OBLIGATION_PEER_WAIT_ERROR,
     OBLIGATION_RECONNECTED_MARKER,
     ClaimedObligation,
     FailedObligationRow,
@@ -87,6 +88,13 @@ def test_an_abandoned_row_is_owed_to_nobody(backend, scope_a, clock):
     assert coord.list_owned_failed_obligations(owner=ME) == ()
     assert coord.list_runtime_retry_candidates("telegram", owner=ME) == ()
     assert coord.sweep_recoverable_obligations(owner=ME, dead_owners=DEAD) == ()
+    # CONTRACT: a runtime ``drop`` abandons only a row that is still as the candidate read saw it.
+    record(coord, "o-held", owner=ME)
+    coord.mark_obligation_failed(obligation_id="o-held", error=OBLIGATION_PEER_WAIT_ERROR)
+    for attempts, left in ((1, 1), (0, 0)):
+        drop = RetryDue(obligation_id="o-held", updated_at=NOW, last_error=OBLIGATION_PEER_WAIT_ERROR, attempts=attempts, not_before=NOW, drop=True)
+        assert coord.sweep_failed_obligations_for_runtime("telegram", owner=ME, due=[drop]) == ()
+        assert len(coord.list_runtime_retry_candidates("telegram", owner=ME)) == left
 
 
 def test_release_runtime_claim_refunds_only_this_owners_attempting_row(backend, scope_a, clock):

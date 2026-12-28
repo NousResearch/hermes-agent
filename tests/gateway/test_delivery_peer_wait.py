@@ -19,23 +19,23 @@ REFUSED = f"send refused: {dl.PEER_WAIT_ERROR} (ret=-2 prepare failed)"
 
 
 class _Adapter(BasePlatformAdapter):
-    """Takes a send only for a chat in ``open``."""
+    """Takes a send only for a chat in ``open``, and at most ``quota`` of them."""
 
     connect = disconnect = get_chat_info = None
 
     def __init__(self):
         super().__init__(PlatformConfig(enabled=True), Platform.TELEGRAM)
-        self.open, self.shown, self.tries = set(), [], 0
+        self.open, self.shown, self.tries, self.quota = set(), [], 0, 99
 
     async def send(self, chat_id, content, reply_to=None, metadata=None):
         self.tries += 1
         if chat_id not in self.open:
-            return SendResult(success=False, error=REFUSED)
+            return SendResult(success=False, error=REFUSED, retryable=self.tries % 2 == 0)
+        self.quota -= 1
+        if self.quota <= 0:
+            self.open.discard(chat_id)
         self.shown.append((chat_id, content))
         return SendResult(success=True, message_id="1")
-
-    def _send_retry_is_final(self, result):
-        return True
 
 
 @pytest.fixture
@@ -76,9 +76,15 @@ async def test_a_refused_reply_waits_for_its_own_peer_and_arrives_once(gateway, 
     pid, started = dl._owner_stamp()  # restart: the rows' owner is dead now
     monkeypatch.setattr(dl, "_owner_stamp", lambda: (pid, started + 1))
     monkeypatch.setattr(dl, "_owner_alive", lambda _pid, at: at == started + 1)
-    assert await gateway.gateway_runner._redeliver_pending_obligations() == 0 and gateway.tries == 5
+    runner, gateway.open = gateway.gateway_runner, {"a", "b", "reset", "deleted"}
+    runner._early_peer_writes = []  # still starting: the rows are not this process's yet
+    await gateway.redeliver_after_peer_wrote("b", "/status")
+    await gateway.redeliver_after_peer_wrote("a", "hi")
+    assert gateway.tries == 5
+    monkeypatch.setattr(runner, "_send_restart_notification", AsyncMock(), raising=False)
+    await runner._await_startup_boot_sends(planned_restart_notification_pending=False)
+    assert gateway.shown == [("a", dl.PEER_WAIT_MARKER + "answer a")] and gateway.tries == 6
 
-    gateway.open = {"a", "b", "reset", "deleted"}
     await gateway.redeliver_after_peer_wrote("reset", "/new")  # arrives before the reset has happened
     entries["s:reset"].created_at = datetime.fromtimestamp(time.time() + 1, UTC)
     deleted.add("deleted")
@@ -94,17 +100,26 @@ async def test_a_refused_reply_waits_for_its_own_peer_and_arrives_once(gateway, 
     for n in range(dl.PEER_WAIT_MAX_PER_CHAT + 2):
         gateway.open.discard("a")
         await reply("a", f"n{n}")
-    gateway.open.add("a")
-    await gateway.redeliver_after_peer_wrote("a", "hi")
+    for _ in range(dl.PEER_WAIT_MAX_PER_CHAT):  # one text per message of the contact: the rest keep their attempts
+        gateway.open.add("a")
+        gateway.quota, before = 1, gateway.tries
+        await gateway.redeliver_after_peer_wrote("a", "hi")
+        assert gateway.tries - before <= 2
     assert [text.rsplit("n", 1)[1] for _, text in gateway.shown[1:]] == [str(n) for n in range(2, dl.PEER_WAIT_MAX_PER_CHAT + 2)]
 
 
-def test_a_refused_cron_text_waits_for_the_peer_and_settles_its_run(gateway, monkeypatch):
+@pytest.mark.parametrize("live, answer, held", [
+    (False, {"error": REFUSED}, True),  # the documented shape
+    (True, {"error": "no context token"}, True),  # the live refusal is what counts
+    (False, {"error": REFUSED, "delivery": "partial"}, False),
+    (False, {"error": REFUSED, "delivered_message_ids": ["1"]}, False),
+])
+def test_a_refused_cron_text_waits_for_the_peer_and_settles_its_run(gateway, monkeypatch, live, answer, held):
     from cron import delivery_queue, executions, jobs, scheduler
     from gateway.outbound import send as outbound
 
     async def standalone(*_a, **_kw):
-        return {"error": REFUSED, "retryable": True}
+        return dict(answer)
 
     monkeypatch.setattr(outbound, "_send_pinned_to_platform", standalone)
     monkeypatch.setattr("gateway.config.load_gateway_config", lambda: SimpleNamespace(
@@ -118,13 +133,13 @@ def test_a_refused_cron_text_waits_for_the_peer_and_settles_its_run(gateway, mon
             delivery_queue.enqueue(run, dict(job, execution_id=run), "the report")
             jobs.mark_job_run(job["id"], True, status="delivery_queued", execution_id=run)
             executions.finish_execution(run, success=True, delivery_outcome="queued")
-            scheduler.drain_delivery_queue(gateway.gateway_runner.adapters, loop)
-            assert executions.get_execution(run)["delivery_outcome"] == "failed" and gateway.shown == []
+            scheduler.drain_delivery_queue(gateway.gateway_runner.adapters if live else {}, loop)
+            assert executions.get_execution(run)["delivery_outcome"] != "delivered" and gateway.shown == []
             runs.append(run)
         gateway.open = {"a"}
         asyncio.run_coroutine_threadsafe(gateway.redeliver_after_peer_wrote("a", "hi"), loop).result(60)
-        assert len(gateway.shown) == 2
+        assert len(gateway.shown) == 2 * held
         assert all(chat == "a" and text.startswith(dl.PEER_WAIT_MARKER) and "the report" in text for chat, text in gateway.shown)
-        assert [executions.get_execution(run)["delivery_outcome"] for run in runs] == ["delivered"] * 2
+        assert not held or [executions.get_execution(run)["delivery_outcome"] for run in runs] == ["delivered"] * 2
     finally:
         loop.call_soon_threadsafe(loop.stop)

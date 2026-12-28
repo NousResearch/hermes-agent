@@ -251,6 +251,42 @@ A captionless voice note can only match them with `voice_mention_patterns: true`
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
 
+### Solo group (self-chat mode)
+
+Self-chat mode normally answers in your chat with yourself. If that chat is already taken — for
+example another assistant or automation on the same number surfaces there, so Hermes also receives
+(and answers) messages meant for it — you can instead give Hermes its own space without a second
+number: create a WhatsApp group containing only yourself, then opt into the group allowlist while
+staying in self-chat mode:
+
+```bash
+WHATSAPP_MODE=self-chat
+WHATSAPP_GROUP_POLICY=allowlist
+WHATSAPP_GROUP_ALLOWED_USERS=120363001234567890@g.us   # your solo group's JID
+WHATSAPP_REQUIRE_MENTION=false
+WHATSAPP_HOME_CHANNEL=120363001234567890@g.us          # scheduled results land in the group
+```
+
+With both settings present, the bridge forwards only your own messages in the listed groups and
+ignores self-chat DMs, so the chat with yourself goes back to being neutral. Messages from other
+people are still rejected as usual in self-chat mode, so even if someone later joins the group,
+only your messages reach the agent — but they would see every reply, including scheduled results
+sent to the home channel, so keep the group solo. A wildcard
+`WHATSAPP_GROUP_ALLOWED_USERS=*` never forwards in this mode: list group JIDs explicitly. Without
+`WHATSAPP_GROUP_POLICY=allowlist`, self-chat mode behaves exactly as before; note that adding the
+allowlist to an existing self-chat setup switches it to solo-group mode, so don't carry the
+setting over from a bot-mode config by accident.
+
+Sender authorization still applies after the bridge: if `WHATSAPP_ALLOWED_USERS` is set, your own
+number must be on it, otherwise the gateway refuses your group messages; with it unset, the group
+allowlist alone admits you. And if `require_mention: true` is set in `config.yaml`, it wins over
+`WHATSAPP_REQUIRE_MENTION=false` — align the YAML or add the group to `free_response_chats`.
+
+To find a group's JID, set `WHATSAPP_GROUP_POLICY=allowlist` with no group listed yet, restart the
+gateway, send a message in the group, and read the `solo_group_not_allowlisted` line in
+`bridge.log` — it carries the full group JID. Put it in `WHATSAPP_GROUP_ALLOWED_USERS` and restart
+the gateway again. Until a group is listed, Hermes answers nowhere: the startup log says so.
+
 Then start the gateway:
 
 ```bash

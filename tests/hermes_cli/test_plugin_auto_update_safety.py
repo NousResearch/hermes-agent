@@ -190,7 +190,20 @@ def _maintenance_tick(home):
                                    apply_updates_fn=apply) == rows
 
 
-@pytest.mark.parametrize("value", ['"off"', "off", "null", "true", "[bad]", "invalid"])
+@pytest.mark.parametrize("setting", ["# no overrides", "auto_update_notifications:", "auto_update_notifications: null"])
+def test_empty_plugin_settings_keep_default_notices(tmp_path, monkeypatch, maintenance_tick, setting):
+    from hermes_cli.left_core_migration import claim_kept_notices
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(f"plugins:\n  {setting}\n", encoding="utf-8")
+    maintenance_tick(tmp_path)
+    lines = claim_kept_notices()
+    assert len(lines) == 4
+    assert "fresh" in lines[0] and "review needs your review" in lines[1]
+    assert claim_kept_notices() == []
+
+
+@pytest.mark.parametrize("value", ['"off"', "off", "true", "[bad]", "invalid"])
 def test_quiet_profile_keeps_operator_records_and_can_resume_reviews(tmp_path, monkeypatch, caplog, value, maintenance_tick):
     from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
     from pm import receipt
@@ -205,7 +218,7 @@ def test_quiet_profile_keeps_operator_records_and_can_resume_reviews(tmp_path, m
     assert ("plugins.auto_update_notifications" in caplog.text) == (value != '"off"')
     assert [r["name"] for r in receipt.latest()["plugin_checks"]] == ["fresh", "review", "broken", "future"]
 
-    config.write_text("plugins:\n  auto_update_notifications: actionable\n", encoding="utf-8")
+    config.write_text("plugins:\n  auto_update_notifications: Actionable\n", encoding="utf-8")
     assert claim_kept_notices() == []
     maintenance_tick(tmp_path)
     warnings = claim_kept_notices()
@@ -236,6 +249,12 @@ def test_notification_modes_follow_the_bound_profile_and_managed_policy(tmp_path
             assert len(lines) == count
             assert ("fresh" in lines[0]) == (mode == "all")
     (managed / "config.yaml").write_text('plugins:\n  auto_update_notifications: "off"\n', encoding="utf-8")
+    with bind_profile_scope(tmp_path / "all", hydrate_secrets=False):
+        maintenance_tick(tmp_path / "all")
+        assert claim_kept_notices() == []
+
+    (managed / "config.yaml").write_text("plugins:\n  auto_update_notifications:\n", encoding="utf-8")
+    (tmp_path / "all" / "config.yaml").write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
     with bind_profile_scope(tmp_path / "all", hydrate_secrets=False):
         maintenance_tick(tmp_path / "all")
         assert claim_kept_notices() == []

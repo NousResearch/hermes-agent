@@ -274,7 +274,7 @@ def auto_update_notifications(home: Path, config_get: Callable | None = None) ->
     from agent.safe_worker_policy import worker_config_snapshot
     from hermes_yaml import YAMLError
     from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
-    from hermes_cli.config_effective import load_policy_config
+    from hermes_cli.config_effective import load_plugin_notice_config
 
     log = logging.getLogger(__name__)
     try:
@@ -282,21 +282,24 @@ def auto_update_notifications(home: Path, config_get: Callable | None = None) ->
             # A frozen session snapshot cannot establish the current profile preference.
             if user_config_ignored() or worker_config_snapshot() is not None:
                 return "off"
-            config = load_policy_config(home)
-            plugins = config.get("plugins", {})
+            plugins = load_plugin_notice_config(home).get("plugins")
+            if plugins is None:
+                return "all"
             if not isinstance(plugins, dict):
                 raise TypeError("plugins must be a mapping")
-            value = plugins.get("auto_update_notifications", "all")
+            value = plugins.get("auto_update_notifications")
         else:
             value = config_get("plugins", "auto_update_notifications")
-            if value is None:
-                return "all"
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, ConfigBackendUnavailable, YAMLError):
         log.warning("Cannot read plugins.auto_update_notifications. Check the profile configuration. "
                     "Automatic plugin notices are off.")
         return "off"
-    if value in ("all", "actionable", "off"):
-        return value
+    if value is None:
+        return "all"
+    if isinstance(value, str):
+        mode = value.strip().lower()
+        if mode in ("all", "actionable", "off"):
+            return mode
     log.warning('Invalid plugins.auto_update_notifications. Use all, actionable or "off" (quoted). '
                 'Automatic plugin notices are off.')
     return "off"

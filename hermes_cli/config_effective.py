@@ -105,7 +105,7 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
     return copy.deepcopy(effective) if want_deepcopy else effective
 
 
-def load_policy_config(home: Path) -> dict[str, Any]:
+def load_plugin_notice_config(home: Path) -> dict[str, Any]:
     """Read both layers once for a decision that cannot use recovery or cached defaults."""
     from hermes_cli.config_backend import get_config_backend, read_policy_layer
     from hermes_cli.config_store import _bind_scope_if_available
@@ -115,6 +115,10 @@ def load_policy_config(home: Path) -> dict[str, Any]:
     with scope:
         raw = read_policy_layer(get_config_backend(), home)
         managed = managed_scope.load_managed_config(strict=True, fresh=True)
+        # A blank managed setting must not replace a profile's explicit opt-out.
+        pins = managed.get("plugins")
+        if isinstance(pins, dict) and pins.get("auto_update_notifications") is None:
+            pins.pop("auto_update_notifications", None)
         return _effective(raw, managed=managed)
 
 

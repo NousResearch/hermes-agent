@@ -226,9 +226,19 @@ const TABLE_LINK_RE = new RegExp(
   '`[^`]+`' + // code spans keep their text and never link
     `|(?<!!)\\[((?:[^\\[\\]]|\\[[^\\[\\]]*\\])+)\\]\\(${MD_URL_RE}\\)` +
     '|<((?:https?:\\/\\/|mailto:)[^>\\s]+)>' +
-    `|(https?:\\/\\/[^\\s<\`${CELL_BREAK}]*[^\\s<\`${CELL_BREAK}*_),.;:!?])`,
+    `|(https?:\\/\\/[^\\s<\`${CELL_BREAK}]+)`,
   'g'
 )
+
+/** Where a bare URL ends, by prose's rule: before closing punctuation, and before the mark of an emphasis around it. */
+const bareUrlEnd = (before: string, run: string): string => {
+  const trim = (value: string) => value.replace(/[),.;:!?]+$/g, '')
+  const url = trim(run)
+  const mark = /(?:\*{1,2}|_{1,2}|~~|==)$/.exec(url)?.[0]
+  const opened = mark && new RegExp(`(?<![\\w*_~=])${mark.replaceAll('*', '\\*')}(?=[^\\s*_~=]|$)`).test(before)
+
+  return opened ? trim(url.slice(0, -mark.length)) : url
+}
 
 const linkRun = (url: string, label: string) => `\x1b]8;;${url}\x07${label}\x1b]8;;\x07`
 
@@ -239,18 +249,21 @@ const tableCell = (raw: string): CellLine[] => {
   const targets: string[] = []
 
   // `ESC <index>;label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
-  // The index travels along because stripping may drop a whole marked link.
+  // The index travels along because stripping may drop a whole marked link. A URL shown as itself has no label
+  // here, so stripping cannot take the `__` out of `#object.__init__`.
   const marked = raw
     .replaceAll('\x1b', '')
     .replace(CODE_OR_BREAK_RE, (span, ticks?: string) => (ticks ? span : CELL_BREAK))
-    .replace(TABLE_LINK_RE, (match, label, href, auto, bare) => {
+    .replace(TABLE_LINK_RE, (match, label, href, auto, bare, offset: number, cell: string) => {
       if (match.startsWith('`')) {
         return match
       }
 
-      targets.push(sanitizeTerminalText(normalizeExternalUrl(href ?? auto ?? bare)))
+      const url = bare ? bareUrlEnd(cell.slice(0, offset), bare) : (href ?? auto)
+      const authored = authoredLabel(label)
+      targets.push(sanitizeTerminalText(normalizeExternalUrl(url)))
 
-      return `\x1b${targets.length - 1};${authoredLabel(label) ?? urlAsText(targets.at(-1)!)}\x1b`
+      return `\x1b${targets.length - 1}${authored ? `;${authored}` : ''}\x1b${bare ? bare.slice(url.length) : ''}`
     })
 
   const lines: CellLine[] = [{ text: '', urls: [] }]
@@ -258,10 +271,11 @@ const tableCell = (raw: string): CellLine[] => {
   stripInlineMarkup(marked)
     .split('\x1b')
     .forEach((part, i) => {
-      const [, index, label] = (i % 2 && /^(\d+);([^]*)$/.exec(part)) || []
+      const [, index, label] = (i % 2 && /^(\d+)(?:;([^]*))?$/.exec(part)) || []
       const url = index ? targets[Number(index)] : undefined
+      const shown = label ?? (url ? urlAsText(url) : part)
 
-      ;(label ?? part).split(CELL_BREAK).forEach((text, li) => {
+      shown.split(CELL_BREAK).forEach((text, li) => {
         if (li) {
           lines.push({ text: '', urls: [] })
         }

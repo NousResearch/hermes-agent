@@ -488,6 +488,32 @@ describe('renderTable link pairing', () => {
   })
 })
 
+describe('renderTable bare URLs', () => {
+  it.each([
+    ['https://x.example/t?k=abc_', 'https://x.example/t?k=abc_'],
+    ['https://x.example/t?k=abc==', 'https://x.example/t?k=abc=='],
+    ['https://x.example/ref#object.__init__', 'https://x.example/ref#object.__init__'],
+    ['~~https://x.example/a~~', 'https://x.example/a'],
+    ['**see https://x.example/a**.', 'https://x.example/a'],
+    ['_see https://x.example/a_', 'https://x.example/a'],
+    ['https://x.example/a<br>next', 'https://x.example/a']
+  ])('links %s to the address prose would open', (cell, target) => {
+    const render = (text: string) =>
+      renderAnsi(
+        React.createElement(Box, { width: 200 }, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text }))
+      )
+
+    const targets = (out: string) =>
+      [...new Set([...out.matchAll(new RegExp(`${ESC}\\]8;[^;${BEL}]*;([^${BEL}${ESC}]+)`, 'g'))].map(m => m[1]))]
+
+    const table = render(`| Site | N |\n|---|---|\n| ${cell} | x |`)
+
+    expect(targets(table)).toEqual([target])
+    expect(targets(render(cell))).toEqual([target])
+    expect(stripAnsi(table.replace(OSC_RE, '')).replace(CSI_RE, '')).toContain(target)
+  })
+})
+
 describe('renderTable CJK width alignment', () => {
   it('column starts share the same display offset across CJK rows', async () => {
     const { stringWidth } = await import('@hermes/ink')

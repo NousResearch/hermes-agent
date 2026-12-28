@@ -35,7 +35,7 @@ def rewritten_held_row_ids(holder: StoreHolder, session_id: str, held: list[dict
     covering every owned column including assistant ``tool_calls`` arguments. Absent or inactive
     rows are NOT reported — that is the activity check's job and it has its own fallback rules.
     Every model-transcript role is compared (user/assistant/tool): the callers gate the FULL
-    writer (``archive_and_compact`` via the prune fallback and micro-compaction), which re-inserts
+    writer (``archive_and_compact`` via the prune fallback), which re-inserts
     held rows of those roles verbatim — a concurrently rewritten user row (``set_user_message_content``,
     the repair batch's in-place rewrite) is as much a lost race as a rewritten tool result (#124102).
     Bookkeeping roles (``session_meta``/``system``) never reach the model-facing list and stay excluded.

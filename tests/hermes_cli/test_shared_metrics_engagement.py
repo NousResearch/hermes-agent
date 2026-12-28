@@ -193,19 +193,6 @@ def test_only_compression_joins_segments_and_the_retired_segment_closes_at_hand_
     assert not runtime._lineages and not runtime._lineage_of and not runtime._sessions
 
 
-def test_compression_commit_hands_the_segment_off(monkeypatch):
-    """The committed rotation (and a stale agent adopting the live tip) is the hand-off seam."""
-    from types import SimpleNamespace
-
-    from agent import conversation_compression
-
-    calls = []
-    monkeypatch.setattr(relay_shared_metrics, "rotate_segment", lambda old, new: calls.append((old, new)))
-    agent = SimpleNamespace(context_compressor=SimpleNamespace(), platform="cli", _gateway_session_key=None)
-    conversation_compression._notify_context_engine_compression_complete(agent, new_session_id="s1c", old_session_id="s1")
-    assert calls == [("s1", "s1c")]
-
-
 def test_switch_and_undo_right_after_a_rotation_reach_the_conversation(direct_runtime, tmp_path):
     """/model or /undo on the rotated-to id before it served a turn still sees the conversation."""
     from hermes_cli.observability.shared_metrics_events import record_model_switch

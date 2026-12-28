@@ -16,6 +16,7 @@ from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 from agent import secret_scope
 from agent.i18n import t
 from agent.runtime_scope import bind_profile_scope
+from hermes_cli import mcp_startup
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
 from tools.mcp import errors as _errors
@@ -507,6 +508,8 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
     if _was_interrupted:
         _set_interrupt(False)
     try:
+        if mcp_startup.discovery_stopped():  # after the clear: a later stop finds the wait below
+            raise InterruptedError("this discovery was stopped before it connected")
         cap = _discovery_connect_concurrency() or len(new_servers) or 1
         waves = max(1, -(-len(new_servers) // cap))
         timeout = min(120 * waves, _models._MCP_DISCOVERY_PASS_MAX_SEC)
@@ -515,7 +518,10 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
         how = "timed out" if isinstance(_e, TimeoutError) else "interrupted"
         with _store.lock:
             stale = [n for n in new_servers if _server_key(n) in _store.connecting]
-            if stale:
+            if stale and mcp_startup.discovery_stopped():  # not a failure: no error, no retry cooldown
+                for _sn in stale:
+                    _store.connecting.discard(_server_key(_sn))
+            elif stale:
                 logger.warning("MCP discovery %s while %d server(s) were still connecting; clearing stale "
                                "connecting set: %s", how, len(stale), ", ".join(stale))
                 for _sn in stale:
@@ -657,6 +663,8 @@ def _discover_mcp_tools(allowed_mcp_names: Optional[list[str]]) -> list[str]:
         return []
     cookie = _acquire_discovery_lock_with_retry()
     try:
+        if mcp_startup.discovery_stopped():  # its config may be stale: a successor's servers are not its to judge
+            raise InterruptedError("this discovery was stopped before it connected")
         with _store.lock:
             keys = {name: _resolve_server_key(name) for name in servers}
             new_server_names = [name for name, cfg in servers.items()

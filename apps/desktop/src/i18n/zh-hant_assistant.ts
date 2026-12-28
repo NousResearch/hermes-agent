@@ -385,6 +385,10 @@ export const zhHantAssistant = {
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
       },
+      fileEdit: {
+        title: '允許此檔案變更？',
+        partial: '此變更過長，無法完整顯示：中間部分已省略。'
+      },
       schedule: {
         title: '排定此工作？',
         allowSession: '在此對話中允許',
@@ -482,6 +486,10 @@ export const zhHantAssistant = {
       failedOne: '1 個步驟失敗',
       failedMany: count => `${count} 個步驟失敗`,
       statusRunning: '執行中',
+      delegateDone: (done, total) => `已完成 ${done}/${total}`,
+      delegateRunning: count => `${count} 個執行中`,
+      delegateWaiting: count => `${count} 個等待中`,
+      delegateCancelled: count => `${count} 個已取消`,
       statusError: '錯誤',
       statusRecovered: '已復原',
       statusDone: '完成',

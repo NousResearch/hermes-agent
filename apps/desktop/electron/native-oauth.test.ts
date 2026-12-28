@@ -23,6 +23,7 @@ import {
   parseLoopbackCallback,
   parseStoredTokenSet,
   parseTokenResponse,
+  requestNativeTokens,
   resolveLoginStrategy,
   statusSupportsNativeFlow,
   tokenNeedsRefresh
@@ -256,6 +257,28 @@ test('parseTokenResponse tolerates an absent refresh token / expiry', () => {
 
   assert.equal(t.refreshToken, '')
   assert.equal(t.expiresAt, 0)
+})
+
+test.each([
+  ['only the header', { 'X-Hermes-Login-Id': 'native:h' }, undefined, 'native:h'],
+  ['only the body (v1.1.0)', {}, 'native:b', 'native:b'],
+  ['neither (v1.0.8)', {}, undefined, undefined],
+  ['both', { 'x-hermes-login-id': 'native:h' }, 'native:b', 'native:h'],
+  ['an empty header', { 'x-hermes-login-id': '' }, 'native:b', 'native:b']
+])('requestNativeTokens reads the login id from %s', async (_case, headers, inBody, loginId) => {
+  const tokens = await requestNativeTokens(
+    async (_url, _body, opts) => {
+      opts.onHeaders(headers)
+
+      return { access_token: 'AT', ...(inBody && { login_id: inBody }) }
+    },
+    'https://gw.example.com/auth/native/refresh',
+    {},
+    10_000
+  )
+
+  assert.equal(tokens.accessToken, 'AT')
+  assert.equal(tokens.loginId, loginId)
 })
 
 test('parseStoredTokenSet maps the encrypted on-disk camelCase shape', () => {

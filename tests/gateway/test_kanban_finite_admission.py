@@ -137,7 +137,7 @@ def test_durable_kanban_admission_preserves_headless_policy_in_worker(kanban_own
             policy = policy_for_source(owner.runner, authority.sessions[sid].source)
             assert policy.source == 'kanban'
             frame = _bootstrap(authority, SessionRef(authority.profile_id, sid), admission_row(rows[0]), policy,
-                               {'execution_id': 'probe'})
+                               {'execution_id': 'probe', 'session_id': sid})
             with worker_turn_scope(frame):
                 assert _is_single_query_approval_context(), 'persisted card must reach worker as single-query'
                 result = request_tool_approval('execute_code', 'headless test',
@@ -303,7 +303,7 @@ def test_a_kanban_worker_pushes_its_branch_but_never_main(kanban_owner):
             verdicts = []
             for admitted in (row, pre_finite):
                 frame = _bootstrap(authority, SessionRef(authority.profile_id, sid), admitted, policy,
-                                   {'execution_id': 'probe'})
+                                   {'execution_id': 'probe', 'session_id': sid})
                 with worker_turn_scope(frame):
                     verdicts.append({command: check_all_command_guards(command, 'local')['approved']
                                      for command in ('git push origin feature-x', 'git push origin main',

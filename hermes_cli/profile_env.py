@@ -16,6 +16,7 @@ from typing import Optional
 import hermes_constants
 from hermes_cli import dotenv_parser as _dotenv_parser
 from hermes_cli import profiles_run_elsewhere
+from home_retirement import per_home
 
 
 # Genuinely-global env vars: process/deployment settings, NOT profile secrets.
@@ -99,8 +100,8 @@ def is_process_home(hermes_home: Path) -> bool:
 # invalidate_env_cache()`` calls it for Hermes's own .env writers.
 # Decoding and tokenizing belong to ``hermes_cli.dotenv_parser``; this module keeps only the cache.
 
-_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
 _ENV_FILE_CACHE_LOCK = threading.Lock()
+_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = per_home(OrderedDict(), _ENV_FILE_CACHE_LOCK)
 _ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
 # Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
 _ENV_FILE_GENERATION = 0

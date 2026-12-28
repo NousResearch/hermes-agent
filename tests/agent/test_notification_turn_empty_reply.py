@@ -232,6 +232,7 @@ class TestNotificationQuietExit:
         # turn; never the "(empty)" failure sentinel.
         assert [m["role"] for m in messages] == ["user", "assistant"]
         assert messages[-1]["content"] == ter.MACHINERY_NO_REPLY_ROW == "[SILENT]"
+        assert messages[-1]["display_kind"] == "hidden"
         assert not messages[-1].get("_empty_terminal_sentinel")
         assert not messages[-1].get("_empty_recovery_synthetic")
 

@@ -66,15 +66,18 @@ it.each(REFUSALS)('explains a lender refusing with %s in words, not its code, an
     mini: method => method === 'groups.capabilities' ? capabilities : undefined
   })
   const { baseElement } = render(<CreateGroupChatDialog onClose={vi.fn()} open roster={roster} />)
-  await waitFor(() => expect(request.mock.calls.some(call => call[0]?.connectionId === 'mini')).toBe(true))
+  await waitFor(() => expect(request.mock.calls.some(call => call[0]?.connectionId === 'local')).toBe(true))
   await act(async () => {})
   const rows = [...baseElement.querySelectorAll('[data-bot-face="default"]')]
   fireEvent.click(box(rows[0]))
   fireEvent.click(box(rows[1]))
-  const note = await waitFor(() => baseElement.querySelector('[data-group-engine="unavailable"]')!)
+  await waitFor(() => expect(baseElement.querySelector('[data-group-engine="unavailable"]')).not.toBeNull())
+  const note = baseElement.querySelector('[data-group-engine="unavailable"]')!
   const words = CANONICAL_GROUP_LOCALES.en
   expect(baseElement.querySelector('[data-group-engine="desktop"]')).toBeNull()
-  expect(note.textContent).toContain(words.peerTargetSetup.replace('{connection}', 'Mac Mini').replace('{reason}', words[key]))
+  // Every lender here is an older Hermes: updating it is the first advice, since a current one needs no setup.
+  const advice = ['peerSetupUpdate', 'peerSetupGeneric'].includes(key) ? words.peerTargetSetup : words.peerUpdateFirst
+  expect(note.textContent).toContain(advice.replace('{connection}', 'Mac Mini').replace('{reason}', words[key]))
   expect(note.textContent).not.toMatch(rawCode)
   expect(note.textContent).not.toMatch(/[{}]/)
 })

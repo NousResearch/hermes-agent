@@ -583,6 +583,13 @@ WAKE_NOTICE_KINDS = {"hook_wake": WakeNoticeKind(_format_hook_wake, hook_wake_di
 OPT_IN_WAKE_TYPES = frozenset({"async_delegation", *(t for t, kind in WAKE_NOTICE_KINDS.items() if kind.opt_in)})
 
 
+def wakes_when_off(evt: dict) -> bool:
+    """Whether the gateway still delivers *evt* under ``background_process_notifications: off``: an opt-in
+    wake, or the input-wait notice of a job whose exit ``off`` still delivers (``_watch_process``), since
+    blocked at a prompt it would never reach that exit."""
+    return evt.get("type") in OPT_IN_WAKE_TYPES or bool(evt.get("input_wait") and evt.get("notify_on_complete"))
+
+
 HEARTBEAT_DISPLAY_KIND = "hidden"  # a wake, not a message: no surface paints the row
 HEARTBEAT_OUTPUT_CHARS = 2000
 

@@ -45,7 +45,7 @@ from terminal_backends.process_registry_results import (
     save_completed_result, secret_hider)
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
-from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
+from terminal_backends.process_registry_wsl import _WSL_CHAIN_NOTE, _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
 from terminal_backends.process_registry_input_wait import InputWaitState, ProcessInputWaitMixin
 from terminal_backends.process_stdin.command_check import checked
@@ -248,13 +248,6 @@ _CHECKPOINT_DEFAULTS = {
     for f in ProcessSession.__dataclass_fields__.values()
     if f.name in _CHECKPOINT_FIELDS
 }
-
-
-_WSL_CHAIN_NOTE = (
-    "Spawned via a wsl[.exe] launcher: the recorded host PID is the short-lived "
-    "launcher, not the Linux-side workers. Inspect them with `wsl -e ps` / "
-    "`wsl --list --running` from the host."
-)
 
 
 class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
@@ -1807,10 +1800,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 return {"status": "error", "error": stdin_unavailable_error(session)}
             else:
                 refused = pipe_op(session.process.stdin)
-            if refused:
-                return refused  # nothing reached the process: a queued input-wait notice still stands
-            self._input_taken(session)  # an input-wait notice still queued is answered now
-            return ok
+            if not refused:  # a refusal typed nothing, so a queued input-wait notice still stands
+                self._input_taken(session)  # an input-wait notice still queued is answered now
+            return refused or ok
         except Exception as e:
             return {"status": "error", "error": str(e)}
 

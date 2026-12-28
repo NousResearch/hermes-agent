@@ -512,17 +512,17 @@ describe('kanban desktop board: navigation to off-screen linked cards', () => {
 
     bandStep(UP)
 
-    expect(bandButton(UP)?.getAttribute('aria-label'), 'the previous button names its position').toBe(
-      'Previous linked card (2 of 3)'
+    expect(bandButton(UP)?.getAttribute('aria-label'), 'the previous button names its own target').toBe(
+      'Previous linked card (1 of 3)'
     )
-    expect(bandButton(DOWN)?.getAttribute('aria-label'), 'the next button names its position').toBe(
-      'Next linked card (2 of 3)'
+    expect(bandButton(DOWN)?.getAttribute('aria-label'), 'the next button names its own target').toBe(
+      'Next linked card (3 of 3)'
     )
     expect(bandButton(UP)?.getAttribute('title'), 'the previous button explains its action on hover').toBe(
-      'Previous linked card (2 of 3)'
+      'Previous linked card (1 of 3)'
     )
     expect(bandButton(DOWN)?.getAttribute('title'), 'the next button explains its action on hover').toBe(
-      'Next linked card (2 of 3)'
+      'Next linked card (3 of 3)'
     )
     expect(
       h.bandRoot()?.querySelector('button[data-nav-count]')?.getAttribute('title'),

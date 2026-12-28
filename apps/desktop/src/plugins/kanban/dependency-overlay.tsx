@@ -818,7 +818,11 @@ function EdgeNavBand({
   const backLabel = k.dependencyNavBackLabel(sourceTitle, pos, total)
 
   const stepButton = (down: boolean) => {
-    const label = down ? k.dependencyNavNextLabel(pos, total) : k.dependencyNavPrevLabel(pos, total)
+    const index = stepIndex(nav, down)
+    const targetPos = index >= 0 ? index + 1 : pos
+    const label = down
+      ? k.dependencyNavNextLabel(targetPos, total)
+      : k.dependencyNavPrevLabel(targetPos, total)
 
     return (
       <Tip label={label}>
@@ -826,7 +830,7 @@ function EdgeNavBand({
           aria-keyshortcuts={down ? downKey : upKey}
           aria-label={label}
           className="flex size-6 items-center justify-center rounded border border-(--ui-stroke-tertiary) bg-(--ui-bg-elevated) text-(--ui-text-tertiary) hover:text-foreground disabled:opacity-40"
-          disabled={stepIndex(nav, down) < 0}
+          disabled={index < 0}
           onClick={() => stepNav(nav, down, hover, cards)}
           title={label}
           type="button"

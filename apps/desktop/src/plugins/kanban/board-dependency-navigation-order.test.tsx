@@ -381,10 +381,22 @@ describe('desktop board: linked cards off screen follow one reading order', () =
     step(DOWN)
 
     expect(stepButton(DOWN)?.getAttribute('aria-label'), 'the next button names its position').toBe(
-      'Next linked card (4 of 6)'
+      'Next linked card (5 of 6)'
     )
     expect(stepButton(UP)?.getAttribute('aria-label'), 'the previous button names its position').toBe(
-      'Previous linked card (4 of 6)'
+      'Previous linked card (3 of 6)'
+    )
+  })
+
+  it('gives the previous and next buttons their own target position from the source', async () => {
+    await openReading()
+    h.hoverAndDraw('t_s')
+
+    expect(stepButton(UP)?.getAttribute('aria-label'), 'the previous button names its own target').toBe(
+      'Previous linked card (3 of 6)'
+    )
+    expect(stepButton(DOWN)?.getAttribute('aria-label'), 'the next button names its own target').toBe(
+      'Next linked card (4 of 6)'
     )
   })
 

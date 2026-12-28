@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional, Union
 from cron.jobs import effective_job_state
 
 import hermes_time
-from hermes_constants import hermes_home_key
 
 # Logger parity with the origin module.
 logger = logging.getLogger("tools.cronjob_tools")
@@ -115,10 +114,9 @@ def withholds_saved_memory(job: dict[str, Any]) -> bool:
     """Whether the job's run must not carry MEMORY.md / USER.md (``privacy.private_memory``). A job follows the
     chat it was made in, so nobody gets by schedule what their own chat withholds. One made or changed by a run
     without the memory says so itself: ``/bg``, a room turn or another job leaves no origin. Any other without
-    a messaging origin (CLI, app, API) is the owner's own; a chat the gateway no longer knows proves nothing:
-    withheld."""
+    a messaging origin (CLI, app, API) is the owner's own."""
     from cron.scheduler_delivery import _resolve_origin
-    from gateway.owner_privacy import privacy_setting_on
+    from gateway.owner_privacy import known_owner_chat, privacy_setting_on
     from gateway.session_cron import current_execution
 
     if job.get("withhold_saved_memory") is True:
@@ -127,28 +125,8 @@ def withholds_saved_memory(job: dict[str, Any]) -> bool:
     if origin is None or str(origin["platform"]).lower() == "local" or not privacy_setting_on("private_memory"):
         return False
     execution = current_execution()
-    if execution is None:
-        return True
-    runner = execution[0].runner
-    chat = (str(origin["platform"]).lower(), str(origin["chat_id"]))
-    sources = [
-        runner._restored_source(entry) for entry in runner.session_store.list_sessions()
-        if entry.origin is not None and entry.origin.platform is not None
-        and (entry.origin.platform.value, str(entry.origin.chat_id)) == chat
-        # A lane Hermes opened itself (a handoff, a cron thread) names no person.
-        and not str(entry.origin.user_id or "").startswith("system:")]
-    own = [source for source in sources if _served_by_this_profile(runner, source)]
-    return not own or not all(runner._is_private_owner_chat(source) for source in own)
-
-
-def _served_by_this_profile(runner: Any, source: Any) -> bool:
-    """Another profile's bot may serve the same chat under its own admin list; it says nothing about this job."""
-    from gateway.profile_routing import ProfileRouteRejected
-    try:
-        home = runner._profile_scope_key_for_source(source)
-    except ProfileRouteRejected:  # a session left by a profile this gateway no longer serves
-        return False
-    return home is None or hermes_home_key(home) == hermes_home_key()
+    return execution is None or not known_owner_chat(
+        execution[0].runner, str(origin["platform"]), origin["chat_id"], origin.get("user_id"))
 
 
 def _local_delivery_notice(job: dict[str, Any], user_deliver: Optional[str]) -> Optional[str]:

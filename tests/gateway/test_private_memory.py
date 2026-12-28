@@ -273,7 +273,12 @@ def _job_withholds(runner, job, sources):
     ("-100", [_source(), _WITHHELD["owner-in-group"]], True),
     ("999", [_source()], True),
     (_OWNER, [_source(), _source("system:cron", chat_id=_OWNER)], False),
-], ids=["owner-dm", "guest-dm", "group", "unknown-chat", "owner-dm-with-system-lane"])
+    # A cron delivery can open a direct chat's session without naming its person.
+    (_OWNER, [_source(), _source(None, chat_id=_OWNER)], False),
+    (_GUEST, [_source(_GUEST), _source(None, chat_id=_GUEST)], True),
+    (_OWNER, [_source(None, chat_id=_OWNER)], True),
+], ids=["owner-dm", "guest-dm", "group", "unknown-chat", "owner-dm-with-system-lane", "owner-dm-with-unnamed-lane",
+        "guest-dm-with-unnamed-lane", "unnamed-lane-only"])
 def test_a_job_follows_the_chat_it_was_made_in(runner, chat_id, known, withheld):
     assert _job_withholds(runner, _job(chat_id), known) is withheld
 
@@ -381,3 +386,57 @@ def test_a_turn_inside_a_withheld_turn_is_withheld(home):
     with turn_job_proposals(outer), turn_job_proposals(inner):
         assert memory_withheld() is True
     assert memory_withheld() is False
+
+
+@pytest.mark.parametrize("person,chat_type,withheld", [
+    (_OWNER, "dm", False), (_GUEST, "dm", True), (None, "dm", True), (_OWNER, "group", True),
+], ids=["owner", "guest", "nobody", "owner-in-group"])
+def test_a_job_made_under_a_cron_delivery_belongs_to_who_made_it(runner, person, chat_type, withheld):
+    """The owner's reply in a thread a delivery opened keeps that session's ``system:cron`` origin."""
+    job = _job("D1")
+    job["origin"]["user_id"] = person
+    lane = _source("system:cron", chat_type, chat_id="D1", thread_id="7")
+    assert _job_withholds(runner, job, [lane]) is withheld
+    assert lane.user_id == "system:cron"  # the stored session is not rewritten
+
+
+@pytest.mark.parametrize("person,chat_type,withheld", [
+    (_OWNER, "dm", False), (_GUEST, "dm", True), (None, "dm", True), (_OWNER, "group", True),
+], ids=["owner", "guest", "nobody-yet", "owner-in-group"])
+def test_a_handoff_turn_follows_the_chat_it_lands_in(runner, home, person, chat_type, withheld):
+    """Hermes sends the handoff turn itself; the real session store knows whose chat it is."""
+    from gateway.session import SessionStore
+
+    runner.session_store = SessionStore(home / "sessions", runner.config)
+    if person:
+        runner.session_store.get_or_create_session(_source(person, chat_type, chat_id="c1"))
+    handoff = _source("system:handoff", chat_type, chat_id="c1")
+    runner.session_store.get_or_create_session(handoff)
+    assert _turn_kwargs(runner, handoff)["withhold_saved_memory"] is withheld
+
+
+def test_a_direct_chat_whose_platform_names_nobody_follows_the_owner_rule(runner):
+    """Without an admin list every direct chat is an owner's, one with no sender id included."""
+    runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok-TEST")})
+    assert _job_withholds(runner, _job("c1"), [_source(None, chat_id="c1")]) is False
+    assert _job_withholds(runner, _job("c1"), [_source(None, "group", chat_id="c1")]) is True
+
+
+def test_a_group_chat_member_on_this_gateway_withholds(hosted_owner, home, runner, monkeypatch):
+    """A room member's session is a local "dm", told apart only by the policy its creation stored."""
+    from gateway.owner_privacy import withholds_saved_memory
+    from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
+    from gateway.session_policy import policy_for_source, policy_scope
+
+    authority, loop, principal, _ = hosted_owner
+    rpc = HostedRoomAuthorityRPC(authority, loop, principal=principal, room_id="room", member_id="m",
+                                 profile="owned", authorize=lambda *_: True)
+    sid = rpc.create(profile="owned", source="bot_room", title="Group: room")["session_id"]
+    source = authority.sessions[sid].source
+    assert withholds_saved_memory(runner, source) is False  # outside its turn it is any local chat
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda *_: {"model": {"default": "fixture"}})
+    authority.runner._adapter_for_source = lambda _source: authority.runner.adapters[Platform.LOCAL]
+    with policy_scope(policy_for_source(authority.runner, source), authority=authority):
+        assert withholds_saved_memory(runner, source) is True
+        (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+        assert withholds_saved_memory(runner, source) is False

@@ -6,9 +6,12 @@ USER.md) share one reader and one owner rule, ``GatewayStatusCommandsMixin._is_p
 
 from __future__ import annotations
 
+import copy
 import logging
 from contextlib import AbstractContextManager, nullcontext
-from typing import Any, Callable
+from typing import Any, Callable, Optional
+
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger("gateway.run")
 
@@ -43,15 +46,55 @@ def privacy_setting_on(key: str, scope: Callable[[], AbstractContextManager] = n
 
 def withholds_saved_memory(runner: Any, source: Any) -> bool:
     """Whether an agent built for *source* must not carry MEMORY.md / USER.md (``privacy.private_memory``).
-    Call it inside the profile scope the agent is built in. A turn another gateway's group room sent here
-    arrives as an API "dm", but its reply goes to the room."""
+    Call it inside the profile scope the agent is built in. A Group Chat member's turn arrives as a local or
+    API "dm", but its reply goes to the room; a turn Hermes opened itself (a handoff) belongs to its chat."""
+    from gateway.session_api_turn import api_execution
+    from gateway.session_policy import active_policy
+    execution = api_execution.get()
+    settings = execution["settings"] if execution is not None else {}
     if not privacy_setting_on("private_memory"):
         return False
-    from gateway.session_api_turn import api_execution
-    execution = api_execution.get()
-    if execution is not None and execution["settings"].get("room_dispatch") is not None:
+    policy = active_policy()
+    if settings.get("room_dispatch") is not None or (policy is not None and policy.source == "bot_room"):
         return True
+    if str(source.user_id or "").startswith("system:"):
+        return not known_owner_chat(runner, source.platform.value, source.chat_id)
     return not runner._is_private_owner_chat(source)
+
+
+def _names_no_person(source: Any) -> bool:
+    return str(getattr(source, "user_id", None) or "system:").startswith("system:")
+
+
+def known_owner_chat(runner: Any, platform: str, chat_id: Any, person: Optional[str] = None) -> bool:
+    """Whether this profile's sessions in a chat all belong to the owner's private chat, for a turn or job that
+    does not come from a person. Sessions Hermes opened itself (a handoff, a cron delivery) say what kind of
+    chat it is but not whose: they count for *person*, who is known to have written there, and only when no
+    session names anyone. A chat the gateway does not know is nobody's."""
+    chat = (platform.lower(), str(chat_id))
+    sources = [
+        runner._restored_source(entry) for entry in runner.session_store.list_sessions()
+        if entry.origin is not None and entry.origin.platform is not None
+        and (entry.origin.platform.value, str(entry.origin.chat_id)) == chat]
+    own = [source for source in sources if _served_by_this_profile(runner, source)]
+    named = [source for source in own if not _names_no_person(source)]
+    if not named and person:
+        named = [copy.copy(source) for source in own]
+        for source in named:
+            source.user_id = person
+    # A platform that names no sender in a direct chat leaves only such sessions.
+    named = named or [source for source in own if not source.user_id]
+    return bool(named) and all(runner._is_private_owner_chat(source) for source in named)
+
+
+def _served_by_this_profile(runner: Any, source: Any) -> bool:
+    """Another profile's bot may serve the same chat under its own admin list; it says nothing about this one."""
+    from gateway.profile_routing import ProfileRouteRejected
+    try:
+        home = runner._profile_scope_key_for_source(source)
+    except ProfileRouteRejected:  # a session left by a profile this gateway no longer serves
+        return False
+    return home is None or hermes_home_key(home) == hermes_home_key()
 
 
 def forkable_agent(runner: Any, source: Any, session_key: str) -> Any:

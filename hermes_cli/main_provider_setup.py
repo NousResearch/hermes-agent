@@ -584,9 +584,10 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
         entry.pop("model", None)
     if api_mode:
         entry["transport"] = api_mode
-    else:
+        entry.pop("api_mode", None)
+    elif api_mode == "":  # explicit auto-detect; None leaves the stored mode alone
         entry.pop("transport", None)
-    entry.pop("api_mode", None)
+        entry.pop("api_mode", None)
 
     if model and context_length:
         _ensure_dict_section(entry, "models")[model] = {"context_length": context_length}

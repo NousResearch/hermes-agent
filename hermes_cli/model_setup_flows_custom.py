@@ -245,7 +245,7 @@ def _model_flow_custom(config):
 
     # Auto-save to custom_providers so it appears in the menu next time
     _save_custom_provider(effective_url, effective_key, model_name or "", context_length=context_length,
-                          name=display_name, api_mode=api_mode, key_env=custom_key_env)
+                          name=display_name, api_mode=api_mode or "", key_env=custom_key_env)
     if shared_key_envs:  # e.g. a providers.<name> row for this endpoint, still on a variable it shares
         from hermes_cli.config import load_config, save_config
         from hermes_cli.config_secret_refs import repoint_endpoint_key_env
@@ -479,6 +479,6 @@ def _model_flow_named_custom(config, provider_info):
             save_config(cfg)
     else:
         # Save model name to the custom_providers entry for next time
-        _save_custom_provider(base_url, config_api_key, model_name, api_mode=api_mode)
+        _save_custom_provider(base_url, config_api_key, model_name, name=name, api_mode=api_mode)
 
     _say(f"\n✅ Model set to: {model_name}", f"   Provider: {name} ({base_url})")

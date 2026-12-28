@@ -31,8 +31,8 @@ OUTPUT = DOCS / "reference" / "settings.md"
 # Flags that override one setting for one launch -> the setting. Not listed: a flag that saves its value
 # (``hermes webapp --port``) or that has no setting behind it.
 FLAGS: dict[str, str] = {
-    "--model": "model",
-    "--provider": "model",
+    "--model": "model.default",
+    "--provider": "model.provider",
     "--reasoning": "agent.reasoning_effort",
     "--max-turns": "agent.max_turns",
     "--run-budget": "agent.run_budget_seconds",
@@ -45,6 +45,13 @@ FLAGS: dict[str, str] = {
     "--native": "display.tui_native",
 }
 
+# Fields of the ``model:`` section. DEFAULT_CONFIG ships it as an empty string, so its walk cannot see them.
+MODEL_FIELDS = (
+    "aliases", "api_key", "api_mode", "auth_mode", "base_url", "codex_bin", "context_length", "default",
+    "default_headers", "entra", "extra_headers", "key_env", "lmstudio_load_mode", "ollama_num_ctx", "openai_runtime",
+    "persist_switch_by_default", "provider", "reasoning_efforts", "streaming", "supports_vision",
+    "switch_context_confirm_tokens")
+
 # (setting, variable, the variable beats config.yaml or a note when neither side always wins, file that reads it)
 SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("agent.max_turns", "HERMES_MAX_ITERATIONS", False, "gateway/run.py"),
@@ -55,6 +62,7 @@ SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("cron.session_db_timeout_seconds", "HERMES_CRON_SESSION_DB_TIMEOUT", True, "cron/scheduler_script.py"),
     ("display.busy_steer_ack_enabled", "HERMES_GATEWAY_BUSY_STEER_ACK_ENABLED", True, "gateway/run.py"),
     ("display.language", "HERMES_LANGUAGE", True, "agent/i18n.py"),
+    ("model.provider", "HERMES_INFERENCE_PROVIDER", False, "hermes_cli/runtime_provider.py"),
     ("gateway.platform_connect_timeout", "HERMES_GATEWAY_PLATFORM_CONNECT_TIMEOUT", True, "gateway/run.py"),
     ("gateway.respawn_storm.max_starts", "HERMES_GATEWAY_MAX_STARTS", True, "hermes_cli/gateway.py"),
     ("gateway.respawn_storm.window_seconds", "HERMES_GATEWAY_START_WINDOW_S", True, "hermes_cli/gateway.py"),
@@ -128,14 +136,15 @@ def settings() -> list[tuple[tuple[str, ...], Any]]:
 
 
 def without_default(defaults: set[str]) -> list[str]:
-    """Settings Hermes reads that ``DEFAULT_CONFIG`` leaves out: the known roots, the declared runtime
-    keys, and any key that has a flag or a variable."""
+    """Settings Hermes reads that ``DEFAULT_CONFIG`` leaves out: the known roots, the ``model:`` fields, the
+    declared runtime keys, and any key that has a flag or a variable."""
     from hermes_cli.config import _EXTRA_KNOWN_ROOT_KEYS
     from hermes_cli.config_runtime_keys import CORE_RUNTIME_KEYS
     from tools.tool_backend_helpers import selection_config_keys
 
     sections = {key.split(".")[0] for key in defaults}
-    read = {*_EXTRA_KNOWN_ROOT_KEYS, *CORE_RUNTIME_KEYS, *selection_config_keys(), *environment(), *FLAGS.values()}
+    read = {*_EXTRA_KNOWN_ROOT_KEYS, *CORE_RUNTIME_KEYS, *selection_config_keys(), *environment(), *FLAGS.values(),
+            *(f"model.{field}" for field in MODEL_FIELDS)}
     return sorted(key for key in read - defaults if key not in sections)
 
 

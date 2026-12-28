@@ -92,6 +92,8 @@ Routes define how different webhook sources are handled. Each route is a named e
 | `deliver_only` | No | If `true`, skip the agent entirely — the rendered `prompt` template becomes the literal message that gets delivered. Zero LLM cost, sub-second delivery. See [Direct Delivery Mode](#direct-delivery-mode) for use cases. Requires `deliver` to be a real target (not `log`). |
 | `cron_job` | No | Fire an existing cron job (by ID or name) on each event instead of starting a fresh webhook agent session. The rendered `prompt` becomes transient per-run context; the job's own prompt, skills, model, and delivery settings apply. Mutually exclusive with `deliver_only`. See [Event-Triggered Cron Jobs](#event-triggered-cron-jobs). |
 | `coalesce` | No | Debounce rapid distinct events on the same logical entity into one agent run. Block with a required `key` (payload field or template identifying the entity, e.g. `pull_request.number`), optional `window_seconds` (quiet window, default 30) and `max_wait_seconds` (dispatch cap, default 300). See [Event Coalescing](#event-coalescing). Mutually exclusive with `deliver_only` and `cron_job`. |
+| `single_flight` | No | If `true`, one session per entity: an event that arrives while the entity's run is live queues inside it as the next turn instead of starting a sibling session. Requires `coalesce.key` (the entity name). See [Per-Entity Single-Flight](#per-entity-single-flight). Mutually exclusive with `deliver_only` and `cron_job`. |
+| `single_flight_idle_seconds` | No | How long a `single_flight` entity session stays open for reuse after its last turn (default 1800). An event inside the window joins the open session; past it, a fresh session starts. |
 | `mirror_to_session` | No | Default `false`. When `true`, after a successful delivery to a chat platform the delivered message is also written into that chat's session transcript (as a labelled user turn, the same way continuable cron briefs are), so when you reply in that chat the agent knows what it just sent you. See [Replying to a delivery](#replying-to-a-delivery). |
 
 ### Full example
@@ -203,6 +205,43 @@ How it works:
 - Coalesced requests return HTTP 202 with `{"status": "coalesced"}`. Delivery-ID idempotency still runs first, so provider retries of the same delivery are dropped rather than counted.
 - Pending groups are flushed (dispatched immediately) when the adapter disconnects — a gateway reconnect or `hermes gateway stop` — not dropped. Buffered events live in memory, so a hard process kill loses at most the current window's buffered burst.
 - `coalesce` applies to agent-mode routes only; combining it with `deliver_only` or `cron_job` is rejected at startup.
+
+### Per-Entity Single-Flight [#per-entity-single-flight]
+
+Coalescing merges a *burst* into one run; `single_flight` governs the events that still arrive *after* a burst dispatched — while the entity's run is live, they join that run's session as its next turns instead of each starting a sibling session that must discover and yield to the first.
+
+```yaml
+platforms:
+  webhook:
+    extra:
+      routes:
+        github-issues:
+          events: ["issue_comment", "issues"]
+          secret: "github-webhook-secret"
+          signature: github
+          coalesce:
+            key: "{repository.full_name}#{issue.number}"
+            window_seconds: 30
+            max_wait_seconds: 300
+          single_flight: true
+          single_flight_idle_seconds: 1800   # reuse window after the last turn (default 1800)
+          prompt: "Issue #{issue.number}: latest activity — {comment.body}"
+          deliver: "github_comment"
+          deliver_extra:
+            repo: "{repository.full_name}"
+            issue_number: "{issue.number}"
+```
+
+How it works:
+
+- Events for the same rendered `coalesce.key` (the *entity*) share one session. The first event runs as today — still passing through the coalesce window when one is configured, so a rapid burst on an idle entity still merges into a single run.
+- An event that arrives while the entity has a live run is **parked**: the request returns HTTP 202 with `{"status": "queued"}` immediately, and the event is admitted as the session's next turn in arrival order when the running turn ends — never injected mid-turn.
+- Parking is bounded by `coalesce.max_wait_seconds` (default 300). A parked event that outlives the bound starts a **new** session (the parked batch rides one fresh session together, so there is still never a pile-up of sibling sessions); that outcome is logged with the new session id, since the HTTP response was already sent.
+- After the last turn ends, the entity's session stays open for `single_flight_idle_seconds` (default 1800). An event landing inside that window joins the still-open session; one landing after it starts a fresh session for the same entity.
+- If the `key` does not resolve for an event, it falls back to its own per-delivery session — the same rule as coalescing.
+- Replies from every turn of a shared session go to the destination rendered by the most recent event.
+- Parked events live in memory (bounded queue; a full queue answers 429 and releases the delivery so a provider retry is processed). On disconnect they are admitted immediately rather than dropped; a hard process kill loses at most the parked queue — the durable admissions ledger and delivery receipts are unaffected.
+- `single_flight` applies to agent-mode routes only; it requires `coalesce.key` and is rejected at startup alongside `deliver_only` or `cron_job`.
 
 ### Script Filters and Transforms
 

@@ -11,7 +11,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
@@ -803,7 +803,7 @@ class ContextCompressor(
         return self._derive_trigger(model, context_length, provider)[2]
 
     def apply_config(
-        self, *, threshold_percent: float = 0.50, model_thresholds: dict[str, float] | None = None,
+        self, *, threshold_percent: float = 0.50, model_thresholds: Mapping[str, float] | None = None,
         threshold_tokens_cap: Any = None, summary_target_ratio: float = 0.20, protect_last_n: int = 20,
         min_tail_user_messages: int = 1, proactive_prune_tokens: int = 0,
         proactive_prune_min_result_chars: int = 8000, proactive_prune_min_reclaim_tokens: int = 4096,
@@ -819,7 +819,7 @@ class ContextCompressor(
         # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
         self.tail_mode = tail_mode if tail_mode in ("legacy", "lean") else "lean"
         # Per-model overrides (longest substring match wins); floor applied on top.
-        self.model_thresholds = model_thresholds or {}
+        self.model_thresholds = dict(model_thresholds or {})
         # Raw config value, before override/floor; fallback when switching to a model with no override.
         self._config_threshold_percent = threshold_percent
         self._base_threshold_percent = resolve_model_threshold(
@@ -952,7 +952,7 @@ class ContextCompressor(
         summary_target_ratio: float = 0.20, quiet_mode: bool = False, summary_model_override: str | None = None,
         base_url: str = "", api_key: str = "", config_context_length: int | None = None, provider: str = "",
         api_mode: str = "", abort_on_summary_failure: bool = False, max_tokens: int | None = None,
-        model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
+        model_thresholds: Mapping[str, float] | None = None, threshold_tokens_cap: Any = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
         custom_providers: list | None = None,

@@ -9,14 +9,15 @@ _MODEL_SEARCH_ALIASES: dict[str, tuple[str, ...]] = {
     # preview slug; let users find it by its public codename.
     "x-preview-f-free": ("ox-alpha", "ox")}
 
-# Lowercased wire id → canonical public slug (the FIRST alias by convention), so picker dedup doesn't
-# render a live bare id and its curated slug (``k3`` / ``kimi-k3``) as two rows.
-_MODEL_ALIAS_CANONICAL: dict[str, str] = {
-    wire_id: aliases[0].lower() for wire_id, aliases in _MODEL_SEARCH_ALIASES.items() if aliases}
+# Explicit dedup canonical overrides, kept separate from search-only aliases:
+# ``_MODEL_SEARCH_ALIASES`` tokens (such as ``kimi-k3`` alongside ``k3``) are for search
+# matching only — on the Kimi Coding Plan ``k3`` is the actual wire ID while ``kimi-k3``
+# is an open-platform slug, so folding ``k3`` into ``kimi-k3`` drops a real Coding Plan model.
+_MODEL_ALIAS_CANONICAL: dict[str, str] = {}
 
 
 def model_alias_canonical(model: str) -> str:
-    """Return the canonical public slug for a bare wire-id alias."""
+    """Return the dedup canonical id for a model (search-only aliases pass through unchanged)."""
     key = (model or "").strip().lower()
     return _MODEL_ALIAS_CANONICAL.get(key, key)
 

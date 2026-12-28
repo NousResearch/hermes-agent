@@ -161,6 +161,7 @@ import {
 import { projectPendingConnection, restorePendingConnectionFromSnapshot } from './restore-pending-connection'
 import {
   activatedTurnAdmission,
+  attachedTurnStartedAt,
   type GraftedTranscriptPage,
   graftTranscriptPage,
   prefetchServesResume,
@@ -1442,11 +1443,6 @@ export function useSessionActions({
 
               restoreSessionTodosFromSnapshot(cachedRuntimeId, activated.todo_state, running)
 
-              const activatedTurnStartedAt =
-                typeof activated.turn_started_at === 'number' && activated.turn_started_at > 0
-                  ? activated.turn_started_at * 1000
-                  : null
-
               // Settle the activation snapshot before transcript hydration.
               // Once the attached transport reports a later terminal event,
               // that live state is authoritative and must not be overwritten
@@ -1491,11 +1487,7 @@ export function useSessionActions({
                   // path must not take the "I saw it all" shortcut.
                   adoptedRunningTurn: running ? state.adoptedRunningTurn || running : false,
                   turnAdmissionId: activatedTurnAdmission(state, activateBaselineState, activated.pending),
-                  // Same rule as the tile resume path: an activation that
-                  // cannot vouch for the turn's start must not carry the
-                  // PREVIOUS turn's stamp forward, or the sidebar clock counts
-                  // on from a turn that ended long ago (Josh, 2026-12-18).
-                  turnStartedAt: running ? (activatedTurnStartedAt ?? Date.now()) : null,
+                  turnStartedAt: running ? attachedTurnStartedAt(activated, state) : null,
                   ...(running ? {} : { streamId: null }),
                   ...(earlyClarifyProjection
                     ? {

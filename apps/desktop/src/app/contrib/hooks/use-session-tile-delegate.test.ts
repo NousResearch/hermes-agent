@@ -1373,12 +1373,12 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
   })
 
-  // A resume that reports a live turn but cannot vouch for when it started
-  // must NOT carry the PREVIOUS turn's stamp forward: that stamp belongs to a
-  // turn that already ended, and the sidebar clock kept counting from it —
-  // Josh saw "4:00:42" on a live session whose real turn was minutes old
-  // (2026-12-18).
-  it('starts the turn clock at now when a live resume cannot vouch for the turn start', async () => {
+  // An older gateway reports a live turn without saying when it started. The
+  // clock this window ran for an earlier turn must not count on for this one.
+  it.each([
+    { clock: 'counts from now', running: 'turn-2' },
+    { clock: 'keeps counting', running: 'turn-1' }
+  ])('$clock when a resume without a start time names $running after turn-1', async ({ running }) => {
     setSessions([row({ id: 'stored-stale-clock', profile: 'default' })])
 
     const staleBusyState = {
@@ -1388,7 +1388,7 @@ describe('useSessionTileDelegate resumeTile', () => {
       awaitingResponse: true,
       busy: true,
       turnLive: true,
-      // The dead turn's start, from hours ago.
+      turnAdmissionId: 'turn-1',
       turnStartedAt: 10_000
     }
 
@@ -1407,7 +1407,7 @@ describe('useSessionTileDelegate resumeTile', () => {
       messages: [],
       messages_omitted: true,
       resumed: 'stored-stale-clock',
-      // Live turn, but no turn_started_at to vouch for it.
+      pending: [{ admission_id: running, status: 'started' }],
       running: true,
       session_id: 'rt-stale-clock',
       session_key: 'stored-stale-clock'
@@ -1424,8 +1424,12 @@ describe('useSessionTileDelegate resumeTile', () => {
     await sessionTileDelegate()!.resumeTile('stored-stale-clock')
 
     expect(latestState.busy).toBe(true)
-    expect(latestState.turnStartedAt).not.toBe(10_000)
-    expect(latestState.turnStartedAt).toBeGreaterThanOrEqual(before)
+
+    if (running === 'turn-1') {
+      expect(latestState.turnStartedAt).toBe(10_000)
+    } else {
+      expect(latestState.turnStartedAt).toBeGreaterThanOrEqual(before)
+    }
   })
 
   // The gateway's stamp wins when it has one: a live turn keeps counting from

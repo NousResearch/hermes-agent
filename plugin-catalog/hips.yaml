@@ -1,0 +1,29 @@
+name: hips
+title: HIPS
+repo: https://github.com/hips-ai/hermes-provider-hips
+sha: 690853b287fe2c0135235f6f183c148ae8a61bdc
+version: "1.0.0"
+description: >-
+  HIPS (hips.com) as a Hermes model provider: an AI inference marketplace on a distributed GPU
+  network, with an OpenAI-compatible API at https://ai.hips.com/v1. The model picker reads the
+  open-weight chat models that take tool calls, with live context lengths, and Hermes shows an
+  estimated cost at the Certified list price. Disclosure: registers one model provider profile via
+  `hermes_sdk` and nothing else (no tools, hooks, middleware, commands or background processes).
+  Hermes sends the conversation, attachments, tool definitions and results and `HIPS_API_KEY` to
+  https://ai.hips.com/v1 (or `HIPS_BASE_URL`). Every request runs in the Certified pool, with
+  fallback off; one that cannot run there fails. The plugin reads the public price list at
+  https://hips.com/api/models without the key, sends no telemetry, stores no credentials and does
+  not update itself. Usage is billed to your HIPS account under https://hips.com/legal/terms and
+  https://hips.com/legal/privacy. Submitted by the HIPS team.
+maintainer: HIPS
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://hips.com/docs
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HIPS_API_KEY

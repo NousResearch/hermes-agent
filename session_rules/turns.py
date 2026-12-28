@@ -633,10 +633,10 @@ def _is_context_summary_message(message: Any) -> bool:
     """Return True for summary handoff messages by metadata or content."""
     if not isinstance(message, dict):
         return False
-    # Provenance first: compaction never writes a summary into a tool row, so one carrying the prefix is
-    # output quoting it (a dump, a search hit); as a "handoff" assembly would strip it and orphan its call.
-    if message.get("role") == "tool":
-        return False
+    if message.get("role") == "tool":  # only a merge carrier compaction wrote (flag or header shape), never a quote
+        text = _content_text_for_contains(message.get("content")).lstrip()
+        return _has_compressed_summary_metadata(message) or (
+            text.startswith(_MERGED_PRIOR_CONTEXT_HEADER) and classify_summary_content(text) == "merged")
     # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
     return _has_compressed_summary_metadata(message) or _is_context_summary_content(
         message.get("content"), paraphrased=_may_carry_paraphrased_handoff(message)

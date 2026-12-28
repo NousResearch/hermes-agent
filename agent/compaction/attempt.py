@@ -1231,9 +1231,9 @@ class CompactionWindowMixin:
         prior-tail content: its own archive list stays on that stored row, which the sweep still reads, so
         lists never re-stack. An unstored handoff (no session store) is the list's only copy, so it carries over."""
         from agent.context_compressor import _DB_PERSISTED_MARKER
-        from tools.results import archive_list_for_summary, pruned_archive_refs
+        from tools.results import archive_list_for_summary, ordered_pruned_archive_refs
 
-        named = pruned_archive_refs(
+        named = ordered_pruned_archive_refs(  # transcript order: the list cap keeps the newest
             row for idx, msg in enumerate(messages)
             if (row := msg if idx not in scan.summary_indices
                 or not (msg.get(_DB_PERSISTED_MARKER) or isinstance(msg.get("_row_id"), int))

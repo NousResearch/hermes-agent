@@ -18,9 +18,13 @@ stripper, the real prune and the real assembly. The invariants:
 
 from __future__ import annotations
 
+import functools
 import json
-from collections.abc import Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
+
+import hermes_scope
 
 from hypothesis import HealthCheck, given, settings, strategies as st
 
@@ -29,6 +33,8 @@ from agent.compaction.summary import summary_output_cap
 from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
 from agent.prompt_builder import steer_user_row
 from session_rules.turns import (
+    _MERGED_PRIOR_CONTEXT_HEADER,
+    _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     COMPRESSED_SUMMARY_METADATA_KEY,
     _content_text_for_contains,
@@ -40,6 +46,7 @@ from tools.results import (
     ARCHIVE_LIST_MAX_CHARS,
     archive_list_for_summary,
     bounded_archive_list,
+    ordered_pruned_archive_refs,
     pruned_archive_refs,
     strip_archive_list,
 )
@@ -51,6 +58,24 @@ SLOW = settings(max_examples=25, deadline=None, suppress_health_check=[HealthChe
 _WORD = st.text(alphabet="abcdefghijklmnopqrstuvwxyz", min_size=2, max_size=9)
 _SENTENCE = st.lists(_WORD, min_size=1, max_size=12).map(" ".join)
 _TOOLS = ("read_file", "terminal", "search_files")
+
+
+# -- per-example home ---------------------------------------------------------------------------------
+
+
+def _isolated_home(test: Callable[..., None]) -> Callable[..., None]:
+    """Run each generated example in its own ``TemporaryDirectory`` bound as the Hermes home.
+
+    The prune and ``compress()`` write byte-exact archives under ``<home>/cache/pruned``; the autouse home is
+    per pytest test, not per Hypothesis example, so without this one draw's archives would name-collide with,
+    and be read back by, the next."""
+
+    @functools.wraps(test)
+    def run(*args: Any, **kwargs: Any) -> None:
+        with tempfile.TemporaryDirectory(prefix="pipeline-invariants-") as home, hermes_scope.push_state(home=home):
+            test(*args, **kwargs)
+
+    return run
 
 
 # -- the summary model and compressors -------------------------------------------------------------------
@@ -122,6 +147,7 @@ _ARCHIVE_NAME = st.builds("session_{}_{}_{}.txt".format, st.integers(0, 10**6), 
 @SETTINGS
 @given(names=st.lists(_ARCHIVE_NAME, min_size=1, max_size=400, unique=True),
        cap=st.integers(300, 12_000), body=_SENTENCE)
+@_isolated_home
 def test_archive_list_is_bounded_keeps_the_newest_and_round_trips(names, cap, body):
     paths = [f"~/.hermes/cache/pruned/{name}" for name in names]
     block = bounded_archive_list(paths, cap)
@@ -140,11 +166,29 @@ def test_archive_list_is_bounded_keeps_the_newest_and_round_trips(names, cap, bo
 
 @SETTINGS
 @given(names=st.lists(_ARCHIVE_NAME, min_size=1, max_size=600, unique=True))
+@_isolated_home
 def test_committed_archive_list_never_exceeds_its_cap(names):
     named = {f"cache/pruned/{name}" for name in names}
     block = archive_list_for_summary(named, [])
     assert block.lstrip().startswith(ARCHIVE_LIST_HEADING)
     assert len(block) <= ARCHIVE_LIST_MAX_CHARS
+
+
+@SETTINGS
+@given(order=st.permutations(range(300)), stamp=st.integers(10**5, 10**6), mentions=st.integers(0, 40))
+@_isolated_home
+def test_archive_list_keeps_the_transcript_newest_when_names_share_a_timestamp(order, stamp, mentions):
+    # One-second stamps: a batch's names sort by tool and hash, not by age. ``order`` is the transcript order.
+    names = [f"session_{stamp}_{_TOOLS[i % 3]}_{i * 7919 % 10**8:08x}.txt" for i in range(300)]
+    in_transcript = [f"cache/pruned/{names[i]}" for i in order]
+    rows = [{"role": "tool", "content": f"[stub] full result: ~/.hermes/{ref}"} for ref in in_transcript]
+    # Re-mentioning an older pointer later (a carried list, a read-back) makes it newer.
+    rows += [{"role": "assistant", "content": f"see ~/.hermes/{in_transcript[k]}"} for k in range(mentions)]
+    expected = [*in_transcript[mentions:], *in_transcript[:mentions]]
+    assert ordered_pruned_archive_refs(rows) == expected
+    block = archive_list_for_summary(ordered_pruned_archive_refs(rows), [])
+    listed = [line.rsplit("/", 1)[-1] for line in block.split("\n") if line.startswith("- ") and "cache/pruned/" in line]
+    assert listed == [ref.rsplit("/", 1)[-1] for ref in expected[len(expected) - len(listed):]]
 
 
 # -- 1. one summarizer input cap; bounded summary output -------------------------------------------------
@@ -167,6 +211,7 @@ _PROMPT_SLACK = 1_500  # fixed scaffolding around the material: headers, pointer
 @SLOW
 @given(history=_history(min_rounds=1, max_rounds=6), prev=st.integers(0, 3 * _INPUT_CAP),
        mode=st.sampled_from(["lean", "legacy"]))
+@_isolated_home
 def test_previous_summary_and_turns_share_one_input_cap(history, prev, mode):
     # The iterative update compress() runs once the transcript holds a summary: previous summary + window.
     c = _compressor(tail_mode=mode, first=1, last=1, input_cap=_INPUT_CAP)
@@ -177,6 +222,7 @@ def test_previous_summary_and_turns_share_one_input_cap(history, prev, mode):
 
 @SLOW
 @given(history=_history(min_rounds=3, max_rounds=6, big=False), reply_chars=st.integers(10, 200_000))
+@_isolated_home
 def test_model_written_summary_is_hard_capped(history, reply_chars):
     c = _compressor(tail_mode="legacy", first=1, last=1, reply="## Goal\n" + _body("verbose summary", reply_chars))
     turns = history
@@ -201,6 +247,7 @@ def _head_transcripts(draw: st.DrawFn) -> tuple[list[Row], int]:
 
 @SLOW
 @given(case=_head_transcripts())
+@_isolated_home
 def test_no_prune_stubs_a_protected_head_row(case):
     rows, first = case
     c = _compressor(first=first, last=2)
@@ -213,6 +260,7 @@ def test_no_prune_stubs_a_protected_head_row(case):
 
 @SLOW
 @given(case=_head_transcripts())
+@_isolated_home
 def test_compress_keeps_the_protected_head_verbatim(case):
     rows, first = case
     c = _compressor(first=first, last=2)
@@ -251,6 +299,7 @@ def _signed_turns(draw: st.DrawFn) -> list[Row]:
 
 @SLOW
 @given(rows=_signed_turns())
+@_isolated_home
 def test_cold_prune_never_rewrites_the_signed_replay_span(rows):
     span = signed_replay_span(rows)
     assert span and any(carries_signed_reasoning(rows[i]) for i in span)
@@ -267,12 +316,20 @@ def test_cold_prune_never_rewrites_the_signed_replay_span(rows):
 def test_a_tool_row_quoting_the_summary_prefix_is_never_a_summary(quote, role):
     quoted = _result("q1", f"{SUMMARY_PREFIX}\n{quote}")
     assert not is_compaction_summary_message(quoted)
+    # A merge carrier compaction wrote onto a tool row stays a summary: by its flag, or by its shape alone.
+    carrier = (f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{quote}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+               f"{SUMMARY_PREFIX}\nbody\n\n{_SUMMARY_END_MARKER}")
+    assert is_compaction_summary_message(_result("q1", carrier))
+    assert is_compaction_summary_message({**quoted, COMPRESSED_SUMMARY_METADATA_KEY: True})
+    # Quoting a delimiter without the leading header is still output, not a carrier.
+    assert not is_compaction_summary_message(_result("q1", f"{quote}\n{_MERGED_SUMMARY_DELIMITER}\n{SUMMARY_PREFIX}\nx"))
     real = {"role": role, "content": f"{SUMMARY_PREFIX}\n{quote}", COMPRESSED_SUMMARY_METADATA_KEY: True}
     assert is_compaction_summary_message(real)
 
 
 @SLOW
 @given(history=_history(min_rounds=3, max_rounds=6), quote=_SENTENCE)
+@_isolated_home
 def test_compress_keeps_a_tail_tool_result_that_quotes_a_summary(history, quote):
     quoted = f"{SUMMARY_PREFIX}\n{quote} (from a session dump)"
     rows = [{"role": "system", "content": "sys"}, *history, {"role": "user", "content": "read the old dump"},
@@ -304,6 +361,7 @@ def _nearest_call_names(rows: list[Row]) -> dict[int, str]:
 
 @SETTINGS
 @given(rows=_reused_id_rounds())
+@_isolated_home
 def test_tool_results_pair_with_the_nearest_preceding_call(rows):
     expected = _nearest_call_names(rows)
     assert {i: name for i, (name, _args) in tool_calls_by_result_index(rows).items()} == expected
@@ -349,6 +407,7 @@ def _inflight_turns(draw: st.DrawFn) -> tuple[list[Row], str, str]:
 @SLOW
 @given(case=_inflight_turns(), first=st.sampled_from([0, 1, 3]), last=st.sampled_from([1, 2, 6]),
        mode=st.sampled_from(["lean", "legacy"]))
+@_isolated_home
 def test_repeated_compactions_never_duplicate_the_in_flight_request(case, first, last, mode):
     rows, ask, steer = case
     c = _compressor(tail_mode=mode, first=first, last=last)
@@ -363,6 +422,7 @@ def test_repeated_compactions_never_duplicate_the_in_flight_request(case, first,
 
 @SLOW
 @given(history=_history(min_rounds=3, max_rounds=6), has_tool=st.booleans())
+@_isolated_home
 def test_recovery_pointers_follow_the_session_toolset(history, has_tool):
     c = _compressor(tail_mode="lean", first=1, last=2)
     c.on_session_start("pipeline-invariants")

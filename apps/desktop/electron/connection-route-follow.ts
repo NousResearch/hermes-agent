@@ -49,8 +49,8 @@ export function routeAfterEdit(
   const remote = { ...config.remote }
   const was = before?.url === after.url ? before : undefined
   const newToken = holdsToken(after) && !(was && holdsToken(was) && sameJson(was.token, after.token))
-  // A route that starts using this gateway's token needs the headers that go with it.
-  const all = !was || (newToken && normAuthMode(remote.authMode) !== 'token')
+  // A new token goes with the headers saved beside it, whatever the route had.
+  const all = !was || newToken
 
   // The route keeps its own copy of a secret the edit left alone, or that cannot be read right now.
   const carried = (from: unknown, to: unknown, current: unknown) =>

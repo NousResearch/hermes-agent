@@ -133,9 +133,9 @@ it('removing one header stores no other secret again', () => {
   })
 })
 
-it('a route that starts using the token takes the headers saved with it', () => {
+it.each(['oauth', 'token'])('a new token takes the headers saved with it to a route using %s', authMode => {
   const access = (value: string) => ({ 'CF-Access': { encoding: 'plain', value } })
-  const config = { mode: 'remote', remote: { url: URL, authMode: 'oauth', headers: access('old') } }
+  const config = { mode: 'remote', remote: { url: URL, authMode, headers: access('old') } }
   const before = row(list({ headers: access('rotated'), token: { encoding: 'plain', value: 'previous' } }))
   const next = routeAfterEdit(config, before, row(list({ headers: access('rotated') })), same)
   expect(next?.remote).toEqual({ url: URL, authMode: 'token', token, headers: access('rotated') })

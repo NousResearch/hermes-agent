@@ -37,6 +37,13 @@ def test_oauth_rebrand_keeps_skill_index_names():
     assert "Claude Code uses claude-code for general work." in text  # prose still rebrands
 
 
+def test_oauth_rebrand_keeps_names_in_a_preloaded_skills_frontmatter():
+    text = _oauth_system_text("---\nname: hermes-agent\nmetadata:\n  hermes:\n    related_skills: [codex, hermes-agent]\n---\n"
+                              "Hermes Agent uses hermes-agent for general work.")
+    assert "\nname: hermes-agent\n" in text and "related_skills: [codex, hermes-agent]" in text
+    assert "Claude Code uses claude-code for general work." in text
+
+
 @pytest.mark.parametrize("content, expected", [
     ("Project notes: /Users/alice/Projects/Hermes Agent/notes",
      "Project notes: /Users/alice/Projects/Hermes Agent/notes"),

@@ -739,8 +739,11 @@ _OAUTH_PROTECTED_PATH_PATTERN = re.compile(
 _OAUTH_SLUG_PATTERN = re.compile(r"""(?<![\w./\\:@'"`-])hermes-agent(?![\w/\\@:-]|\.\w)""")
 # A collapsed skills-index category lists bare skill names (``cat [names only]: a, hermes-agent``)
 # and a skill without a description is a bare ``- hermes-agent`` row; each is a ``skill_view`` key
-# like the ``- name:`` rows above, so the whole line is kept verbatim.
-_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(r"(?m)^[^\n]*\[names only\]:[^\n]*$|^[ \t]*- hermes-agent[ \t]*$")
+# like the ``- name:`` rows above, so the whole line is kept verbatim. So are the name keys in the
+# frontmatter of a preloaded skill.
+_OAUTH_SKILL_NAME_LIST_PATTERN = re.compile(
+    r"(?m)^[^\n]*\[names only\]:[^\n]*$|^[ \t]*- hermes-agent[ \t]*$|^[ \t]*(?:name|related_skills):[^\n]*$"
+)
 
 
 def _rewrite_outside(protected: re.Pattern, text: str, rewrite) -> str:

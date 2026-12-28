@@ -13,6 +13,13 @@ describe('gitRef', () => {
     expect(gitRef('a   b///c..d')).toBe('a-b/c.d')
   })
 
+  it('keeps characters and scripts git allows', () => {
+    expect(gitRef('fix/#123-login')).toBe('fix/#123-login')
+    expect(gitRef('feat/a+b--c')).toBe('feat/a+b--c')
+    expect(gitRef('功能/登录')).toBe('功能/登录')
+    expect(gitRef('सुधार')).toBe('सुधार')
+  })
+
   it('strips a leading separator but stays typeable (keeps a trailing one)', () => {
     expect(gitRef('/foo')).toBe('foo')
     expect(gitRef('feat/')).toBe('feat/')

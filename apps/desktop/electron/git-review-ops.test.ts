@@ -1055,6 +1055,21 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
+test('reviewPush publishes a branch that shares its name with a tag', async () => {
+  const dir = makeRepo()
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-push-remote-'))
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: 'pipe' }).trim()
+
+  tempDirs.push(remote)
+  execFileSync('git', ['init', '-q', '--bare', remote])
+  git('remote', 'add', 'origin', remote)
+  git('switch', '-q', '-c', 'v2')
+  git('tag', 'v2')
+
+  await reviewPush(dir, 'git')
+  assert.equal(git('ls-remote', 'origin', 'refs/heads/v2').split('\t')[0], git('rev-parse', 'refs/heads/v2'))
+})
+
 test('resolveRenamePath: simple rename resolves to the new path', () => {
   assert.equal(resolveRenamePath('old.ts => new.ts'), 'new.ts')
 })

@@ -3,7 +3,12 @@ import { atom, host, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect, useMemo } from 'react'
 
 import type { CanonicalGroupMessages } from './canonical-group-locales'
-import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, listCanonicalRooms } from './canonical-groups'
+import {
+  disbandCanonicalGroup,
+  discoverCanonicalGroups,
+  listAllCanonicalRooms,
+  listCanonicalRooms
+} from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
 import { cachedUnionRoster } from './data'
 import { $groupChats, uniqueGroupChatName, updateGroupChat } from './group-chat'
@@ -21,7 +26,9 @@ export function requestRoomMenuAction(key: string, action: 'rename' | 'settings'
   $roomMenuAction.set(request)
   // A failed navigation must not open an editor on a later visit.
   setTimeout(() => {
-    if ($roomMenuAction.get() === request) {$roomMenuAction.set(null)}
+    if ($roomMenuAction.get() === request) {
+      $roomMenuAction.set(null)
+    }
   }, 10000)
 }
 
@@ -41,16 +48,31 @@ export function forgetCanonicalGroup({ connectionId, profile, roomId }: Canonica
   for (const [name, record] of Object.entries($groupChats.get())) {
     const owner = record.engine
 
-    if (typeof owner !== 'object' || owner.connectionId !== connectionId || owner.profile !== profile || owner.roomId !== roomId) {continue}
+    if (
+      typeof owner !== 'object' ||
+      owner.connectionId !== connectionId ||
+      owner.profile !== profile ||
+      owner.roomId !== roomId
+    ) {
+      continue
+    }
     updateGroupChat(name, room => ({ ...room, tombstone: true }), { sync: false })
     const remaining = { ...$groupChats.get() }
     delete remaining[name]
     $groupChats.set(remaining)
   }
 
-  $disbandedGatewayRooms.set(new Set($disbandedGatewayRooms.get()).add(canonicalGroupKey({ connectionId, profile }, roomId)))
-  $canonicalGroupBindings.set(Object.fromEntries(Object.entries($canonicalGroupBindings.get()).filter(([, binding]) =>
-    binding.connectionId !== connectionId || binding.profile !== profile || binding.roomId !== roomId)))
+  $disbandedGatewayRooms.set(
+    new Set($disbandedGatewayRooms.get()).add(canonicalGroupKey({ connectionId, profile }, roomId))
+  )
+  $canonicalGroupBindings.set(
+    Object.fromEntries(
+      Object.entries($canonicalGroupBindings.get()).filter(
+        ([, binding]) =>
+          binding.connectionId !== connectionId || binding.profile !== profile || binding.roomId !== roomId
+      )
+    )
+  )
   refreshGatewayGroupRooms()
 }
 
@@ -60,22 +82,38 @@ export function canonicalGroupKey(route: CanonicalGroupRoute, roomId: string): s
   return `canonical:${encodeURIComponent(route.connectionId)}:${encodeURIComponent(route.profile)}:${roomId}`
 }
 
-export function registerCanonicalGroup(route: CanonicalGroupRoute, room: CanonicalRoom, { created = false } = {}): string {
+export function registerCanonicalGroup(
+  route: CanonicalGroupRoute,
+  room: CanonicalRoom,
+  { created = false } = {}
+): string {
   // A native Rename (or a rename seen on refresh) moves our durable owner record too.
   const records = $groupChats.get()
 
   const previous = Object.entries(records).find(([, record]) => {
     const owner = record.engine
 
-    return typeof owner === 'object' && owner.kind === 'gateway' && owner.connectionId === route.connectionId &&
-      owner.profile === route.profile && owner.roomId === room.room_id
+    return (
+      typeof owner === 'object' &&
+      owner.kind === 'gateway' &&
+      owner.connectionId === route.connectionId &&
+      owner.profile === route.profile &&
+      owner.roomId === room.room_id
+    )
   })
 
   // A create never adopts a different room by name, including one added while its reply was lost.
   if (created && !previous) {
     const name = uniqueGroupChatName(room.name, new Set(liveGroupChatNames()))
-    updateGroupChat(name, record => ({ ...record, roomId: room.room_id,
-      engine: { kind: 'gateway', connectionId: route.connectionId, profile: route.profile, roomId: room.room_id } }), { sync: false })
+    updateGroupChat(
+      name,
+      record => ({
+        ...record,
+        roomId: room.room_id,
+        engine: { kind: 'gateway', connectionId: route.connectionId, profile: route.profile, roomId: room.room_id }
+      }),
+      { sync: false }
+    )
   }
 
   if (previous && previous[0] !== room.name && !records[room.name]) {
@@ -89,8 +127,15 @@ export function registerCanonicalGroup(route: CanonicalGroupRoute, room: Canonic
   const current = $canonicalGroupBindings.get()[key]
 
   // The roster re-lists on a poll: an unchanged room must not wake every binding reader.
-  if (current?.connectionId !== route.connectionId || current.profile !== route.profile || current.roomName !== room.name) {
-    $canonicalGroupBindings.set({ ...$canonicalGroupBindings.get(), [key]: { ...route, roomId: room.room_id, roomName: room.name } })
+  if (
+    current?.connectionId !== route.connectionId ||
+    current.profile !== route.profile ||
+    current.roomName !== room.name
+  ) {
+    $canonicalGroupBindings.set({
+      ...$canonicalGroupBindings.get(),
+      [key]: { ...route, roomId: room.room_id, roomName: room.name }
+    })
   }
 
   return key
@@ -106,7 +151,10 @@ export function registerCanonicalGroup(route: CanonicalGroupRoute, room: Canonic
 export type CanonicalGroupOrigin = 'key' | 'name'
 
 /** The route `group` names when it is a key: null for a name, whatever its shape. */
-export function canonicalGroupKeyRoute(group: string, origin: CanonicalGroupOrigin): ReturnType<typeof parseCanonicalGroupKey> {
+export function canonicalGroupKeyRoute(
+  group: string,
+  origin: CanonicalGroupOrigin
+): ReturnType<typeof parseCanonicalGroupKey> {
   return origin === 'name' ? null : parseCanonicalGroupKey(group)
 }
 
@@ -115,7 +163,9 @@ export function canonicalGroupKeyRoute(group: string, origin: CanonicalGroupOrig
 export function parseCanonicalGroupKey(key: string): (CanonicalGroupRoute & { roomId: string }) | null {
   const match = /^canonical:([^:]*):([^:]*):(.+)$/.exec(key)
 
-  if (!match) {return null}
+  if (!match) {
+    return null
+  }
 
   try {
     return { connectionId: decodeURIComponent(match[1]), profile: decodeURIComponent(match[2]), roomId: match[3] }
@@ -173,7 +223,9 @@ export function publishCanonicalGroup(
 ): void {
   const key = registerCanonicalGroup(resolved.authority, resolved.room)
 
-  if (origin === 'key' && key === group) {return}
+  if (origin === 'key' && key === group) {
+    return
+  }
   const binding = { ...resolved.authority, roomId: resolved.room.room_id, roomName: resolved.room.name }
   const alias = canonicalGroupKeyRoute(group, origin) ? group : canonicalGroupAliasKey(route, group)
   $canonicalGroupBindings.set({ ...$canonicalGroupBindings.get(), [alias]: binding })
@@ -250,13 +302,20 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boole
         )
       : await listCanonicalRooms(route)
   } catch (error) {
-    if (rpcMethodMissing(error)) {return { rooms: [], unreadProfiles: null }}
+    if (rpcMethodMissing(error)) {
+      return { rooms: [], unreadProfiles: null }
+    }
     throw error
   }
 
   const listed = rooms.map(room => {
     // Only a host-wide read names the owning profile; a one-profile list is the active profile's.
-    const binding = { ...route, profile: (unread && room.profile?.trim()) || route.profile, roomId: room.room_id, roomName: room.name }
+    const binding = {
+      ...route,
+      profile: (unread && room.profile?.trim()) || route.profile,
+      roomId: room.room_id,
+      roomName: room.name
+    }
 
     return {
       binding,
@@ -279,7 +338,9 @@ async function listGatewayGroupRooms(route: CanonicalGroupRoute, hostWide: boole
   const hidden = $disbandedGatewayRooms.get()
   const kept = [...hidden].filter(key => !answered(key) || keys.has(key))
 
-  if (kept.length !== hidden.size) {$disbandedGatewayRooms.set(new Set(kept))}
+  if (kept.length !== hidden.size) {
+    $disbandedGatewayRooms.set(new Set(kept))
+  }
 
   return { rooms: listed, unreadProfiles: unread }
 }
@@ -305,7 +366,9 @@ async function gatewayGroupRoutes(): Promise<{ routes: OtherGatewayRoute[]; save
   const labels = new Map<string, string>()
 
   // A relayed Webapp pop-out reaches only its pinned gateway: the opener tab lists the others.
-  if (isRelayedBrowserSecondaryWindow() || typeof host.profileRoutes !== 'function') {return { routes: [], saved: labels }}
+  if (isRelayedBrowserSecondaryWindow() || typeof host.profileRoutes !== 'function') {
+    return { routes: [], saved: labels }
+  }
   const raw: unknown = await host.profileRoutes()
 
   if (typeof host.connections === 'function') {
@@ -313,8 +376,10 @@ async function gatewayGroupRoutes(): Promise<{ routes: OtherGatewayRoute[]; save
       const rows: unknown = await host.connections()
       const list = Array.isArray(rows) ? rows : (rows as { connections?: unknown[] } | null)?.connections
 
-      for (const row of Array.isArray(list) ? list as { id?: unknown; label?: unknown }[] : []) {
-        if (row?.id) {labels.set(String(row.id), String(row.label || '').trim() || String(row.id))}
+      for (const row of Array.isArray(list) ? (list as { id?: unknown; label?: unknown }[]) : []) {
+        if (row?.id) {
+          labels.set(String(row.id), String(row.label || '').trim() || String(row.id))
+        }
       }
     } catch {
       // No registry labels on this shell: rooms are named by connection id.
@@ -323,12 +388,18 @@ async function gatewayGroupRoutes(): Promise<{ routes: OtherGatewayRoute[]; save
 
   const routes = new Map<string, OtherGatewayRoute>()
 
-  for (const route of Array.isArray(raw) ? raw as { connectionId?: unknown; profile?: unknown; targetProfile?: unknown }[] : []) {
+  for (const route of Array.isArray(raw)
+    ? (raw as { connectionId?: unknown; profile?: unknown; targetProfile?: unknown }[])
+    : []) {
     const connectionId = String(route?.connectionId || '').trim()
     const profile = String(route?.targetProfile || route?.profile || '').trim()
 
     if (connectionId && profile) {
-      routes.set(canonicalGroupKey({ connectionId, profile }, ''), { connectionId, profile, label: labels.get(connectionId) || connectionId })
+      routes.set(canonicalGroupKey({ connectionId, profile }, ''), {
+        connectionId,
+        profile,
+        label: labels.get(connectionId) || connectionId
+      })
     }
   }
 
@@ -344,7 +415,9 @@ function undialed(connectionId: string): 'idle' | 'offline' | undefined {
 
 const withinDeadline = <T,>(read: Promise<T>) => {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('group list deadline')), OTHER_ROUTE_DEADLINE_MS) })
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('group list deadline')), OTHER_ROUTE_DEADLINE_MS)
+  })
 
   return Promise.race([read, deadline]).finally(() => clearTimeout(timer))
 }
@@ -359,18 +432,25 @@ async function listMachineRooms(routes: OtherGatewayRoute[]): Promise<GatewayGro
   const main = routes.find(route => route.profile === 'default') ?? routes[0]
   const read = await listGatewayGroupRooms(main, true)
 
-  if (read.unreadProfiles !== null) {return withUnreadRooms(main.connectionId, read)}
-  const rest = await Promise.all(routes.filter(route => route !== main).map(route => listGatewayGroupRooms(route, false)))
+  if (read.unreadProfiles !== null) {
+    return withUnreadRooms(main.connectionId, read)
+  }
+  const rest = await Promise.all(
+    routes.filter(route => route !== main).map(route => listGatewayGroupRooms(route, false))
+  )
 
   return [read, ...rest].flatMap(({ rooms }) => rooms)
 }
 
 /** Another machine's rooms now, or its last known ones while it does not answer. */
 async function readMachineRooms(connectionId: string, routes: OtherGatewayRoute[]): Promise<GatewayGroupRoom[]> {
-  const named = (rooms: GatewayGroupRoom[], offline: boolean) => rooms.map(room => ({ ...room, sourceLabel: routes[0].label, offline }))
+  const named = (rooms: GatewayGroupRoom[], offline: boolean) =>
+    rooms.map(room => ({ ...room, sourceLabel: routes[0].label, offline }))
   const skipped = undialed(connectionId)
 
-  if (skipped) {return named(lastRooms(connectionId), skipped === 'offline')}
+  if (skipped) {
+    return named(lastRooms(connectionId), skipped === 'offline')
+  }
 
   try {
     const rooms = await withinDeadline(listMachineRooms(routes))
@@ -388,20 +468,34 @@ async function listOtherGatewayGroupRooms(active: CanonicalGroupRoute, hostWide:
   const { routes, saved } = await gatewayGroupRoutes()
 
   for (const route of routes) {
-    machines.set(route.connectionId, [...machines.get(route.connectionId) ?? [], route])
+    machines.set(route.connectionId, [...(machines.get(route.connectionId) ?? []), route])
   }
 
-  if (saved.size) {forgetRoomsExcept([...saved.keys(), ...machines.keys(), active.connectionId])}
+  if (saved.size) {
+    forgetRoomsExcept([...saved.keys(), ...machines.keys(), active.connectionId])
+  }
 
   // A saved machine that is off when Desktop starts has no route: only its last known rooms.
-  const off = [...saved].filter(([id]) => id !== active.connectionId && !machines.has(id)).flatMap(([id, sourceLabel]) =>
-    lastRooms(id).map(room => ({ ...room, sourceLabel, offline: undialed(id) !== 'idle' })))
+  const off = [...saved]
+    .filter(([id]) => id !== active.connectionId && !machines.has(id))
+    .flatMap(([id, sourceLabel]) =>
+      lastRooms(id).map(room => ({ ...room, sourceLabel, offline: undialed(id) !== 'idle' }))
+    )
 
-  const siblings = hostWide ? [] : (machines.get(active.connectionId) ?? []).filter(route => route.profile !== active.profile)
+  const siblings = hostWide
+    ? []
+    : (machines.get(active.connectionId) ?? []).filter(route => route.profile !== active.profile)
   machines.delete(active.connectionId)
 
   const [own, others] = await Promise.all([
-    Promise.all(siblings.map(route => withinDeadline(listGatewayGroupRooms(route, false)).then(read => read.rooms, () => NO_OTHER_ROOMS))),
+    Promise.all(
+      siblings.map(route =>
+        withinDeadline(listGatewayGroupRooms(route, false)).then(
+          read => read.rooms,
+          () => NO_OTHER_ROOMS
+        )
+      )
+    ),
     Promise.all([...machines].map(([connectionId, routes]) => readMachineRooms(connectionId, routes)))
   ])
 
@@ -427,7 +521,9 @@ export function useOtherMachineRooms(): GatewayGroupRoom[] {
   })
 
   useEffect(() => {
-    if (revision) {void refetch()}
+    if (revision) {
+      void refetch()
+    }
   }, [revision, refetch])
 
   return useMemo(() => (data ?? NO_OTHER_ROOMS).filter(room => !disbanded.has(room.key)), [data, disbanded])
@@ -467,7 +563,9 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
       const read = await listGatewayGroupRooms({ connectionId: connectionId!, profile }, hostWide)
 
       // Known already when the window moves to another machine and this one stops answering.
-      if (read.unreadProfiles) {rememberRooms(connectionId!, withUnreadRooms(connectionId!, read))}
+      if (read.unreadProfiles) {
+        rememberRooms(connectionId!, withUnreadRooms(connectionId!, read))
+      }
 
       return read
     },
@@ -479,7 +577,9 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
 
   // A create or disband here re-reads now; a failed re-read keeps the last good list.
   useEffect(() => {
-    if (revision && host.state.gateway.get() === 'open') {void refetch()}
+    if (revision && host.state.gateway.get() === 'open') {
+      void refetch()
+    }
   }, [revision, refetch])
 
   return useMemo(
@@ -500,13 +600,19 @@ export function useGatewayGroupRooms(): GatewayGroupRoom[] {
   const active = useGatewayGroupRoomRead().rooms
   const other = useOtherMachineRooms()
 
-  return useMemo(() => connectionId ? distinctGatewayRooms([...active, ...other]) : [], [connectionId, active, other])
+  return useMemo(() => (connectionId ? distinctGatewayRooms([...active, ...other]) : []), [connectionId, active, other])
 }
 
 /** Disband on the room's own gateway, then retire it everywhere this window shows it.
  *  A refusal rejects before anything is dropped, so the row stays and the confirm shows why. */
-export async function disbandGatewayGroupRoom(room: GatewayGroupRoom, doneMessage: string, labels: CanonicalGroupMessages): Promise<void> {
-  if (!await disbandCanonicalGroup(room.binding, labels)) {throw new Error(labels.disbandUnconfirmed)}
+export async function disbandGatewayGroupRoom(
+  room: GatewayGroupRoom,
+  doneMessage: string,
+  labels: CanonicalGroupMessages
+): Promise<void> {
+  if (!(await disbandCanonicalGroup(room.binding, labels))) {
+    throw new Error(labels.disbandUnconfirmed)
+  }
   // Collect before forgetting: the bindings are the only record of which views alias this room.
   canonicalGroupViews(room.binding).add(room.key).forEach(closeGroupChatMainTab)
   forgetCanonicalGroup(room.binding)

@@ -42,6 +42,9 @@ describe('agent project picker data', () => {
     expect(projects).toEqual([{ id: 'p_old', name: 'Website', profile: '', slug: 'website' }])
     // Board writes then record no owner, exactly what that gateway understands.
     expect(projectFields(projects[0])).toEqual({ project_id: 'p_old' })
-    expect(projectFields({ id: 'p_new', profile: 'research' })).toEqual({ project_id: 'p_new', project_profile: 'research' })
+    expect(projectFields({ id: 'p_new', profile: 'research' })).toEqual({
+      project_id: 'p_new',
+      project_profile: 'research'
+    })
   })
 })

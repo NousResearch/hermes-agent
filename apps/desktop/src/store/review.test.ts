@@ -1270,8 +1270,13 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
   it('hands the main composer back when returning to the chat folder from a tile pin', async () => {
     stubReview({ list: vi.fn(async () => ({ base: null, files: [] })) })
     openReview('/tile-worktree', 'tile:1')
+    $reviewDetectedRepos.set(['/tile-worktree', '/other'])
+    $reviewTurnRoots.set({ '/other/a.ts': '/other' })
 
     resetReviewScopeToSession()
+
+    expect($reviewDetectedRepos.get()).toEqual([])
+    expect($reviewTurnRoots.get()).toEqual({})
 
     expect($reviewScopeCwd.get()).toBeNull()
     expect($reviewScopeTarget.get()).toBe('main')
@@ -1523,7 +1528,7 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
       let live = false
       stubReview({
         diff: vi.fn(async () => 'live-diff'),
-        list: vi.fn(async () => ({ base: null, files: live ? [file('src/merged.ts')] : [] }))
+        list: vi.fn(async () => ({ base: null, files: live ? [file('src/merged.ts')] : [file('other.ts')] }))
       })
       setGitRoot(async () => '/repo')
 
@@ -1533,6 +1538,10 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
       })
 
       expect($reviewDiff.get()).toBe(captured)
+
+      await refreshReview()
+      expect($reviewDiff.get()).toBe(captured)
+      expect($reviewFallbackMode.get()).toBe(true)
 
       live = true
       await refreshReview()

@@ -499,15 +499,20 @@ function handleMissingReviewCtx(): void {
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
-// Settle a repo list read. A clean repo keeps the captured fallback it already
-// shows (focus and workspace ticks refresh repo-backed fallbacks too); live
-// files replace it, dropping the captured diff so the live one loads.
+// A focus refresh must not evict the selected capture just because an unrelated
+// file changed. Switch back to Git when it can supply this file again.
 function applyRefreshedFiles(
   cwd: string,
   scope: HermesReviewScope,
   files: HermesReviewFile[],
   selectionSeq: number
 ): void {
+  const selected = $reviewSelectedPath.get()
+
+  if ($reviewFallbackMode.get() && selected && !files.some(file => file.path === selected)) {
+    return
+  }
+
   const keepCaptured = scope === 'lastTurn' || $reviewFallbackMode.get()
 
   if (files.length === 0 && keepCaptured && tryLastTurnFallback(cwd, true)) {
@@ -766,6 +771,16 @@ function resetTurnContext(): void {
   $reviewDiffFromTurn.set(false)
 }
 
+// Identical folder names on different machines do not identify the same repo.
+function setReviewOwner(target: string): void {
+  if ($reviewScopeTarget.get() !== target) {
+    resetTurnContext()
+    clearReviewSelection()
+    $reviewFiles.set([])
+    $reviewScopeTarget.set(target)
+  }
+}
+
 /** Open the pane scoped to `scopeCwd` (a tile's worktree), or to the active
  *  session's cwd when null — see `$reviewScopeCwd`. Keep the originating
  *  composer target alongside it for agent-ship actions. */
@@ -782,7 +797,7 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
   $reviewScopeSource.set(isTilePin ? 'tile' : 'session')
   leaveFallbackMode()
   setScopeCwdSilently(isTilePin ? trimmed : null)
-  $reviewScopeTarget.set(target)
+  setReviewOwner(target)
   setReviewOpenSilently(true)
   recordFeatureUse('review_pane')
   void refreshReview()
@@ -1203,7 +1218,7 @@ async function runTurnOpen(params: TurnOpenParams, openSeq: number): Promise<voi
 
   // Take the composer target only once the open commits: a cancelled open must
   // not leave the previous owner's pane on this target.
-  $reviewScopeTarget.set(target)
+  setReviewOwner(target)
   $reviewTurnFiles.set(turnFiles)
   $reviewTurnRoots.set(rootByPath)
   $reviewDetectedRepos.set(repos)
@@ -1275,8 +1290,10 @@ export function revealReview(
   } else if (($reviewScopeCwd.get() ?? null) !== trimmed || $reviewScopeTarget.get() !== target) {
     $reviewScopeSource.set(trimmed ? 'tile' : 'session')
     leaveFallbackMode()
-    $reviewScopeCwd.set(trimmed)
-    $reviewScopeTarget.set(target)
+    setReviewOwner(target)
+    setScopeCwdSilently(trimmed)
+    void refreshReview()
+    void refreshShipInfo()
   }
 
   if (wasOpen && cancelsTurnOpen) {
@@ -1307,7 +1324,7 @@ export async function openReviewForPath(
 
     reviewOpenSeq += 1
     $reviewScopeSource.set('tile')
-    $reviewScopeTarget.set(target)
+    setReviewOwner(target)
     setScopeCwdSilently(trimmedScope)
 
     if (!wasOpen) {
@@ -1382,7 +1399,7 @@ export function resetReviewScopeToSession(): void {
   $reviewScopeSource.set('session')
   // The chat folder belongs to the main composer: a tile target here would send
   // "Ask Hermes to open PR" for the main repo to the tile's chat.
-  $reviewScopeTarget.set('main')
+  setReviewOwner('main')
   leaveFallbackMode()
   clearReviewSelection()
   setScopeCwdSilently(null)

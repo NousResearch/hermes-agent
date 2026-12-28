@@ -11,7 +11,7 @@ Output is one tag byte, then a payload:
 - ``T`` + script bytes: text to scan.
 - ``S``: nothing to scan (missing, unreadable, a directory, a compiled binary).
 - ``U`` + a reason code: refuse. ``size`` is over the byte limit, ``special`` is a device, FIFO or
-  socket, ``cloud`` is a FileProvider path.
+  socket, ``cloud`` is a FileProvider item that is not downloaded (dataless), see ``is_evicted``.
 
 Every result ends with ``END`` (a NUL byte, which never occurs in a result: NULs are stripped from
 script text). Anything else, including empty or cut-off output, means the read failed and the guard
@@ -43,6 +43,11 @@ BINARY_MAGICS = (
 # Documents` is iCloud Drive; `CloudStorage` hosts third-party providers (Dropbox, OneDrive, Google
 # Drive, ...).
 CLOUD_PLACEHOLDER_MARKERS = frozenset({"Mobile Documents", "CloudStorage"})
+# macOS sets this st_flags bit on a FileProvider item whose contents are not on disk (an evicted or
+# never-downloaded placeholder). lstat() reports it without hydrating the item.
+SF_DATALESS = getattr(stat, "SF_DATALESS", 0x40000000)
+# Indirection so tests can fake flags without patching os.lstat for the whole process.
+_lstat = os.lstat
 
 
 def has_binary_magic(data: bytes) -> bool:
@@ -52,9 +57,16 @@ def has_binary_magic(data: bytes) -> bool:
     return data.startswith(BINARY_MAGICS)
 
 
+def _cloud_root(parts: list) -> int:
+    """Index of the first component below the FileProvider marker, or -1 outside one."""
+    for i, part in enumerate(parts):
+        if i and parts[i - 1] == "Library" and part in CLOUD_PLACEHOLDER_MARKERS:
+            return i + 1
+    return -1
+
+
 def _cloud_parts(path: str) -> bool:
-    parts = os.path.normpath(path).split(os.sep)
-    return any(parts[i - 1] == "Library" and part in CLOUD_PLACEHOLDER_MARKERS for i, part in enumerate(parts) if i)
+    return _cloud_root(os.path.normpath(path).split(os.sep)) >= 0
 
 
 def on_cloud_path(path: str) -> bool:
@@ -66,9 +78,41 @@ def on_cloud_path(path: str) -> bool:
     return _cloud_parts(path) or _cloud_parts(resolved)
 
 
+def _dataless_below_root(path: str) -> bool:
+    """True when any component of *path* below its FileProvider root is dataless, or cannot be
+    checked. A missing leaf is False: the open below then reports nothing to scan."""
+    parts = os.path.normpath(path).split(os.sep)
+    root = _cloud_root(parts)
+    if root < 0:
+        return False
+    for end in range(root + 1, len(parts) + 1):
+        try:
+            flags = getattr(_lstat(os.sep.join(parts[:end]) or os.sep), "st_flags", None)
+        except FileNotFoundError:
+            return False
+        except (OSError, ValueError):
+            return True
+        if flags is None or flags & SF_DATALESS:
+            # No st_flags (not macOS) means the state is unknown: fail closed as before.
+            return True
+    return False
+
+
+def is_evicted(path: str) -> bool:
+    """Whether a FileProvider *path* (lexical or resolved) is not fully on disk. Opening a dataless
+    item can wait indefinitely for a download, so such a path is refused without being opened; a
+    downloaded one is read like any local file. This runs in the reader child, under the parent's
+    time limit, so a lookup that stalls on an unenumerated cloud directory fails closed."""
+    try:
+        resolved = os.path.realpath(path)
+    except (OSError, ValueError):
+        return True
+    return _dataless_below_root(path) or _dataless_below_root(resolved)
+
+
 def read_script(path: str, byte_limit: int) -> bytes:
     """Read *path* as one tagged result (see the module docstring)."""
-    if on_cloud_path(path):
+    if on_cloud_path(path) and is_evicted(path):
         return UNSAFE + REASON_CLOUD
     try:
         # macOS can stall open() on protected directories even with O_NONBLOCK, and the parent's

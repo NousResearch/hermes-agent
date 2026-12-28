@@ -1047,11 +1047,15 @@ class TestLifecycleGuardModule:
 
         ``O_NONBLOCK`` has no effect on regular files.  On macOS, opening an
         iCloud placeholder can therefore wait indefinitely for hydration,
-        before the terminal command's own timeout has even started.  Detect
-        the resolved FileProvider path from local metadata and fail closed
-        without opening it.
+        before the terminal command's own timeout has even started.  The
+        reader child detects a dataless (online-only) item from lstat()
+        flags and fails closed without opening it.  A real dataless item
+        cannot be made in a test, so the reader is told the item is evicted.
         """
         from cron import lifecycle_guard
+        from tests.cron._evicted_reader import force_evicted_reader
+
+        force_evicted_reader(monkeypatch)
 
         cloud_dir = (
             tmp_path
@@ -1087,9 +1091,12 @@ class TestLifecycleGuardModule:
     ):
         """~/Library/CloudStorage (Dropbox/OneDrive/Google Drive) is the same
         FileProvider hazard as iCloud's Mobile Documents: an evicted
-        placeholder's open() can hang preflight. The guard must fail closed
-        on the lexical path without opening the file."""
+        placeholder's open() can hang preflight. An online-only file there
+        must fail closed without being opened."""
         from cron import lifecycle_guard
+        from tests.cron._evicted_reader import force_evicted_reader
+
+        force_evicted_reader(monkeypatch)
 
         cloud_dir = (
             tmp_path
@@ -1120,14 +1127,17 @@ class TestLifecycleGuardModule:
         self, tmp_path, monkeypatch
     ):
         """The cron-script scan path (_read_script_for_scanning via
-        check_gateway_lifecycle) must also refuse a cloud-resident script
-        without opening it, and the surfaced reason must attribute the
+        check_gateway_lifecycle) must also refuse an online-only cloud
+        script without opening it, and the surfaced reason must attribute the
         refusal to the cloud-synced path — not to a lifecycle command."""
         from cron import lifecycle_guard
         from cron.lifecycle_guard import (
             GatewayLifecycleBlocked,
             check_gateway_lifecycle,
         )
+        from tests.cron._evicted_reader import force_evicted_reader
+
+        force_evicted_reader(monkeypatch)
 
         cloud_dir = (
             tmp_path

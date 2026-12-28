@@ -10,6 +10,7 @@ import {
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
+import type { AgentFile } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -73,6 +74,7 @@ import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBr
 export type PreviewRenderMode = 'preview' | 'source'
 
 export interface PreviewTarget {
+  agentFile?: AgentFile
   binary?: boolean
   byteSize?: number
   /** Inline image bytes (a `data:` URL) when the renderer already holds them —

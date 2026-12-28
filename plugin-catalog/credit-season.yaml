@@ -1,0 +1,19 @@
+name: credit-season
+title: Credit Season
+repo: https://github.com/meelis545/credit-season-mcp
+sha: d942c20ef87dcb04f74a8e58316f39e62b3c7340
+version: "1.0.0"
+description: "One package for the four hosted MCP servers of Credit Season OÜ (Streamable HTTP, no sign-in, no keys in config). laen24: which listed Estonian loans and credit accounts cover an amount and repayment period. laenuraha: which applicant requirements listed Estonian lenders publish, compared with facts such as age, net income, income type, residence, payment-default status (none, settled or active), bank statement and refinancing. laenu-kalkulaator: loan cost, comparison of the user's own offers and Estonian notary fees; it names no lender. creditseason: which listed South African providers cover an amount and period, and who lends directly. Read-only tools and one skill per server; each skill applies only when the user names or has chosen that service. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted connector with no local code, run by Credit Season OÜ, which is not a lender. The amounts, terms, rates and filters you ask about go to the site that runs the server. For laenuraha.ee that can include age, income, income type, residence and payment-default status. Coverage is selected providers, not the whole market; partner agreements affect who is included, and the operator's sites may earn referral fees. The operator says it keeps daily call totals only, except that creditseason.com request logs can hold your IP address and client name for up to 7 days. No applications or credit decisions. The tools are served at run time and are not covered by the pinned commit."
+maintainer: Credit Season OÜ
+tier: community
+category: tools
+docs_url: https://github.com/meelis545/credit-season-mcp
+requires_hermes: ">=0.21.6"
+image: https://raw.githubusercontent.com/meelis545/credit-season-mcp/d942c20ef87dcb04f74a8e58316f39e62b3c7340/icon.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,16 @@
+name: visual-memory
+title: Visual Memory
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: 8e2e34772512055bd3288f2b67ef2bdf5299deea
+subdir: visual-memory
+description: "Visual memory for Hermes: images are kept in a local SQLite library with the people in them (local ONNX face recognition on CPU, no GPU), their place, objects, activity and apparent-mood cues, and recalled later — visual_remember, visual_search (word + optional semantic), visual_show, visual_last_seen (\"where did I last see my cup?\"), visual_summary, visual_timeline, visual_name_face, visual_tag, visual_person, visual_place. New images are captured automatically from the profile's inbound image caches and scan_dirs, and local images that vision_analyze read successfully; tagging (caption, objects, activity, mood, tags) is one structured call on the profile's main model; a short recall line is added before a turn when the message names a known person, place or object. Disclosure — Automatically copies images from the profile's inbound image caches, chosen folders and successful vision_analyze reads into its own library. Face recognition, storage of unnamed faces and photo GPS are on by default. Sends a downscaled copy of each new image to your main model provider for tagging, which uses paid tokens. Optional embeddings send image text and queries to the endpoint you set. Face models are a separate ~289 MB download."
+maintainer: sandstorm12
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/8e2e34772512055bd3288f2b67ef2bdf5299deea/visual-memory/README.md
+version: "0.1.0"
+capabilities:
+  provides_tools: [visual_last_seen, visual_name_face, visual_person, visual_place, visual_remember, visual_search, visual_show, visual_summary, visual_tag, visual_timeline]
+  provides_hooks: [post_tool_call, pre_llm_call]
+  requires_env: []

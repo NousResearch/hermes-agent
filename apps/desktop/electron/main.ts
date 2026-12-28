@@ -391,7 +391,7 @@ import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-li
 import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
-import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
+import { readBridged, resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
 import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
 import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversized } from './log-rotation'
@@ -1853,10 +1853,9 @@ function registerMediaProtocol(): void {
       // as-is; bridge it to a UNC/drive form first, same as directory reads.
       // The protocol handler already percent-decoded the pathname, so this
       // boundary bridges only — re-decoding/stripping would corrupt the path.
-      const { resolvedPath } = await resolveReadableFileForIpc(await resolveMediaStreamFile(filePath), {
-        automatic: true,
-        purpose: 'Media stream'
-      })
+      const { resolvedPath } = await readBridged(await resolveMediaStreamFile(filePath), bridgedPath =>
+        resolveReadableFileForIpc(bridgedPath, { automatic: true, purpose: 'Media stream' })
+      )
 
       return resolvedPath
     },
@@ -8914,7 +8913,7 @@ async function resolveRemoteBackend(
       log: rememberLog
     })
     // A plugin's launcher serves this route: the renderer lists the host's profiles, not its own.
-    connection.launcher = route.launcher
+    Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
   return route.connectionId ? { ...connection, connectionId: route.connectionId } : connection
@@ -9285,6 +9284,7 @@ function profileRouteOptions(
     primaryProfile: primaryProfileKey(),
     localPrimaryOwner: primaryProfilePin.localOwner,
     profileRemoteOverride: Boolean(urlOverride || sshOverride),
+    profileUrlOverride: Boolean(urlOverride && !urlOverride.launcher && !sshOverride),
     // The primary profile's own backend resolves to a remote host (its
     // per-profile override, env, or global). Unknown sub-profiles on that
     // gateway must route THROUGH it, not spawn local backends (#88296).
@@ -14614,7 +14614,7 @@ async function dispatchRegistryApiRequest(
     fetch: (current, currentPath) => request?.save ? request.save(current, currentPath) : fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
-    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
+    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET', request?.body)
   })
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)
@@ -14712,7 +14712,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   // A profile rename tears down the old-name backend the same way; for a
   // primary rename the lifecycle has already made `default` the temporary
   // primary until the PATCH settles, so the request routes there.
-  const apiRoute = resolveProfileApiRequest(profile, request.path, profileRouteOptions(profile, request))
+  const apiRoute = resolveProfileApiRequest(profile, request.path, { ...profileRouteOptions(profile, request), requestBody: request.body })
 
   const routeProfile = profileRename
     ? profileRename.routeProfile
@@ -14896,12 +14896,12 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   const bridgedPath = await resolveIpcFileReadPath(filePath)
 
   try {
-    return await readFileDataUrlForIpc(bridgedPath, {
+    return await readBridged(bridgedPath, readPath => readFileDataUrlForIpc(readPath, {
       automatic: mode === 'automatic',
       maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
-      mimeType: mimeTypeForPath(resolveRequestedPathForIpc(bridgedPath, { purpose: 'File preview' })),
+      mimeType: mimeTypeForPath(resolveRequestedPathForIpc(readPath, { purpose: 'File preview' })),
       purpose: 'File preview'
-    })
+    }))
   } catch (error) {
     if (isMissingFileError(error)) {
       return missingFileResult(filePath, error)

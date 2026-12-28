@@ -702,6 +702,48 @@ test('pathForRegistryBackendRequest uses the resolved registry backend scope', (
   )
 })
 
+test('a file request naming a chat names its profile on that profile\'s URL override only (#174620)', () => {
+  const chatFile = '/api/fs/read-data-url?path=%2Fworkspace%2Fa.png&session_id=s1'
+  const override = { mode: 'remote', remoteKind: 'url', source: 'profile' }
+  const routed = { primaryProfile: 'default', profileRemoteOverride: true }
+
+  assert.equal(pathForRegistryBackendRequest(chatFile, 'second', override), `${chatFile}&profile=second`)
+  assert.equal(
+    pathForRegistryBackendRequest(chatFile, 'second', { ...override, remoteProfile: 'main' }),
+    `${chatFile}&profile=main`
+  )
+  assert.equal(
+    pathWithGlobalRemoteProfile(chatFile, 'second', { ...routed, profileUrlOverride: true }),
+    `${chatFile}&profile=second`
+  )
+
+  // No chat named, an SSH tunnel running as the profile, and a launcher that refuses its own name.
+  const file = '/api/fs/read-data-url?path=%2Fsrv%2Fa.png'
+  assert.equal(pathForRegistryBackendRequest(file, 'second', override), file)
+  assert.equal(pathForRegistryBackendRequest(chatFile, 'second', { ...override, remoteKind: 'ssh' }), chatFile)
+  assert.equal(pathForRegistryBackendRequest(chatFile, 'second', { ...override, launcher: { plugin: 'p' } }), chatFile)
+  assert.equal(pathWithGlobalRemoteProfile(chatFile, 'second', routed), chatFile)
+})
+
+test("a save naming its chat in the body reaches the profile's URL override with that profile (#174620)", () => {
+  const save = { body: { content: '# Edited', path: '/workspace/a.md', session_id: 's1' }, path: '/api/fs/write-text' }
+  const override = { mode: 'remote', remoteKind: 'url', source: 'profile' }
+  const routed = { primaryProfile: 'default', profileRemoteOverride: true, profileUrlOverride: true }
+
+  assert.equal(
+    pathForRegistryBackendRequest(save.path, 'second', { ...override, remoteProfile: 'main' }, 'POST', save.body),
+    `${save.path}?profile=main`
+  )
+  assert.equal(
+    resolveProfileApiRequest('second', save.path, { ...routed, requestBody: save.body }).requestPath,
+    `${save.path}?profile=second`
+  )
+
+  // A body naming no chat, and one for a route that is no file route.
+  assert.equal(pathForRegistryBackendRequest(save.path, 'second', override, 'POST', { path: '/srv/a.md' }), save.path)
+  assert.equal(pathForRegistryBackendRequest('/api/tts', 'second', override, 'POST', save.body), '/api/tts')
+})
+
 test('a /api/profiles/<name>/… path already names its profile: no ambient scope is appended (#140791)', () => {
   for (const backend of [{ mode: 'local' }, { sharedPrimary: true }, { sharedRemote: true }]) {
     for (const ambient of ['default', '__all__', 'beta']) {

@@ -40,12 +40,12 @@ import type { Element, ElementContent, Parent, Root } from 'hast'
 import { fromHtmlIsomorphic } from 'hast-util-from-html-isomorphic'
 import { toText } from 'hast-util-to-text'
 import katex from 'katex'
-import remarkMath from 'remark-math'
 import type { Pluggable } from 'unified'
 import { SKIP, visitParents } from 'unist-util-visit-parents'
 import type { VFile } from 'vfile'
 
 import { LruCache } from '@/lib/lru-cache'
+import { strictMathPluggable } from '@/lib/remark-math-strict'
 
 interface KatexMemoOptions {
   /**
@@ -215,7 +215,7 @@ function createMemoizedRehypeKatex(options: KatexMemoOptions = {}): Pluggable {
  * wrapper. Drop-in for `@streamdown/math`'s `createMathPlugin`.
  */
 export function createMemoizedMathPlugin(config: MathPluginConfig = {}) {
-  const remarkPlugin: Pluggable = [remarkMath, { singleDollarTextMath: config.singleDollarTextMath ?? false }]
+  const remarkPlugin: Pluggable = strictMathPluggable(config.singleDollarTextMath ?? false)
 
   const rehypePlugin = createMemoizedRehypeKatex({ errorColor: config.errorColor })
 

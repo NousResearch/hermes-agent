@@ -50,7 +50,7 @@ import {
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, knownOwnerForSession, noteSessionEvent } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
@@ -561,10 +561,28 @@ function isPreAdmissionRefusal(error: unknown): boolean {
   return code === 4094 || (code === 4000 && typeof message === 'string' && /submission_id/.test(message))
 }
 
-function noteAcceptedPromptSubmit(receiptSessionId: string): void {
-  noteDesktopChatSession(receiptSessionId)
-  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === receiptSessionId)
+// A foreground send can miss its entire event stream. Arm the silence check at
+// admission, unless an event or a newer submission already took over the clock.
+function noteAcceptedPromptSubmit(
+  runtimeId: string,
+  enteredAt: number,
+  result: SubmitReceipt,
+  queueOnly: boolean,
+  legacy: boolean
+) {
+  noteDesktopChatSession(runtimeId)
+  const sentFrom = $sessionTiles.get().find(tile => tile.runtimeId === runtimeId)
   noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
+
+  if (queueOnly || legacy || !result.admission_id || (result.status !== 'queued' && result.status !== 'started')) {
+    return
+  }
+
+  const pending = $sessionStates.get()[runtimeId]
+
+  if (pending?.submittedTurnAt === enteredAt && pending.awaitingResponse && !pending.turnLive && !pending.sawAssistantPayload) {
+    noteSessionEvent(runtimeId, result.admission_id)
+  }
 }
 
 /** The first large-paste preview among the attachments (titler input only). */
@@ -1736,7 +1754,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
           showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
-          noteAcceptedPromptSubmit(receiptSessionId)
+          noteAcceptedPromptSubmit(receiptSessionId, enteredAt, result, queueAdmission, legacyAccepted)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {
             console.warn('[submit-drift-abort]', firstErr.reason, { phase: 'post-resume-retry' })

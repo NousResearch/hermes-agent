@@ -107,7 +107,7 @@ function groupsTree(
   expanded: Record<string, boolean> = {},
   onToggle = () => {},
   query = '',
-  sessionsByAgent: Map<string, SessionInfo[]> = new Map(),
+  sessionsByAgent: ReadonlyMap<string, SessionInfo[]> = new Map(),
   owner: null | string = 'studio',
   filtering = false
 ) {

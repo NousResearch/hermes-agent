@@ -344,6 +344,20 @@ def test_project_plugin_the_loader_skips_is_not_listed_unless_its_manifest_is_br
     assert "Manifest error:" in capsys.readouterr().out
 
 
+def test_broken_project_folder_is_named_when_a_working_plugin_has_its_name(project_plugins, capsys):
+    _home, root, enable = project_plugins
+    broken = _write_plugin(root, "sample", "name: [\n")
+    _write_plugin(root, "team/one", "name: sample\n")
+    enable("sample")
+    assert _loaded_by_runtime()["team/one"]["enabled"]
+    plugins_cmd.cmd_list(_args(json=True))
+    captured = capsys.readouterr()
+    assert [(row["name"], row["status"]) for row in json.loads(captured.out)] == [("sample", "enabled")]
+    assert f"{broken} does not load:" in captured.err
+    plugins_cmd.cmd_list(_args())
+    assert f"{broken}doesnotload:" in "".join(capsys.readouterr().out.split())
+
+
 def test_folder_that_holds_the_home_lists_its_plugins_once(plugin_home, tmp_path, monkeypatch, capsys):
     home = tmp_path / "project" / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))

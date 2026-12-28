@@ -99,6 +99,10 @@ def _list(args: Any | None) -> None:
     # An installed row keeps the verdict sessions give it; only a project row is judged beside this folder's others.
     project_keys = keys | {entry[5] for entry in project}
     errors = {**entries.errors, **project.errors}
+    # A working project plugin that answers to a broken folder's name takes its row: name the folder instead.
+    unlisted = [(directory, error) for directory, error in project.errors.items()
+                if all(entry[4] != directory for entry in project)
+                and not (getattr(args, "user", False) or getattr(args, "enabled", False))]
     entries = [*_filter_plugin_entries(entries, args, enabled, disabled),
                *_filter_plugin_entries(project, args, enabled, disabled, project_keys)]
     from hermes_cli import plugins_cmd_catalog as catalog
@@ -125,6 +129,8 @@ def _list(args: Any | None) -> None:
     if getattr(args, "json", False) or getattr(args, "plain", False):
         for name, error in manifest_errors:  # stderr, so stdout stays machine-readable
             print(f"{name} is enabled but does not load: {error}", file=sys.stderr)
+        for directory, error in unlisted:
+            print(f"{directory} does not load: {error}", file=sys.stderr)
 
     if getattr(args, "json", False):
         keys = ("name", "status", "version", "description", "source", "removed")
@@ -174,6 +180,8 @@ def _list(args: Any | None) -> None:
                       "folder, never by sessions.[/dim]")
     for name, error in manifest_errors:
         console.print(_literal(f"✗ {name}", "red"), "is enabled but does not load:", _literal(error))
+    for directory, error in unlisted:
+        console.print(_literal(f"✗ {directory}", "red"), "does not load:", _literal(error))
     console.print()
     console.print("[dim]Compact view:[/dim] hermes plugins list --plain --no-bundled")
     console.print("[dim]Interactive toggle:[/dim] hermes plugins")

@@ -718,10 +718,10 @@ def _run_setup_wizard_impl(args):
     # Existing installation == a provider is configured (a claimed welcome trial counts)
     from hermes_cli import anon_auth
     from hermes_cli.auth import get_active_provider
-    from hermes_cli.key_only_route import model_chosen
-    # A key alone does not count until a model was chosen: someone who exported one before their
-    # first `hermes setup` is new, and gets the one-question first run, not every section.
-    is_existing = bool((get_env_value("OPENROUTER_API_KEY") and model_chosen(config)) or get_env_value("OPENAI_BASE_URL")
+    from hermes_cli.key_only_route import detected_key_route, model_chosen
+    # Any provider's key counts once a model was chosen (#13024). A key alone does not: someone who
+    # exported one before their first `hermes setup` is new, and gets the one-question first run.
+    is_existing = bool((model_chosen(config) and detected_key_route()[0]) or get_env_value("OPENAI_BASE_URL")
                        or get_active_provider() is not None or anon_auth.free_inference_active())
     _print_banner("│             ☤ Hermes Agent Setup Wizard                │",
                   "├─────────────────────────────────────────────────────────┤",

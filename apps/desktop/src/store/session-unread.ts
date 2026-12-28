@@ -949,12 +949,24 @@ export function forgetSessionUnread(candidateIds: readonly (null | string | unde
   }
 }
 
-/** The backend watermark (`last_read_at`, written by any surface) postdates the row's last
- *  activity. NULL means never tracked and 0 means marked unread: neither is a read. */
-function readOnBackendSinceActivity(row: SessionInfo & { last_read_at?: null | number }): boolean {
+/** The backend read last taken into account per chat. A row that repeats it says nothing about a turn
+ *  that has finished since, whose own page is still on its way. */
+const knownReads = new Map<string, number>()
+
+/** The backend reports a NEW read (`last_read_at`, written by any surface) with nothing unread after it.
+ *  NULL means never tracked and 0 means marked unread: neither is a read. */
+function readOnBackendSinceActivity(row: SessionInfo): boolean {
   const readAt = row.last_read_at
 
-  return typeof readAt === 'number' && readAt > 0 && row.unread !== true && readAt >= (row.last_active || row.started_at)
+  if (!readAt || row.unread !== false) {
+    return false
+  }
+
+  const key = JSON.stringify([row.connection_id ?? '', profileKeyForRow(row), sessionPinId(row)])
+  const isNew = knownReads.get(key) !== readAt
+  knownReads.set(key, readAt)
+
+  return isNew
 }
 
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
@@ -1160,6 +1172,17 @@ function rehydrateFromDiskOnce(): void {
     // Unreadable storage: keep the in-memory state — same fallback the
     // atoms started from.
   }
+}
+
+/** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */
+export function isFocusedChat(row: SessionInfo): boolean {
+  const id = $focusedStoredSessionId.get()
+
+  return (
+    Boolean(id) &&
+    isSelected(row, id) &&
+    profileKeyForRow(row) === (focusedTileOwner(id!) ?? resolveSelectedOwnerProfile(id!))
+  )
 }
 
 function onListChange(): void {

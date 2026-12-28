@@ -236,9 +236,9 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         """Wait (BOUNDED by ``_startup_restore_drain_timeout_secs``) for startup auto-resume, then
         release + drain inbound. On timeout the gate opens and resume turns finish in the background
         (NOT cancelled) — safe because ``_schedule_resume_pending_sessions`` claims each
-        ``_running_agents`` slot SYNCHRONOUSLY first, so drained inbound queues behind."""
+        ``_running_agents`` slot SYNCHRONOUSLY first, so drained inbound queues behind.
+        A warm-up still running keeps only the gate shut: the rest of the start, READY included, goes on."""
         from gateway.run import _startup_restore_drain_timeout_secs
-        drained = 0
         try:
             tasks = list(getattr(self, "_startup_restore_tasks", []) or [])
             if tasks:
@@ -254,6 +254,21 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 for task in done:
                     report(task)
             self._startup_restore_tasks = []
+        except BaseException:
+            self._startup_restore_in_progress = False
+            raise
+        warmup = self._startup_warmup_task
+        if warmup is None or warmup.done():
+            await self._open_inbound_gate()
+            return
+        gate = self._retain_background_task(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            asyncio.create_task(self._open_inbound_gate(), name="startup-inbound-gate"))
+        gate.add_done_callback(self._late_failure_callback("opening the inbound gate after the warm-up failed"))
+
+    async def _open_inbound_gate(self) -> None:
+        """Replay the queued inbound once the turn machinery is warm (bounded), then let new messages through."""
+        drained = 0
+        try:
             # Warm the turn machinery BEFORE the queue drains: inbound turns must not build skeleton prompts.
             await self._await_startup_warmup()
             drained = await self._drain_startup_restore_queue()
@@ -1667,7 +1682,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         self._startup_restore_queue = []
         self._startup_restore_tasks = []
         # Fresh boot: the gate opens while the turn machinery is still cold (skeleton prompts). Warm NOW
-        # to overlap the connects; _finish_startup_restore awaits it (bounded).
+        # to overlap the connects; the inbound gate awaits it (bounded), the rest of the start does not.
         self._start_startup_warmup()
         startup_nonretryable_errors: list[str] = []
         startup_retryable_errors: list[str] = []

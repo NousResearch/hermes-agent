@@ -239,8 +239,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "gateway_startup_restore_drain_timeout": 30,
         # Max seconds the boot turn-machinery warm-up (run_agent import graph, tool schemas +
         # availability probes, context-file tier) may hold the inbound gate shut, so an early
-        # message isn't served with a skeleton system prompt. On timeout the gate opens and warm-up
-        # finishes in the background. 0 = disable warm-up (lazy init).
+        # message isn't served with a skeleton system prompt. READY does not wait for it. On timeout the
+        # gate opens and warm-up finishes in the background. 0 = disable warm-up (lazy init).
         "gateway_startup_warmup_timeout": 20,
         # Stale-stream ceiling (s) for local providers (Ollama, oMLX, llama-cpp) when the base stale
         # timeout is at its 180s default, so a wedged local server eventually trips the detector

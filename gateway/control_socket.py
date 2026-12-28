@@ -17,6 +17,7 @@ import inspect
 import json
 import logging
 import os
+import shlex
 import socket
 import stat
 import sys
@@ -693,9 +694,38 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
+def _system_unit_runs_home_as(home: Path, uid: int) -> bool:
+    """Whether a system unit file pins exactly ``home`` and runs as the account ``uid``. Only root writes
+    that directory, so unlike a file in the home it can vouch for an account that does not own the home.
+    Every unit counts, not only the name derived from this process's home: the updater asks about several
+    homes, and an operator's own unit has its own name. The home is the one systemd sets (the last
+    ``Environment=`` assignment). A home or account that cannot be read or found is no match."""
+    # Kept here, on names older releases have too: an updater still holds its old ``hermes_cli`` modules.
+    from hermes_cli import gateway as gw
+    from hermes_cli.gateway_systemd_unit_text import _unit_lines, account_ids, installed_unit_account
+    for unit_path in gw._SYSTEM_UNIT_DIR.glob("*.service"):
+        with contextlib.suppress(OSError, RuntimeError, ValueError):  # this unit only: another may match
+            account = installed_unit_account(unit_path)
+            ids = account_ids(account) if account is not None else None
+            if ids is None or ids[1] != uid:
+                continue
+            section, pinned = "", ""
+            for line, _ in _unit_lines(unit_path.read_text(encoding="utf-8-sig")):
+                section = line if line.startswith("[") else section
+                key, _, value = line.partition("=")
+                if section == "[Service]" and key.strip() == "Environment":
+                    assignments = dict(token.partition("=")[::2] for token in shlex.split(value))
+                    pinned = assignments.get("HERMES_HOME", pinned if assignments else "")  # an empty line resets
+            # A specifier (``%h``) stays as written, so it matches no home.
+            if pinned and Path(pinned.replace("%%", "%")).resolve() == home.resolve():
+                return True
+    return False
+
+
 def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bool:
     """Whether the process listening on the connected ``sock`` runs as this user, as the owner of
-    ``home`` (a root CLI asking a service account's gateway) or as root. The pointer can outlive
+    ``home`` (a root CLI asking a service account's gateway) or as root. A root caller also accepts
+    the account a system unit runs on ``home``, which need not own it. The pointer can outlive
     the directory it names (a shared temp dir is emptied at boot), where any local account can then
     bind that path; the kernel names who listens (``socket_peer_uid``). Platforms it cannot ask
     keep the path alone, as before."""
@@ -705,6 +735,8 @@ def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bo
         trusted = uid is None or uid in {0, os.getuid(), home.stat().st_uid}  # windows-footgun: ok — POSIX socket peer only
     except OSError:
         return False
+    if not trusted and os.getuid() == 0:  # windows-footgun: ok — POSIX socket peer only
+        trusted = _system_unit_runs_home_as(home, uid)
     if not trusted:
         logger.warning("Ignoring control socket %s: its listener runs as uid %s", path, uid)
     return trusted

@@ -147,14 +147,20 @@ def test_clients_refuse_a_control_listener_run_by_another_uid(tmp_path, monkeypa
     asyncio.run(run())
 
 
-def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None):
+def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None, units=None):
     """``(result, reached, answered)`` of a control query to a real listener the kernel reports as
-    running under *listener_uid* (None: its real one), asked by *client_uid* (None: the real one)."""
+    running under *listener_uid* (None: its real one), asked by *client_uid* (None: the real one).
+    *units*: the system unit files, as ``name -> text`` with ``{home}`` for the queried home,
+    escaped as systemd needs."""
     import asyncio
     import tempfile
     from gateway import control_socket
+    from hermes_cli import gateway
     from hermes_cli import gateway_runtime_discovery as discovery
-    home = Path(tempfile.mkdtemp(dir=tmp_path))  # 0700, one per call
+    home = Path(tempfile.mkdtemp(dir=tmp_path, prefix="50%"))  # 0700, one per call
+    unit_dir = Path(tempfile.mkdtemp(dir=tmp_path))
+    for name, text in (units or {}).items():
+        (unit_dir / name).write_text(text.format(home=str(home).replace("%", "%%")))
     answered = []
 
     async def run():
@@ -162,13 +168,14 @@ def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None):
             home, verb_handlers={"identify": lambda: answered.append("identify") or {"pid": 1}})
         assert await server.start()
         try:
-            if listener_uid is not None:
-                monkeypatch.setattr(discovery, "socket_peer_uid", lambda _sock: listener_uid)
-            if client_uid is not None:
-                monkeypatch.setattr(control_socket.os, "getuid", lambda: client_uid)
-            return await asyncio.to_thread(control_socket.query_gateway_control_checked, home, "identify")
+            with monkeypatch.context() as patch:
+                patch.setattr(gateway, "_SYSTEM_UNIT_DIR", unit_dir)
+                if listener_uid is not None:
+                    patch.setattr(discovery, "socket_peer_uid", lambda _sock: listener_uid)
+                if client_uid is not None:
+                    patch.setattr(control_socket.os, "getuid", lambda: client_uid)
+                return await asyncio.to_thread(control_socket.query_gateway_control_checked, home, "identify")
         finally:
-            monkeypatch.undo()
             await server.stop()
     result, reached = asyncio.run(run())
     return result, reached, answered
@@ -187,6 +194,43 @@ def test_control_queries_reach_a_listener_run_by_the_home_owner_or_root(tmp_path
     assert reached and result == {"pid": 1}
     result, reached, _ = _answer_as(tmp_path, monkeypatch, 0)  # a gateway root started in this home
     assert reached and result == {"pid": 1}
+
+
+def _unit(user, environment='"HERMES_HOME={home}"'):
+    return f"[Service]\nUser={user}\nEnvironment={environment}\n"
+
+
+def test_root_reaches_the_service_account_a_system_unit_runs_on_this_home(tmp_path, monkeypatch):
+    # The installer keeps a custom home as it is, so the unit's User= need not own it. The updater
+    # asks about several homes, so the unit is found by the home it pins, not by its name.
+    import pwd
+    from types import SimpleNamespace
+    service, other = os.getuid() + 1000, os.getuid() + 2000
+    accounts = {"svc": SimpleNamespace(pw_name="svc", pw_uid=service, pw_gid=service),
+                "root": SimpleNamespace(pw_name="root", pw_uid=0, pw_gid=0)}
+    monkeypatch.setattr(pwd, "getpwnam", lambda name: accounts[name])
+    installed = {"hermes-gateway.service": _unit("root", "HERMES_HOME=/srv/other"), "team-bot.service": _unit("svc")}
+    refused = (None, False, [])
+
+    def ask(listener, client, units):
+        return _answer_as(tmp_path, monkeypatch, listener, client_uid=client, units=units)
+    # As installed; sharing its line with another variable; set twice, where systemd takes the last;
+    # with the spacing and line continuation systemd allows; and beside values only systemd can expand.
+    for units in (installed, {"bot.service": _unit("svc", "LANG=C.UTF-8 HERMES_HOME={home}")},
+                  {"bot.service": _unit("svc", "HERMES_HOME=/srv/other\nEnvironment=HERMES_HOME={home}")},
+                  {"bot.service": _unit("svc", "LANG=C.UTF-8\n  Environment = \\\n  HERMES_HOME={home}")},
+                  {"bot.service": _unit("svc", "PATH=%h/bin\nEnvironment=HERMES_HOME={home}\nEnvironment=TMPDIR=%T")}):
+        assert ask(service, 0, units) == ({"pid": 1}, True, ["identify"]), units
+    assert ask(other, 0, installed) == refused
+    # Only root's view of the units counts, and only a unit for exactly this home whose account is known.
+    assert ask(service, other, installed) == refused
+    for text in (_unit("svc", "HERMES_HOME=/srv/other"), _unit("svc", "HERMES_HOME={home}/profiles/x"),
+                 _unit("svc", "HERMES_HOME={home}\nEnvironment=HERMES_HOME=/srv/other"),
+                 _unit("svc", "HERMES_HOME={home}\nEnvironment=HERMES_HOME=%h/other"),
+                 _unit("svc", "HERMES_HOME={home}\nEnvironment="), _unit("\u00b2"),
+                 _unit("svc", "LANG=C.UTF-8\n[X-Note]\nEnvironment=HERMES_HOME={home}"),
+                 _unit("no-such-account"), _unit("svc") + "DynamicUser=yes\n"):
+        assert ask(service, 0, {"hermes-gateway.service": text}) == refused, text
 
 
 def test_long_home_survives_a_squatted_shared_fallback_directory(tmp_path, monkeypatch):

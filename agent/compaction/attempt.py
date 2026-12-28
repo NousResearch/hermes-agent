@@ -393,13 +393,15 @@ def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> st
 
 
 def demote_stale_tail_tools(
-    messages: list[dict[str, Any]], tail_start: int, session_id: str,
+    messages: list[dict[str, Any]], tail_start: int, session_id: str, *, searchable: bool = True,
 ) -> tuple[list[dict[str, Any]], int]:
     """Demote tail tool results older than the newest ``_LEAN_TAIL_KEEP_TOOL_ROUNDS`` rounds to recovery stubs;
     skill-marker rows untouched. A demoted ``skill_view`` body carries the canonical reload marker, as its
     Phase-1 stub does, so the model does not act on instructions it no longer has (#32106). On the local backend
-    each demoted original is archived and its stub names the file (a failed write keeps that row whole). Returns
-    a new list (untouched rows shared, demoted copied) and the number of rows demoted."""
+    each demoted original is archived and its stub names the file (a failed write keeps that row whole). The stub
+    names ``session_search`` only when ``searchable`` (the session can call it); archives are named by
+    ``session_id`` either way. Returns a new list (untouched rows shared, demoted copied) and the number of rows
+    demoted."""
     from agent.compaction.context_compressor import (
         SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _json_dict, _result_failure_suffix, _rewritten, _skill_pruned_marker,
     )
@@ -424,7 +426,7 @@ def demote_stale_tail_tools(
             continue
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
-        stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
+        stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id if searchable else "")
         name, args = calls.get(i, ("unknown", ""))
         skill = _json_dict(args).get("name") if name == "skill_view" else None
         if isinstance(skill, str) and skill and not _result_failure_suffix(content):

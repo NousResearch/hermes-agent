@@ -1018,17 +1018,37 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 return [*turns_to_summarize[:idx], *turns_to_summarize[idx + 1:]]
         return turns_to_summarize
 
-    # Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
-    # ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call.
-    available_tool_names: Optional[frozenset[str]] = None
+    # Reads the tool names the session's model can call now; the host binds it (``bind_tool_names``). Read at
+    # each compaction, not copied: the session's tool list changes after the compressor is built.
+    _tool_names_reader: Optional[Callable[[], Optional[frozenset[str]]]] = None
+
+    @property
+    def available_tool_names(self) -> Optional[frozenset[str]]:
+        """Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
+        ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call."""
+        reader = self._tool_names_reader
+        if reader is None:
+            return None
+        try:
+            names = reader()
+        except Exception:
+            logger.debug("could not read the session's tool names; keeping recovery pointers", exc_info=True)
+            return None
+        return None if names is None else frozenset(names)
+
+    @available_tool_names.setter
+    def available_tool_names(self, names: Optional[frozenset[str]]) -> None:
+        fixed = None if names is None else frozenset(names)
+        self._tool_names_reader = None if fixed is None else (lambda: fixed)
+
+    def bind_tool_names(self, reader: Optional[Callable[[], Optional[frozenset[str]]]]) -> None:
+        """Bind the host's live reader of the session's callable tool names; ``None`` unbinds (unknown)."""
+        self._tool_names_reader = reader
 
     def _session_search_available(self) -> bool:
+        """Whether recovery text may name ``session_search``: the tool is callable, or the toolset is unknown."""
         names = getattr(self, "available_tool_names", None)
         return names is None or "session_search" in names
-
-    def _recovery_session_id(self) -> str:
-        """The session id a ``session_search`` recovery pointer names; ``""`` (no pointer) without the tool."""
-        return (getattr(self, "_session_id", "") or "") if self._session_search_available() else ""
 
     def _bounded_previous_summary(self) -> str:
         """The previous summary as the iterative prompt carries it: at most its share of the input cap."""
@@ -1043,7 +1063,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
 
     def _demote_stale_tail_tools(self, messages: list[dict[str, Any]], tail_start: int) -> list[dict[str, Any]]:
         """Lean mode: demote stale tail tool results to recovery stubs (``demote_stale_tail_tools``)."""
-        result, demoted = demote_stale_tail_tools(messages, tail_start, self._recovery_session_id())
+        result, demoted = demote_stale_tail_tools(messages, tail_start, getattr(self, "_session_id", "") or "",
+                                                  searchable=self._session_search_available())
         if demoted and not self.quiet_mode:
             logger.info("Lean tail: demoted %d stale tool result(s)", demoted)
         return result
@@ -1055,9 +1076,12 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
         for heading, build in (
-            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
+            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(
+                turns_to_summarize, searchable=self._session_search_available()))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
-            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(self._recovery_session_id(), len(turns_to_summarize))),
+            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(
+                getattr(self, "_session_id", "") or "", len(turns_to_summarize),
+                searchable=self._session_search_available())),
         ):
             if heading not in summary:
                 summary += build()

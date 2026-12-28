@@ -138,6 +138,11 @@ class SQLiteAdmissionRepository:
             return store.revert_steer_input(self._store.holder(), epoch=epoch, admission_id=admission_id,
                                             generation=generation)
 
+    def send_next(self, *, epoch: int, admission_id: str) -> tuple[AdmissionRecord, bool]:
+        with refused():
+            row, kept = store.send_session_input_next(self._store.holder(), epoch=epoch, admission_id=admission_id)
+        return _record(row), kept
+
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int,
                      transfers: SteerTransfers | None = None) -> Literal["unknown", "terminal"]:
         with refused():

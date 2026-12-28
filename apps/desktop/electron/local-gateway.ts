@@ -13,6 +13,24 @@ import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-
 const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 60_000
 const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
 
+// Longest stretch of a deadline one timer may cover.
+const AWAKE_STEP_MS = 1_000
+
+/** `setTimeout` for time this machine is awake; returns the cancel. A plain timer whose deadline passed
+ *  during sleep fires on wake, and would kill a client that slept too. In steps, a sleep of any length
+ *  uses up at most the one step it interrupted. */
+function awakeTimeout(expire: () => void, ms: number): () => void {
+  const step = Math.min(ms, AWAKE_STEP_MS)
+  let cancel = () => clearTimeout(timer)
+
+  const timer = setTimeout(() => {
+    if (ms > step) { cancel = awakeTimeout(expire, ms - step) }
+    else { expire() }
+  }, step)
+
+  return () => cancel()
+}
+
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
 export function runGatewayEnsure(
   backend, cwd: string, home: string, parentEnv: NodeJS.ProcessEnv = process.env,
@@ -38,19 +56,19 @@ export function runGatewayEnsure(
     }
 
     // Only the bounded CLI client is ours. Never retain/kill its detached owner.
-    const timer = setTimeout(() => expire(`${label} timed out`), timeoutMs)
+    const cancelDeadline = awakeTimeout(() => expire(`${label} timed out`), timeoutMs)
     child.stdout?.on('data', data => { stdout += data.toString();
 
  if (stdout.length > 65536) { stdout = stdout.slice(0, 65536); expire(`${label} output exceeded limit`) } })
     // Diagnostics only (never protocol): an older `hermes` without the subcommand, a missing
     // profile or an import crash explain themselves here while stdout stays empty.
     child.stderr?.on('data', data => { stderr = (stderr + data.toString()).slice(-4096) })
-    child.on('error', () => { clearTimeout(timer); clearTimeout(forceTimer); reject(new Error(`Could not run ${label}`)) })
+    child.on('error', () => { cancelDeadline(); clearTimeout(forceTimer); reject(new Error(`Could not run ${label}`)) })
     // A client that exits on SIGTERM still resolves (callers such as restartLocalGatewayOwner log a
     // non-zero exit and re-ensure); only one that outlives the force-kill deadline rejects. An
     // expired run never reads as success, and its last diagnostic line names the deadline.
     child.on('close', code => {
-      clearTimeout(timer)
+      cancelDeadline()
       clearTimeout(forceTimer)
 
       if (expired) { resolve({ code: code || 7, stdout, stderr: `${stderr}\n${expired.message}`.trim() }) }
@@ -317,7 +335,12 @@ const PYTHON_TICKET_BINDING_REJECTED = 'ticket_binding_rejected'
 
 const unservedProfileError = (home: string) => new Error(`The gateway does not serve profile '${path.basename(home)}' (${home})`)
 
+/** `reason` of a ticket failure on this side of the socket: no Hermes Python to ask the gateway with. It
+ *  says nothing about the gateway, so starting it again cannot help. */
+export const TICKET_RUNTIME_UNAVAILABLE = 'ticket_runtime_unavailable'
+
 export function isStaleLocalGatewayError(error: unknown): boolean {
+  if ((error as { reason?: string } | null)?.reason === TICKET_RUNTIME_UNAVAILABLE) {return false}
   const message = error instanceof Error ? error.message : String(error ?? '')
 
   return message.startsWith('Gateway ticket') || STALE_CONTROL_ERRORS.has(message)

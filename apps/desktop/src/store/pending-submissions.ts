@@ -25,6 +25,8 @@ interface PendingSubmission {
   text: string
   displayText?: string
   status?: string
+  /** The socket closed before the submit reply. Read the owner once, without assuming admission. */
+  unconfirmed?: boolean
   detachedHold?: QueuedPromptEntry['detachedHold']
   /** Where in the session's event order the owner last listed this admission as pending. */
   seen?: PendingSnapshotFence
@@ -124,20 +126,21 @@ export function dropPendingSubmissions(sessions: readonly (null | string | undef
   }
 }
 
-/** Sessions the journal still holds an unsettled admission for (queued, started or unknown when
- *  last observed): the ones whose owner may have moved on while no window was watching. */
+const needsResume = (entry: null | PendingSubmission) => entry?.unconfirmed || isUnsettled(entry)
+
+/** Sessions with an unsettled admission or a lost submit receipt. */
 export function journaledPendingSessions(): string[] {
   const sessions = new Set<string>()
 
   for (const [session, entries] of Object.entries(parse(submissionJournal.read(LEGACY_KEY), {} as Record<string, Record<string, PendingSubmission>>))) {
-    if (Object.values(entries ?? {}).some(isUnsettled)) { sessions.add(session) }
+    if (Object.values(entries ?? {}).some(needsResume)) { sessions.add(session) }
   }
 
   for (const key of submissionJournal.keys()) {
     if (!key?.startsWith(ENTRY_PREFIX)) { continue }
     const [owner] = parse(key.slice(ENTRY_PREFIX.length), [] as unknown[])
 
-    if (typeof owner === 'string' && isUnsettled(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
+    if (typeof owner === 'string' && needsResume(parse<null | PendingSubmission>(submissionJournal.read(key), null))) { sessions.add(owner) }
   }
 
   return [...sessions]
@@ -391,6 +394,11 @@ function updateKnownReceipts(known: Record<string, PendingSubmission>, value: Ra
   // Only observed server records may be retired by their later absence. The retirement is kept
   // (text dropped) so a stale snapshot that still lists the admission cannot resurrect its card.
   for (const [id, entry] of Object.entries(known)) {
+    // An unconfirmed send missing from the first snapshot might never have arrived. Leave
+    // its id available for a user retry instead of retiring it like an observed admission.
+    if (entry.unconfirmed) {
+      known[id] = { ...entry, unconfirmed: undefined }
+    }
     if (entry.status && entry.status !== 'retired' && !value.some(raw => raw?.admission_id === id) &&
         !predates(fence, entry.seen)) {
       known[id] = { id, text: '', status: 'retired', at: Date.now() }

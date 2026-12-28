@@ -2470,6 +2470,15 @@ cli:
     bell_context: "澄清"
     label: "澄清"
     timed_out_locked_answers: "（澄清已在 {timeout} 秒後逾時 — 已回傳鎖定的答案）"
+  mcp_sign_in:
+    question: "繼續使用先前登入 {name} 的帳戶？"
+    still_in_use: "仍在使用先前登入 {name} 的帳戶。"
+    how_to_sign_out: "若要登出，請執行 `{command}`。"
+    signed_out: "已登出 {name}。"
+    sign_out_failed: "無法登出 {name}：{error}"
+    cancelled: "登入已取消"
+    all_still_in_use: "仍在使用先前的登入：{names}。"
+    still_saved: "先前登入 {name} 的資訊仍已儲存。"
   connect:
     bell_context: "連線設定"
     cannot_restart: "此連線無法再次啟動。請取消後再向代理提出一次。"

@@ -913,24 +913,28 @@ def _backup_progress():
     started, finished = _time.monotonic(), threading.Event()
 
     def report() -> None:
-        seen: dict[str, int] = {}
+        seen: dict[Path, int] = {}
         while not finished.wait(_BACKUP_PROGRESS_SECONDS):
             sizes = active_staging_sizes()
-            if sizes == seen:
+            grew = any(size > seen.get(path, 0) for path, size in sizes.items())
+            seen.update(sizes)
+            if not grew:
                 continue
-            seen = sizes
+            saved = sum(size for path, size in sizes.items() if path.name == "archive.partial")
             minutes, seconds = divmod(int(_time.monotonic() - started), 60)
             print(f"  … still backing up after {minutes}m {seconds:02d}s "
-                  f"({format_bytes(sizes.get('archive.partial', 0))} saved so far)", flush=True)
+                  f"({format_bytes(saved)} saved so far)", flush=True)
 
     # health: allow HX012 -- reads only this process's staging sizes, no profile state
     reporter = threading.Thread(target=report, name="backup-progress", daemon=True)
-    reporter.start()
+    with suppress(RuntimeError):  # no thread to spare: the backup matters more than its progress
+        reporter.start()
     try:
         yield
     finally:
         finished.set()
-        reporter.join()
+        if reporter.is_alive():
+            reporter.join()
 
 
 def _run_full_backup() -> None:

@@ -231,13 +231,13 @@ def print_backup_residue(result: bool) -> bool:
     return result
 
 
-def active_staging_sizes() -> dict[str, int]:
-    """Bytes this process's running backup has on disk so far, per payload name."""
-    sizes: dict[str, int] = {}
+def active_staging_sizes() -> dict[Path, int]:
+    """Bytes each file of this process's running backup has on disk so far."""
+    sizes: dict[Path, int] = {}
     for stage in tuple(_ACTIVE):
         for name in _PAYLOADS:
             with suppress(OSError):
-                sizes[name] = sizes.get(name, 0) + (stage / name).lstat().st_size
+                sizes[stage / name] = (stage / name).lstat().st_size
     return sizes
 
 

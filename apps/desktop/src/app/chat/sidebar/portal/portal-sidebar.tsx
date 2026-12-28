@@ -64,7 +64,13 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { useAgentSidebar } from '../use-agent-sidebar'
 import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
-import { agentKey, agentOwner, sessionAgentKey, sessionAgentLabeler, type SimplifiedAgent } from '../use-simplified-agents'
+import {
+  agentKey,
+  agentOwner,
+  sessionAgentKey,
+  sessionAgentLabeler,
+  type SimplifiedAgent
+} from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, computeAgentChatLimits } from './agent-chat-cap'
 import type { TurnActivity, TurnRank } from './agent-chat-order'
@@ -313,7 +319,8 @@ function measureAgentChats(params: {
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
-  const openAgents: { connectionId: null | string; count: number; key: string; profile: string; showAll: boolean }[] = []
+  const openAgents: { connectionId: null | string; count: number; key: string; profile: string; showAll: boolean }[] =
+    []
   const resolvedProjectsByAgent = new Map<string, Map<string, string | null>>()
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0

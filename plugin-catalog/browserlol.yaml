@@ -1,0 +1,20 @@
+# Browser.lol's hosted MCP server as a portable Agent Plugin (no Python).
+#
+# Submitted by the owner of the plugin repository.
+name: browserlol
+title: Browser.lol
+repo: https://github.com/BrowserProject/browserlol-mcp
+sha: "160933bfa461e48a51d3e0ab6dbd0d47028a359a"
+description: "A cloud browser the user can watch live and take over, from Browser.lol's hosted MCP server: open pages, click, type, fill in forms, take screenshots, inspect network and console, and hand logins, or a step the agent cannot get past, to the person. Adds a skill for working in the browser and one for checking a deployed page. Disclosure: Hermes connects to api.browser.lol only, after an OAuth sign-in; pages, their content and everything typed pass through a session on Browser.lol's servers; tools can submit forms on websites and start, change and close sessions in your account; with a free account the agent works only in a session you start and keep open, starting sessions itself needs a paid plan. No code runs locally: no Python, shell commands, background processes, files written or telemetry."
+maintainer: BrowserProject
+tier: community
+category: web
+docs_url: https://browser.lol/en/docs/mcp
+requires_hermes: ">=0.21.6"
+version: "1.1.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

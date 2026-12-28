@@ -671,8 +671,14 @@ class RefillWatch:
             self._calls += 1
             self._last_reading = tokens
 
-    def note_over_threshold(self, tokens: int, threshold: int) -> None:
-        """A threshold crossing at ``tokens``; score the compaction it would replace (once)."""
+    def note_over_threshold(self, tokens: int, threshold: int, window: int = 0) -> None:
+        """A threshold crossing at ``tokens``; score the compaction it would replace (once).
+
+        A crossing at or past the whole context ``window`` lifts the pause: the request can no longer be
+        sent as is, and a provider that truncates silently never rejects it, so nothing else would start
+        recovery. Pausing is only safe while the request still fits."""
+        if self.tripped and window > 0 and tokens >= window:
+            self.strikes, self.tripped, self.warned = 0, False, False
         if not self._armed:
             return
         self._armed = False

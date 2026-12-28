@@ -433,12 +433,20 @@ class ContextCompressor(
         self.last_real_prompt_tokens = self.last_compression_rough_tokens = 0
         self.awaiting_real_usage_after_compression = self._provider_omits_usage = False
 
+    def forget_transcript_summary(self) -> None:
+        """Drop the cached previous summary and its user-turn provenance so the next pass re-reads both from
+        the transcript's handoff. Called at a session reset and after every in-place commit: another writer
+        may compact the same session before this compressor's next pass, and a cached copy would win over
+        that newer handoff (``_scan_window_handoffs`` only reads the transcript when the cache is empty)."""
+        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
+        self._previous_summary = self._summary_has_user_turn = None
+
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
         if self._compaction_session is not None:
             self._compaction_session.reset()
-        # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
-        self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
+        self.forget_transcript_summary()
+        self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
         # The model the aux lane actually resolved for the most recent summary call (an ``auto`` route
         # may differ from ``summary_model``/``model``). Recorded so a failed auto-resolved model is
@@ -1128,7 +1136,7 @@ class ContextCompressor(
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None
-        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens, self.context_length)
         if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
             # The reason is read after the verdict; a latch that lapsed in between (a backoff expiring now)
             # names no reason, and no latch blocks any more. Admit instead of reporting an unrecognised

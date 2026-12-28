@@ -948,17 +948,6 @@ def _overflow_decision(
     )
 
 
-def attempt_budget_admits(attempts: int, cap: int, *, provider_overflow: bool) -> bool:
-    """Whether this turn's compression-attempt budget admits one more pass.
-
-    Elective passes (pre-API, post-tool) leave the last attempt to provider-proven overflow recovery
-    whenever the cap has room for two: otherwise passes that each committed can spend the whole budget,
-    and the provider's rejection later in the same turn ends as ``compression_exhausted`` (a session
-    reset) without one overflow pass having run (#175918)."""
-    reserve = 0 if provider_overflow or cap <= 1 else 1
-    return attempts < cap - reserve
-
-
 def _should_compress_now(compressor: Any, tokens: int, overflow: bool) -> tuple[bool, Optional[str]]:
     """The engine's admission for this request, read once: ``(should_compress, block_reason)``.
 
@@ -1160,8 +1149,7 @@ def run_preflight_compression(
     _eligible = (
         agent.compression_enabled
         and len(v.messages) > 1
-        and attempt_budget_admits(
-            v.compression_attempts, max_compression_attempts, provider_overflow=provider_overflow_preflight)
+        and v.compression_attempts < max_compression_attempts
     )
     if _eligible:
         # Aux clamp must land before the first compaction fires on the main-window threshold (#114707).
@@ -1420,15 +1408,14 @@ def compress_after_tool_results(
             estimate_request_tokens_rough(messages, tools=request_tools(agent, agent.tools) or None),
         )
 
-    _budget_admits = attempt_budget_admits(compression_attempts, max_compression_attempts, provider_overflow=False)
-    if agent.compression_enabled and _budget_admits:
+    if agent.compression_enabled and compression_attempts < max_compression_attempts:
         ensure_compression_feasibility_checked(agent, _real_tokens)
         # A mid-turn model switch or fallback re-derives a plugin engine's trigger: resolving the plan has
         # an over-window one adopt the plan's again before ``should_compress`` below.
         route_plan_for_agent(agent, compressor=_compressor)
     if (
         agent.compression_enabled
-        and _budget_admits
+        and compression_attempts < max_compression_attempts
         and not bool(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )

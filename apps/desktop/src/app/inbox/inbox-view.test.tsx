@@ -114,6 +114,39 @@ it('renders each inbox item on the shared card surface with unread status and pr
   expect(screen.getByText('Running')).toBeTruthy()
 })
 
+it.each([
+  ['redesign', true],
+  ['classic', false]
+])('offers Retry, not "No results yet", when one agent fails and the rest are empty (%s)', async (_, redesign) => {
+  $connection.set({ connectionId: 'lab', mode: 'remote' } as HermesConnection)
+  $profiles.set([{ name: 'default' }, { name: 'work' }] as ProfileInfo[])
+  $showAllProfiles.set(true)
+  let down = true
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_connection, profile) => {
+    if (profile === 'work' && down) {
+      throw new Error('socket hang up')
+    }
+
+    return { items: [], unread_count: 0 }
+  })
+  try {
+    await renderInbox(redesign)
+    expect(screen.queryByText('No results yet')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await act(async () => {})
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Retry' }).disabled).toBe(false)
+
+    down = false
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('No results yet')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  } finally {
+    $showAllProfiles.set(false)
+    $profiles.set([])
+    $connection.set(null)
+  }
+})
+
 it('opens a result on its own agent and pins that route for resume and replies', async () => {
   const owner = { connectionId: 'lab', profile: 'work' }
   const id = 'work-run'

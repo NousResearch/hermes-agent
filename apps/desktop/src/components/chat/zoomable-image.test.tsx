@@ -6,7 +6,7 @@ import { registerFloatingComposer } from '@/app/chat/composer/floating-target'
 import { I18nProvider } from '@/i18n/context'
 import { resetTranscriptLightbox } from '@/store/transcript-lightbox'
 
-import { ZoomableImage } from './zoomable-image'
+import { TranscriptLightboxHost, ZoomableImage } from './zoomable-image'
 
 const SRC = 'https://example.com/long-detail.png'
 const ALT = 'long detail image'
@@ -500,5 +500,45 @@ describe('ZoomableImage zoomSrc', () => {
 
     expect(bar).toBeTruthy()
     expect(bar?.className).not.toContain('fixed')
+  })
+})
+
+describe('ZoomableImage inside a chat', () => {
+  afterEach(() => {
+    cleanup()
+    resetTranscriptLightbox()
+  })
+
+  const chat = (rowKey: string, sessionId = 'one') => (
+    <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+      <div data-slot="thread">
+        <TranscriptLightboxHost sessionId={sessionId}>
+          <ZoomableImage alt={ALT} key={rowKey} src={SRC} />
+        </TranscriptLightboxHost>
+      </div>
+    </I18nProvider>
+  )
+
+  it('keeps the same viewer across a row remount and returns focus to the new thumbnail', async () => {
+    const { container, rerender } = render(chat('before'))
+    await openLightbox()
+    const dialog = screen.getByRole('dialog')
+
+    rerender(chat('after'))
+    expect(screen.getByRole('dialog')).toBe(dialog)
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(globalThis.document.activeElement).toBe(within(container).getByAltText(ALT).closest('button'))
+    })
+  })
+
+  it('closes the viewer when its chat switches session', async () => {
+    const { rerender } = render(chat('row'))
+    await openLightbox()
+
+    rerender(chat('row', 'two'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

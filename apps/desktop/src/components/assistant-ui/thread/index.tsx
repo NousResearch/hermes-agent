@@ -15,6 +15,7 @@ import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/type
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
 import { Intro, type IntroProps } from '@/components/chat/intro'
+import { TranscriptLightboxHost } from '@/components/chat/zoomable-image'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -248,7 +249,7 @@ export const Thread = memo(function Thread({
         data-slot="thread"
       >
         {!signedOut && (
-          <>
+          <TranscriptLightboxHost sessionId={sessionId}>
             <ThreadMessageList
               clampToComposer={clampToComposer}
               components={messageComponents}
@@ -261,7 +262,7 @@ export const Thread = memo(function Thread({
             />
             {loading === 'session' && <TranscriptPlaceholder clampToComposer={clampToComposer} />}
             <ThreadTimeline />
-          </>
+          </TranscriptLightboxHost>
         )}
         <ConfirmDialog
           confirmLabel={copy.restoreConfirm}

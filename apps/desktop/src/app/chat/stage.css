@@ -125,12 +125,109 @@
   }
 }
 
+.chat-landing-agent {
+  display: flex;
+  align-items: center;
+  gap: var(--portal-space-compact);
+}
+
+.chat-landing-agent .discovery-welcome-title,
+.chat-landing-agent + .discovery-landing-subtitle {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 /* When a `chat.empty` plugin owns the empty stage, suppress core's landing
-   greeting above the composer so the two never double-stack. */
+   greeting and starter pills around the composer so the two never double-stack. */
 :root[data-shell='portal']
   [data-chat-landing='true'][data-chat-empty-owned]
-  .discovery-landing-greeting {
+  :is(.discovery-landing-greeting, .chat-landing-starters) {
   display: none;
+}
+
+/* Installed agent starter pills below the landing composer; aligned to the
+   composer's 5px inner grab inset so they share one left edge with the card
+   and greeting above it. */
+:root[data-shell='portal'] .chat-landing-starters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--portal-space-tight);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin-block-start: var(--portal-space-compact);
+  padding-inline: 5px;
+}
+
+:root[data-shell='portal'] .chat-landing-starter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-block-size: 2.25rem;
+  max-inline-size: 100%;
+  padding: 0.375rem 0.75rem;
+  border: 1px solid var(--portal-stroke-hairline);
+  border-radius: var(--portal-radius-round);
+  background-color: var(--portal-surface-card);
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+:root[data-shell='portal'] .chat-landing-starter-icon {
+  flex-shrink: 0;
+  inline-size: 0.875rem;
+  block-size: 0.875rem;
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .chat-landing-starter:hover:not(:disabled) {
+  border-color: var(--portal-stroke-control);
+  background-color: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .chat-landing-starter:hover:not(:disabled) .chat-landing-starter-icon {
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] .chat-landing-starter[aria-pressed='true'] {
+  border-color: var(--portal-text-brand);
+  background-color: var(--portal-surface-brand-selected);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .chat-landing-starter[aria-pressed='true'] .chat-landing-starter-icon {
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] .chat-landing-starter:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-outset);
+}
+
+:root[data-shell='portal'] .chat-landing-starter:disabled {
+  cursor: default;
+  opacity: var(--portal-opacity-disabled);
+}
+
+:root[data-shell='portal'] [data-slot='composer-dock'][data-popped-out] .chat-landing-starters,
+:root[data-shell='portal'][data-virtual-keyboard='open'] .chat-landing-starters {
+  display: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] .chat-landing-starter {
+    min-block-size: var(--portal-touch-target);
+  }
 }
 
 /* Profile switch / sync notice over the stage: a flat 6px plate in body type. */

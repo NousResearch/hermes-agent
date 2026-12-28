@@ -18,7 +18,6 @@ import posixpath
 import re
 import threading
 import time
-from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,8 +28,8 @@ from agent.memory_provider import spawn_context_thread
 from agent.redaction.url_display import mask_url_credentials
 from hermes_cli import plugin_catalog
 from home_retirement import per_home
-from hermes_constants import (get_hermes_home, mkdir_under_hermes_home, profile_name_for_home,
-                              reset_hermes_home_override, set_hermes_home_override)
+from hermes_constants import (get_default_hermes_root, get_hermes_home, mkdir_under_hermes_home,
+                              profile_name_for_home, reset_hermes_home_override, set_hermes_home_override)
 from utils import atomic_write_text, file_cache_version
 
 if TYPE_CHECKING:
@@ -70,6 +69,10 @@ _refresh_lock = threading.Lock()
 _fetch_failed_until = 0.0
 # (skills tree, home reading it) -> (file versions, its revoked installs)
 _installed_memo: dict[tuple[str, Path], tuple[tuple, list[_Install]]] = per_home({})
+# (skills tree, home reading it) -> (file versions, its revoked shipped agent skills)
+_market_memo: dict[tuple[str, Path], tuple[tuple, list[_Install]]] = per_home({})
+# (resolved skill dir, home reading it) -> (tree fingerprint, content_hash digest)
+_hash_memo: dict[tuple[str, Path], tuple[tuple, str]] = per_home({})
 
 
 @dataclass(frozen=True)
@@ -86,11 +89,12 @@ class Revocation:
 
 @dataclass(frozen=True)
 class _Install:
-    """One revoked hub install: its folder as the lock names it, and with links resolved."""
+    """One revoked skill install: its folder as recorded, and with links resolved."""
     folder: str
     resolved: str
     name: str
     entry: Revocation
+    source: str = "hub"
 
 
 class SkillRevoked(Exception):
@@ -217,12 +221,11 @@ def _download(httpx: Any, timeout: float = _DOWNLOAD_SECONDS) -> bytes:
 
 
 def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] = None) -> None:
-    """Start a refresh when the saved copy is stale, and return at once. With no hub lock file in this
-    home or in a skill tree it shares (``hermes skills`` creates one) nothing can match by source, so it
-    makes no request. *skill_md*, the skill being loaded, spares looking through every skill for one."""
+    """Start a refresh when the saved copy is stale, and return at once. Skips profiles that have no hub
+    lock, no installed or shipped skill, and no Marketplace ``catalog_repo``."""
     root = _home(home)
     if (_refresh_lock.locked() or time.monotonic() < _fetch_failed_until
-            or _is_fresh(_saved_path(root), REFRESH_SECONDS) or not _has_hub_lock(root, skill_md)):
+            or _is_fresh(_saved_path(root), REFRESH_SECONDS) or not _needs_refresh(root, skill_md)):
         return
     spawn_context_thread(refresh, name="revoked-skills-refresh", args=(root,),
                          kwargs={"max_age": REFRESH_SECONDS}).start()
@@ -310,9 +313,55 @@ def _version(path: Path) -> tuple:
         return ()
 
 
+def _recall_homes(owner: Path, home: Path) -> tuple[Path, ...]:
+    """Homes whose offline ``cache/agent-catalog.json`` may record a recall of *owner*."""
+    candidates: list[Path] = [owner]
+    if home != owner:
+        candidates.append(home)
+    default_root = get_default_hermes_root()
+    if os.path.normcase(os.fspath(owner.parent)) == os.path.normcase(os.fspath(default_root / "profiles")):
+        candidates.append(default_root)
+    return tuple(dict.fromkeys(candidates))
+
+
+def _recall_watch_paths(owner: Path, home: Path) -> tuple[Path, ...]:
+    from hermes_cli import agent_catalog  # health: allow PLC0415 -- only Marketplace profiles check recalls
+
+    return (
+        agent_catalog.get_catalog_dir() / "removed.yaml",
+        *(candidate / "cache" / "agent-catalog.json" for candidate in _recall_homes(owner, home)),
+    )
+
+
+def _recall_revocation(owner: Path, home: Path) -> Optional[Revocation]:
+    """Offline recall entry for *owner*'s Marketplace agent, else None."""
+    from hermes_cli import market_recall  # health: allow PLC0415 -- only Marketplace profiles check recalls
+
+    for candidate in _recall_homes(owner, home):
+        # health: allow HX016 -- a read-only cache lookup binds only the home, not secrets or terminal policy
+        token = set_hermes_home_override(str(candidate)) if candidate != get_hermes_home() else None
+        try:
+            removed = market_recall.find_recall(owner, live=False)
+        finally:
+            if token is not None:
+                reset_hermes_home_override(token)
+        if removed is not None:
+            return Revocation(
+                reason=f"agent '{removed.name}' was removed from Agents Marketplace: "
+                       f"{market_recall.recall_reason(removed)}",
+                date=removed.date,
+            )
+    return None
+
+
 def list_version(home: Optional[Path] = None) -> tuple:
-    """Changes when either list does, for caches of what the lists refused."""
-    return tuple(map(_version, (SHIPPED_LIST, _saved_path(_home(home)))))
+    """Changes when either list or a profile's Marketplace ownership/recall state does."""
+    root = _home(home)
+    receipt = root / ".market-ownership.json"
+    paths: list[Path] = [SHIPPED_LIST, _saved_path(root), root / "profile.yaml", receipt]
+    if receipt.is_file():
+        paths.extend(_recall_watch_paths(root, root))
+    return tuple(map(_version, paths))
 
 
 def match_installed(record: Mapping[str, Any], entries: list[Revocation]) -> Optional[Revocation]:
@@ -361,6 +410,67 @@ def _tree_installs(tree: str, home: Path) -> list[_Install]:
     return found
 
 
+def _profile_meta(home: Path) -> dict[str, Any]:
+    """Read *home*'s ``profile.yaml`` mapping (skipping symlinks), else ``{}``."""
+    path = home / "profile.yaml"
+    if path.is_symlink() or not path.is_file():
+        return {}
+    from hermes_cli.profiles import _load_yaml_dict  # health: allow PLC0415 -- only read when profile.yaml exists
+
+    return _load_yaml_dict(path) or {}
+
+
+def _baseline_skill_dirs(owner: Path) -> list[Path]:
+    """Skill directories shipped by *owner*'s Marketplace agent baseline, never user-created skills."""
+    from hermes_cli import market_ownership  # health: allow PLC0415 -- only Marketplace profiles have a baseline
+
+    try:
+        baseline = market_ownership.read_baseline(owner)
+    except (OSError, market_ownership.LifecycleError):
+        return []
+    if not baseline:
+        return []
+    return sorted({
+        owner / rel.removesuffix("/SKILL.md")
+        for rel, digest in baseline.files.items()
+        if digest is not None and rel.startswith("skills/") and rel.endswith("/SKILL.md")
+    })
+
+
+def _market_installs(tree: str, home: Path) -> list[_Install]:
+    """Shipped baseline skills under ``<owner>/skills`` whose agent's ``catalog_repo`` is revoked."""
+    skills = Path(tree)
+    if skills.name != "skills":
+        return []
+    owner = skills.parent
+    profile_yaml = owner / "profile.yaml"
+    receipt = owner / ".market-ownership.json"
+    if not profile_yaml.is_file() or not receipt.is_file():
+        return []
+    saved_owner = _saved_path(owner)
+    versions = tuple(map(_version, (
+        profile_yaml, receipt, SHIPPED_LIST, _saved_path(home), saved_owner, *_recall_watch_paths(owner, home),
+    )))
+    cached = _market_memo.get((tree, home))
+    if cached is not None and cached[0] == versions:
+        return cached[1]
+    meta = _profile_meta(owner)
+    repo = meta.get("catalog_repo")
+    entry: Optional[Revocation] = None
+    if isinstance(repo, str) and repo.strip():
+        entries = revocations(home) + (_read(saved_owner) if owner != home else [])
+        entry = _match(entries, source_repos(repo.strip()), "")
+    if entry is None and isinstance(meta.get("catalog_id"), str) and meta.get("catalog_id"):
+        entry = _recall_revocation(owner, home)
+    found = (
+        [_Install(str(folder), os.path.realpath(folder), folder.name, entry, source="market")
+         for folder in _baseline_skill_dirs(owner)]
+        if entry is not None else []
+    )
+    _market_memo[tree, home] = (versions, found)
+    return found
+
+
 def _within(path: str, folder: str) -> bool:
     path, folder = os.path.normcase(path), os.path.normcase(folder)
     return path == folder or path.startswith(folder + os.sep)
@@ -378,6 +488,7 @@ class _Installed:
         self.own = str(self.home / "skills")
         self._real: dict[str, str] = {}
         self._trees: dict[str, tuple[str, ...]] = {}
+        self._market_trees: dict[str, tuple[str, ...]] = {}
         self._installs: dict[str, list[_Install]] = {}
         self._ids: dict[str, Optional[tuple[int, int]]] = {}
         self._ancestors: dict[str, frozenset[tuple[int, int]]] = {}
@@ -463,13 +574,24 @@ class _Installed:
             found = self._trees[folder] = (folder, *above) if owns else above
         return found
 
+    def market_trees(self, folder: str) -> tuple[str, ...]:
+        """The ``skills`` trees at or above *folder* whose profile holds a Marketplace ownership receipt."""
+        if (found := self._market_trees.get(folder)) is None:
+            parent, base = os.path.split(folder)
+            above = self.market_trees(parent) if parent != folder else ()
+            owns = base == "skills" and os.path.isfile(os.path.join(parent, ".market-ownership.json"))
+            found = self._market_trees[folder] = (folder, *above) if owns else above
+        return found
+
     def installs(self, tree: str) -> list[_Install]:
         if (found := self._installs.get(tree)) is None:
-            found = self._installs[tree] = _tree_installs(tree, self.home)
+            found = self._installs[tree] = _tree_installs(tree, self.home) + _market_installs(tree, self.home)
         return found
 
     def describe(self, tree: str, install: _Install) -> str:
         """The notice for *install*; the removal command names the profile that owns *tree*."""
+        if install.source != "hub":
+            return _notice(install.name, install.entry, f"Remove it by deleting {install.folder}.")
         if self.same(tree, self.own):
             return installed_notice(install.name, install.entry)
         owner = Path(tree)
@@ -479,13 +601,13 @@ class _Installed:
         return _notice(install.name, install.entry, remove)
 
     def notice(self, skill_md: Path) -> str:
-        """Why the hub install holding *skill_md* is revoked, else ``""``. Looked for where the skill's
-        directory was found, where that directory leads and where the file leads."""
+        """Why the hub install or Marketplace baseline holding *skill_md* is revoked, else ``""``. Looked
+        for where the skill's directory was found, where that directory leads and where the file leads."""
         path = os.fspath(skill_md)
         folder, base = os.path.split(path)
         for at in dict.fromkeys((path, os.path.join(self.real(folder), base), self.real(path))):
             at_dir = os.path.dirname(at)
-            for tree in dict.fromkeys((self.own, *self.trees(at_dir))):
+            for tree in dict.fromkeys((self.own, *self.trees(at_dir), *self.market_trees(at_dir))):
                 for install in self.installs(tree):
                     if (self.in_folder(at_dir, install.folder)
                             or (install.resolved != install.folder and self.in_folder(at_dir, install.resolved))):
@@ -497,10 +619,9 @@ class _Installed:
         hashed = [entry for entry in entries if entry.hash]
         if not hashed:
             return ""
-        from tools.skills_guard import content_hash  # health: allow PLC0415 -- only a hash entry needs the scanner module
-
         try:
-            entry = _match(hashed, set(), content_hash(skill_dir))
+            digest = _cached_content_hash(skill_dir, self.real(os.fspath(skill_dir)), self.home)
+            entry = _match(hashed, set(), digest)
         except (OSError, ValueError, RuntimeError):
             return ""
         return _notice(skill_dir.name, entry, f"Remove it by deleting {skill_dir}.") if entry else ""
@@ -532,18 +653,48 @@ def _skill_files(walks: Iterable[SkillTree]) -> list[Path]:
     return [Path(path) for walk in walks for path in walk.files if os.path.basename(path) == "SKILL.md"]
 
 
-def _has_hub_lock(home: Path, skill_md: Optional[Path]) -> bool:
+def _dir_version(skill_dir: Path) -> Optional[tuple]:
+    """Stat-based fingerprint of *skill_dir* so unchanged skills skip re-hashing their contents."""
+    parts: list[tuple] = []
+    try:
+        for parent, dirs, names in os.walk(skill_dir):
+            dirs.sort()
+            for name in sorted(names):
+                full = Path(parent) / name
+                parts.append((os.path.relpath(full, skill_dir), file_cache_version(full)))
+    except (OSError, ValueError):
+        return None
+    return tuple(parts)
+
+
+def _cached_content_hash(skill_dir: Path, real_dir: str, home: Path) -> str:
+    from tools.skills_guard import content_hash  # health: allow PLC0415 -- only a hash entry needs the scanner module
+
+    version = _dir_version(skill_dir)
+    if version is not None:
+        cached = _hash_memo.get((real_dir, home))
+        if cached is not None and cached[0] == version:
+            return cached[1]
+    digest = content_hash(skill_dir)
+    if version is not None:
+        _hash_memo[real_dir, home] = (version, digest)
+    return digest
+
+
+def _needs_refresh(home: Path, skill_md: Optional[Path]) -> bool:
+    """Whether *home* can match a revoked skill by source or hash, so a refresh is worth making."""
+    if skill_md is not None and os.path.isfile(skill_md):
+        return True
     if os.path.isfile(_lock_path(home / "skills")):
+        return True
+    repo = _profile_meta(home).get("catalog_repo")
+    if isinstance(repo, str) and repo.strip():
         return True
     seen = _Installed(home)
     roots = _skill_roots(home)
     if any(seen.trees(seen.real(str(root))) for root in roots):
         return True
-    if skill_md is None:
-        seen.walks = _walk(roots)
-    skills = [skill_md] if skill_md is not None else _skill_files(seen.walks)
-    return any(seen.trees(os.path.dirname(seen.real(str(path)))) or
-               seen.trees(seen.real(os.path.dirname(str(path)))) for path in skills)
+    return bool(_skill_files(_walk(roots)))
 
 
 def _notice(name: str, entry: Revocation, remove: str) -> str:
@@ -589,11 +740,9 @@ def split_revoked(entries: list[dict], home: Optional[Path] = None) -> tuple[lis
     seen = _Installed(home)
     notices = [seen.notice(entry["path"]) for entry in entries]
     lists = revocations(seen.home)
-    if any(item.hash for item in lists):  # hashing is slow: only skills that contest a name
-        aliases = [{str(entry["name"]), Path(entry["path"]).parent.name} for entry in entries]
-        uses = Counter(alias for names, notice in zip(aliases, notices) if not notice for alias in names)
+    if any(item.hash for item in lists):
         for index, entry in enumerate(entries):
-            if not notices[index] and any(uses[alias] > 1 for alias in aliases[index]):
+            if not notices[index]:
                 notices[index] = seen.hash_refusal(Path(entry["path"]).parent, lists)
     return ([entry for entry, notice in zip(entries, notices) if not notice],
             [(entry, notice) for entry, notice in zip(entries, notices) if notice])

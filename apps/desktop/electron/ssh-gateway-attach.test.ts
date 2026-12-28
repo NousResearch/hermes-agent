@@ -689,6 +689,17 @@ describe('the remote branch of the native helpers', () => {
     expect(mint).toHaveBeenCalledTimes(5)
   })
 
+  test('agent setup and updates use the reviewed remote copy, not the launch profile or the catalog path', async () => {
+    const mint = register()
+    const descriptor = sshGatewayConnectionDescriptor({ baseUrl, endpoint: remote, source: 'registry:x', hostLabel: 'me@box', ownershipId: 'o1' })
+    const catalog = `${baseUrl}/api/profiles/catalog`
+
+    await nativeGatewayHttpHeaders(descriptor, `${catalog}/setup?id=studio&name=current`)
+    await nativeGatewayHttpHeaders(descriptor, `${catalog}/setup`, undefined, 'POST', { name: 'work' })
+    await nativeGatewayHttpHeaders(descriptor, `${catalog}/update`, undefined, 'POST', { name: 'current' })
+    expect(mint.mock.calls).toEqual([['native-http', 'current'], ['native-http', 'work'], ['native-http', 'current']])
+  })
+
   test('a linked profile (profiles/work -> /data/work) still asks the host for the default profile by name', async () => {
     const linked: GatewayEndpoint = { ...remote, profile_id: '/data/work' }
     const mint = vi.fn(async (purpose: string, profile?: null | string) => `${purpose}:${profile ?? 'own'}`)

@@ -14,7 +14,7 @@ import {
   loadAgentPlugins,
   type PluginCapabilityConsent
 } from '@/store/agent-plugins'
-import { notify } from '@/store/notifications'
+import { type NotificationInput, notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
 export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
@@ -113,6 +113,8 @@ export function reviewedCapabilityConsent(probe: ProbeResult): PluginCapabilityC
 export interface InstallDeps {
   copy: InstallModalCopy
   navigate: (to: string) => void
+  /** A host offering inline credential setup can take over just this reminder. */
+  onMissingEnv?: (notice: NotificationInput) => void
   /** Whether the machine the user clicked Install on is still the connected one: once they switch, no later
    *  step (the desktop half, the inventory refresh) reaches the new machine. */
   onMachine: () => boolean
@@ -143,7 +145,7 @@ export type InstallOutcome =
   | { canForce?: boolean; error: string; status: 'failed' }
   | { error: string; status: 'partial' }
   | { error: string; status: 'stale' }
-  | { status: 'done' }
+  | { status: 'done'; restartRequired?: true }
   | { status: 'needsConfirm' }
   | { status: 'uncertain' }
 
@@ -194,7 +196,8 @@ function notifyAgentFollowUps(
   const firstVar = result.missingEnv?.[0]
 
   if (firstVar) {
-    notify({
+    const remind = deps.onMissingEnv ?? notify
+    remind({
       kind: 'warning',
       message: deps.copy.missingEnv(name, result.missingEnv!.join(', ')),
       // Deep-link straight to the credential card instead of leaving the user to hunt through Settings.
@@ -469,5 +472,5 @@ export async function runPluginInstall(plan: InstallPlan, unguarded: InstallDeps
     }
   }
 
-  return { status: 'done' }
+  return agentResult?.restartRequired ? { status: 'done', restartRequired: true } : { status: 'done' }
 }

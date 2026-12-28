@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "id": "weekly-evidence-delta",
+      "name": "Weekly evidence delta",
+      "prompt": "Use evidence-delta for each tracked question. Read the latest dated brief and check the agreed primary sources for new evidence or corrections. Report only changes to the answer with a dated citation and the practical difference. Keep private notes out of searches. Preserve the last good brief and flag any lost coverage. Do not publish. If nothing moved, return exactly [SILENT].",
+      "skills": [
+        "deep-brief",
+        "evidence-delta",
+        "research-intake",
+        "source-audit"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * 1",
+        "display": "0 9 * * 1"
+      },
+      "schedule_display": "0 9 * * 1",
+      "deliver": "local"
+    }
+  ]
+}

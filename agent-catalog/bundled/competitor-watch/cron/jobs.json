@@ -1,0 +1,19 @@
+{
+  "jobs": [
+    {
+      "id": "weekly-diff",
+      "name": "Weekly changes",
+      "prompt": "Use competitor-watch to compare each saved offer with its last verified snapshot. Match region, billing period and plan. Show only changes that meet the agreed threshold, with dated before and after terms and links. Keep the old record if a page is missing and flag new gaps separately. If nothing changed, return exactly [SILENT].",
+      "skills": [
+        "competitor-watch"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * 1",
+        "display": "0 9 * * 1"
+      },
+      "schedule_display": "0 9 * * 1",
+      "deliver": "local"
+    }
+  ]
+}

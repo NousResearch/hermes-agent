@@ -58,6 +58,15 @@ interface InsertReplyDetail {
   token: number
 }
 
+export interface ReplaceDraftDetail {
+  /** Only replace when the live trimmed draft is empty or matches one of these prompts. */
+  allowedCurrent?: ReadonlySet<string>
+  claimed?: boolean
+  ok?: boolean
+  target: ComposerTarget
+  text: string
+}
+
 interface AttachImagesDetail {
   blobs: Blob[]
   target: ComposerTarget
@@ -79,6 +88,7 @@ const FOCUS_EVENT = 'hermes:composer-focus'
 const FILE_PASTE_EVENT = 'hermes:composer-file-paste'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
+const REPLACE_DRAFT_EVENT = 'hermes:composer-replace-draft'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
 const ATTACH_TEXT_EVENT = 'hermes:composer-attach-text'
 const INSERT_REFS_EVENT = 'hermes:composer-insert-refs'
@@ -509,6 +519,27 @@ export const onComposerFocusRequest = (handler: (detail: FocusDetail) => void) =
 
 export const onComposerInsertRequest = (handler: (detail: InsertDetail) => void) =>
   subscribe<InsertDetail>(INSERT_EVENT, handler)
+
+/** Synchronously replace a visible target composer's draft and focus it at the end. When
+ *  `allowedCurrent` is given, refuses to overwrite non-empty text outside that set. */
+export const requestComposerReplaceDraft = (
+  text: string,
+  { allowedCurrent, target }: { allowedCurrent?: ReadonlySet<string>; target: ComposerTarget }
+): boolean => {
+  const trimmed = text.trim()
+
+  if (!trimmed) {
+    return false
+  }
+
+  const detail: ReplaceDraftDetail = { allowedCurrent, ok: false, target, text: trimmed }
+  dispatchNow<ReplaceDraftDetail>(REPLACE_DRAFT_EVENT, detail)
+
+  return detail.ok === true
+}
+
+export const onComposerReplaceDraftRequest = (handler: (detail: ReplaceDraftDetail) => void) =>
+  subscribe<ReplaceDraftDetail>(REPLACE_DRAFT_EVENT, handler)
 
 /** Attach image blobs to a composer's attachment set — the unfocused-paste
  *  path (paste-to-focus) hands clipboard images over here. The edit composer

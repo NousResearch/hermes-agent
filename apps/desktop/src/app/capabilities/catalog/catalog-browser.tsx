@@ -46,7 +46,7 @@ import { agentCatalogSections, agentCatalogTags, AVAILABLE_PREVIEW } from './age
 import { CatalogAddButton } from './catalog-add-button'
 import { CatalogAlert } from './catalog-alert'
 import { CatalogCard, type CatalogCardVariant } from './catalog-card'
-import { type CatalogEntry, type CatalogKind, useCatalog } from './catalog-data'
+import { type CatalogEntry, type CatalogKind, type CatalogViewKind, useCatalog } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
 import { CatalogDetailDialog } from './catalog-detail-dialog'
 import { CatalogDiscovery, ProviderMoreButton, type SourceMore } from './catalog-discovery'
@@ -366,7 +366,7 @@ function CatalogSortSelect({
 
 /** The toolbar's Sort (HADESK-624): a 32px icon button whose menu lists the orders this feed can
  *  offer, with a dot marking a sort the user picked over the kind's default. */
-function CatalogSortMenu({
+export function CatalogSortMenu({
   active,
   checked,
   entries,
@@ -378,7 +378,7 @@ function CatalogSortMenu({
   active: boolean
   checked: CatalogSort
   entries: CatalogEntry[]
-  kind: CatalogKind
+  kind: CatalogViewKind
   onChange: (value: CatalogSortChoice) => void
   query: string
 }) {

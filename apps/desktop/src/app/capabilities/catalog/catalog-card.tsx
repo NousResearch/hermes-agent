@@ -65,7 +65,9 @@ export type CatalogCardVariant = 'default' | 'hero' | 'showcase' | 'compact' | '
 interface CatalogCardProps {
   variant?: CatalogCardVariant
   entry: CatalogEntry
-  action: ReactNode
+  action?: ReactNode
+  byline?: ReactNode
+  footer?: ReactNode
   accentIndex: number
   onOpen: (entry: CatalogEntry) => void
   onCategory: (category: string) => void
@@ -91,7 +93,7 @@ function CatalogCardFooter({ entry, action, hero }: { entry: CatalogEntry; actio
   )
 }
 
-export const CatalogCard = memo(function CatalogCard({ entry, action, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
+export const CatalogCard = memo(function CatalogCard({ entry, action, byline, footer, accentIndex, onOpen, onCategory, onTag, onSearch, variant = 'default', style }: CatalogCardProps) {
   return (
     <article
       className={cn(
@@ -106,10 +108,10 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
     >
       {showsCardImage(entry) && <CatalogImage className="catalog-card-image aspect-[2/1]" key={entry.imageUrl!} src={entry.imageUrl!} />}
       {variant !== 'default' && <div className="catalog-card-topline">
-        <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>
+        {byline ?? <span className="min-w-0 truncate" title={catalogAuthor(entry) || undefined}>{catalogAuthor(entry)}</span>}
         {/* z-10: this slot precedes the title button, whose card-wide ::after
             would otherwise paint over it and swallow the click. */}
-        {variant !== 'hero' && <span className="relative z-10 shrink-0">{action}</span>}
+        {variant !== 'hero' && action && <span className="relative z-10 shrink-0">{action}</span>}
       </div>}
       <div className="catalog-card-copy flex min-h-0 w-full flex-col gap-2 p-3">
         <div className="flex min-w-0 items-center gap-2.5">
@@ -161,7 +163,7 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
           ) : null}
         </div>
       )}
-      {variant !== 'default' && <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} />}
+      {variant !== 'default' && (footer ?? <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} />)}
     </article>
   )
 })

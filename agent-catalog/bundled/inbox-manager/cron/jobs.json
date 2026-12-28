@@ -1,0 +1,42 @@
+{
+  "jobs": [
+    {
+      "id": "inbox-sweep",
+      "name": "Inbox sweep",
+      "prompt": "Use triage on new mail in the agreed inbox since the last successful sweep. Recheck open threads for replies. Use drafts to prepare replies for Needs you, in this report unless saving drafts was approved. Skip existing drafts. Link each request and show what you still need from the reader. Never send or move mail. Report any gap in coverage. If nothing needs attention, return exactly [SILENT].",
+      "skills": [
+        "cleanup",
+        "drafts",
+        "follow-ups",
+        "getting-started",
+        "triage"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9,14 * * 1-5",
+        "display": "0 9,14 * * 1-5"
+      },
+      "schedule_display": "0 9,14 * * 1-5",
+      "deliver": "local"
+    },
+    {
+      "id": "eod-review",
+      "name": "End-of-day review",
+      "prompt": "Use follow-ups to reconcile the agreed mailbox with Sent and Drafts. List unanswered requests, drafts awaiting review and overdue replies from others, with a thread link and next step for each. Combine duplicates. Do not change or send mail. Report missing access. If the queue is clear, return exactly [SILENT].",
+      "skills": [
+        "cleanup",
+        "drafts",
+        "follow-ups",
+        "getting-started",
+        "triage"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "30 17 * * 1-5",
+        "display": "30 17 * * 1-5"
+      },
+      "schedule_display": "30 17 * * 1-5",
+      "deliver": "local"
+    }
+  ]
+}

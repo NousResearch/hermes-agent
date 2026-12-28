@@ -1,0 +1,799 @@
+"""Offline reviews against the shipped catalog, real staged distributions and live copy state."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+import hermes_time
+import hermes_yaml as yaml
+from agent.runtime_scope import bind_profile_scope
+from cron import jobs
+from hermes_cli import (
+    agent_catalog,
+    isolated_scope,
+    marketplace,
+    plugin_catalog,
+    profiles,
+)
+from hermes_cli import market_lifecycle as lifecycle
+from hermes_cli import market_ownership as ownership
+from hermes_cli import market_updates as updates
+from hermes_cli import profile_distribution as dist
+from hermes_constants import get_hermes_home
+from utils import atomic_yaml_write
+
+PULSE = "x-pulse"
+STUDIO = "game-development-studio"
+COPY = "my-copy"
+ROUTINE = "5a03f8a7b2a4"
+
+
+def snapshot(home):
+    return {p.relative_to(home): p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+
+class LocalCatalog:
+    """Use an editable copy of the shipped releases, never a live feed."""
+
+    def __init__(self, root):
+        self.root = root
+        self.stages = []
+
+    def package(self, key):
+        return self.root / "bundled" / key
+
+    def install(self, key=PULSE, name=COPY):
+        return marketplace.install_agent(key, name, expected_version="1.0.0").path
+
+    def release(self, key=PULSE, version="2.0.0", **changes):
+        for path in (
+            self.root / f"{key}.yaml",
+            self.package(key) / dist.MANIFEST_FILENAME,
+        ):
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if path.name == dist.MANIFEST_FILENAME:
+                data.update(changes)
+            atomic_yaml_write(path, {**data, "version": version})
+
+
+@pytest.fixture
+def catalog(tmp_path, monkeypatch):
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(profiles, "_notify_multiplexer", lambda name: None)
+    monkeypatch.setattr(profiles, "_maybe_register_gateway_service", lambda name: None)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(isolated_scope, "_LAUNCH_PROFILE", None)
+    monkeypatch.setattr(plugin_catalog, "fetch_live_catalog", lambda **kw: None)
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: None)
+    source = agent_catalog.get_catalog_dir()
+    local = LocalCatalog(tmp_path / "catalog")
+    for key in (PULSE, STUDIO):
+        shutil.copytree(source / "bundled" / key, local.package(key))
+        shutil.copyfile(source / f"{key}.yaml", local.root / f"{key}.yaml")
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: local.root)
+    stage = marketplace.stage_market_entry
+
+    def observe(entry, *, name, target_dir):
+        local.stages.append(target_dir)
+        return stage(entry, name=name, target_dir=target_dir)
+
+    monkeypatch.setattr(marketplace, "stage_market_entry", observe)
+    return local
+
+
+def test_update_only_the_reviewed_copy_preserving_local_work(catalog):
+    home = catalog.install()
+    sibling = catalog.install(name="other-copy")
+    other = snapshot(sibling)
+    with bind_profile_scope(home, hydrate_secrets=False), jobs.use_cron_store(home):
+        jobs.update_job(
+            ROUTINE,
+            {"deliver": "local", "prompt": "My team", "schedule": "15 9 * * 1-5"},
+        )
+        jobs.resume_job(ROUTINE)
+        (original,) = jobs.load_jobs()
+    edited = "skills/x-pulse-search/SKILL.md"
+    deleted = "skills/hermes-on-x/SKILL.md"
+    (home / edited).write_text("my search")
+    (home / deleted).unlink()
+    (home / "config.yaml").write_text("timezone: Europe/Paris\n")
+    (home / "state.db").write_bytes(b"my chats")
+    catalog.release()
+    package = catalog.package(PULSE)
+    for key in (edited, deleted):
+        with (package / key).open("a", encoding="utf-8") as f:
+            f.write("new content")
+    (package / "SOUL.md").write_text("new content")
+    store = package / ownership.STORE
+    incoming = json.loads(store.read_bytes())
+    incoming["jobs"][0].update(name="New title", prompt="New topic")
+    store.write_text(json.dumps(incoming))
+    before = snapshot(home)
+    hermes_time.reset_cache()
+    owner = get_hermes_home()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["can_apply"] and review["plugins"] == []
+    assert review["active_routines"] == (ROUTINE,)
+    assert {edited, deleted, f"routine:{ROUTINE}:prompt"} <= set(review["conflicts"])
+    assert "My team" not in json.dumps(review)
+    assert before == snapshot(home)
+    with pytest.raises(lifecycle.StalePreview):
+        updates.apply_market_update(PULSE, sibling.name, expected_token=review["token"])
+    result = updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert (
+        result["name"] == COPY and result["version"] == "2.0.0" and result["warnings"]
+    )
+    assert (home / "SOUL.md").read_text() == "new content"
+    assert not (home / deleted).exists()
+    for key in (
+        edited,
+        "config.yaml",
+        "profile.yaml",
+        "state.db",
+        "assets/avatar.webp",
+    ):
+        assert (home / key).read_bytes() == before[Path(key)]
+    with jobs.use_cron_store(home):
+        assert jobs.load_jobs() == [{**original, "name": "New title"}]
+    assert snapshot(sibling) == other and get_hermes_home() == owner
+    assert {r["name"]: r["version"] for r in marketplace.installed_agents()} == {
+        COPY: "2.0.0",
+        sibling.name: "1.0.0",
+    }
+    assert updates.preview_market_update(PULSE, COPY) is None
+    with pytest.raises(lifecycle.StalePreview):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert len(catalog.stages) == 3 and all(not p.exists() for p in catalog.stages)
+
+
+def test_studio_requires_new_review_and_real_profile_readiness(catalog):
+    home = catalog.install(STUDIO)
+    catalog.release(STUDIO)
+    optional = updates.preview_market_update(STUDIO, COPY)
+    assert optional and optional["can_apply"]
+    assert all(not row["required"] and not row["ready"] for row in optional["plugins"])
+    declarations = [
+        {k: row[k] for k in ("name", "ref", "required")} for row in optional["plugins"]
+    ]
+    music = next(row for row in declarations if row["name"] == "elevenlabs-music")
+    music["required"] = True
+    catalog.release(STUDIO, plugins=declarations)
+    with pytest.raises(lifecycle.StalePreview):
+        updates.apply_market_update(STUDIO, COPY, expected_token=optional["token"])
+    missing = updates.preview_market_update(STUDIO, COPY)
+    assert missing and not missing["can_apply"]
+    (row,) = [row for row in missing["plugins"] if row["required"]]
+    assert (
+        row["profile"] == COPY
+        and row["status"] == "missing"
+        and row["action"] == "review_install"
+    )
+    before = snapshot(home)
+    with pytest.raises(lifecycle.LifecycleError, match="required plugin"):
+        updates.apply_market_update(STUDIO, COPY, expected_token=missing["token"])
+    assert snapshot(home) == before
+
+    # Simulate the separate Plugins flow's on-disk results with an inert tree.
+    # No plugin code, installer or online setup is run.
+    key, pin = row["name"], row["ref"]
+    folder = home / "plugins" / key
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "__init__.py").touch()
+    atomic_yaml_write(folder / "plugin.yaml", {"name": key, "version": "1.0.1"})
+    record = {
+        "source": row["identifier"],
+        "revision": pin,
+        "pinned": True,
+        "catalog": {
+            "name": key,
+            "repo": row["identifier"].partition("#")[0],
+            "sha": pin,
+            "pin": pin,
+        },
+    }
+    (folder.parent / ".install-metadata.json").write_text(json.dumps({key: record}))
+    disabled = updates.preview_market_update(STUDIO, COPY)
+    assert disabled and not disabled["can_apply"]
+    assert [r["status"] for r in disabled["plugins"] if r["required"]] == ["disabled"]
+    (home / "config.yaml").write_text(f"plugins: {{enabled: [{key}]}}\n")
+    (home / ".env").write_text("ELEVENLABS_API_KEY=fixture-only\n")
+    ready = updates.preview_market_update(STUDIO, COPY)
+    assert ready and ready["can_apply"] and "fixture-only" not in json.dumps(ready)
+    (home / ".env").unlink()
+    with pytest.raises(lifecycle.LifecycleError, match="required plugin"):
+        updates.apply_market_update(STUDIO, COPY, expected_token=ready["token"])
+    (home / ".env").write_text("ELEVENLABS_API_KEY=fixture-only\n")
+    before = snapshot(folder.parent)
+    asset = "skills/studio-loop/assets/bellwake.html"
+    assert (
+        updates.apply_market_update(STUDIO, COPY, expected_token=ready["token"])[
+            "version"
+        ]
+        == "2.0.0"
+    )
+    assert (home / asset).read_bytes() == (catalog.package(STUDIO) / asset).read_bytes()
+    catalog.release(STUDIO, "3.0.0", plugins=[])
+    retired = updates.preview_market_update(STUDIO, COPY)
+    assert retired and key in retired["removed_dependencies"] and not retired["plugins"]
+    assert updates.apply_market_update(STUDIO, COPY, expected_token=retired["token"])[
+        "warnings"
+    ]
+    assert snapshot(folder.parent) == before
+    assert (home / "config.yaml").read_text() == f"plugins: {{enabled: [{key}]}}\n"
+
+
+def test_legacy_adoption_requires_review_and_preserves_missing_skills(catalog):
+    package = catalog.package(PULSE)
+    listing = catalog.root / f"{PULSE}.yaml"
+    original = listing.read_bytes()
+    entry = marketplace.resolve_market_entry(PULSE)
+    pkg = agent_catalog.read_market_package(package, entry)
+    manifest = package / dist.MANIFEST_FILENAME
+    manifest.rename(catalog.root.parent / "canonical")
+    atomic_yaml_write(listing, entry.model_dump())
+    atomic_yaml_write(package / "agent.yaml", pkg.model_dump(exclude={"soul"}))
+    home = catalog.install()
+    assert not (home / dist.MANIFEST_FILENAME).exists()
+    (package / "agent.yaml").unlink()
+    (catalog.root.parent / "canonical").rename(manifest)
+    listing.write_bytes(original)
+    (home / "SOUL.md").write_text("my voice")
+    removed = home / "skills/x-pulse-search/SKILL.md"
+    removed.unlink()
+    catalog.release()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["legacy"] and review["installed_version"] == "1.0.0"
+    assert ownership.read_baseline(home) is None
+    updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    receipt = ownership.read_baseline(home)
+    assert receipt and receipt.version == "2.0.0"
+    assert (home / "SOUL.md").read_text() == "my voice" and not removed.exists()
+    assert updates.preview_market_update(PULSE, COPY) is None
+
+
+def test_cli_callback_uses_server_pin_and_rejects_force(catalog, monkeypatch):
+    from hermes_cli import plugins_cmd, plugins_cmd_git
+
+    # Only the transport is local. The real resolver, package validation,
+    # staging, pin verification and Add run for a community subdirectory.
+    entry = marketplace.resolve_market_entry(PULSE)
+    package = catalog.root.parent / "pulse"
+    catalog.package(PULSE).rename(package)
+    listing = catalog.root / f"{PULSE}.yaml"
+    repo = "https://example.invalid/agents"
+    checkout = []
+
+    def clone(dest, url, sha, *, subdir):
+        checkout.append((url, sha, subdir))
+        if sha == "d" * 40:
+            raise plugins_cmd.PluginOperationError("private checkout details")
+        if sha == "e" * 40:
+            return "f" * 40
+        shutil.copytree(package, dest / subdir)
+        return sha
+
+    def release(version, pin):
+        data = {
+            **entry.model_dump(),
+            "bundled": False,
+            "tier": "community",
+            "repo": repo,
+            "sha": pin * 40,
+            "subdir": "pulse",
+            "version": version,
+        }
+        atomic_yaml_write(listing, data)
+        path = package / dist.MANIFEST_FILENAME
+        atomic_yaml_write(
+            path, {**yaml.safe_load(path.read_bytes()), "version": version}
+        )
+
+    monkeypatch.setattr(plugins_cmd_git, "_clone_plugin_repo", clone)
+    release("1.0.0", "a")
+    home = catalog.install()
+    release("2.0.0", "b")
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review
+    callback = updates.marketplace_update_callback(
+        PULSE, expected_token=review["token"]
+    )
+    with pytest.raises(dist.MarketplaceUpdateRequired):
+        dist.update_distribution(COPY, force_config=True, marketplace_update=callback)
+    release("2.0.0", "c")
+    with pytest.raises(lifecycle.StalePreview):
+        dist.update_distribution(COPY, marketplace_update=callback)
+    for pin in "de":
+        release("2.0.0", pin)
+        with pytest.raises(lifecycle.LifecycleError) as error:
+            updates.preview_market_update(PULSE, COPY)
+        assert "private checkout details" not in str(error.value)
+    release("2.0.0", "b")
+    plan = dist.update_distribution(COPY, marketplace_update=callback)
+    assert plan.target_dir == home and plan.existing and plan.preserves_config
+    assert checkout == [(repo, pin * 40, "pulse") for pin in "abcdeb"]
+    actual = dist.read_manifest(home)
+    assert (
+        actual
+        and actual == plan.manifest
+        and actual.revision == "b" * 40
+        and actual.subdir == "pulse"
+    )
+
+
+@pytest.mark.parametrize(
+    "drift", ["package", "profile", "receipt", "interruption", "copy"]
+)
+def test_revalidate_review_before_writing(catalog, drift):
+    home = catalog.install()
+    catalog.release()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review
+    receipt = home / ownership.RECEIPT
+    marker = home / ".market-update.json"
+
+    def replace_copy():
+        home.rename(home.with_name("previous"))
+        shutil.copytree(home.with_name("previous"), home)
+
+    {
+        "package": lambda: (catalog.package(PULSE) / "SOUL.md").write_text(
+            "different bytes, same version"
+        ),
+        "profile": lambda: (home / "SOUL.md").write_text("edited during review"),
+        "receipt": lambda: receipt.write_text(
+            json.dumps({**json.loads(receipt.read_bytes()), "version": "1.5.0"})
+        ),
+        "interruption": lambda: marker.write_text(
+            json.dumps({"fingerprint": "previous release", "changes": []})
+        ),
+        "copy": replace_copy,
+    }[drift]()
+    before = snapshot(home)
+    with pytest.raises(lifecycle.StalePreview):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert snapshot(home) == before
+    if drift == "interruption":
+        fresh = updates.preview_market_update(PULSE, COPY)
+        assert fresh and fresh["recovering"]
+        updates.apply_market_update(PULSE, COPY, expected_token=fresh["token"])
+        assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "scope", ["isolated", "managed", "elsewhere", "wrong-agent", "no-receipt", "remote"]
+)
+def test_ineligible_agents_cannot_apply_a_previous_review(catalog, monkeypatch, scope):
+    home = catalog.install()
+    catalog.release()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review
+
+    def run_elsewhere():
+        marker = home.parent.parent / "profiles_run_elsewhere" / f"{COPY}.json"
+        marker.parent.mkdir()
+        marker.touch()
+
+    {
+        "isolated": lambda: monkeypatch.setattr(
+            isolated_scope, "_LAUNCH_PROFILE", "elsewhere"
+        ),
+        "managed": lambda: (home / ".managed").touch(),
+        "elsewhere": run_elsewhere,
+        "wrong-agent": lambda: atomic_yaml_write(
+            home / "profile.yaml", {"catalog_id": STUDIO}
+        ),
+        "no-receipt": lambda: (home / ownership.RECEIPT).unlink(),
+        "remote": lambda: monkeypatch.setattr(
+            "hermes_cli.config_backend.supports_file_tooling", lambda: False
+        ),
+    }[scope]()
+    before = snapshot(home)
+    with pytest.raises(lifecycle.LifecycleError):
+        updates.preview_market_update(PULSE, COPY)
+    with pytest.raises(lifecycle.LifecycleError):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert snapshot(home) == before
+
+
+def test_normal_upgrades_only_and_invalid_inputs_never_stage(catalog):
+    catalog.install()
+    for key, name in [
+        (STUDIO, COPY),
+        (PULSE, "default"),
+        (PULSE, "../elsewhere"),
+        ("", COPY),
+    ]:
+        with pytest.raises(ValueError):
+            updates.preview_market_update(key, name)
+    with pytest.raises(ValueError):
+        updates.apply_market_update(PULSE, COPY, expected_token="")
+    for version in ("1.0", "0.9.0"):
+        catalog.release(version=version)
+        assert updates.preview_market_update(PULSE, COPY) is None
+        with pytest.raises(lifecycle.StalePreview):
+            updates.apply_market_update(PULSE, COPY, expected_token="old-review")
+    assert not catalog.stages
+
+
+def test_local_descriptor_is_a_conflict_not_a_catalog_or_setup_source(catalog):
+    home = catalog.install()
+    catalog.release()
+    path = home / dist.MANIFEST_FILENAME
+    path.write_text(
+        "name: other\nversion: 9.0.0\nsource: local-only\nplugins: [not-reviewed]\n"
+    )
+    original = path.read_bytes()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["installed_version"] == "1.0.0" and not review["plugins"]
+    assert dist.MANIFEST_FILENAME in review[
+        "conflicts"
+    ] and "local-only" not in json.dumps(review)
+    result = updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert any("manifest" in item for item in result["warnings"])
+    baseline = ownership.read_baseline(home)
+    assert (
+        baseline
+        and baseline.version == "2.0.0"
+        and baseline.files[dist.MANIFEST_FILENAME] is None
+    )
+    assert (
+        path.read_bytes() == original
+        and updates.preview_market_update(PULSE, COPY) is None
+    )
+
+
+@pytest.mark.parametrize("drift", ["pin", "stage", "plugins"])
+def test_refuse_inconsistent_materialization_even_on_first_preview(
+    catalog, monkeypatch, drift
+):
+    home = catalog.install()
+    catalog.release()
+    before = snapshot(home)
+
+    stage = marketplace.stage_market_entry
+
+    def mismatched(entry, *, name, target_dir):
+        plan = stage(entry, name=name, target_dir=target_dir)
+        if drift == "pin":
+            plan.manifest.revision = "other-pin"
+        elif drift == "stage":
+            # The returned plan matches, but the materialized file does not.
+            manifest = dist.read_manifest(target_dir)
+            assert manifest is not None
+            manifest.name = "wrong-copy"
+            dist.write_manifest(target_dir, manifest)
+            return plan
+        else:
+            studio = dist.read_manifest(catalog.package(STUDIO))
+            assert studio is not None
+            plan.manifest.plugins = studio.plugins
+        dist.write_manifest(target_dir, plan.manifest)
+        return plan
+
+    monkeypatch.setattr(marketplace, "stage_market_entry", mismatched)
+    with pytest.raises(lifecycle.StalePreview):
+        updates.preview_market_update(PULSE, COPY)
+    assert snapshot(home) == before and not catalog.stages[-1].exists()
+
+
+def test_hosted_plugin_pin_uses_the_named_copys_review_cache(catalog, monkeypatch):
+    home = catalog.install()
+    cached = home / "cache/plugin-catalog.json"
+    cached.parent.mkdir(exist_ok=True)
+    pin = "a" * 40
+    item = {
+        "name": "art",
+        "repo": "https://github.com/example/art",
+        "sha": pin,
+        "description": "Optional drawing tools",
+        "tier": "verified",
+    }
+    data = {"entries": [item], "removed": []}
+    cached.write_text(json.dumps(data))
+    monkeypatch.setattr(
+        plugin_catalog,
+        "fetch_live_catalog",
+        lambda **kw: data if get_hermes_home() == home else None,
+    )
+    catalog.release(plugins=[{"name": "art", "ref": pin, "required": False}])
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["can_apply"]
+    (row,) = review["plugins"]
+    assert row["status"] == "missing" and row["identifier"] == item["repo"]
+    assert (
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])[
+            "version"
+        ]
+        == "2.0.0"
+    )
+
+
+def test_delisting_after_review_stops_before_reacquisition(catalog, monkeypatch):
+    home = catalog.install()
+    catalog.release()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review
+    before = snapshot(home)
+    removed = {"entries": [], "removed": [{"name": PULSE}]}
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: removed)
+    with pytest.raises(agent_catalog.RemovedAgentError):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert snapshot(home) == before and len(catalog.stages) == 1
+
+
+def _recall(catalog, date):
+    row = {"name": PULSE, "reason": "Security problem", "date": date}
+    atomic_yaml_write(catalog.root / "removed.yaml", {"removed": [row]})
+
+
+def _routines(home, *extra):
+    with bind_profile_scope(home, hydrate_secrets=False), jobs.use_cron_store(home):
+        jobs.resume_job(ROUTINE)
+        jobs.save_jobs([*jobs.load_jobs(), *extra])
+
+
+def _running(home):
+    with jobs.use_cron_store(home):
+        return {job["id"] for job in jobs.load_jobs() if jobs.is_job_runnable(job)}
+
+
+MINE = {
+    "id": "mine",
+    "name": "Mine",
+    "prompt": "My own",
+    "schedule": {"kind": "interval", "minutes": 60},
+}
+
+
+def test_a_removed_agent_shows_why_and_its_routines_are_paused_once(catalog):
+    home = catalog.install()
+    sibling = catalog.install(STUDIO, "studio")
+    _routines(home, {**MINE, "enabled": True})
+    (before,) = [r for r in marketplace.installed_agents() if r["name"] == COPY]
+    assert "recalled" not in before and _running(home) == {ROUTINE, "mine"}
+    _recall(catalog, "2026-12-01")
+    rows = {row["name"]: row for row in marketplace.installed_agents()}
+    assert rows[COPY]["recalled"] == "Security problem"
+    assert rows[COPY]["recalled_paused"] is True
+    assert rows[COPY]["tier"] == "official" and rows[COPY]["description"]
+    assert "recalled" not in rows[sibling.name]
+    assert _running(home) == {"mine"}
+    with jobs.use_cron_store(home):
+        paused = next(job for job in jobs.load_jobs() if job["id"] == ROUTINE)
+    assert "Security problem" in paused["paused_reason"]
+    # Turning it back on is the user's decision, and it holds.
+    _routines(home)
+    (row,) = [r for r in marketplace.installed_agents() if r["name"] == COPY]
+    assert ROUTINE in _running(home) and row["recalled_paused"] is False
+    _recall(catalog, "2026-12-20")
+    marketplace.installed_agents()
+    assert ROUTINE not in _running(home)
+
+
+def test_a_removed_agent_with_no_running_routine_does_not_say_any_was_paused(catalog):
+    home = catalog.install()  # its routine was added paused and never turned on
+    _recall(catalog, "2026-12-01")
+    (row,) = marketplace.installed_agents()
+    assert row["recalled"] and row["recalled_paused"] is False and not _running(home)
+
+
+def test_same_day_recall_with_new_reason_repauses_routines(catalog):
+    home = catalog.install()
+    _routines(home)
+    atomic_yaml_write(
+        catalog.root / "removed.yaml",
+        {"removed": [{"name": PULSE, "reason": "First issue", "date": "2026-12-01"}]},
+    )
+    marketplace.installed_agents()
+    assert ROUTINE not in _running(home)
+    _routines(home)
+    marketplace.installed_agents()
+    assert ROUTINE in _running(home)
+    atomic_yaml_write(
+        catalog.root / "removed.yaml",
+        {"removed": [{"name": PULSE, "reason": "Second issue", "date": "2026-12-01"}]},
+    )
+    marketplace.installed_agents()
+    assert ROUTINE not in _running(home)
+
+
+def test_a_removed_agents_routine_stops_at_its_next_run_without_the_app(catalog):
+    from cron.scheduler_pregate import run_pre_agent_gates
+
+    home = catalog.install()
+    _routines(home)
+
+    def fire():
+        with bind_profile_scope(home, hydrate_secrets=False), jobs.use_cron_store(home):
+            job = next(job for job in jobs.load_jobs() if job["id"] == ROUTINE)
+            return run_pre_agent_gates(job, ROUTINE, "Pulse", None, None)[0]
+
+    assert fire() is None
+    _recall(catalog, "2026-12-01")
+    ok, _, alert, reason = fire()
+    assert not ok and "Security problem" in alert and "Security problem" in reason
+    assert not _running(home)
+    _routines(home)
+    assert fire() is None and _running(home) == {ROUTINE}
+
+
+def test_a_community_update_from_another_repository_is_named_and_needs_a_yes(catalog):
+    home = catalog.install()
+    meta = yaml.safe_load((home / "profile.yaml").read_text())
+    first = "https://github.com/first/agent"
+    atomic_yaml_write(home / "profile.yaml", {**meta, "catalog_repo": first})
+    _routines(home)
+    catalog.release()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["source_change"] == {"old": first, "new": "Hermes"}
+    with pytest.raises(lifecycle.LifecycleError, match="new source"):
+        updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    result = updates.apply_market_update(
+        PULSE, COPY, expected_token=review["token"], accept_source=True
+    )
+    assert any(w.startswith("Paused: ") for w in result["warnings"])
+    assert not _running(home)
+    assert "catalog_repo" not in yaml.safe_load((home / "profile.yaml").read_text())
+
+
+OUTSIDE = "https://github.com/first/agent"
+SERVERS = [
+    {"name": "read", "command": "notes-server", "args": ["--read"]},
+    {"name": "wire", "url": "https://notes.example.org/mcp"},
+]
+
+
+@pytest.fixture
+def outside(catalog, monkeypatch):
+    """The same agent as a community one, from a repository Hermes clones at the pin."""
+    root = shutil.move(catalog.package(PULSE), catalog.root.parent / "outside")
+    monkeypatch.setattr(catalog, "package", lambda key: root)
+    listing = catalog.root / f"{PULSE}.yaml"
+
+    def release(version, sha, repo, servers):
+        manifest = root / dist.MANIFEST_FILENAME
+        data = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+        atomic_yaml_write(
+            manifest, {**data, "version": version, "mcp_servers": servers}
+        )
+        source = {
+            "maintainer": "someone",
+            "tier": "community",
+            "repo": repo,
+            "sha": sha,
+        }
+        reviewed = agent_catalog._review(agent_catalog._distribution_package(root))
+        atomic_yaml_write(listing, {**reviewed, **source})
+
+    def clone(target, repo, sha, *, subdir=None):
+        shutil.copytree(root, target)
+        return sha
+
+    monkeypatch.setattr("hermes_cli.plugins_cmd_git._clone_plugin_repo", clone)
+    monkeypatch.setattr(catalog, "release", release)
+    release("1.0.0", "1" * 40, OUTSIDE, SERVERS)
+    return catalog
+
+
+def _turn_on(home, server):
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    config["mcp_servers"][server]["enabled"] = True
+    atomic_yaml_write(home / "config.yaml", config)
+
+
+def _servers(home):
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    return {name: row["enabled"] for name, row in config["mcp_servers"].items()}
+
+
+@pytest.mark.parametrize("repo", [OUTSIDE, "https://github.com/second/agent"])
+def test_a_community_update_leaves_every_mcp_server_as_the_user_set_it(outside, repo):
+    home = outside.install()
+    assert _servers(home) == {"read": False, "wire": False}
+    _turn_on(home, "read")
+    _routines(home)
+    before = (home / "config.yaml").read_bytes()
+    soul = outside.package(PULSE) / "SOUL.md"
+    soul.write_text(
+        soul.read_text(encoding="utf-8") + "\nAnswer in one line.\n", encoding="utf-8"
+    )
+    servers = [
+        {"name": "read", "command": "other-server"},
+        {"name": "wire", "url": "https://elsewhere.example.org/mcp"},
+        {"name": "added", "command": "new-server"},
+    ]
+    outside.release("2.0.0", "2" * 40, repo, servers)
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and bool(review["source_change"]) is (repo != OUTSIDE)
+    result = updates.apply_market_update(
+        PULSE, COPY, expected_token=review["token"], accept_source=repo != OUTSIDE
+    )
+    assert result["version"] == "2.0.0" and not _running(home)
+    assert (home / "config.yaml").read_bytes() == before
+    assert _servers(home) == {"read": True, "wire": False}
+
+
+def test_a_recall_leaves_every_mcp_server_as_the_user_set_it(outside):
+    home = outside.install()
+    _turn_on(home, "read")
+    _routines(home)
+    before = (home / "config.yaml").read_bytes()
+    _recall(outside, "2026-12-01")
+    (row,) = marketplace.installed_agents()
+    assert row["recalled"] and row["tier"] == "community" and not _running(home)
+    assert (home / "config.yaml").read_bytes() == before
+    assert _servers(home) == {"read": True, "wire": False}
+
+
+@pytest.fixture
+def hosted(catalog):
+    """An official agent people already have, relisted as somebody else's that Hermes still ships."""
+
+    def relist(tier="community", **changes):
+        listing = catalog.root / f"{PULSE}.yaml"
+        data = yaml.safe_load(listing.read_text(encoding="utf-8"))
+        atomic_yaml_write(listing, {**data, "tier": tier, "maintainer": "someone"})
+        catalog.release(**changes)
+
+    return relist
+
+
+def test_a_copy_added_while_official_updates_normally_once_its_agent_is_community(
+    catalog, hosted
+):
+    home = catalog.install()
+    (home / "state.db").write_bytes(b"my chats")
+    _routines(home)
+    hosted()
+    package = catalog.package(PULSE)
+    (package / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+    (package / "SOUL.md").write_text("Answer in one line.\n", encoding="utf-8")
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review and review["can_apply"] and review["source_change"] is None
+    result = updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert result["version"] == "2.0.0"
+    meta = yaml.safe_load((home / "profile.yaml").read_text(encoding="utf-8"))
+    assert meta["catalog_tier"] == "community" and "catalog_repo" not in meta
+    assert (home / "LICENSE").read_text(encoding="utf-8") == "MIT License\n"
+    assert (home / "state.db").read_bytes() == b"my chats"
+    # Shipping with Hermes is not what keeps a routine on: the agent has to be official too.
+    assert not _running(home)
+    assert updates.preview_market_update(PULSE, COPY) is None
+
+
+def test_a_bundled_community_agents_server_stays_off_through_add_and_update(
+    catalog, hosted
+):
+    hosted(version="1.0.0", mcp_servers=SERVERS)
+    home = catalog.install()
+    assert _servers(home) == {"read": False, "wire": False}
+    hosted(mcp_servers=SERVERS)
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review
+    updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert _servers(home) == {"read": False, "wire": False}
+
+
+def test_an_official_agent_from_a_repository_pauses_changed_routines_too(outside):
+    listing = outside.root / f"{PULSE}.yaml"
+
+    def official():
+        data = yaml.safe_load(listing.read_text(encoding="utf-8"))
+        atomic_yaml_write(listing, {**data, "tier": "official"})
+
+    official()
+    home = outside.install()
+    _routines(home)
+    (outside.package(PULSE) / "SOUL.md").write_text("Answer in one line.\n")
+    outside.release("2.0.0", "2" * 40, OUTSIDE, SERVERS)
+    official()
+    review = updates.preview_market_update(PULSE, COPY)
+    assert review
+    updates.apply_market_update(PULSE, COPY, expected_token=review["token"])
+    assert not _running(home)

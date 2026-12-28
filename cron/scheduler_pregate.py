@@ -45,6 +45,13 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     except InvalidUserConfigError as exc:
         s.logger.error("Job '%s': refusing to run — %s", job_id, exc)
         return (False, f"# Cron Job: {job_name}\n\nError: {exc}\n", "", str(exc)), None, None
+    # An agent the catalog removed: its routines are paused once, and this one says why.
+    from hermes_cli import market_recall  # health: allow PLC0415 -- the catalog loads on first fire
+
+    recalled = market_recall.find_recall(get_hermes_home())
+    if recalled is not None and job_id in market_recall.pause_routines(get_hermes_home(), recalled):
+        why = f"This agent was removed from Agents Marketplace: {market_recall.recall_reason(recalled)}"
+        return s._block_and_pause_job(job_id, job_name, why), None, None
     # Legacy / hand-edited job with nothing to run: pause it instead of waking the LLM every fire.
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None

@@ -1248,6 +1248,7 @@
             },
             "release_channel": {
               "enum": [
+                "canary",
                 "dev",
                 "main",
                 "stable",

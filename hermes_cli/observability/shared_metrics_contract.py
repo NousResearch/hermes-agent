@@ -362,7 +362,7 @@ STARTUP_SURFACES = frozenset({"cli", "desktop_attach", "gateway_boot", "serve_bo
 STARTUP_LATENCY_BUCKETS = frozenset({
     "lt_500ms", "500ms_to_1s", "1s_to_2s", "2s_to_5s", "5s_to_10s", "gte_10s",
 })
-RELEASE_CHANNELS = frozenset({"dev", "main", "stable", "unknown"})
+RELEASE_CHANNELS = frozenset({"canary", "dev", "main", "stable", "unknown"})
 VERSION_AGE_BUCKETS = frozenset({"lt_7d", "7d_to_30d", "30d_to_90d", "gte_90d", "unknown"})
 BEHIND_BUCKETS = COUNT_BUCKETS | {"unknown"}
 RAM_BUCKETS = frozenset({

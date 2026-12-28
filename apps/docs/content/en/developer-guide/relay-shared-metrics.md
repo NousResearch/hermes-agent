@@ -470,8 +470,8 @@ under Onboarding and feature signals).
 The snapshot also carries six version-lag, channel and hardware fields, all read
 offline (no network call, no subprocess):
 
-- `release_channel` (`stable`, `main`, `dev`, `unknown`): a packaged build's baked
-  channel (canary builds of main read `main`), a source install's channel record,
+- `release_channel` (`stable`, `canary`, `main`, `dev`, `unknown`): a packaged build's baked
+  channel, a source install's channel record (clients older than this value report canary as `main`),
   else the checkout's branch (`main` for main/master, `dev` for any other branch).
   The git remote URL and branch names are never read into the event.
 - `version_age_bucket` (`lt_7d` … `gte_90d`, `unknown`): age of the *installed*

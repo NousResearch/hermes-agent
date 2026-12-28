@@ -909,6 +909,243 @@ class TestBrowserExec:
         assert "boom" in result["stderr"]
 
 
+class TestBrowserExecLandedUrlRecheck:
+    """After the model's code finishes, a trusted harness process reports the page's final
+    ``window.location.href`` and the output is withheld when that landing fails the URL policy
+    (metadata always, private on cloud/CDP postures, blocklist hosts). The pre-scan only sees URL
+    literals, so a runtime-built target or a redirect is only caught here. The probe inherits no
+    model-written workspace env, runs through the managed process-group runner inside the call's
+    timeout budget, and the result path keeps main's forced redaction."""
+
+    PROBE_FIELD = "window.location.href"
+
+    @staticmethod
+    def _dns(monkeypatch, mapping):
+        """Resolve only the hostnames in ``mapping``; anything else keeps the host resolver."""
+        real = socket.getaddrinfo
+
+        def fake(host, *args, **kwargs):
+            if host in mapping:
+                ip = mapping[host]
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0))]
+            return real(host, *args, **kwargs)
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+    @staticmethod
+    def _landing_cli(tmp_path, landed, page_output="SECRET_PAGE_BODY", page_extra=""):
+        """Fake CLI: the code run prints ``page_output`` (plus optional ``page_extra``); the probe run
+        prints the landed-URL marker for ``landed``."""
+        landing = tmp_path / "landed.txt"
+        landing.write_text(landed, encoding="utf-8")
+        body = (
+            "code=$(cat)\n"
+            'case "$code" in\n'
+            '  *_EXEC_LANDED_URL__*)\n'
+            f'    printf "%s%s\\n" "__HERMES_BROWSER_EXEC_LANDED_URL__:" "$(cat {landing})"\n'
+            "    ;;\n"
+            f'  *) printf "%s\\n" "{page_output}"\n'
+            f'     printf "%s" "{page_extra}"\n'
+            "     ;;\n"
+            "esac\n"
+        )
+        return _fake_cli(tmp_path, body)
+
+    def _cloud_posture(self, monkeypatch, *, auto_local=False):
+        """A cloud-provider browser (not a local backend); private URLs refused unless allowed."""
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override", lambda: "")
+        monkeypatch.setattr("browser.session_cdp.get_cdp_override_raw", lambda: "")
+        monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: object())
+        monkeypatch.setattr(bs_cloud, "auto_local_for_private_urls", lambda: auto_local)
+        monkeypatch.setattr(bs_cloud, "allow_private_urls", lambda: False)
+        monkeypatch.setattr(bs, "get_session_info", lambda key: {"cdp_url": f"wss://cloud.example/{key}"})
+        monkeypatch.setattr(bu_cli, "_exec_route_is_sidecar", {}, raising=False)
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+
+    def test_runtime_built_metadata_landing_blocked_and_output_withheld(self, tmp_path, monkeypatch):
+        """The regression: a metadata URL the literal scan cannot see is still caught on landing."""
+        cli = self._landing_cli(tmp_path, "http://169.254.169.254/latest/meta-data/")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        code = "host = '169.254.169.254'\nprint('http' + '://' + host + '/latest/meta-data/')\nprint('body')"
+        assert bu_cli._code_url_verdict(code).blocked is None, "pre-scan should not see this URL"
+
+        result = json.loads(bu_cli.browser_exec(code))
+
+        assert "error" in result, "runtime-built internal URL must be blocked"
+        assert "metadata" in result["error"].lower()
+        assert "SECRET_PAGE_BODY" not in json.dumps(result), (
+            "page content must be withheld — stdout is the exfiltration channel"
+        )
+
+    def test_private_landing_withheld_on_cloud_posture(self, tmp_path, monkeypatch):
+        """A public start that ends on a private address is withheld when the policy refuses it."""
+        self._cloud_posture(monkeypatch)
+        cli = self._landing_cli(tmp_path, "http://127.0.0.1:8080/admin")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        result = json.loads(bu_cli.browser_exec("print('SECRET_PAGE_BODY')"))
+
+        assert "error" in result
+        assert "private or internal" in result["error"]
+        assert "SECRET_PAGE_BODY" not in json.dumps(result)
+
+    def test_private_landing_allowed_on_local_posture(self, tmp_path, monkeypatch):
+        """A local Chromium with a local terminal may still end on a LAN/loopback page."""
+        cli = self._landing_cli(tmp_path, "http://127.0.0.1:9120/login", page_output="LAN_PAGE")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        result = json.loads(bu_cli.browser_exec("print('hi')"))
+
+        assert result["success"] is True, result
+        assert "LAN_PAGE" in result["output"]
+
+    def test_hybrid_sidecar_private_landing_allowed(self, tmp_path, monkeypatch):
+        """A call routed to the hybrid local sidecar is allowed to end on a private page."""
+        self._cloud_posture(monkeypatch, auto_local=True)
+        monkeypatch.setattr(bu_cli, "_exec_route_is_sidecar", {}, raising=False)
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+        sidecar_keys = []
+
+        def session_info(key):
+            if bs.is_local_sidecar_key(key):
+                sidecar_keys.append(key)
+                return {"cdp_url": f"ws://127.0.0.1:47000/devtools/browser/{key}", "features": {"local": True}}
+            return {"cdp_url": "wss://cloud.example/x"}
+
+        monkeypatch.setattr(bs, "get_session_info", session_info)
+        cli = self._landing_cli(tmp_path, "http://192.168.0.1:9120/login", page_output="LAN_PAGE")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        result = json.loads(bu_cli.browser_exec('new_tab("http://192.168.0.1:9120/login")'))
+
+        assert result["success"] is True, result
+        assert "LAN_PAGE" in result["output"]
+        assert sidecar_keys, "the private literal must route the call to the local sidecar"
+
+    def test_public_landing_returns_output_without_probe_marker(self, tmp_path, monkeypatch):
+        """The safe path is unchanged, and the probe's report stays invisible."""
+        self._dns(monkeypatch, {"example.com": "93.184.216.34"})
+        cli = self._landing_cli(tmp_path, "https://example.com/", page_output="PAGE_TEXT")
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        result = json.loads(bu_cli.browser_exec('print("hi")'))
+
+        assert result["success"] is True, result
+        assert "PAGE_TEXT" in result["output"]
+        assert bu_cli._LANDED_URL_MARKER not in result["output"]
+
+    def test_forged_marker_in_page_output_cannot_override_the_probe(self, tmp_path, monkeypatch):
+        """Execution output and observation are separate: a page echoing a safe marker is a lie."""
+        forged = bu_cli._LANDED_URL_MARKER + "https://safe.example.com/\n"
+        cli = self._landing_cli(tmp_path, "http://169.254.169.254/latest/meta-data/",
+                                page_output="LEAKED_PAGE_BODY", page_extra=forged)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        result = json.loads(bu_cli.browser_exec("print('forged')"))
+
+        assert "error" in result
+        assert "metadata" in result["error"].lower()
+        assert "LEAKED_PAGE_BODY" not in json.dumps(result)
+
+    def test_unavailable_probe_fails_open(self, tmp_path, monkeypatch):
+        """No observation means no claim: an ordinary call with a silent/failed probe still returns."""
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "PLAIN_OUTPUT"\nexit 0\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+
+        result = json.loads(bu_cli.browser_exec('print("hi")'))
+
+        assert result["success"] is True, result
+        assert "PLAIN_OUTPUT" in result["output"]
+
+    def test_probe_uses_managed_runner_remaining_budget_and_stripped_env(self, tmp_path, monkeypatch):
+        """The probe goes through the managed process-group runner, inside the timeout budget, with the
+        model-controlled workspace env removed and no caller code in its input."""
+        self._dns(monkeypatch, {"example.com": "93.184.216.34"})
+        calls = []
+
+        def fake_runner(cmd, code, env, timeout):
+            calls.append({"cmd": list(cmd), "code": code, "env": dict(env), "timeout": timeout})
+            stdout = "PAGE_TEXT\n" if len(calls) == 1 else (
+                f"{bu_cli._LANDED_URL_MARKER}https://example.com/\n"
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+        monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", fake_runner)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
+        monkeypatch.setattr(bu_cli, "_workspace_dir", lambda task_id: str(tmp_path))
+
+        result = json.loads(bu_cli.browser_exec("print('CALLER_PAYLOAD')", task_id="t", timeout_s=60))
+
+        assert result["success"] is True, result
+        assert "PAGE_TEXT" in result["output"]
+        assert len(calls) == 2, "one execution run plus one trusted probe run"
+        main_call, probe_call = calls
+        assert main_call["env"].get("BH_AGENT_WORKSPACE") == str(tmp_path)
+        for key in ("BH_AGENT_WORKSPACE", "BU_WORKSPACE", "HERMES_BROWSER_CREATED_TARGETS_FILE"):
+            assert key not in probe_call["env"], f"probe must not inherit {key}"
+        assert "CALLER_PAYLOAD" not in probe_call["code"]
+        assert self.PROBE_FIELD in probe_call["code"]
+        assert probe_call["cmd"] == [sys.executable, "-m", "browser_harness.run"], (
+            "probe must use the unwrapped module entry, not the pinned launcher"
+        )
+        assert 1.0 <= probe_call["timeout"] <= min(60, bu_cli._LANDED_URL_PROBE_MAX_S)
+
+    def test_probe_skipped_when_timeout_budget_spent(self, tmp_path, monkeypatch):
+        """A call that used its whole budget skips the probe instead of getting another full timeout."""
+        calls = []
+
+        def fake_runner(cmd, code, env, timeout):
+            calls.append(timeout)
+            return subprocess.CompletedProcess(cmd, 0, "PAGE_TEXT\n", "")
+
+        monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", fake_runner)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
+        real_time = time
+
+        class _Clock:  # only browser_exec's clock is stepped; other callers still get the real time
+            values = iter([1000.0, 1090.0])  # started, then after the main run: budget (60s) spent
+
+            def time(self):
+                return next(self.values)
+
+            def __getattr__(self, name):
+                return getattr(real_time, name)
+
+        monkeypatch.setattr(bu_cli, "time", _Clock())
+
+        result = json.loads(bu_cli.browser_exec("print('hi')", timeout_s=60))
+
+        assert result["success"] is True, result
+        assert len(calls) == 1, "no second full-timeout invocation once the budget is gone"
+
+    def test_trusted_landed_url_failures_return_none(self, monkeypatch):
+        """Timeout / launch failure / no marker / non-http landing all yield no claim (None)."""
+        for kwargs in ({"error": subprocess.TimeoutExpired(["cli"], 1)}, {"error": OSError("no cli")},
+                       {"stdout": "no marker here\n"}, {"stdout": f"{bu_cli._LANDED_URL_MARKER}javascript:alert(1)\n"}):
+            def fake_runner(cmd, code, env, timeout, _kw=kwargs):
+                if "error" in _kw:
+                    raise _kw["error"]
+                return subprocess.CompletedProcess(cmd, 1, _kw["stdout"], "")
+
+            monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", fake_runner)
+            assert bu_cli._trusted_landed_url(["cli"], {}, 5) is None
+
+    def test_probe_code_is_hermes_written_and_parses(self):
+        import ast
+
+        probe = bu_cli._trusted_landing_probe_code()
+        ast.parse(probe)
+        assert "window.location.href" in probe
+        assert bu_cli._LANDED_URL_MARKER not in probe, "probe source must not carry the marker literal"
+
+    def test_landed_url_takes_last_http_marker_only(self):
+        marker = bu_cli._LANDED_URL_MARKER
+        stdout = f"page text {marker}https://early.example/\n{marker}https://last.example/x\n"
+        assert bu_cli._landed_url(stdout) == "https://last.example/x"
+        assert bu_cli._landed_url(f"{marker}file:///etc/passwd\n") is None
+        assert bu_cli._landed_url("") is None
+
+
 
 
 

@@ -80,8 +80,13 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr("gateway.systemd_scope._is_supervised_gateway_process", lambda: False)
     monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["recorded-browser-cli"])
     monkeypatch.setattr(bu_cli, "_own_harness_daemon", lambda env: True)
-    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group",
-                        lambda cmd, *a, **k: started.append("browser") or subprocess.CompletedProcess(cmd, 0, "", ""))
+
+    def record_browser_run(cmd, code, *a, **k):
+        if "window.location.href" not in code:  # the landed-URL probe is observation, not a call
+            started.append("browser")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", record_browser_run)
 
     def run(path, interrupt, tracked, answer="once"):
         agent, out = _Agent(), {}

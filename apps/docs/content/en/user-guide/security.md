@@ -1124,10 +1124,21 @@ Cloud-metadata endpoints are refused on every row except `terminal`, sidecar and
 local Chromium included: a metadata URL written in `browser_exec` code, in a URL a raw CDP call
 fetches, or in a script or HTML it injects is refused before the browser sees it. Raw CDP params the
 call never fetches are not checked: typed text (`Input.*`), dialog answers, cookie scope URLs and
-request blocking or interception patterns. The check reads the URL literals the agent writes, not a
-URL assembled at run time (string concatenation, escapes) or split by a tab or newline the browser drops; it does not watch the browser afterwards, so a public page that redirects to, or
-fetches from, a metadata address is not stopped by it. On a cloud VM, block the metadata service at
-the network too (IMDSv2 with hop limit 1, a firewall rule). To keep the agent's browser off private hosts while a cloud provider is
+request blocking or interception patterns. The pre-execution check reads the URL literals the agent
+writes, not a URL assembled at run time (string concatenation, escapes) or split by a tab or newline
+the browser drops.
+
+After `browser_exec`'s code finishes, a separate trusted harness process (Hermes-written probe, no
+model code and no model-written workspace helper) reads the page's final `window.location.href`, and
+the result is withheld when that landing fails the same URL policy: cloud-metadata endpoints always,
+private addresses wherever the row above refuses them, and website-blocklist hosts. This is an
+end-state observation, not per-navigation enforcement: it catches a runtime-built URL or a redirect
+that ends on a blocked address, but it does not see an intermediate navigation whose content the code
+already printed before navigating back to a public page, nor direct network requests the code makes
+itself inside the harness process (e.g. `urllib`). When the observation cannot be taken (no page open,
+probe failed), the output is returned unobserved.
+
+On a cloud VM, block the metadata service at the network too (IMDSv2 with hop limit 1, a firewall rule). To keep the agent's browser off private hosts while a cloud provider is
 configured, set `browser.auto_local_for_private_urls: false`; that matters most on
 hosted installs (Docker, a VPS), where the sidecar sees the host's own loopback
 services and its LAN.

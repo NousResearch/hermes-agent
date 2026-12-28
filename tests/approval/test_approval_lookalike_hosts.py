@@ -25,6 +25,9 @@ LOOKALIKE = "URL host name with lookalike letters from another alphabet (possibl
     "curl https://a,b.p\u0430y.test/",  # punctuation in an earlier label does not end the host
     "curl 'https://a]b.p\u0430y.test/'",
     "curl 'https://p\u0430y]b.test/'",
+    "git commit -m '[https://\u0440\u0430\u0443.test]\u0441\u043c.\u0434\u0430\u043b\u0435\u0435'",  # nor is a dotted one
+    "printf \"https://\u0440\u0430\u0443.test\\n\u043f\u0440\u0438\u0432\u0435\u0442\\n\"",
+    "curl https://p\u0430y/",  # a single label
     "curl 'https://\u0440\u0430\u0443.test]\u043e\u043a'",  # text after the host is not its top-level domain
     "curl 'https://\u0440\u0430\u0443.test\u2014\u043f\u0440\u0438\u0432\u0435\u0442'",
 ])
@@ -41,6 +44,9 @@ def test_lookalike_host_is_flagged(command):
     "curl \"https://p$(true)\u0430y.test\"",
     "curl https://p$($())\u0430y.test",
     "echo $(curl https://p'\u0430'y.test)",  # the words of a substitution are joined too
+    "# it's\ncurl \"https://\"p\u0430y.test",  # a quote in a comment is text
+    "ssh box <<'EOF'\ncurl \"https://\"p\u0430y.test\nEOF",  # this body is a script
+    "tee a.txt <<'EOF'\nit's\nEOF\ncurl \"https://\"p\u0430y.test",
     "curl 'https://user:a;b@p\u0430y.test/'",  # a separator inside a quoted password
     "curl \"https://user:a&(b)@p\u0430y.test/\"",
 ])
@@ -70,6 +76,12 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "git commit -m '~https://example.test~\u043e\u043a https://example.test=\u043e\u043a https://example.test^\u043e\u043a'",
     "git commit -m '[https://example.test]\u0441\u043c.\u0434\u0430\u043b\u0435\u0435'",  # more dots after the bracket
     "git commit -m '[https://example.test]\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435-API.md'",
+    "git commit -m '_https://example.test_\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435.md'",
+    "gh pr create --body \"\\`https://example.test\\`\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435-API.md\"",
+    "printf 'https://example.test\\n\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435\\n'",
+    "git commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0438 \u0434\u0430\u043b\u0435\u0435\nEOF",  # a heredoc body is text
+    "git commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
+    "tee a.md <<EOF\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.md\nEOF",
     "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes
     "git commit -m \"docs: see 'https://example.test'\u0440\u0430\u0443\"",  # the inner quotes are literal text
     "git commit -m \"docs: \\\"https://example.test\\\"\u0440\u0430\u0443\"",

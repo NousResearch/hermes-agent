@@ -8,6 +8,7 @@ import re
 import unicodedata
 
 from approval.detection.parser_budget import _scan_shell
+from approval.detection.quoted_newlines import _heredoc_bodies
 
 LOOKALIKE_HOST_DESCRIPTION = "URL host name with lookalike letters from another alphabet (possible impersonation)"
 
@@ -17,10 +18,11 @@ _URL_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>|;&()]*@)?([^\s/?#"'`\\<>|;&()
 _WORD_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>]*@)?([^\s/?#"'`\\<>|;&():@]+)""")
 _WORD_BREAKS = frozenset(" \t\r\n;&|()<>")
 # Prose touching a link (a commit message: ``https://example.com—описание``, ``**https://example.com**пример``)
-# is not part of the label it touches: anything but letters, digits, ``_``, ``-`` and combining accents.
-_PROSE_PUNCTUATION_RE = re.compile(r"[^\w\u0300-\u036f-]")
-# A top-level domain has no ``_`` either; the detector writes one for an escaped quote or backtick.
-_TOP_LEVEL_END_RE = re.compile(r"[^\w\u0300-\u036f-]|_")
+# is not part of the label it touches: anything but letters, digits, ``-`` and combining accents. The detector
+# writes ``_`` for an escaped quote or backtick, and no registered name has one.
+_LABEL_END_RE = re.compile(r"[^\w\u0300-\u036f-]|_")
+# A heredoc fed to a shell or written to a script: its body is shell code, any other body is text.
+_SCRIPT_HEREDOC_RE = re.compile(r"\b(?:ba|da|z|k|a|c|tc|fi|s)?sh\b")
 _MAX_DNS_LABEL = 63
 _CYRILLIC_RE = re.compile(r"[\u0400-\u052f\u1c80-\u1c8f\u2de0-\u2dff\ua640-\ua69f]")
 _GREEK_RE = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
@@ -42,22 +44,32 @@ def _decoded_label(label: str) -> str:
 
 
 def _is_lookalike(host: str) -> bool:
-    *names, last = [name for name in re.split(r"[.\u3002]", unicodedata.normalize("NFKC", host).lower()) if name] or [""]
-    top_level = _decoded_label(_TOP_LEVEL_END_RE.split(last)[0])
-    # No name can be registered with such punctuation in it: only the part before it counts, and the labels after it.
-    for label in [_decoded_label(_PROSE_PUNCTUATION_RE.split(name)[0]) for name in names] + [top_level]:
-        cyrillic, greek = _CYRILLIC_RE.search(label), _GREEK_RE.search(label)
-        if not cyrillic and not greek:
-            continue
-        if (cyrillic and greek) or _LATIN_RE.search(label):
-            return True  # one label mixes alphabets that share letter shapes
-        # A label written only in lookalikes reads as a Latin word, unless its top-level domain
-        # is in the same alphabet (``сосо.рф``).
-        alphabet, lookalikes = (_CYRILLIC_RE, _CYRILLIC_LOOKALIKES) if cyrillic else (_GREEK_RE, _GREEK_LOOKALIKES)
-        letters = {ch for ch in label if ch.isalpha()}
-        if letters <= lookalikes and not alphabet.search(top_level):
+    labels = [label for label in re.split(r"[.\u3002]", unicodedata.normalize("NFKC", host).lower()) if label]
+    top_level = ""  # of the labels still to come, read from the right
+    for position, typed in enumerate(reversed(labels)):
+        # Such punctuation is in no registered name: what follows it in the label is prose, or a subdomain at most.
+        cut = _LABEL_END_RE.split(typed)[0]
+        label = _decoded_label(cut)
+        # No top-level domain mixes alphabets; one that seems to has text glued to it (``test\nописание``).
+        if (position or len(labels) == 1) and _imitates_latin(label, top_level):
             return True
+        if position == 0 or cut != typed:
+            top_level = label  # the host may end here
     return False
+
+
+def _imitates_latin(label: str, top_level: str) -> bool:
+    cyrillic, greek = _CYRILLIC_RE.search(label), _GREEK_RE.search(label)
+    if not cyrillic and not greek:
+        return False
+    if (cyrillic and greek) or _LATIN_RE.search(label):
+        return True  # one label mixes alphabets that share letter shapes
+    # A label written only in lookalikes reads as a Latin word, unless its top-level domain
+    # is in the same alphabet (``сосо.рф``).
+    alphabet, lookalikes = (_CYRILLIC_RE, _CYRILLIC_LOOKALIKES) if cyrillic else (_GREEK_RE, _GREEK_LOOKALIKES)
+    if alphabet.search(top_level) and not _LATIN_RE.search(top_level):
+        return False
+    return {ch for ch in label if ch.isalpha()} <= lookalikes
 
 
 def _joined_words(command: str, start: int, end: int) -> list[str]:
@@ -74,7 +86,7 @@ def _joined_words(command: str, start: int, end: int) -> list[str]:
         elif kind == "char":
             word.append(command[i])
         elif kind == "esc" and command[i + 1] != "\n":
-            word.append(command[i:j] if quote and command[i + 1] not in '$`"\\' else command[i + 1])
+            word.append(command[i + 1])
         elif kind == "subst":
             nested += _joined_words(command, i + (1 if command[i] == "`" else 2), j - 1)
     return [*words, "".join(word), *nested]
@@ -86,6 +98,9 @@ def joined_url_host_variant(command: str) -> str:
     ``""`` when there is none, so no other command gains a detection variant."""
     if not any(ch in command for ch in "'\"`$"):
         return ""
+    for start, end in reversed(_heredoc_bodies(command)):  # a quote in a text body is not shell syntax
+        if not _SCRIPT_HEREDOC_RE.search(command, command.rfind("\n", 0, start - 1) + 1, start):
+            command = command[:start] + command[end:]
     hosts = [match.group(1) for word in _joined_words(command, 0, len(command))
              for match in _WORD_HOST_RE.finditer(unicodedata.normalize("NFKC", word))]
     return "\n".join(f"https://{host}" for host in hosts if _is_lookalike(host))

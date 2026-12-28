@@ -1,3 +1,4 @@
+import { bareUrlChar } from "@hermes/shared/url-boundary";
 import { useMemo, type ReactNode } from "react";
 
 /**
@@ -239,11 +240,16 @@ type InlineNode =
   | { type: "link"; text: string; href: string }
   | { type: "br" };
 
+// Pattern priority: code > link > bold > italic > bare URL > line break
+const INLINE_PATTERN = [
+  /(`[^`]+`)|(\[([^\]]+)\]\(([^)]+)\))|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)/.source,
+  `(\\bhttps?://${bareUrlChar("\\s<>)\\]")}+)`,
+  "(\\n)",
+].join("|");
+
 function parseInline(text: string): InlineNode[] {
   const nodes: InlineNode[] = [];
-  // Pattern priority: code > link > bold > italic > bare URL > line break
-  const pattern =
-    /(`[^`]+`)|(\[([^\]]+)\]\(([^)]+)\))|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(\bhttps?:\/\/[^\s<>)\]]+)|(\n)/g;
+  const pattern = new RegExp(INLINE_PATTERN, "g");
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 

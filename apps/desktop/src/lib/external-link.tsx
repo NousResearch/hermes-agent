@@ -1,3 +1,4 @@
+import { bareUrlChar } from '@hermes/shared/url-boundary'
 import type { ComponentProps, ReactNode } from 'react'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 
@@ -13,15 +14,20 @@ const titleCache = new Map<string, string>()
 const titleInflight = new Map<string, Promise<string>>()
 const titleSubs = new Map<string, Set<(value: string) => void>>()
 
-const URL_RE =
-  /(?:https?:\/\/|www\.)[^\s<>"'`]+[^\s<>"'`.,;:!?)]|[a-z0-9](?:[a-z0-9-]*\.)+[a-z]{2,}(?:\/[^\s<>"'`.,;:!?)]*)?/gi
+const URL_CHAR = bareUrlChar('\\s<>"\'`')
+const URL_END_CHAR = bareUrlChar('\\s<>"\'`.,;:!?)')
+
+const URL_RE = new RegExp(
+  `(?:https?://|www\\.)${URL_CHAR}+${URL_END_CHAR}|[a-z0-9](?:[a-z0-9-]*\\.)+[a-z]{2,}(?:/${URL_END_CHAR}*)?`,
+  'gi'
+)
 
 // Explicit-scheme / www. URLs only — no bare-domain matching. Used where the
 // surrounding text is full of filename-shaped tokens (e.g. `agent.log`,
 // `errors.log` in a /debug report) that the bare-domain branch of URL_RE would
 // otherwise mistake for domains and linkify. A `www.` match must not continue a
 // path or word (`/tmp/www.config`, `C:\…\www.config` stay literal).
-const EXPLICIT_URL_RE = /(?:https?:\/\/|(?<![\w.\-/\\@])www\.)[^\s<>"'`]+[^\s<>"'`.,;:!?)]/gi
+const EXPLICIT_URL_RE = new RegExp(`(?:https?://|(?<![\\w.\\-/\\\\@])www\\.)${URL_CHAR}+${URL_END_CHAR}`, 'gi')
 
 const DOMAIN_RE = /^(?:www\.)?[a-z0-9](?:[a-z0-9-]*\.)+[a-z]{2,}(?::\d+)?(?:[/?#][^\s]*)?$/i
 const SKIP_PROTO_RE = /^(?:file|data|mailto|javascript|blob|chrome|about|hermes):/i

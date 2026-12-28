@@ -1,4 +1,5 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
+import { bareUrlChar } from '@hermes/shared/url-boundary'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
@@ -65,6 +66,7 @@ const HUGGING_DISPLAY_MATH_OPEN_RE =
   /^([ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?[ \t]*)\$\$[ \t]*(\S[^\n]*?)[ \t]*\r?$/
 
 const HUGGING_DISPLAY_MATH_CLOSE_RE = /^([ \t]*(?:>[ \t]*)*[ \t]*)(\S[^\n]*?)\$\$[ \t]*\r?$/
+
 // Bare-URL autolink matcher. The character classes EXCLUDE `*` so a URL that
 // abuts markdown emphasis with no separating space (e.g. `**label: https://x**`,
 // a very common LLM pattern) doesn't swallow the trailing `**` into the href.
@@ -72,7 +74,13 @@ const HUGGING_DISPLAY_MATH_CLOSE_RE = /^([ \t]*(?:>[ \t]*)*[ \t]*)(\S[^\n]*?)\$\
 // likewise strips trailing emphasis/punctuation — so dropping it here is safe
 // and keeps the emphasis run intact. Other trailing punctuation is still peeled
 // off by the final `[^\s<>"'`*.,;:!?]` class.
-const RAW_URL_RE = /https?:\/\/[^\s<>"'`*]+[^\s<>"'`*.,;:!?]/g
+// CJK and typographic punctuation ends a bare URL even without a space, as
+// does an em dash leading into CJK text (bareUrlChar).
+// CJK letters and fullwidth alphanumerics stay in the link.
+const RAW_URL_CHARS = `${bareUrlChar('\\s<>"\'`*')}+${bareUrlChar('\\s<>"\'`*.,;:!?')}`
+const RAW_URL_RE = new RegExp(`https?://${RAW_URL_CHARS}`, 'g')
+const BARE_LINK_RE = new RegExp(`(?:https?://|(?<![\\w.\\-/\\\\@])www\\.)${RAW_URL_CHARS}`, 'g')
+
 const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // Markdown that already owns the URLs inside it, which the bare-URL autolinker
 // steps over whole (#49822): inline links and images `[label](dest "title")`,
@@ -106,7 +114,7 @@ const LOCAL_PREVIEW_ONLY_RE = /^https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|
 const URL_ONLY_LINE_RE = /^\s*https?:\/\/\S+\s*$/i
 // Autolink-shaped spans (bare or angle-bracketed http(s) URLs) that must be
 // skipped by lone-tilde escaping: `~` is legal in URL paths and must survive.
-const URL_LIKE_SPLIT_RE = /(<https?:\/\/[^>\s]+>|https?:\/\/[^\s<>"'`*]+[^\s<>"'`*.,;:!?])/g
+const URL_LIKE_SPLIT_RE = new RegExp(`(<https?:\\/\\/[^>\\s]+>|${RAW_URL_RE.source})`, 'g')
 // A `~` that is neither part of `~~~` fence, part of `~~` strikethrough, nor
 // an already-escaped `\~`. Escaping it with `\~` makes `marked` render a
 // literal tilde, so CJK ranges (`1~10`) and approximation prefixes (`~¥0.089`)
@@ -709,14 +717,24 @@ function bareUrlEnd(url: string): number {
 }
 
 function linkBareUrls(text: string): string {
-  return text.replace(RAW_URL_RE, (match: string, index: number) => {
+  return text.replace(BARE_LINK_RE, (match: string, index: number) => {
     if (text[index - 1] === '<') {
       return match
     }
 
     const end = bareUrlEnd(match)
+    const url = match.slice(0, end)
 
-    return `<${match.slice(0, end)}>${match.slice(end)}`
+    if (!url.startsWith('www.')) {
+      return `<${url}>${match.slice(end)}`
+    }
+
+    // GFM links a bare `www.` address itself but runs on to the next space, so
+    // only one that non-ASCII prose follows directly is spelled out as a link.
+    // The escaped dot keeps GFM from linking the label again.
+    return /^[*.,;:!?)\]]*[^\s\p{ASCII}]/u.test(text.slice(index + end))
+      ? `[${url.replace(/[[\]_~]|(?<=^www)\./g, '\\$&')}](<http://${url}>)${match.slice(end)}`
+      : match
   })
 }
 
@@ -861,7 +879,7 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
     out = routeFileLinksToPreview(out)
   }
 
-  if (out.includes('://')) {
+  if (out.includes('://') || out.includes('www.')) {
     out = autoLinkRawUrls(out)
   }
 

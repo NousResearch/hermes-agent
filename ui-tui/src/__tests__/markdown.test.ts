@@ -71,6 +71,16 @@ const renderPlain = (node: React.ReactNode) =>
     .split('\n')
     .map(line => stripAnsi(line).replace(CSI_RE, '').trimEnd())
 
+it('ends a bare link at full-width punctuation and keeps letters of any script', () => {
+  expect(matches('见 https://github.com/o/r/pull/12。请看下一个')).toEqual(['https://github.com/o/r/pull/12'])
+  expect(matches('https://a.com/x、https://b.com/y！')).toEqual(['https://a.com/x', 'https://b.com/y'])
+  expect(matches('https://zh.wikipedia.org/wiki/人工智能，还有 https://例え.jp/案内')).toEqual([
+    'https://zh.wikipedia.org/wiki/人工智能',
+    'https://例え.jp/案内'
+  ])
+  expect(matches('https://example.com/wiki/O’Brien')).toEqual(['https://example.com/wiki/O’Brien'])
+})
+
 describe('INLINE_RE emphasis', () => {
   it('matches word-boundary italic/bold', () => {
     expect(matches('say _hi_ there')).toEqual(['_hi_'])

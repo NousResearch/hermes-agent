@@ -1,4 +1,5 @@
 import { fileUrlToNativePath } from '@hermes/shared'
+import { bareUrlChar } from '@hermes/shared/url-boundary'
 
 import { mediaTagValues } from '@/lib/chat-messages/parts'
 import { calledOnUserDevice } from '@/lib/local-file'
@@ -53,7 +54,7 @@ const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)\s]+)\)/g
-const URL_RE = /https?:\/\/[^\s<>"')`]+/g
+const URL_RE = new RegExp(`https?://${bareUrlChar('\\s<>"\')`')}+`, 'g')
 const PATH_RE = /(^|[\s("'`])((?:\/|~[\\/]|\.\.?[\\/]|\\\\)[^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const WINDOWS_PATH_RE = /(^|[\s("'`])([A-Za-z]:[\\/][^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp)(?:\?.*)?$/i
@@ -373,7 +374,10 @@ function collectArtifactsFromText(text: string, pushValue: PushValue, produced =
 
   collectMarkdownLinks(text, pushValue, produced)
 
-  for (const match of text.matchAll(URL_RE)) {
+  // A Markdown link's address was taken whole above, unless it is written `<…>`.
+  const unlinked = text.replace(MARKDOWN_LINK_RE, (link, _label, href: string) => (href.startsWith('<') ? link : ' '))
+
+  for (const match of unlinked.matchAll(URL_RE)) {
     const value = match[0] || ''
 
     if (looksLikeArtifact(value)) {

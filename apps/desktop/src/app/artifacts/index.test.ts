@@ -25,6 +25,22 @@ function makeSession(overrides: Partial<SessionInfo> = {}): SessionInfo {
 }
 
 describe('collectArtifactsForSession', () => {
+  it('lists a Markdown link once, whole, and ends a bare link at full-width punctuation', () => {
+    const artifacts = collectArtifactsForSession(makeSession(), [
+      {
+        content: '[资料](https://example.com/资料（新版）) 见 https://example.com/b。继续 [docs](<https://example.com/c>)',
+        role: 'assistant',
+        timestamp: 1
+      }
+    ])
+
+    expect(artifacts.map(a => a.value).sort()).toEqual([
+      'https://example.com/b',
+      'https://example.com/c',
+      'https://example.com/资料（新版）'
+    ])
+  })
+
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.clearAllMocks()

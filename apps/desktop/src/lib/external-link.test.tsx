@@ -317,6 +317,22 @@ describe('external link helpers', () => {
     expect(link.textContent).not.toContain('getyourguide.com')
   })
 
+  it.each([false, true])('ends a link at full-width punctuation (explicitOnly: %s)', explicitOnly => {
+    installDesktopBridge()
+    render(
+      <LinkifiedText
+        explicitOnly={explicitOnly}
+        pretty={false}
+        text="见 https://example.com/pull/12。然后 www.example.com/wiki/人工智能，完"
+      />
+    )
+
+    expect(screen.getAllByRole('link').map(link => link.textContent)).toEqual([
+      'https://example.com/pull/12',
+      'www.example.com/wiki/人工智能'
+    ])
+  })
+
   it('ignores error-like fetched titles and falls back to slug label', async () => {
     const bridge = vi.fn().mockResolvedValue('GetYourGuide – Error')
     installDesktopBridge({ fetchLinkTitle: bridge as unknown as Window['hermesDesktop']['fetchLinkTitle'] })

@@ -100,6 +100,54 @@ def test_create_list_roundtrip(tmp_path):
     assert listing["active_id"] == created["project"]["id"]
 
 
+def test_managed_project_folders_lifecycle(tmp_path):
+    from hermes_constants import get_hermes_home
+    from hermes_cli import projects_db
+
+    home = get_hermes_home()
+    assert _call("projects.create", {"name": "Folderless"})["project"]["primary_path"] is None
+    assert not (home / "workspaces").exists()
+    (home / "config.yaml").write_text("projects:\n  auto_create_folders: true\n", encoding="utf-8")
+
+    first, second = [
+        _call("projects.create", {"name": "Same Name"})["project"] for _ in range(2)
+    ]
+    for project in (first, second):
+        folder = home / "workspaces" / project["id"]
+        assert folder.is_dir()
+        assert project["primary_path"] == str(folder)
+        assert project["folders"][0]["path"] == str(folder)
+        assert project["folders"][0]["is_primary"]
+        (folder / "report.txt").write_text(project["id"], encoding="utf-8")
+    assert first["primary_path"] != second["primary_path"]
+
+    chosen = _call("projects.create", {"name": "Explicit", "folders": [str(tmp_path)]})["project"]
+    assert chosen["primary_path"] == str(tmp_path)
+
+    folder = Path(first["primary_path"])
+    updated = _call("projects.update", {"id": first["id"], "name": "Renamed"})["project"]
+    assert updated["primary_path"] == str(folder)
+    with projects_db.connect_closing() as conn:
+        assert projects_db.get_project(conn, first["id"]).primary_path == str(folder)
+    _call("projects.delete", {"id": first["id"]})
+    assert (folder / "report.txt").read_text() == first["id"]
+    assert (Path(second["primary_path"]) / "report.txt").read_text() == second["id"]
+
+
+def test_managed_project_folders_are_per_profile(monkeypatch, tmp_path):
+    root = tmp_path / "root"
+    worker = root / "profiles" / "worker"
+    worker.mkdir(parents=True)
+    (worker / "config.yaml").write_text("projects:\n  auto_create_folders: true\n", encoding="utf-8")
+    _bind_profiles(monkeypatch, tmp_path, {"default": root, "worker": worker})
+    with _serving_launch_profile(root):
+        default = _call("projects.create", {"name": "Default"})["project"]
+        opt_in = _call("projects.create", {"name": "Worker", "profile": "worker"})["project"]
+    assert default["primary_path"] is None
+    assert opt_in["primary_path"] == str(worker / "workspaces" / opt_in["id"])
+    assert Path(opt_in["primary_path"]).is_dir()
+
+
 def test_create_with_agents_and_set_agents(tmp_path):
     _make_profile("worker")
     created = _call(

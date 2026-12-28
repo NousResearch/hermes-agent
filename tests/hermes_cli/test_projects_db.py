@@ -39,6 +39,32 @@ def test_discovery_policy_change_clears_only_discovered_rows(conn):
 
 
 
+def test_managed_folder_rollback_and_no_adoption(conn, monkeypatch):
+    import sqlite3
+    from hermes_constants import get_hermes_home
+
+    home = get_hermes_home()
+    (home / "config.yaml").write_text("projects:\n  auto_create_folders: true\n", encoding="utf-8")
+    monkeypatch.setattr(pdb.secrets, "token_hex", lambda _n: "12345678")
+    folder = home / "workspaces" / "p_12345678"
+
+    conn.execute("CREATE TRIGGER fail_project BEFORE INSERT ON projects "
+                 "BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="test failure"):
+        pdb.create_project(conn, name="Failed")
+    assert pdb.list_projects(conn) == []
+    assert not folder.exists()
+    conn.execute("DROP TRIGGER fail_project")
+
+    folder.mkdir()
+    sentinel = folder / "keep.txt"
+    sentinel.write_text("existing")
+    with pytest.raises(FileExistsError):
+        pdb.create_project(conn, name="Collision")
+    assert sentinel.read_text() == "existing"
+    assert pdb.list_projects(conn) == []
+
+
 def test_create_get_list(conn):
     pid = pdb.create_project(conn, name="Hermes Agent", folders=["/tmp/hermes"])
     proj = pdb.get_project(conn, pid)

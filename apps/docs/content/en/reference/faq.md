@@ -245,6 +245,10 @@ See [Security](../user-guide/security.md) for Hermes' documented execution contr
 
 **Solution:** if the request is large (hundreds of KB — long coding sessions reach this once the context grows) and short new chats work, the endpoint or a proxy in front of it is likely rejecting bodies that size: raise its body limit, or run `/compress` to shrink the context. If the request is small, the endpoint is unreachable — check the `base_url`, then retry with `/retry`. `logs/agent.log` records the exception chain for each attempt.
 
+#### "The address … returned a web page instead of a model reply"
+
+The base URL points at a web site (often the server's own chat page), not at its model API. Hermes tries three times, because a server that is still starting or a network sign-in page can answer the same way for a moment, then moves to a backup provider or shows this message. Correct the URL with `hermes model`; many OpenAI-compatible servers need it to end in `/v1`, for example `http://localhost:3000/v1`. An HTML error page with a 5xx status (nginx 502, Cloudflare 52x) is still treated as an outage and retried.
+
 #### Messaging replies: "interrupted mid-request" vs "not running or is unreachable" vs "could not reach"
 
 Chat surfaces (Telegram, Discord, Slack, …) never show the raw transport exception; the gateway maps it to one of three short replies, and the difference tells you where to look:

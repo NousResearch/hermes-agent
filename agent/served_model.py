@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from agent.web_page_response import web_page_guard
+
 if TYPE_CHECKING:
     import httpx
 
@@ -52,16 +54,22 @@ async def _anotify_response(response: httpx.Response) -> None:
 
 
 def install_llm_response_hook(client: Any) -> Any:
-    """Observe headers before SDK parsing, without taking ownership of its HTTP client."""
+    """Observe headers before SDK parsing, without taking ownership of its HTTP client; on an OpenAI or
+    Anthropic client also fail a web page served in place of a model reply (``web_page_response``)."""
     # Imported at call time: startup paths import this module, and an SDK client has already loaded httpx.
     import httpx
 
     http_client = getattr(client, "_client", None)
     if isinstance(http_client, (httpx.Client, httpx.AsyncClient)):
-        hook = _anotify_response if isinstance(http_client, httpx.AsyncClient) else _notify_response
+        is_async = isinstance(http_client, httpx.AsyncClient)
+        wanted = [_anotify_response if is_async else _notify_response]
+        sdk = next((root for base in type(client).__mro__
+                    if (root := base.__module__.partition(".")[0]) in ("openai", "anthropic")), None)
+        if sdk is not None:
+            wanted.append(web_page_guard(sdk, is_async))
         hooks = http_client.event_hooks
-        if hook not in hooks.get("response", ()):
-            http_client.event_hooks = {**hooks, "response": [hook, *hooks.get("response", ())]}
+        present = hooks.get("response", ())
+        http_client.event_hooks = {**hooks, "response": [*(h for h in wanted if h not in present), *present]}
     return client
 
 

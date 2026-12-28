@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
 from agent.redaction.cut import hidden_head
+from agent.web_page_response import web_page_context
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -205,6 +206,9 @@ class ApiErrorSummaryMixin:
 
         if is_provider_stream_parse_error(error):
             return f"Malformed provider streaming response: {raw[:300]}"
+
+        if page := web_page_context(error, getattr(error, "status_code", None), ""):
+            return page["display_message"]
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary

@@ -4,12 +4,12 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { $apiRequestScope, getApiRequestProfile } from '@/api/client'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isAuthRejection } from '@/lib/auth-rejection'
 import {
   $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   $cronJobsUnread,
-  invalidateCronJobsRequests,
-  isCronAuthError
+  invalidateCronJobsRequests
 } from '@/store/cron'
 import { notifyError } from '@/store/notifications'
 import { machineOrderKey } from '@/store/portal-agent-order'
@@ -267,7 +267,7 @@ function useAllRoutineSource(): RoutineSource {
             agent: null,
             connectionId: null,
             outdated: own.jobs.length > 0,
-            reason: isCronAuthError(own.error) ? ('signed-out' as const) : ('failed' as const)
+            reason: isAuthRejection(own.error) ? ('signed-out' as const) : ('failed' as const)
           }
         ]
       : []),

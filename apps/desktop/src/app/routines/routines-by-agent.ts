@@ -3,12 +3,12 @@ import { useEffect } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
 import type { CronJob } from '@/hermes'
+import { isAuthRejection } from '@/lib/auth-rejection'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $cronJobsLoadFailure,
-  $cronJobsSnapshotScope,
-  isCronAuthError
+  $cronJobsSnapshotScope
 } from '@/store/cron'
 import { $dismissedRoutineRuns } from '@/store/dismissed-routine-runs'
 import { agentBackendProfile } from '@/store/fleet-roster'
@@ -128,7 +128,7 @@ export function useAgentRoutinesState(owner: { connectionId?: null | string; pro
   const connectionId = owner.connectionId ?? (snapshotScope.split('\u0000')[0] || null)
   const agentJobs = routinesByAgent(jobs, snapshotScope).get(agentSidebarKey({ connectionId, profile: owner.profile })) ?? []
   const failed = agentJobs.length === 0 && cronScopeMatchesOwner(failure?.scope ?? '', owner, requestScope.connectionId)
-  const authFailed = failed && isCronAuthError(failure?.error)
+  const authFailed = failed && isAuthRejection(failure?.error)
 
   return { authFailed, error: failed ? failure?.error : null, failed, jobs: agentJobs }
 }

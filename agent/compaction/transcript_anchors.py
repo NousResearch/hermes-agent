@@ -599,8 +599,11 @@ def _ensure_compressed_keeps_last_assistant_reply(
 
     # When only the handoff survived, reserve the follow-up before pricing old tool rounds.
     # Otherwise the user anchor can land between a replayed result and its closing answer.
+    # An idle /compress ends on the reply itself: its request must be anchored first too, or it
+    # lands after the answer.
     if (compressed and isinstance(compressed[-1], dict) and compressed[-1].get("role") == "user"
-            and is_compaction_summary_message(compressed[-1]) and _is_real_user_message(original_messages[-1])):
+            and is_compaction_summary_message(compressed[-1])
+            and (_is_real_user_message(original_messages[-1]) or span_end == len(original_messages) - 1)):
         _ensure_compressed_has_user_turn(original_messages, compressed)
 
     rough_in = estimate_messages_tokens_rough(original_messages)

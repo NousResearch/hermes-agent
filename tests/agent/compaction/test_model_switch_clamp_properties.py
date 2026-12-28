@@ -17,7 +17,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
 
 from agent.compaction.context_compressor import ContextCompressor
-from agent.compaction.guard import Trigger
+from agent.compaction.guard import INEFFECTIVE_BREAKER_STRIKES, Trigger
 from agent.compaction.policy import CompactionPolicy
 from agent.compaction.route_plan import route_plan_for_agent
 from agent.compaction.session import CompactionSession
@@ -217,8 +217,14 @@ def test_guard_checks_never_resolve_the_deferred_window(
     if cooldown > 0:
         comp._record_compression_failure_cooldown(cooldown, "summary model failed")
     comp._record_ineffective_compression_verdict(strikes)
+    blocked = comp._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown)
+    assert comp._resolved_context_length is None
+    if ignore_cooldown and strikes >= INEFFECTIVE_BREAKER_STRIKES:
+        # A provider-proven overflow spends the tripped breaker's probation probe (#175918): admitted, one strike dropped.
+        assert not blocked
+        assert comp._ineffective_compression_count == INEFFECTIVE_BREAKER_STRIKES - 1
+    # Read after the gate check, which may have spent that probe: the verdict reflects the latches now held.
     lazy = comp.evaluate_guard(trigger=trigger, now_monotonic=1_000.0, now_wall=1_000.0)
-    comp._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown)
     assert comp._resolved_context_length is None
     # Same verdict the session gives once its window is resolved (the latch check has one owner).
     tclass_overflow = trigger in (Trigger.OVERFLOW, "overflow")

@@ -3,6 +3,7 @@ Import-light by design: no tool registry or provider resolution at import time; 
 readers import hermes_cli's config modules on first use."""
 
 import ast
+import datetime
 import hashlib
 import logging
 import os
@@ -156,6 +157,32 @@ def may_declare_name(content: str, name: str) -> bool:
     return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
 
 
+def _stringify_temporal(obj: Any, seen: Optional[dict[int, Any]] = None) -> Any:
+    """Coerce YAML-parsed date/time values and mapping keys to ISO strings, recursively.
+
+    PyYAML's SafeLoader turns unquoted ``date:``/``updated:`` frontmatter values
+    into ``datetime.date``/``datetime.datetime`` objects, which are not JSON
+    serializable. Every ``json.dumps`` of skill metadata downstream then raises
+    ``TypeError: Object of type date is not JSON serializable``. Coerce them so
+    frontmatter stays JSON-safe. (``datetime`` subclasses ``date``.) ``seen`` keeps YAML aliases shared:
+    copying each one per use grows exponentially with nested anchors.
+    """
+    seen = {} if seen is None else seen
+    if isinstance(obj, dict):
+        if id(obj) not in seen:
+            seen[id(obj)] = out = {}
+            out.update((_stringify_temporal(k), _stringify_temporal(v, seen)) for k, v in obj.items())
+        return seen[id(obj)]
+    if isinstance(obj, list):
+        if id(obj) not in seen:
+            seen[id(obj)] = items = []
+            items.extend(_stringify_temporal(v, seen) for v in obj)
+        return seen[id(obj)]
+    if isinstance(obj, (datetime.date, datetime.time)):
+        return obj.isoformat()
+    return obj
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
@@ -170,7 +197,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     try:
         parsed = yaml_load(yaml_content)
         if isinstance(parsed, dict):
-            frontmatter = parsed
+            frontmatter = _stringify_temporal(parsed)
     except Exception:
         for line in yaml_content.strip().split("\n"):
             if ":" in line:
@@ -824,17 +851,24 @@ def _resolve_for_skill_ownership(path) -> Path:
         return path_obj.expanduser().absolute()
 
 
-def is_external_skill_path(path) -> bool:
-    """True when ``path`` lives under an external or trusted project skills dir.
-    Those are externally owned: autonomous lifecycle maintenance treats them as
-    read-only (user-directed tool calls may still edit them)."""
-    candidate = _resolve_for_skill_ownership(path)
+def external_skill_roots() -> list[Path]:
+    """Resolved external and trusted project skills dirs. Reads config and probes the project root,
+    so a scan over many skills takes this once and passes it to :func:`is_external_skill_path`."""
     roots: list[Path] = list(get_external_skills_dirs())
     try:
         roots.extend(get_project_skills_dirs())
     except Exception:
-        pass
-    return any(candidate.is_relative_to(_resolve_for_skill_ownership(root)) for root in roots)
+        logger.debug("Could not resolve project skill directories", exc_info=True)
+    return [_resolve_for_skill_ownership(root) for root in roots]
+
+
+def is_external_skill_path(path, roots: Optional[list[Path]] = None) -> bool:
+    """True when ``path`` lives under an external or trusted project skills dir.
+    Those are externally owned: autonomous lifecycle maintenance treats them as
+    read-only (user-directed tool calls may still edit them). *roots* is
+    :func:`external_skill_roots`, looked up here when omitted."""
+    candidate = _resolve_for_skill_ownership(path)
+    return any(candidate.is_relative_to(root) for root in (external_skill_roots() if roots is None else roots))
 
 
 def _hermes_metadata(frontmatter: dict[str, Any]) -> dict[str, Any]:

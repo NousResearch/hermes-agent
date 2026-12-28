@@ -836,7 +836,7 @@ async def test_a_command_list_without_an_admin_list_restricts_bots_only():
 @pytest.mark.parametrize("command", ["status", "context"])
 async def test_busy_session_state_reads_need_a_list_for_a_bot_but_not_for_a_person(command):
     async def ask(source, lists):
-        runner = _make_runner(platform_extra=lists)
+        runner = _make_runner(platform_extra=lists, platform=source.platform)
         key = build_session_key(source)
         runner._running_agents[key] = MagicMock()
         runner._session_state(key).turn.started_ts = 0
@@ -844,6 +844,9 @@ async def test_busy_session_state_reads_need_a_list_for_a_bot_but_not_for_a_pers
         return await runner._handle_message(_make_event(f"/{command}", source))
 
     assert await ask(_make_source(), {"allow_admin_from": ["111"]}) == "state"
+    anonymous = _make_source(platform=Platform.TELEGRAM, user_id="1087968824")
+    anonymous.is_bot = True  # a person's stand-in account
+    assert await ask(anonymous, {"allow_admin_from": ["111"]}) == "state"
     assert "⛔" in await ask(_bot_source(), {})
     assert await ask(_bot_source(), {"user_allowed_commands": [command]}) == "state"
 

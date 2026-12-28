@@ -341,7 +341,8 @@ def test_idle_cli_paints_a_turn_another_surface_sent_and_never_its_own(capsys):
 def test_the_cli_names_itself_and_marks_the_turns_nobody_typed():
     """A typed prompt reads ``turn_client()`` = ``hermes-cli``; a /goal or /loop round the CLI sends on the
     same socket must not. An owner that cannot be told the difference is not given the name at all."""
-    from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt, preserve_slash_origin
+    from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt, preserve_slash_origin, queued_text
+    from hermes_cli.cli_voice_realtime_mixin import _CLIVoiceTurnRunner
     for capable in (True, False):
         conn, client = _connected()
         client.automatic_turns_supported = capable
@@ -367,10 +368,15 @@ def test_the_cli_names_itself_and_marks_the_turns_nobody_typed():
             for command in (AutomaticPrompt("/greet"), SubmittedPrompt("/greet")):
                 load_skill(cli, command)
                 cli._tui_process_one_input(cli._pending_input.get_nowait())
+            _CLIVoiceTurnRunner(cli).submit("a request spoken after the wake word")
+            cli._tui_process_one_input(cli._pending_input.get_nowait())
         finally:
             conn.close()
         sent = [(method, params) for method, params in client.calls if method in ("client.capabilities", "prompt.submit")]
         named = [("client.capabilities", {"client": {"name": "hermes-cli", "kind": "cli"}})] if capable else []
         assert sent[:len(named)] == named and all(method == "prompt.submit" for method, _ in sent[len(named):])
         marks = [params.get("automatic", False) for method, params in sent if method == "prompt.submit"]
-        assert marks == [False, capable, False, capable, False]
+        assert marks == [False, capable, False, capable, False, False]
+    # /retry of a literal slash prompt is wrapped again on its way through dispatch.
+    retried = AutomaticPrompt("/plan migrate", human_text="/plan migrate")
+    assert queued_text(retried, retried).typed and not queued_text("/greet", AutomaticPrompt("/greet")).typed

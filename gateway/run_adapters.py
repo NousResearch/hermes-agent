@@ -1124,7 +1124,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     )
             from gateway.run_platform_reconcile import profile_route_rows
             publish_runtime_status(served_profiles=served,
-                                   profile_routes=profile_route_rows(getattr(self.config, "profile_routes", None)))
+                                   profile_routes=profile_route_rows(getattr(getattr(self, "config", None), "profile_routes", None)))
             # The host record is what a second `gateway run` reads to decide attach-vs-start; keep
             # its served set in step with the live one (it is republished, never re-claimed).
             from gateway.host_rendezvous import ROLE_GATEWAY, owns_host_lock, publish_record

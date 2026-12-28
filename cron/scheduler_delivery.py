@@ -21,6 +21,7 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from hermes_time import now as _hermes_now, safe_strftime
 
 
 # Log-record parity with the origin module.
@@ -213,6 +214,29 @@ def _cron_mirror_message(job: dict, text: str) -> str:
     return f"[Cron delivery: {_cron_display_name(job)}]\n{text}"
 
 
+def _title_seeded_cron_session(job: dict, session_store, session_id: Optional[str]) -> None:
+    """Give a cron-created conversation a useful title before the first human reply."""
+    if not session_id:
+        return
+    try:
+        from cron.jobs_time import zone_for_job
+
+        now = _hermes_now()
+        pinned = zone_for_job(job)
+        if pinned is not None:
+            now = now.astimezone(pinned)
+        base = f"{_cron_display_name(job)} · {safe_strftime(now, '%b %d')}"
+        sessions = session_store.persistence.sessions
+        title = sessions.next_title_in_lineage(base)
+        # Cron owns this title just as it owns the separate execution-session title. A user-provenance
+        # write prevents the first reply's automatic title upgrade from replacing it with reply text.
+        sessions.set_title(session_id, title)
+    except Exception as exc:
+        # Titling is metadata; a storage or timezone failure must not block delivery.
+        logger.debug("Job '%s': failed to title seeded session %s: %s",
+                     job.get("id", "?"), session_id, exc)
+
+
 def _maybe_mirror_cron_delivery(
     job: dict, platform_name: str, chat_id: str, mirror_text: str, thread_id: Optional[str] = None,
     user_id: Optional[str] = None, *, enabled: bool = False,
@@ -318,6 +342,7 @@ def _seed_cron_session(
             # bails on populated chats.
             _entry = session_store.get_or_create_session(dest_source)
             seeded_session_id = getattr(_entry, "session_id", None)
+            _title_seeded_cron_session(job, session_store, seeded_session_id)
     return mirror_to_session(
         platform_name, str(chat_id), _cron_mirror_message(job, text),
         source_label="cron", thread_id=thread_id, user_id=user_id, role="user",

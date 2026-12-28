@@ -2117,6 +2117,35 @@ class TestCronDeliveryMirror:
         mirror_mock.assert_called_once()
         assert mirror_mock.call_args.kwargs.get("thread_id") == "9001"
 
+    def test_seed_thread_session_titles_session_from_job_and_run_date(self):
+        """A cron-created conversation is discoverable before its first human reply."""
+        from datetime import datetime, timezone
+        from cron.scheduler_delivery import _seed_cron_thread_session
+
+        entry = MagicMock(session_id="seeded-session")
+        sessions = MagicMock()
+        sessions.next_title_in_lineage.return_value = "Morning Priority Check-In · Dec 26"
+        store = MagicMock()
+        store.get_or_create_session.return_value = entry
+        store.persistence.sessions = sessions
+        adapter = MagicMock()
+        adapter._session_store = store
+
+        with patch("gateway.mirror.mirror_to_session", return_value=True), \
+             patch("cron.scheduler_delivery._hermes_now",
+                   return_value=datetime(2026, 12, 26, 7, tzinfo=timezone.utc)):
+            _seed_cron_thread_session(
+                {"id": "j1", "name": "Morning Priority Check-In"},
+                adapter, "slack", "D123", "1798268440.262359", "Daily brief",
+                is_dm=True,
+            )
+
+        sessions.next_title_in_lineage.assert_called_once_with(
+            "Morning Priority Check-In · Dec 26")
+        sessions.set_title.assert_called_once_with(
+            "seeded-session", "Morning Priority Check-In · Dec 26")
+        sessions.set_auto_title.assert_not_called()
+
 class TestCronContinuableSurfaceInChannel:
     """cron_continuable_surface: in_channel — deliver a continuable cron FLAT
     into a channel (no dedicated thread), so a plain channel reply continues the

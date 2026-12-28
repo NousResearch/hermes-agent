@@ -177,7 +177,7 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     return env
 
 def sandbox_invocation(argv: list[str], *, interactive: bool) -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
-    """``((command, args), child_env)`` running ``argv`` (a ``cua-driver`` command line) INSIDE the terminal
+    """``((command, args), client_env)`` running ``argv`` (a ``cua-driver`` command line) INSIDE the terminal
     backend when the Bot Desktop is placed there (the driver in the sandbox image drives the sandbox's own
     screen); None on a gateway-hosted desktop, where the local driver is used. Placement is the authority,
     whatever the cua-driver permission mode: a ``terminal`` placement gets its screen started here and a
@@ -196,7 +196,7 @@ def sandbox_invocation(argv: list[str], *, interactive: bool) -> Optional[tuple[
     command, args = sandbox_host.cua_invocation(env, {**published, _CUA_TELEMETRY_ENV_VAR: "0"}, argv,
                                                 interactive=interactive)
     _bd_runtime.touch_activity()
-    return (command, args), {"PATH": os.environ.get("PATH", "")}
+    return (command, args), sandbox_host.cua_client_env(env)
 
 
 def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:

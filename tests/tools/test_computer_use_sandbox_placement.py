@@ -8,6 +8,7 @@ the host binary. The permission mode changes what the driver may do, never which
 from __future__ import annotations
 
 import contextlib
+import os
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -35,12 +36,13 @@ class _Stop(Exception):
 def machines(monkeypatch):
     """Wire a docker sandbox (screen up on :20) next to a gateway host that HAS a driver, and record where
     cua-driver runs: ``spawned`` holds the argv of every private daemon, ``ran`` every one-shot (``status``,
-    ``stop``), ``mcp`` the command of every MCP transport. ``machines.use(backend)`` picks ``terminal.backend``."""
+    ``stop``), ``mcp`` / ``mcp_env`` the command and environment of every MCP transport. ``machines.use(backend)`` picks ``terminal.backend``."""
     import mcp.client.stdio as mcp_stdio
 
     spawned: list[list[str]] = []
     ran: list[list[str]] = []
     mcp: list[list[str]] = []
+    mcp_env: list[dict[str, str]] = []
     process = Mock()
     process.poll.return_value = None
     process.stderr = []
@@ -49,6 +51,7 @@ def machines(monkeypatch):
     @contextlib.asynccontextmanager
     async def _fake_stdio_client(params):
         mcp.append([params.command, *params.args])
+        mcp_env.append(params.env)
         raise _Stop
         yield  # pragma: no cover
 
@@ -80,7 +83,7 @@ def machines(monkeypatch):
     def host_commands() -> list[list[str]]:
         return [argv for argv in [*spawned, *ran, *mcp] if HOST_DRIVER in argv]
 
-    return SimpleNamespace(use=use, spawned=spawned, ran=ran, mcp=mcp, host_commands=host_commands)
+    return SimpleNamespace(use=use, spawned=spawned, ran=ran, mcp=mcp, mcp_env=mcp_env, host_commands=host_commands)
 
 
 def _backend_for(monkeypatch, tmp_path, approvals: str, manifest_version: int = 0):
@@ -264,3 +267,36 @@ def test_cli_fallback_for_a_gateway_hosted_screen_runs_the_host_driver(machines,
     cmd = _cli_fallback_command(monkeypatch, backend)
 
     assert cmd[:3] == [HOST_DRIVER, "call", "list_windows"]
+
+
+class _PluginSandbox(_FakeDocker):
+    """A plugin environment that keeps its own session's client environment (``PrefixedShell.client_env``)."""
+
+    def client_env(self) -> dict[str, str]:
+        return {"PATH": "/plugin/bin", "HOME": "/plugin/home", "DOCKER_HOST": "unix:///plugin.sock",
+                "OPENAI_API_KEY": "tok-TEST", "WAYLAND_DISPLAY": "wayland-0"}
+
+
+@pytest.mark.parametrize(("sandbox", "docker_host"), [(_FakeDocker, "unix:///gateway.sock"),
+                                                      (_PluginSandbox, "unix:///plugin.sock")])
+def test_every_sandbox_launch_gives_the_local_client_its_connection_settings(machines, monkeypatch, tmp_path,
+                                                                             sandbox, docker_host):
+    """The exec client runs on this machine and may find the sandbox only through its environment. It gets what the
+    sandbox's other commands get, minus Hermes secrets and the seat of this machine."""
+    machines.use("docker")
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: sandbox())
+    for key, value in {"DOCKER_HOST": "unix:///gateway.sock", "SSH_AUTH_SOCK": "/gateway/agent.sock",
+                       "OPENAI_API_KEY": "tok-TEST", "WAYLAND_DISPLAY": "wayland-0"}.items():
+        monkeypatch.setenv(key, value)
+    backend = _backend_for(monkeypatch, tmp_path, "off")
+    _start(backend)
+    cli_env: list[dict[str, str]] = []
+    monkeypatch.setattr(cua_backend_session, "_cli_run_json", lambda cmd, env, name, timeout: cli_env.append(env) or {})
+    backend._session._call_tool_via_cli("list_windows", {}, 5.0)
+
+    streams_env = streams._client_env(sandbox()) or dict(os.environ)
+    for env in (*machines.mcp_env, *cli_env):
+        assert env["DOCKER_HOST"] == docker_host and env["HOME"] == streams_env["HOME"]
+        assert env.get("SSH_AUTH_SOCK") == streams_env.get("SSH_AUTH_SOCK")
+        assert "OPENAI_API_KEY" not in env and "WAYLAND_DISPLAY" not in env
+    assert len(machines.mcp_env) == len(cli_env) == 1

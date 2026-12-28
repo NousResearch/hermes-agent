@@ -231,11 +231,11 @@ def test_processes_inside_the_backend_still_receive_the_published_values(sandbox
                         ["docker", "exec", "-i", e._container_id])
     invocation = cua_backend.sandbox_mcp_invocation()
     assert invocation is not None
-    (command, args), child_env = invocation
+    (command, args), client_env = invocation
     assert command == "docker" and "cua-driver mcp" in args[-1]
     for key, value in LAUNCHER_VALUES.items():
         assert f"export {key}=" in args[-1] and value in args[-1], key
-    assert set(child_env) == {"PATH"}
+    assert not set(LAUNCHER_VALUES.values()) & set(client_env.values())  # exported inside, not on the local client
 
 
 def test_cached_driver_identity_follows_a_sandbox_hosted_screen(sandbox_screen, backend, monkeypatch):

@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import shlex
 import subprocess
@@ -361,3 +362,14 @@ def cua_invocation(env: Any, published: dict[str, str], argv: list[str], *, inte
     if command is None:
         raise RuntimeError(f"{type(env).__name__} cannot host cua-driver")
     return command[0], command[1:]
+
+
+def cua_client_env(env: Any) -> dict[str, str]:
+    """Environment for the LOCAL client (``docker``, ``ssh``, a plugin's) of :func:`cua_invocation`: what every other
+    command into this sandbox gets, so a client that finds its daemon or agent through ``HOME``, ``DOCKER_HOST`` or
+    ``SSH_AUTH_SOCK`` reaches it for cua-driver too. Callers still strip Hermes secrets. The gateway's session type is
+    left out: a client that hands its environment on (singularity) would point the driver at a Wayland seat, and
+    unlike ``DISPLAY`` the published values do not override it."""
+    client_env = streams._client_env(env)
+    return {k: v for k, v in (os.environ if client_env is None else client_env).items()
+            if k not in {"WAYLAND_DISPLAY", "XDG_SESSION_TYPE"}}

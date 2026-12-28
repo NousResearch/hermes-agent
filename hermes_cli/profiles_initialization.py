@@ -31,6 +31,27 @@ def is_profile_staging(parts: tuple[str, ...]) -> bool:
     return len(parts) >= 2 and parts[0] == "profiles" and parts[1].startswith(".") and ".staging-" in parts[1]
 
 
+def replace_deleted_shell(canon: str, profile_dir: Path) -> None:
+    """Clear the way for a create or import of *canon*: drop what a deleted profile left at *profile_dir*."""
+    from hermes_cli.profiles import wait_profile_unowned
+    from hermes_constants import named_profile_delete_incomplete, named_profile_has_identity, named_profile_is_deleted
+    if (profile_dir.exists() and not named_profile_has_identity(profile_dir)
+            and not named_profile_delete_incomplete(profile_dir)):
+        if named_profile_is_deleted(profile_dir):
+            # Empty shell left by a post-delete mkdir: invisible to ``profile list``, safe to replace
+            # unless a gateway still tearing the deleted profile down holds its gateway.lock in it.
+            if not wait_profile_unowned(profile_dir, timeout=0):
+                raise FileExistsError(f"Cannot create profile '{canon}': a running gateway still owns {profile_dir}")
+            shutil.rmtree(profile_dir)
+        else:
+            # A live marker-less dir is invisible to ``profile list`` but may still hold user
+            # files (skills/, memories/, cron/jobs.json): fail closed and name it, never rmtree.
+            raise FileExistsError(
+                f"Cannot create profile '{canon}': {profile_dir} exists but carries no profile identity "
+                "file, so it is not listed as a profile. Move or remove that directory first."
+            )
+
+
 def publish_staging(staging: Path, profile_dir: Path, exists_error: Callable[[], Exception]) -> None:
     """Rename ``staging`` onto ``profile_dir`` (create, import and rename publish a name this way). A
     create, import or rename that also passed the exists check and published first leaves a non-empty

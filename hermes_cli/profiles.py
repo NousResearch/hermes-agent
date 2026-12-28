@@ -1359,21 +1359,8 @@ def create_profile(
     if canon == "default":
         raise ValueError("Cannot create a profile named 'default' — it is the built-in profile (~/.hermes).")
     profile_dir = get_profile_dir(canon)
-    if (profile_dir.exists() and not named_profile_has_identity(profile_dir)
-            and not named_profile_delete_incomplete(profile_dir)):
-        if named_profile_is_deleted(profile_dir):
-            # Empty shell left by a post-delete mkdir: invisible to ``profile list``, safe to replace
-            # unless a gateway still tearing the deleted profile down holds its gateway.lock in it.
-            if not wait_profile_unowned(profile_dir, timeout=0):
-                raise FileExistsError(f"Cannot create profile '{canon}': a running gateway still owns {profile_dir}")
-            shutil.rmtree(profile_dir)
-        else:
-            # A live marker-less dir is invisible to ``profile list`` but may still hold user
-            # files (skills/, memories/, cron/jobs.json): fail closed and name it, never rmtree.
-            raise FileExistsError(
-                f"Cannot create profile '{canon}': {profile_dir} exists but carries no profile identity "
-                "file, so it is not listed as a profile. Move or remove that directory first."
-            )
+    from hermes_cli.profiles_initialization import replace_deleted_shell
+    replace_deleted_shell(canon, profile_dir)
     if profile_dir.exists():
         raise _profile_exists_error(canon, profile_dir)
     source_dir = _resolve_clone_source(clone_from) if cloning else None
@@ -2151,6 +2138,8 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
             "Specify a different name: hermes profile import <archive> --name <name>"
         )
     profile_dir = get_profile_dir(canon)
+    from hermes_cli.profiles_initialization import replace_deleted_shell
+    replace_deleted_shell(canon, profile_dir)
     if profile_dir.exists():
         raise _profile_exists_error(canon, profile_dir)
     import tempfile
@@ -2168,6 +2157,7 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
         prepare_imported_tree(extracted)
         publish_staging(extracted, profile_dir, lambda: _profile_exists_error(canon, profile_dir))
     clear_named_profile_deleted(profile_dir)
+    _notify_multiplexer(canon)  # as a create does: Desktop opens the imported agent at once
     return profile_dir
 
 

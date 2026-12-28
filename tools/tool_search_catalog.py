@@ -48,14 +48,19 @@ class CatalogEntry:
 
     def __post_init__(self) -> None:
         text = _entry_search_text(self.schema, self.source_name.removeprefix("mcp-"))
-        self.fields = dict.fromkeys(_tokenize(f"{text} {self.display_name}"), _TEXT_WEIGHT)
-        self.fields.update(dict.fromkeys(_tokenize(self.search_hint), _HINT_WEIGHT))
-        self.fields.update(dict.fromkeys(_tokenize(self.name.rsplit("__", 1)[-1]), _NAME_WEIGHT))
+        self.fields = dict.fromkeys(_index_tokens(f"{text} {self.display_name}"), _TEXT_WEIGHT)
+        self.fields.update(dict.fromkeys(_index_tokens(self.search_hint), _HINT_WEIGHT))
+        self.fields.update(dict.fromkeys(_index_tokens(self.name.rsplit("__", 1)[-1]), _NAME_WEIGHT))
         self.actions = {t for t, weight in self.fields.items() if weight > _TEXT_WEIGHT and t in _ACTIONS}
 
 
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+# Chinese, Japanese and Korean words are not reliably separated by spaces: a run of them is read as character pairs.
+_CJK = "\u3005-\u3007\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U0003ffff"
+_CJK_RUN_RE = re.compile(f"[{_CJK}]+")
+_LATIN_EXTENDED = "\u00aa-\u024f\u1e00-\u1eff"  # accented Latin text keeps splitting at the accented letter
+_TOKEN_RE = re.compile(rf"[A-Za-z0-9]+|[{_CJK}]+|[^\W_A-Za-z0-9{_CJK}{_LATIN_EXTENDED}]+")
+_CYRILLIC_RE = re.compile(r"[\u0400-\u04ff]+")
 _thread_local = threading.local()
 
 
@@ -66,15 +71,24 @@ def _stem(token: str) -> str:
     stemmer is one-per-thread, created lazily."""
     if getattr(_thread_local, "stemmer", None) is None:
         _thread_local.stemmer = snowballstemmer.stemmer("english")
-    return _thread_local.stemmer.stemWord(token)
+        _thread_local.cyrillic = snowballstemmer.stemmer("russian")
+    return (_thread_local.cyrillic if _CYRILLIC_RE.fullmatch(token) else _thread_local.stemmer).stemWord(token)
 
 
 def _words(text: str) -> list[str]:
-    return _TOKEN_RE.findall(_CAMEL.sub(" ", text).lower())
+    """Lowercase words; a CJK run becomes its overlapping character pairs (a lone character stays one)."""
+    words = _TOKEN_RE.findall(_CAMEL.sub(" ", text).lower())
+    return [part for word in words for part in (
+        [word[i:i + 2] for i in range(len(word) - 1)] if len(word) > 2 and _CJK_RUN_RE.fullmatch(word) else [word])]
 
 
 def _tokenize(text: str) -> list[str]:
     return [_stem(word) for word in _words(text)] if text else []
+
+
+def _index_tokens(text: str) -> list[str]:
+    """A tool's own tokens, plus each CJK character by itself: a one-character query such as 駅 (station) is a word."""
+    return _tokenize(text) + [char for run in _CJK_RUN_RE.findall(text) for char in run]
 
 
 def _fn(td: dict[str, Any]) -> dict[str, Any]:
@@ -174,12 +188,14 @@ class Service:
     def aliases(self) -> set[tuple[str, ...]]:
         aliases = set()
         for label in (self.name, self.display_name):
-            parts = tuple(w for w in _words(label) if w not in {"mcp", "bot", "official", "server", "api"})
-            joined = "".join(parts)
-            if joined and joined not in _STOP and _stem(joined) not in _ACTIONS:
-                aliases.update((parts, (joined,)))
-                if joined.endswith("bot") and len(joined) > 4:
-                    aliases.add((joined[:-3],))
+            words = [w for w in _words(label) if w not in {"mcp", "bot", "official", "server", "api"}]
+            for ascii_name in (True, False):  # "WeChat 微信" is known by either name
+                parts = tuple(w for w in words if w.isascii() == ascii_name)
+                joined = "".join(parts)
+                if joined and joined not in _STOP and _stem(joined) not in _ACTIONS:
+                    aliases.update((parts, (joined,)))
+                    if joined.endswith("bot") and len(joined) > 4:
+                        aliases.add((joined[:-3],))
         return aliases
 
 
@@ -201,7 +217,9 @@ class Resolution:
     unmatched: tuple[str, ...] = ()
 
 
-def _anchors(words: set[str], services: set[Service]) -> set[str]:
+def _anchors(words: set[str], services: set[Service], entries: list[CatalogEntry]) -> set[str]:
+    """Names of the services the query names, taking those words out of ``words``. The non-Latin part of a name can be
+    an ordinary word (支付, 搜索): it names nothing when another service's tool uses it or covers the Latin words."""
     aliases: dict[tuple[str, ...], set[str]] = {}
     for service in services:
         for parts in service.aliases():
@@ -216,6 +234,13 @@ def _anchors(words: set[str], services: set[Service]) -> set[str]:
                     aliases.setdefault((first, second), set()).update(labels)
     for parts in sorted(aliases, key=lambda p: (-len(p), p)):
         if words.issuperset(parts):
+            if not "".join(parts).isascii():
+                others = [e.fields.keys() for e in entries if e.service not in aliases[parts]]
+                if any(fields >= set(map(_stem, parts)) for fields in others):
+                    continue
+                latin = {_stem(w) for w in words - _STOP if w.isascii()} - _ACTIONS.keys()
+                if latin and any(fields >= latin for fields in others):
+                    aliases[parts] = set()
             names.update(aliases[parts])
             words.difference_update(parts)
     return names
@@ -230,9 +255,17 @@ class _Term:
     known: bool
 
 
-def _terms(words: set[str], frequencies: Counter[str], size: int) -> list[_Term]:
+def _terms(words: set[str], query: str, frequencies: Counter[str], size: int) -> list[_Term]:
     terms = {}
-    for word in sorted(words - _STOP):
+    # 客户订单 also yields 户订, which no tool carries: an unknown pair inside a run, next to a known one, is a seam
+    # between words, not a missing word (unless the query also has it by itself or at the end of a run).
+    seams, wanted = set(), set()
+    for run in _CJK_RUN_RE.findall(query):
+        pairs = [run[i:i + 2] for i in range(len(run) - 1)]
+        for i, pair in enumerate(pairs):
+            seam = 0 < i < len(pairs) - 1 and not frequencies[pair] and (frequencies[pairs[i - 1]] or frequencies[pairs[i + 1]])
+            (seams if seam else wanted).add(pair)
+    for word in sorted(words - _STOP - (seams - wanted)):
         stem = _stem(word)
         options = _ACTIONS.get(stem, frozenset({stem}))
         count = max(frequencies[t] for t in options)
@@ -276,9 +309,9 @@ def _corpus_stats(catalog: list[CatalogEntry]) -> Counter[str]:
     return Counter(t for entry in catalog for t in entry.fields)
 
 
-def _rank(pool: list[CatalogEntry], words: set[str], anchored: bool,
+def _rank(pool: list[CatalogEntry], words: set[str], query: str, anchored: bool,
           stats: Counter[str] | None = None) -> list[Match]:
-    terms = _terms(words, stats or _corpus_stats(pool), len(pool))
+    terms = _terms(words, query, stats or _corpus_stats(pool), len(pool))
     if not terms and not anchored:
         return []
     personal = "my" in words and any(t.stem in _ACTIONS["list"] for t in terms)
@@ -290,7 +323,7 @@ def _states_purpose(entry: CatalogEntry, stems: set[str]) -> bool:
     """True when the tool's name or hint carries one of ``stems``, or its opening sentence carries one that
     is not a verb."""
     own = {token for token, weight in entry.fields.items() if weight > _TEXT_WEIGHT}
-    opening = set(_tokenize(_first_sentence(entry.description)))
+    opening = set(_index_tokens(_first_sentence(entry.description)))
     return bool(stems & own or (stems - _ACTIONS.keys()) & opening)
 
 
@@ -319,8 +352,12 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
     if not exact and (direct := _exact(loaded, "_".join(query.split()))):
         return Resolution("loaded", loaded=(direct.name,))
     words = set(_words(query))
+    mixed = any(w.isascii() for w in words) and not query.isascii()
     services = services | {Service(e.service) for e in catalog if e.service}
-    anchors = _anchors(words, services)
+    anchors = _anchors(words, services, [*catalog, *loaded])
+    if mixed:  # "gmail 发邮件" against English-only tools: words no tool carries must not outvote the ones it does
+        carried = stats or _corpus_stats(catalog)
+        words = {w for w in words if w.isascii() or carried[_stem(w)]}
     pool = [e for e in catalog if not anchors or e.service in anchors]
     if anchors and not exact:
         tail = "_".join(w for w in _words(query) if w in words)
@@ -331,12 +368,12 @@ def resolve_search(catalog: list[CatalogEntry], query: str, limit: int, *,
             return Resolution("not_connected", apps=tuple(sorted(anchors)))
     vendor = [Match(e) for e in pool if e.semantic]
     local = [e for e in pool if not e.semantic]
-    ranked = _rank(local, words, bool(anchors), None if anchors else stats)
+    ranked = _rank(local, words, query, bool(anchors), None if anchors else stats)
     strong = [h for h in ranked if h.tier == "strong"]
     partial = [h for h in ranked if h.tier == "partial"][:3]
     if not (exact or strong or vendor or anchors):
         stems, query_tokens = set(map(_stem, words - _STOP)), set(_tokenize(query))
-        direct_hits = [h.entry.name for h in _rank(loaded, words, False)
+        direct_hits = [h.entry.name for h in _rank(loaded, words, query, False)
                        if (h.tier == "strong" and _states_purpose(h.entry, stems))
                        or set(_tokenize(h.entry.name)) <= query_tokens]
         if direct_hits:

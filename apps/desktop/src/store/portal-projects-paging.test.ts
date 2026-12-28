@@ -14,7 +14,12 @@ const gatewayMock = vi.hoisted(() => ({
   activeGateway: vi.fn(),
   activeGatewayConnectionId: vi.fn<() => null | string>(() => 'local'),
   ensureActiveGatewayOpen: vi.fn(),
-  gatewayRouteState: vi.fn<() => { gateway: { projectSessionsPaging?: boolean; waitForCapabilities?: () => Promise<void> } | null; open: boolean }>(() => ({
+  gatewayRouteState: vi.fn<
+    () => {
+      gateway: { projectSessionsPaging?: boolean; waitForCapabilities?: () => Promise<void> } | null
+      open: boolean
+    }
+  >(() => ({
     gateway: null,
     open: false
   })),
@@ -208,7 +213,13 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     expect(filtered.sessions.map(s => s.id)).toEqual([runningOld.id])
 
     // Legacy setPortalProjectSessionsLoaded (no hasMore) still uses exact loaded length.
-    setPortalProjectSessionsLoaded(owner, 'p_big', page1, page1.map(s => s.id), 25)
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_big',
+      page1,
+      page1.map(s => s.id),
+      25
+    )
     const legacyView = mergePortalProjectView({
       agentProjects: $portalAgentProjects.get()[agentSidebarKey(owner)],
       allAgentSessionsById: new Map(),
@@ -230,10 +241,12 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
 
   describe('first chat list of an agent', () => {
     const paging = { gateway: { projectSessionsPaging: true, waitForCapabilities: async () => undefined }, open: true }
-    const chats = (count: number) => Array.from({ length: count }, (_, i) => makeSession(`c-${i}`, 1_700_000_000 - i, { project_id: undefined }))
+    const chats = (count: number) =>
+      Array.from({ length: count }, (_, i) => makeSession(`c-${i}`, 1_700_000_000 - i, { project_id: undefined }))
     const shown = () => $portalNoProjectPreviewSessions.get()[agentSidebarKey(owner)]?.length
 
-    const newerThanList = (tick: number) => isDeltaTargetCurrent('portalProjects', owner, tick, { projectId: '__no_project__' })
+    const newerThanList = (tick: number) =>
+      isDeltaTargetCurrent('portalProjects', owner, tick, { projectId: '__no_project__' })
     let duringPreview = 0
 
     const serve = (options: { found: boolean; page?: () => unknown; pages?: boolean; preview?: () => unknown }) => {
@@ -253,8 +266,12 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
             gatewayMock.gatewayRouteState.mockReturnValue(options.pages === false ? unpaged : paging)
           }
           return params.per_project_limit
-            ? (options.page?.() ?? { projects: [{ id: '__no_project__', isNoProject: true, previewSessions: chats(25) }] })
-            : (options.preview?.() ?? { projects: [{ id: '__no_project__', isNoProject: true, previewSessions: chats(3) }] })
+            ? (options.page?.() ?? {
+                projects: [{ id: '__no_project__', isNoProject: true, previewSessions: chats(25) }]
+              })
+            : (options.preview?.() ?? {
+                projects: [{ id: '__no_project__', isNoProject: true, previewSessions: chats(3) }]
+              })
         }
       )
       return trees
@@ -263,7 +280,10 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     it('is asked for again in full when only the first requests found its gateway', async () => {
       const trees = serve({ found: true })
       await syncPortalAgentProjects(owner)
-      expect(trees).toEqual([{ preview_limit: 3, profile: 'default' }, { per_project_limit: 25, profile: 'default' }])
+      expect(trees).toEqual([
+        { preview_limit: 3, profile: 'default' },
+        { per_project_limit: 25, profile: 'default' }
+      ])
       expect(shown()).toBe(25)
       expect(newerThanList(duringPreview)).toBe(false)
     })
@@ -301,7 +321,9 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       ['has nothing left to load when the unpaged list was whole', 40, false]
     ])('is asked for again for an open project too, which then %s', async (_label, unpaged, hasMore) => {
       const rows = chats(40).map(row => ({ ...row, project_id: 'p_open' }))
-      const listed = (count: number) => ({ repos: [{ groups: [{ id: 'g', sessions: rows.slice(0, count) }], id: 'r' }] })
+      const listed = (count: number) => ({
+        repos: [{ groups: [{ id: 'g', sessions: rows.slice(0, count) }], id: 'r' }]
+      })
       const sent: unknown[] = []
       gatewayMock.gatewayRouteState.mockReturnValue({ gateway: null, open: false })
       gatewayMock.requestGatewayForAgent.mockImplementation(
@@ -386,7 +408,9 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     gatewayMock.requestGatewayForAgent.mockImplementation(
       async (_conn: unknown, _prof: unknown, method: string, params: Record<string, unknown>) => {
         if (method === 'projects.list') {
-          return { projects: [{ archived: false, created_at: 1, folders: [{ path: '/repo' }], id: 'p_big', name: 'Big' }] }
+          return {
+            projects: [{ archived: false, created_at: 1, folders: [{ path: '/repo' }], id: 'p_big', name: 'Big' }]
+          }
         }
         if (method === 'projects.tree') {
           expect(params).toMatchObject({
@@ -616,11 +640,18 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
       sessionIds: oldPage2.map(r => r.id)
     })
     const burstPage2 = Array.from({ length: 25 }, (_, i) => makeSession(`s-${120 - i}`, 1_700_000_000 + (120 - i) * 10))
-    setPortalProjectSessionsLoaded(owner, 'p_gap', burstPage2, burstPage2.map(r => r.id), 130, {
-      hasMore: true,
-      nextCursor: 'cur-burst-2',
-      shelfSessions: []
-    })
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_gap',
+      burstPage2,
+      burstPage2.map(r => r.id),
+      130,
+      {
+        hasMore: true,
+        nextCursor: 'cur-burst-2',
+        shelfSessions: []
+      }
+    )
     const portalAfterForcedBurst = $portalProjectSessions.get()[key]
     expect(portalAfterForcedBurst?.sessions).toHaveLength(25)
     expect(portalAfterForcedBurst?.nextCursor).toBe('cur-burst-2')
@@ -639,11 +670,18 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     const olderMatch = makeSession('s-20', 1_700_000_000 + 20 * 10)
     const key = portalProjectCacheKey(owner, 'p_filter')
 
-    setPortalProjectSessionsLoaded(owner, 'p_filter', page1, page1.map(r => r.id), 60, {
-      hasMore: true,
-      nextCursor: 'cur-1',
-      shelfSessions: []
-    })
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_filter',
+      page1,
+      page1.map(r => r.id),
+      60,
+      {
+        hasMore: true,
+        nextCursor: 'cur-1',
+        shelfSessions: []
+      }
+    )
 
     const view = mergePortalProjectView({
       agentProjects: { projects: [filterProject], sessionProject: {} },
@@ -725,11 +763,18 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
     const midScroll2 = makeSession('s-87', 1_700_000_000 + 87 * 10)
     const key = portalProjectCacheKey(owner, 'p_final')
 
-    setPortalProjectSessionsLoaded(owner, 'p_final', walked85, walked85.map(r => r.id), 87, {
-      hasMore: false,
-      nextCursor: null,
-      shelfSessions: []
-    })
+    setPortalProjectSessionsLoaded(
+      owner,
+      'p_final',
+      walked85,
+      walked85.map(r => r.id),
+      87,
+      {
+        hasMore: false,
+        nextCursor: null,
+        shelfSessions: []
+      }
+    )
 
     const allLive = [midScroll2, midScroll1, ...walked85]
     const view = mergePortalProjectView({
@@ -1116,7 +1161,15 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
         isAuto: false,
         label: 'More',
         nextCursor: null,
-        repos: [{ groups: [{ id: 'g', isMain: true, label: 'main', path: '/r', sessions: [staleRow] }], id: 'r', label: 'r', path: '/r', sessionCount: 30 }],
+        repos: [
+          {
+            groups: [{ id: 'g', isMain: true, label: 'main', path: '/r', sessions: [staleRow] }],
+            id: 'r',
+            label: 'r',
+            path: '/r',
+            sessionCount: 30
+          }
+        ],
         sessionCount: 30,
         sessionIds: ['hl-late']
       }

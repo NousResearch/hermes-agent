@@ -172,10 +172,19 @@ describe('ProvidersSettings', () => {
   })
 
   it('keeps expired accounts visible with their declared plan and sign-in copy', async () => {
-    listOAuthProviders.mockResolvedValue({ providers: [provider('example', false, {
-      flow: 'pkce', name: 'Example plan', plan_notice: 'Plan terms apply', sign_in_label: 'Sign in with Example',
-      status: { email: 'test@gmail.com', expired: true, logged_in: false }, subtitle: 'Using Example'
-    }), provider('other', false)] })
+    listOAuthProviders.mockResolvedValue({
+      providers: [
+        provider('example', false, {
+          flow: 'pkce',
+          name: 'Example plan',
+          plan_notice: 'Plan terms apply',
+          sign_in_label: 'Sign in with Example',
+          status: { email: 'test@gmail.com', expired: true, logged_in: false },
+          subtitle: 'Using Example'
+        }),
+        provider('other', false)
+      ]
+    })
     await renderProvidersSettings()
     expect(await screen.findByText('Session expired')).toBeTruthy()
     for (const text of ['test@gmail.com', 'Example plan', 'Using Example', 'Plan terms apply']) {
@@ -231,9 +240,7 @@ describe('ProvidersSettings', () => {
       ]
     })
 
-    const { container, rerender } = render(
-      <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
-    )
+    const { container, rerender } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
 
     await screen.findByText('Widget')
     const input = container.querySelector('input[type="password"]')!

@@ -98,7 +98,9 @@ The model-facing tool description belongs in `schema["description"]`. The option
 
 The gateway does not load project-local plugins. Every Hermes session (`hermes`, `hermes --tui`, the Desktop app, messaging and cron) runs in the one gateway, which discovers plugins once for the whole process and never from the folder you started a session in. Setting `HERMES_ENABLE_PROJECT_PLUGINS=true` therefore has no effect on sessions: when a CLI or TUI session on the gateway's machine starts with it set in a folder whose `./.hermes/plugins/` has plugins, Hermes shows a warning at the start of that session and writes the same line to `gateway.log`.
 
-To use a plugin, install it as a user plugin (`~/.hermes/plugins/` or `hermes plugins install`) and enable it with `hermes plugins enable <name>`.
+A `hermes` command that loads plugins in its own process does load the enabled ones in the folder you run it from. With the variable set, `hermes plugins list` and `hermes plugins show` include that folder's plugins with source `project`, and `hermes plugins enable <name>` and `hermes plugins disable <name>` switch them. An enabled name applies in every folder that has a plugin of that name. When an installed plugin already has the name, the command acts on the installed one. The other `hermes plugins` commands and the dashboard only work on installed plugins.
+
+To use a plugin in sessions, install it as a user plugin (`~/.hermes/plugins/` or `hermes plugins install`) and enable it with `hermes plugins enable <name>`.
 
 ## What plugins can do
 

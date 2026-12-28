@@ -184,6 +184,12 @@ def scan_directory(
     return manifests
 
 
+def project_plugins_dir() -> Optional[Path]:
+    """``./.hermes/plugins`` of the current folder when ``HERMES_ENABLE_PROJECT_PLUGINS`` opts in, else None."""
+    from hermes_cli import plugins as _origin  # patched names resolve through the origin
+    return Path.cwd() / ".hermes" / "plugins" if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS") else None
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment
@@ -206,8 +212,7 @@ def collect_directory_manifests(user_home: Optional[Path] = None) -> list[Plugin
     user_dir = (user_home or get_hermes_home()) / "plugins"
     logger.debug("Scanning user plugins: %s", user_dir)
     _scan("user", user_dir, "user")
-    if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
-        project_dir = Path.cwd() / ".hermes" / "plugins"
+    if (project_dir := project_plugins_dir()) is not None:
         logger.debug("Scanning project plugins: %s", project_dir)
         _scan("project", project_dir, "project")
     else:

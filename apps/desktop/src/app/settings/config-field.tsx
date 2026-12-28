@@ -35,12 +35,29 @@ export interface ConfigFieldProps {
   labelOverride?: string
 }
 
-export function parseListFieldDraft(raw: string): string[] {
-  return raw
-    .split(',')
-    .map(item => item.trim())
-    .filter(Boolean)
+/** The entries typed in a comma-separated list field. An entry of *known* that itself holds a comma
+ *  (an approval rule like `git push, then tag`) stays one entry while its text is intact. */
+export function parseListFieldDraft(raw: string, known: readonly string[] = []): string[] {
+  const whole = known.filter(item => item.includes(',')).sort((a, b) => b.length - a.length)
+  const entries: string[] = []
+  let rest = raw.trim()
+
+  while (rest) {
+    const kept = whole.find(item => rest.startsWith(item) && /^\s*(,|$)/.test(rest.slice(item.length)))
+    const entry = kept ?? rest.split(',', 1)[0]
+
+    if (entry.trim()) {
+      entries.push(entry.trim())
+    }
+
+    rest = rest.slice(entry.length).replace(/^\s*,?\s*/, '')
+  }
+
+  return entries
 }
+
+const listEntries = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(String) : parseListFieldDraft(String(value ?? ''))
 
 /**
  * One generic config row: label + description resolved from the i18n field
@@ -270,6 +287,8 @@ function ListField({
   const normalizedValue = Array.isArray(value) ? value.join(', ') : String(value ?? '')
   const [draft, setDraft] = useState(normalizedValue)
   const focusedRef = useRef(false)
+  // The value the edit in progress started from.
+  const editedFrom = useRef<unknown>(value)
 
   useEffect(() => {
     if (!focusedRef.current) {
@@ -277,10 +296,30 @@ function ListField({
     }
   }, [normalizedValue])
 
+  /** Save the user's edit, never text they left alone: the list can gain an entry (an "Always allow"
+   *  answered in a chat) while the field has focus, and an edit is then applied to the list as it is now. */
   const commitDraft = () => {
-    const parsed = parseListFieldDraft(draft)
-    setDraft(parsed.join(', '))
-    onChange(parsed)
+    const before = listEntries(editedFrom.current)
+
+    if (draft === before.join(', ')) {
+      setDraft(normalizedValue)
+
+      return
+    }
+
+    const typed = parseListFieldDraft(draft, before)
+    const now = listEntries(value)
+
+    const next =
+      now.join() === before.join()
+        ? typed
+        : [
+            ...now.filter(item => typed.includes(item) || !before.includes(item)),
+            ...typed.filter(item => !before.includes(item) && !now.includes(item))
+          ]
+
+    setDraft(next.join(', '))
+    onChange(next)
   }
 
   // Leaving by keyboard never blurs the field: hand over what was typed.
@@ -288,7 +327,7 @@ function ListField({
 
   useLayoutEffect(() => {
     leaveRef.current = () => {
-      if (focusedRef.current && draft !== normalizedValue) {
+      if (focusedRef.current) {
         commitDraft()
       }
     }
@@ -308,6 +347,7 @@ function ListField({
       onChange={e => setDraft(e.target.value)}
       onFocus={() => {
         focusedRef.current = true
+        editedFrom.current = value
       }}
       onKeyDown={e => {
         if (e.key === 'Enter') {

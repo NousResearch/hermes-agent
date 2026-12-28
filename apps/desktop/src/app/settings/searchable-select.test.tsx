@@ -128,6 +128,8 @@ describe('ConfigField searchable routing', () => {
 })
 
 describe('ConfigField list editing', () => {
+  // One of Hermes' own approval rules, as an "Always allow" answer saves it.
+  const UPDATE_RULE = 'hermes update (restarts gateway, kills running agents)'
   const listSchema: ConfigFieldSchema = { type: 'list' }
 
   it('keeps unfinished comma input as a draft until blur commits it', () => {
@@ -162,5 +164,42 @@ describe('ConfigField list editing', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith(['first', 'second'])
     expect(input.value).toBe('first, second')
+  })
+
+  it('leaves the list alone when the field is only clicked, also when it changed meanwhile', () => {
+    const onChange = vi.fn()
+
+    const field = (value: string[]) => (
+      <ConfigField onChange={onChange} schema={listSchema} schemaKey="command_allowlist" value={value} />
+    )
+
+    const { rerender, unmount } = render(field([]))
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    fireEvent.focus(input)
+    // "Always allow" is answered in a chat while the field has focus.
+    rerender(field(['execute_code', UPDATE_RULE]))
+    fireEvent.blur(input)
+    fireEvent.focus(input)
+    unmount()
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(input.value).toBe(`execute_code, ${UPDATE_RULE}`)
+  })
+
+  it('applies an edit to the list as it is now and never splits a saved entry that holds a comma', () => {
+    const onChange = vi.fn()
+
+    const field = (value: string[]) => (
+      <ConfigField onChange={onChange} schema={listSchema} schemaKey="command_allowlist" value={value} />
+    )
+
+    const { rerender } = render(field(['ls *', UPDATE_RULE]))
+    const input = screen.getByRole('textbox')
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: `${UPDATE_RULE}, npm run *` } })
+    rerender(field(['ls *', UPDATE_RULE, 'execute_code']))
+    fireEvent.blur(input)
+
+    expect(onChange).toHaveBeenCalledWith([UPDATE_RULE, 'execute_code', 'npm run *'])
   })
 })

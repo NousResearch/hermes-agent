@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 # Audio routing is centralized in gateway.platforms.base.should_send_media_as_audio().
 _VIDEO_EXTS = frozenset({'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'})
 _IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif'})
+
+logger = logging.getLogger(__name__)
+
+
+def _notify_skipped_media(adapter, chat_id: str, metadata: dict | None, loop, job_id: str) -> None:
+    """One chat notice for attachments that never reached the adapter, which reports only its own
+    failures. Best effort: the run status already names each file."""
+    from agent.async_utils import safe_schedule_threadsafe
+    from cron.scheduler_delivery import _LIVE_SEND_CONFIRM_TIMEOUT_SECS
+    future = None
+    try:
+        future = safe_schedule_threadsafe(
+            adapter._notify_media_delivery_failure(chat_id, "", metadata=metadata), loop)
+        if future is not None:
+            future.result(timeout=_LIVE_SEND_CONFIRM_TIMEOUT_SECS)
+    except Exception:  # an escape would fail the whole target and send its text again
+        if future is not None:
+            future.cancel()
+        logger.warning("Job '%s': could not send the skipped-attachment notice", job_id, exc_info=True)
 
 
 def _send_media_via_adapter(
@@ -37,6 +57,7 @@ def _send_media_via_adapter(
         if dropped:
             errors.append(f"attachment dropped by media path policy: {raw_path}")
 
+    skipped = False
     route_platform = platform if platform is not None else getattr(adapter, "platform", None)
     for media_path, _is_voice in media_files:
         try:
@@ -72,6 +93,7 @@ def _send_media_via_adapter(
                 # would duplicate it); _live_send_media records the target as unverified.
                 job["_media_ack_lost"] = True
             elif result and not getattr(result, "success", True):
+                skipped = skipped or (isinstance(raw, dict) and raw.get("not_staged") is True)
                 _note_target_error(
                     job_ref,
                     f"media send failed for {media_path}: {getattr(result, 'error', 'unknown')}",
@@ -81,4 +103,6 @@ def _send_media_via_adapter(
             # TimeoutError etc. have an empty str(); fall back to the class name.
             _note_target_error(
                 job_ref, f"failed to send media {media_path}: {str(e) or type(e).__name__}", errors)
+    if skipped:
+        _notify_skipped_media(adapter, chat_id, metadata, loop, job_ref["id"])
     return errors

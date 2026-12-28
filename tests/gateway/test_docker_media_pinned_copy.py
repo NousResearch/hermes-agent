@@ -345,6 +345,51 @@ def _cron_live_send(swap_before_upload):
     return errors, uploaded
 
 
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-0 files")
+@pytest.mark.parametrize("suppressed", [False, True])
+@pytest.mark.parametrize("lost", [1, 2])
+def test_cron_live_adapter_tells_the_chat_once_about_skipped_attachments(workspace, monkeypatch, lost, suppressed):
+    """The platform never sees a skipped attachment, so the job itself must tell the chat: once per
+    target, on the attachments' own route, while the run status still names every file."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    import cron.scheduler_delivery as sd
+    report = Path(_approved())
+    names = ["report.txt", "second.txt"][:lost]
+    for name in [*names, "kept.txt"]:
+        report.with_name(name).write_text(name)
+        report.with_name(name).chmod(0 if name in names else 0o600)
+    media = [(str(report.with_name(name)), False) for name in [*names, "kept.txt"]]
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_kw: not suppressed)
+    adapter = _Adapter()
+    uploaded = []
+
+    async def send_document(chat_id, file_path, metadata=None, **_kw):
+        uploaded.append(Path(file_path).read_text())
+        return SendResult(success=True)
+    monkeypatch.setattr(adapter, "send_document", send_document)
+    send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "send", send)
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    fields = {name: None for name in sd._TargetDelivery.__dataclass_fields__}
+    fields.update(job={"id": "job"}, platform=Platform.TELEGRAM, platform_name="telegram", chat_id="c",
+                  config=SimpleNamespace(get_home_channel=lambda _p: None), runtime_adapter=adapter, loop=loop)
+    errors = []
+    try:
+        sd._live_send_media(sd._TargetDelivery(**fields), {"thread_id": "7"}, media, errors, [])
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+    assert uploaded == ["kept.txt"]
+    assert len(errors) == lost and all("changed after validation" in e for e in errors)
+    assert [(c.args[0], c.kwargs["metadata"]) for c in send.await_args_list] == (
+        [] if suppressed else [("c", {"thread_id": "7"})])
+
+
 def test_cron_live_adapter_uploads_the_approved_file(workspace):
     assert _cron_live_send(workspace) == ([], ["workspace-copy"])
 

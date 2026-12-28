@@ -320,12 +320,14 @@ def _reset_staged_paths(paths, token) -> None:
 
 
 async def send_pinned_media(send, media: tuple[str, bool], path_kw: str, **kwargs):
-    """``send`` one validated attachment from its pinned copy, kept until the send returns."""
+    """``send`` one validated attachment from its pinned copy, kept until the send returns. Without a
+    copy nothing is sent and ``raw_response["not_staged"]`` is set: the caller owes the chat a notice."""
     from gateway.platforms.base import SendResult
     async with contextlib.AsyncExitStack() as cleanup:
         staged, _ = await stage_docker_media([media], [], cleanup)
         if not staged:
-            return SendResult(success=False, error="attachment changed after validation")
+            return SendResult(
+                success=False, error="attachment changed after validation", raw_response={"not_staged": True})
         return await send(**{path_kw: staged[0][0]}, **kwargs)
 
 

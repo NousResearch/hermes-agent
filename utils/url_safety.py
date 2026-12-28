@@ -22,7 +22,7 @@ import re
 from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import Enum
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Any, Optional
 from urllib.parse import quote, unquote, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -554,7 +554,8 @@ def _resolved_ip_block_reason(ip: _IPAddress, allow_private: bool) -> Optional[s
 
 
 class UrlVerdict(Enum):
-    """``UNRESOLVED`` is a name DNS did not answer for: not fetched either, but nothing says it is internal."""
+    """``UNRESOLVED`` is a name DNS did not answer for. Nothing says it is internal, so a redirect to it
+    is still sent (the proxy or the connect-time check decides); :func:`is_safe_url` refuses it."""
     SAFE = "safe"
     UNRESOLVED = "unresolved"
     BLOCKED = "blocked"
@@ -845,7 +846,7 @@ _INTERNAL_HOST_ALIASES = {
 }
 
 
-def _spells_blocked_address(hostname: str) -> bool:
+def _spells_blocked_address(hostname: str, *, public_only: bool) -> bool:
     """True when *hostname* means an address the policy refuses without any lookup: a ``localhost``
     name, another well-known name of an internal host, or an IPv4 address in the short, hex, octal
     or integer form a resolver may accept. A bare ``0x`` part is 0 to a WHATWG URL parser, which a
@@ -855,21 +856,24 @@ def _spells_blocked_address(hostname: str) -> bool:
         ip = ipaddress.IPv4Address(socket.inet_aton(alias or re.sub(r"(?<![^.])0x(?![^.])", "0", hostname)))
     except (OSError, ValueError):
         return False
+    if public_only:  # reads no setting, as in check_url
+        return _is_blocked_ip(ip)
     return _resolved_ip_block_reason(ip, _global_allow_private_urls()) is not None
 
 
-def _redirect_hop_allowed(url: str) -> bool:
+def _redirect_hop_allowed(url: str, *, public_only: bool = False) -> bool:
     """:func:`is_safe_url` for a redirect hop, except that a name that does not resolve here passes.
     httpx may send the hop through a proxy no ``*_PROXY`` variable names (system proxy, ``proxy=``,
     ``mounts=``), which resolves the name itself; a direct connection is refused at connect. Not
     every resolver knows ``app.localhost`` or ``127.1``, so those get the verdict of the address they
     mean before any lookup: a proxy that answers from ``security.fake_ip_ranges`` resolves them too."""
-    return not _spells_blocked_address(_url_hostname(url)) and check_url(url) is not UrlVerdict.BLOCKED
+    return (not _spells_blocked_address(_url_hostname(url), public_only=public_only)
+            and check_url(url, public_only=public_only) is not UrlVerdict.BLOCKED)
 
 
-def _check_redirect_hop(request: Any) -> None:
+def _check_redirect_hop(request: Any, *, public_only: bool = False) -> None:
     url = _redirect_hop_url(request)
-    if url and not _redirect_hop_allowed(url):
+    if url and not _redirect_hop_allowed(url, public_only=public_only):
         raise _blocked_redirect_error(url)
 
 
@@ -914,7 +918,8 @@ def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
     """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default and the
     same check of followed redirects)."""
     import httpx
-    client = httpx.Client(**_with_redirect_check(_with_default_user_agent(kwargs), _note_redirect, _check_redirect_hop))
+    check = partial(_check_redirect_hop, public_only=public_only)
+    client = httpx.Client(**_with_redirect_check(_with_default_user_agent(kwargs), _note_redirect, check))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
 

@@ -239,6 +239,22 @@ def test_a_local_answer_does_not_excuse_another_spelling_of_an_internal_address(
     assert proxy.seen == ([START, target] if followed else [START])
 
 
+@pytest.mark.parametrize("target", [INTERNAL, "http://app.localhost/internal", "http://0x7f.1/internal"])
+@pytest.mark.parametrize("opt_out", ["on", "unreadable"])
+def test_a_public_only_client_reads_no_setting_for_a_redirect(proxy, monkeypatch, target, opt_out):
+    def setting():
+        if opt_out == "unreadable":
+            raise SystemExit("config backend down")  # what ConfigBackendUnavailable is
+        return True
+
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", setting)
+    proxy.redirects = {START: (302, target)}
+    with create_ssrf_safe_client(public_only=True, timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get(START)
+    assert proxy.seen == [START]
+
+
 def test_an_unresolvable_redirect_is_refused_at_connect_on_a_direct_connection(proxy, unresolvable, monkeypatch):
     proxy.redirects = {START: (302, PROXY_ONLY)}
     monkeypatch.delenv("HTTP_PROXY")

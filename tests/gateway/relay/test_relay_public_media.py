@@ -488,6 +488,19 @@ async def test_an_opt_out_that_cannot_be_read_counts_as_off(internal, proxy, mon
 
 
 @pytest.mark.asyncio
+async def test_public_only_follows_a_public_redirect_when_no_setting_can_be_read(proxy, monkeypatch):
+    def down():
+        raise ConfigBackendUnavailable("down")
+
+    for setting in ("_global_allow_private_urls", "_global_fake_ip_ranges"):
+        monkeypatch.setattr(url_safety, setting, down)
+    proxy.routes["http://cdn.example/a.png"] = (302, {"Location": "http://cdn.example/b.png"}, b"")
+    path, _name = await _client().download_with_name("http://cdn.example/a.png", public_only=True)
+    assert Path(path).read_bytes() == PNG
+    Path(path).unlink()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("refusal", ["address", "redirect", "dialed-address"])
 async def test_public_only_ignores_the_opt_out_at_every_check(request, internal, monkeypatch, refusal):
     monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)

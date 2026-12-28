@@ -4974,6 +4974,11 @@ export const zhOverrides = {
       errorRetryScheduledCancel: '取消',
       errorStartNewSession: '开始新会话',
       errorSwitchProvider: '切换服务商',
+      errorProviderMissing: {
+        title: '尚未连接 AI 提供商',
+        body: '请先连接一个，然后重新发送消息。',
+        action: '连接提供商'
+      },
       errorConnectProvider: '使用其他服务商',
       errorSignInAgain: provider => `重新登录 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登录已过期或被撤销。请重新登录以继续聊天。`,

@@ -5056,6 +5056,11 @@ export const en: Translations = {
       errorUpdateApiKey: 'Update API key',
       errorSignInAgain: provider => `Sign in to ${provider} again`,
       errorSignInFreeTier: 'Sign in or sign up for Nous Portal',
+      errorProviderMissing: {
+        title: 'No AI provider is connected yet',
+        body: 'Connect one, then send your message again.',
+        action: 'Connect a provider'
+      },
       errorConnectProvider: 'Use a different provider',
       errorOauthExpired: provider => `Your ${provider} sign-in expired or was revoked. Sign in again to keep chatting.`,
       errorOpenLogs: 'Open logs',

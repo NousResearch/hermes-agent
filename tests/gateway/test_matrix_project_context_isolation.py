@@ -17,9 +17,11 @@ from gateway.session import (
     SessionContext,
     SessionEntry,
     SessionSource,
+    SessionStore,
     build_session_context_prompt,
     build_session_key,
 )
+from persistence.conversation.messages import NewMessage
 
 PROJECT_A_ROOM_ID = "!projectA:example.org"
 PROJECT_B_ROOM_ID = "!projectB:example.org"
@@ -252,6 +254,7 @@ def _make_runner(current_source: SessionSource, entries: list[SessionEntry]):
     runner.config = GatewayConfig(platforms={Platform.MATRIX: PlatformConfig(enabled=True)})
     adapter = MagicMock()
     adapter._matrix_session_scope = "room"
+    adapter.is_joined_member = AsyncMock(return_value=True)
     runner.adapters = {Platform.MATRIX: adapter}
     runner.session_store = MagicMock()
     runner.session_store._entries = {entry.session_key: entry for entry in entries}
@@ -279,6 +282,23 @@ def _make_runner(current_source: SessionSource, entries: list[SessionEntry]):
         bindings=SimpleNamespace(handoff_head=AsyncMock(side_effect=lambda sid: (None, sid))),  # no local owner
         usage=SimpleNamespace(recent_route=AsyncMock(return_value=None))))
     return runner
+
+
+def _stored(runner, rows: dict[str, dict]) -> None:
+    """Make *rows* (session id -> stored session row) what the storage interface returns by id."""
+    async def get(session_id):
+        row = rows.get(session_id)
+        return None if row is None else SimpleNamespace(session_id=session_id, as_session_row=lambda: row)
+    runner.persistence.aio.sessions.get = AsyncMock(side_effect=get)
+
+
+def _row(entry: SessionEntry) -> dict[str, dict]:
+    """The stored row a live *entry* has, by session id."""
+    origin = entry.origin
+    assert origin is not None
+    return {entry.session_id: {
+        "id": entry.session_id, "source": origin.platform.value, "user_id": origin.user_id, "chat_id": origin.chat_id,
+        "chat_type": origin.chat_type, "thread_id": origin.thread_id, "session_key": entry.session_key}}
 
 
 def _event(text: str, source: SessionSource) -> MessageEvent:
@@ -316,6 +336,7 @@ async def test_matrix_resume_quoted_title_same_room():
     )
     runner.session_store.switch_session.return_value = entry_b
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-b-old"
+    _stored(runner, _row(entry_b))
 
     result = await runner._handle_resume_command(
         _event('/resume "Project B Plan"', source_b)
@@ -334,6 +355,7 @@ async def test_matrix_resume_cross_room_requires_explicit_flag_and_warns():
     runner = _make_runner(source_b, [entry_a, entry_b])
     runner.session_store.switch_session.return_value = entry_a
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _stored(runner, _row(entry_a))
 
     result = await runner._handle_resume_command(
         _event("/resume --cross-room Project A Plan", source_b)
@@ -345,14 +367,6 @@ async def test_matrix_resume_cross_room_requires_explicit_flag_and_warns():
 
 
 BOB = "@bob:example.org"
-
-
-def _stored(runner, rows: dict[str, dict]) -> None:
-    """Make *rows* (session id -> stored session row) what the storage interface returns by id."""
-    async def get(session_id):
-        row = rows.get(session_id)
-        return None if row is None else SimpleNamespace(session_id=session_id, as_session_row=lambda: row)
-    runner.persistence.aio.sessions.get = AsyncMock(side_effect=get)
 
 
 def _switched_to(runner) -> list[str]:
@@ -378,7 +392,8 @@ async def test_matrix_cross_room_resume_reaches_only_the_callers_own_session(liv
     runner.session_store.switch_session.return_value = entry_a
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
     _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": SENDER,
-                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group"}})
+                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group",
+                                   "session_key": entry_a.session_key}})
 
     result = await runner._handle_resume_command(_event("/resume --cross-room Project A Plan", caller_b))
 
@@ -459,7 +474,7 @@ async def test_matrix_cross_room_resume_of_a_room_keyed_session_needs_the_same_r
     target = replace(bob, user_id=opener, thread_id=thread,
                      chat_id=PROJECT_A_ROOM_ID if same_room else PROJECT_B_ROOM_ID)
     current, wanted = _entry(bob, "session-current", "Current"), _entry(target, "session-t", "Plan")
-    wanted.session_key += ":other-lane"  # a DM room has one key: keep both entries in the routing table
+    wanted.session_key = "other-lane:" + wanted.session_key  # a DM room has one key: keep both entries in the routing table
     runner = _make_runner(bob, [current, wanted] if live else [current])
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
     _stored(runner, {"session-t": {"id": "session-t", "source": "matrix", "user_id": opener, "thread_id": thread,
@@ -481,7 +496,7 @@ async def test_matrix_resume_after_the_room_changed_size(live, flag, then, now, 
     alice_then = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), chat_type=then)
     caller_now = replace(alice_then, user_id=caller, chat_type=now)
     current, wanted = _entry(caller_now, "session-current", "Current"), _entry(alice_then, "session-t", "Plan")
-    wanted.session_key += ":other-lane"
+    wanted.session_key = "other-lane:" + wanted.session_key
     runner = _make_runner(caller_now, [current, wanted] if live else [current])
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
     _stored(runner, {"session-t": {"id": "session-t", "source": "matrix", "user_id": SENDER,
@@ -534,11 +549,13 @@ async def test_matrix_same_room_resume_follows_the_room_session_key(per_user):
     alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
     bob = replace(alice, user_id=BOB, user_name="Bob")
     entry_alice = _entry(alice, "session-alice", "Alice notes")
+    entry_alice.session_key = "other-lane:" + build_session_key(alice, per_user)
     runner = _make_runner(bob, [entry_alice, _entry(bob, "session-bob", "Bob notes")])
     runner.config.group_sessions_per_user = per_user
     runner.session_store.get_or_create_session.return_value = _entry(bob, "session-bob", "Bob notes")
     runner.session_store.switch_session.return_value = entry_alice
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-alice"
+    _stored(runner, _row(entry_alice))
 
     visible = await runner._resume_row_visible(bob, {"id": "session-alice"}, allow_all=False)
     await runner._handle_resume_command(_event("/resume Alice notes", bob))
@@ -563,35 +580,61 @@ class _RoomAMembers(_FakeMatrixClient):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
-@pytest.mark.parametrize("joined, still_in", [([SENDER, BOB], True), ([BOB], False), (None, False)],
+@pytest.mark.parametrize("joined, allowed", [([SENDER, BOB], True), ([BOB], False), (None, False)],
                          ids=["still-joined", "left", "unreadable"])
-@pytest.mark.parametrize("chat_type, thread, per_user, room_keyed", [
-    ("group", "$auto", True, True),  # an auto-created thread is shared by default
-    ("group", None, False, True),
-    ("dm", None, True, True),
-    ("", None, True, True),  # a row without a chat type could be any of these
-    ("group", None, True, False),  # a per-user key: only the caller's own turns
+@pytest.mark.parametrize("chat_type, thread, group_per_user, thread_per_user", [
+    ("group", "$auto", True, False),  # an auto-created thread is shared by default
+    ("group", None, False, False),
+    ("group", None, True, False),  # a per-user room
+    ("group", "$auto", False, True),  # a thread of a shared room is shared whatever the thread setting
+    ("dm", None, True, False),
+    ("", None, True, False),  # a stored row may lack the chat type
 ])
-async def test_matrix_cross_room_resume_of_a_session_the_caller_opened_for_a_room_needs_membership(
-        live, joined, still_in, chat_type, thread, per_user, room_keyed):
-    """The opener of a room-keyed session reaches it from another room while they are still in its
-    room: it also holds what the other members wrote, including after the opener left."""
+async def test_matrix_cross_room_resume_from_another_room_needs_membership(
+        live, joined, allowed, chat_type, thread, group_per_user, thread_per_user):
+    """The opener reaches their session from another room while they are still in its room: it can
+    hold what the other members wrote, including after the opener left."""
     opened = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC),
                      chat_type=chat_type, thread_id=thread)
     caller = _room_b_caller(SENDER)
     current, wanted = _entry(caller, "session-b", "Project B Plan"), _entry(opened, "session-a", "Plan")
+    wanted.session_key = build_session_key(opened, group_per_user, thread_per_user)
     runner = _make_runner(caller, [current, wanted] if live else [current])
-    runner.config.group_sessions_per_user = per_user
+    runner.config.group_sessions_per_user = group_per_user
+    runner.config.thread_sessions_per_user = thread_per_user
     adapter = _make_adapter()
     adapter._client = _RoomAMembers(joined)
     runner.adapters = {Platform.MATRIX: adapter}
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
-    _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": SENDER, "thread_id": thread,
-                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": chat_type}})
+    _stored(runner, _row(wanted))
 
     await runner._handle_resume_command(_event("/resume --cross-room Plan", caller))
 
-    assert _switched_to(runner) == (["session-a"] if still_in or not room_keyed else [])
+    assert _switched_to(runner) == (["session-a"] if allowed else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+@pytest.mark.parametrize("flag", ["", "--cross-room "])
+@pytest.mark.parametrize("now_type", ["group", "dm"], ids=["same-size", "room-shrank"])
+@pytest.mark.parametrize("thread", [None, "$t"])
+async def test_matrix_per_user_session_stays_private_after_the_room_is_shared(live, flag, now_type, thread):
+    """Turning ``group_sessions_per_user`` or ``thread_sessions_per_user`` off shares the lane from
+    then on, not the members' earlier sessions."""
+    alice = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), thread_id=thread)
+    bob = replace(alice, user_id=BOB, user_name="Bob", chat_type=now_type)
+    current, private = _entry(bob, "session-now", "Now"), _entry(alice, "session-alice", "Alice notes")
+    private.session_key = build_session_key(alice, True, True)
+    runner = _make_runner(bob, [current, private] if live else [current])
+    runner.config.group_sessions_per_user = False
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-alice"
+    _stored(runner, _row(private))
+
+    visible = await runner._resume_row_visible(bob, {"id": "session-alice"}, allow_all=False)
+    await runner._handle_resume_command(_event(f"/resume {flag}Alice notes", bob))
+
+    assert visible is False
+    assert _switched_to(runner) == []
 
 
 @pytest.mark.asyncio
@@ -599,7 +642,9 @@ async def test_matrix_cross_room_resume_from_another_thread_of_the_same_room_ask
     """Writing in the room already shows the caller is in it, so an unreadable list changes nothing."""
     opened = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), thread_id="$auto")
     caller = replace(opened, thread_id="$other")
-    runner = _make_runner(caller, [_entry(caller, "session-now", "Now"), _entry(opened, "session-a", "Plan")])
+    wanted = _entry(opened, "session-a", "Plan")
+    runner = _make_runner(caller, [_entry(caller, "session-now", "Now"), wanted])
+    _stored(runner, _row(wanted))
     adapter = _make_adapter()
     adapter._client = _RoomAMembers(None)
     runner.adapters = {Platform.MATRIX: adapter}
@@ -608,3 +653,163 @@ async def test_matrix_cross_room_resume_from_another_thread_of_the_same_room_ask
     await runner._handle_resume_command(_event("/resume --cross-room Plan", caller))
 
     assert _switched_to(runner) == ["session-a"]
+
+
+class _RealStore:
+    """The real session store and state.db behind ``_handle_resume_command``; only Matrix is faked."""
+
+    def __init__(self, tmp_path):
+        self.config = GatewayConfig(platforms={Platform.MATRIX: PlatformConfig(enabled=True)})
+        self.sessions = SessionStore(tmp_path / "sessions", self.config)
+
+    def talk(self, source, title=None) -> str:
+        """One turn on *source*'s lane, recorded the way the end of a turn does."""
+        entry = self.sessions.get_or_create_session(source)
+        db = self.sessions._persistence_for_key(entry.session_key)
+        db.messages.append(entry.session_id, NewMessage(role="user", content="hello"))
+        if title:
+            db.sessions.set_title(entry.session_id, title)
+        self.sessions.update_session(entry.session_key)
+        return entry.session_id
+
+    async def resume(self, source, args, joined=(), client=None) -> str:
+        """``/resume <args>`` from *source*; the session its lane is on afterwards."""
+        runner = _make_runner(source, [_entry(source, "unused")])
+        key = self.sessions._generate_session_key(source)
+        runner.config, runner.session_store = self.config, self.sessions
+        runner.persistence = self.sessions._persistence_for_key(key)
+        adapter = _make_adapter()
+        adapter._client = client or _RoomAMembers(joined)
+        runner.adapters = {Platform.MATRIX: adapter}
+        self.reply = await runner._handle_resume_command(_event(f"/resume {args}", source))
+        return self.sessions.lookup_by_session_key(key).session_id
+
+
+def _shared_since(tmp_path):
+    """Alice's per-user session of Project A, carried on by the room's shared lane after the setting
+    changed; her per-user route still names it."""
+    store = _RealStore(tmp_path)
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    bob = replace(alice, user_id=BOB, user_name="Bob")
+    plan = store.talk(alice, title="Plan")
+    store.config.group_sessions_per_user = False
+    assert store.talk(alice) == plan and store.talk(bob) == plan
+    return store, bob, plan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("joined, allowed", [([SENDER, BOB], True), ([BOB], False)], ids=["still-joined", "left"])
+async def test_matrix_session_the_shared_room_carried_on_needs_membership(tmp_path, joined, allowed):
+    store, _bob, plan = _shared_since(tmp_path)
+    elsewhere = _room_b_caller(SENDER)
+    store.talk(elsewhere)
+
+    assert (await store.resume(elsewhere, "--cross-room Plan", joined) == plan) is allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["", "--cross-room "])
+async def test_matrix_session_the_shared_room_carried_on_is_open_to_its_members(tmp_path, flag):
+    store, bob, plan = _shared_since(tmp_path)
+    store.sessions.reset_session(store.sessions._generate_session_key(bob))
+    assert store.talk(bob) != plan
+
+    assert await store.resume(bob, f"{flag}Plan") == plan
+
+
+@pytest.mark.asyncio
+async def test_matrix_session_moved_into_a_shared_thread_follows_that_thread(tmp_path):
+    """Alice takes her own session into a thread Bob opened. While her first route names it she can
+    take it on to another room, as long as she is still in the thread's room."""
+    store = _RealStore(tmp_path)
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    in_thread, elsewhere = replace(alice, thread_id="$bob"), _room_b_caller(SENDER)
+    plan = store.talk(alice, title="Plan")
+    store.talk(replace(in_thread, user_id=BOB))
+    store.talk(elsewhere)
+    assert await store.resume(in_thread, "--cross-room Plan") == plan
+
+    assert await store.resume(elsewhere, "--cross-room Plan", [BOB]) != plan
+    assert await store.resume(elsewhere, "--cross-room Plan", [SENDER, BOB]) == plan
+
+
+@pytest.mark.asyncio
+async def test_matrix_session_moved_to_another_room_is_not_the_first_rooms(tmp_path):
+    """Alice's old route in Project A still names a session she took to a thread of Project B. Once
+    Project A is shared, that route gives its members nothing."""
+    store = _RealStore(tmp_path)
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    in_b, bob = replace(_room_b_caller(SENDER), thread_id="$b"), replace(alice, user_id=BOB)
+    plan = store.talk(alice, title="Plan")
+    store.talk(in_b)
+    store.talk(bob)
+    assert await store.resume(in_b, "--cross-room Plan", [SENDER]) == plan
+    store.config.group_sessions_per_user = False
+    store.talk(bob)
+    store.sessions.reset_session(store.sessions._generate_session_key(bob))
+
+    assert await store.resume(bob, "Plan", [SENDER, BOB]) != plan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["", "--cross-room "])
+async def test_matrix_old_route_gives_its_owner_no_way_around_membership(tmp_path, flag):
+    """The same for Alice herself: she left Project B, where the session lives on."""
+    store = _RealStore(tmp_path)
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    in_b = replace(_room_b_caller(SENDER), thread_id="$b")
+    plan = store.talk(alice, title="Plan")
+    store.talk(replace(in_b, user_id=BOB))
+    assert await store.resume(in_b, "--cross-room Plan", [SENDER]) == plan
+    store.config.group_sessions_per_user = False
+    store.sessions.reset_session(store.sessions._generate_session_key(alice))
+    assert store.talk(alice) != plan
+
+    # _RoomAMembers refuses to list Project B
+    assert await store.resume(alice, f"{flag}Plan", [SENDER]) != plan
+
+
+@pytest.mark.asyncio
+async def test_matrix_plain_resume_does_not_name_the_room_of_an_old_route(tmp_path):
+    store = _RealStore(tmp_path)
+    alice = _make_matrix_source(PROJECT_B_ROOM_ID, PROJECT_B_NAME, PROJECT_B_TOPIC)
+    in_thread = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), thread_id="$bob")
+    bob = replace(in_thread, user_id=BOB, user_name="Bob")
+    plan = store.talk(alice, title="Plan")
+    store.talk(bob)
+    adapter_b = _FakeMatrixClient()
+    adapter_b.get_joined_members = AsyncMock(return_value={SENDER: None})
+    assert await store.resume(in_thread, "--cross-room Plan", client=adapter_b) == plan
+    other_thread = replace(bob, thread_id="$other")
+    store.talk(other_thread)
+
+    assert await store.resume(other_thread, "Plan") != plan
+
+    assert PROJECT_B_NAME not in store.reply and PROJECT_B_ROOM_ID not in store.reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+async def test_matrix_listing_shows_the_rooms_routed_sessions(live):
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    wanted = _entry(alice, "session-a", "Plan")
+    runner = _make_runner(alice, [wanted] if live else [_entry(alice, "session-now", "Now")])
+    _stored(runner, _row(wanted))
+
+    assert await runner._resume_row_visible(alice, {"id": "session-a"}, allow_all=False) is live
+
+
+@pytest.mark.asyncio
+async def test_matrix_handoff_thread_opened_per_user_is_open_once_threads_are_shared(tmp_path):
+    store = _RealStore(tmp_path)
+    store.config.thread_sessions_per_user = True
+    bob = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC),
+                  user_id=BOB, thread_id="$handoff")
+    store.talk(bob)
+    plan = store.talk(replace(bob, user_id="system:handoff"), title="Plan")
+
+    store.config.thread_sessions_per_user = False
+    store.sessions.reset_session(store.sessions._generate_session_key(bob))
+    store.talk(bob)
+
+    assert await store.resume(bob, "--cross-room Plan") == plan

@@ -246,6 +246,15 @@ async def _compress_codex_app_server_outcome(
     return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
 
 
+def _is_per_user_matrix_key(key: str, lane: SessionSource) -> bool:
+    """Whether *key* is the lane of *lane*'s user alone: ``...:<room>[:<thread>]:<user>``. The key
+    is what the session was last used under; the sharing settings may have changed since. ``system:*``
+    opened a /handoff or cron thread and is no member."""
+    room, thread, user = (_sattr(lane, name) for name in ("chat_id", "thread_id", "user_id"))
+    return bool(room and user) and not user.startswith("system:") and key.endswith(
+        ":" + ":".join(filter(None, (room, thread, user))))
+
+
 class GatewaySessionCommandsMixin:
     """Session-transcript slash commands (/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
 
@@ -591,52 +600,62 @@ class GatewaySessionCommandsMixin:
         row = record.as_session_row() if record is not None else {}
         return self._persisted_row_proves_owner(source, row)
 
-    async def _matrix_cross_room_allowed(self, source: SessionSource, target_id: str,
-                                         origin: Optional[SessionSource]) -> bool:
-        """Whether ``--cross-room`` may bring *target_id* onto the caller's Matrix lane: the flag
-        lifts the ROOM/thread boundary, not the participant one.  Allowed for a configured admin,
-        the caller's own Matrix session in any room, or a session of THIS room keyed on the room
-        rather than on a participant (a DM room, a shared room or thread): its stored user is only
-        who opened it, or ``system:*`` for a /handoff or cron thread.  So the opener of one in
-        ANOTHER room must still be joined there.  A room's DM-era sessions stay
+    async def _stored_matrix_lane(self, target_id: str) -> Optional[tuple[SessionSource, str]]:
+        """The Matrix lane *target_id* was last used on, and its session key; None when there is none.
+        Read from the row, which a finished turn and a switch rewrite: an older route to the same
+        session can stay in the routing table ahead of the current one."""
+        if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return None
+        try:
+            record = await store.aio.sessions.get(target_id)
+        except Exception:
+            logger.debug("Failed to read session %s for a Matrix resume", target_id, exc_info=True)
+            return None
+        row = record.as_session_row() if record is not None else {}
+        if str(row.get("source") or "") != Platform.MATRIX.value:
+            return None
+        return SessionSource(
+            platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
+            chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id")), str(row.get("session_key") or "")
+
+    def _same_matrix_lane(self, source: SessionSource, stored: Optional[tuple[SessionSource, str]]) -> bool:
+        """``_same_origin_chat`` for a :meth:`_stored_matrix_lane`, except that another member's
+        per-user session stays theirs after the room was switched to shared sessions."""
+        if stored is None or not self._same_origin_chat(source, stored[0]):
+            return False
+        lane, key = stored
+        return _sattr(lane, "user_id") == _sattr(source, "user_id") or not _is_per_user_matrix_key(key, lane)
+
+    async def _matrix_cross_room_allowed(self, source: SessionSource, origin: Optional[SessionSource],
+                                         stored: Optional[tuple[SessionSource, str]]) -> bool:
+        """Whether ``--cross-room`` may bring a session (its live *origin* and *stored* lane) onto the
+        caller's Matrix lane: the flag lifts the ROOM/thread boundary, not the participant one.
+        Allowed for a configured admin, the caller's own Matrix session in any room they are still
+        joined to, or a session of THIS room keyed on the room rather than on a participant (a DM
+        room, a shared room or thread): its stored user is only who opened it, or ``system:*`` for a
+        /handoff or cron thread.  A room's DM-era sessions stay
         out of reach once it is a group: members who joined later were not part of them."""
         if self._resume_caller_is_admin(source):
             return True
         caller = _sattr(source, "user_id")
-        if not caller:
+        if not caller or stored is None:
             return False
-        if not isinstance(origin, SessionSource):
-            if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                return False
-            try:
-                record = await store.aio.sessions.get(target_id)
-            except Exception:
-                logger.debug("Failed to read session %s for a cross-room resume", target_id, exc_info=True)
-                return False
-            row = record.as_session_row() if record is not None else {}
-            if str(row.get("source") or "") != Platform.MATRIX.value:
-                return False
-            origin = SessionSource(
-                platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
-                chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"))
-        if origin.platform != Platform.MATRIX:
+        lane, key = stored
+        # A caller whose own route still names the session opened it as well.
+        opened = caller in (_sattr(lane, "user_id"), _sattr(origin, "user_id"))
+        if _is_per_user_matrix_key(key, lane) and _sattr(lane, "user_id") != caller:
             return False
-        same_room = bool(origin.chat_id) and origin.chat_id == source.chat_id
-        chat_type = _sattr(origin, "chat_type").strip().lower()
-        if _sattr(origin, "user_id") == caller:
-            # A per-user key holds the caller's turns only. Any other (or unknown) key can hold what
-            # the room's members wrote, before and after the opener left.
-            if same_room or (chat_type and chat_type not in _DM_CHAT_TYPES
-                             and not self._is_shared_session_source(origin)):
-                return True
+        if not lane.chat_id or lane.chat_id != source.chat_id:
+            # It can hold what the room's members wrote after the opener left. Asked for a per-user
+            # key too: the key does not say what the session held under an earlier one.
             adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             is_joined = getattr(adapter, "is_joined_member", None)
-            return bool(origin.chat_id and is_joined) and await is_joined(origin.chat_id, caller)
-        if not same_room:
-            return False
-        if chat_type in _DM_CHAT_TYPES:
+            return bool(opened and lane.chat_id and is_joined) and await is_joined(lane.chat_id, caller)
+        if opened:
+            return True
+        if _sattr(lane, "chat_type").lower() in _DM_CHAT_TYPES:
             return _sattr(source, "chat_type").lower() in _DM_CHAT_TYPES
-        return self._is_shared_session_source(origin)
+        return self._is_shared_session_source(lane)
 
     async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool) -> bool:
         """Whether a listing *row* belongs to the caller's origin (blocks cross-origin enumeration of
@@ -646,7 +665,8 @@ class GatewaySessionCommandsMixin:
             return True
         sid = str(row.get("id") or "")
         if source.platform == Platform.MATRIX:
-            return self._same_origin_chat(source, self._gateway_session_origin_for_id(sid))
+            return self._gateway_session_origin_for_id(sid) is not None and self._same_matrix_lane(
+                source, await self._stored_matrix_lane(sid))
         return await self._resume_target_allowed(source, sid, allow_override=False)
 
     # ------------------------------------------------------------------ /retry, /undo
@@ -1343,14 +1363,15 @@ class GatewaySessionCommandsMixin:
         caller's own room (Matrix) or platform/user/chat (other adapters)."""
         if source.platform == Platform.MATRIX:
             target_origin = self._gateway_session_origin_for_id(target_id)
-            if self._same_origin_chat(source, target_origin):
+            stored = await self._stored_matrix_lane(target_id)
+            if target_origin is not None and self._same_matrix_lane(source, stored):
                 return None
             # Decided before the hints below: they name the target's room and suggest the flag.
-            if not await self._matrix_cross_room_allowed(source, target_id, target_origin):
+            if not await self._matrix_cross_room_allowed(source, target_origin, stored):
                 return t("gateway.resume.blocked_not_owner", name=name)
             if allow_cross_room:
                 return None
-            if target_origin is None:
+            if target_origin is None or stored is None or stored[0].chat_id != target_origin.chat_id:
                 return t("gateway.resume.matrix_blocked_no_origin", name=name)
             return t("gateway.resume.matrix_blocked_other_room", name=name,
                      room=target_origin.chat_name or target_origin.chat_id)

@@ -189,6 +189,25 @@ def test_non_numeric_ratio_or_threshold_has_no_floor(ratio, threshold):
     assert summary_floor_tokens(RatioEngine(ratio, threshold)) == 0
 
 
+_NON_FINITE = [float("inf"), float("-inf"), float("nan")]
+
+
+@pytest.mark.parametrize("bad", _NON_FINITE)
+def test_non_finite_ratio_or_threshold_floor_is_zero(bad):
+    assert summary_floor_tokens(RatioEngine(bad, 150_000)) == 0
+    assert summary_floor_tokens(RatioEngine(0.2, bad)) == 0
+    assert summary_floor_tokens(RatioEngine(bad, bad)) == 0
+
+
+@_EXAMPLES
+@given(ratio=st.floats(), threshold=st.one_of(st.floats(), st.integers(-10, 2_000_000)))
+def test_floor_never_raises_and_is_never_negative(ratio, threshold):
+    floor = summary_floor_tokens(RatioEngine(ratio, threshold))
+    assert isinstance(floor, int) and floor >= 0
+    if not (math.isfinite(ratio) and math.isfinite(threshold)):
+        assert floor == 0
+
+
 @_EXAMPLES
 @given(threshold=st.integers(0, 2_000_000), ratio=st.floats(0.0, 1.0, allow_nan=False))
 def test_numeric_ratio_keeps_the_compressor_arithmetic(threshold, ratio):
@@ -213,11 +232,27 @@ def test_cache_edge_growth_guard_runs_on_a_plugin_engine():
     assert isinstance(_grew_enough(agent), bool)
 
 
-# --- #103410: live compression hot-reload leaves a plugin engine alone ------------------------------------------
+# --- #103410: live config reaches a plugin engine only through the contract -----------------------------------
 
 
-_CFG_VALUES = st.one_of(st.none(), st.booleans(), st.integers(-10, 500_000), st.floats(allow_nan=False),
-                        st.text(max_size=6))
+class ContractEngine(PluginEngine):
+    """A plugin engine on the contract's own ``update_model`` (per-model thresholds, window x percent)."""
+
+    def __init__(self, window: int = 100_000) -> None:
+        super().__init__(context_length=0, threshold_tokens=0)
+        self.threshold_percent = 0.75
+        self.update_calls = 0
+        self.update_model("m", window, provider="p")
+
+    def update_model(self, model: str, context_length: int, base_url: str = "", api_key: str = "",
+                     provider: str = "", api_mode: str = "") -> None:
+        self.update_calls += 1
+        ContextEngine.update_model(self, model, context_length, base_url, api_key, provider, api_mode)
+
+
+_CFG_VALUES = st.one_of(st.none(), st.booleans(), st.integers(-10, 500_000), st.floats(), st.text(max_size=6),
+                        st.dictionaries(st.sampled_from(["m", "x"]), st.one_of(st.floats(0.1, 0.9), st.text(max_size=2)),
+                                        max_size=2))
 _COMPRESSION = st.dictionaries(
     st.sampled_from(["enabled", "threshold", "threshold_tokens", "target_ratio", "tail_mode", "protect_last_n",
                      "protect_first_n", "proactive_prune_tokens", "idle_compact_after_seconds", "model_thresholds"]),
@@ -230,27 +265,128 @@ def _tui_agent(engine: Any) -> SimpleNamespace:
                            compression_idle_compact_after_seconds=0)
 
 
+def _cfg(compression: dict[str, Any] | None = None, context_length: int | None = None) -> dict[str, Any]:
+    model: dict[str, Any] = {"default": "m", "provider": "p"}
+    if context_length is not None:
+        model["context_length"] = context_length
+    return {"model": model, "compression": compression or {}}
+
+
 def _idle_seconds(compression: dict[str, Any]) -> int | None:
+    """``None``: not a finite number of seconds, so the previous value stays."""
     try:
         return max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _thresholds(compression: dict[str, Any]) -> dict[str, float]:
+    raw = compression.get("model_thresholds")
+    return {str(k): float(v) for k, v in raw.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)} if isinstance(raw, dict) else {}
 
 
 @_EXAMPLES
 @given(compression=_COMPRESSION)
-def test_live_config_applies_agent_flags_and_never_writes_the_engine(compression):
+def test_live_compression_config_writes_only_model_thresholds_to_a_plugin_engine(compression):
     engine = PluginEngine()
     before = dict(vars(engine))
     agent = _tui_agent(engine)
 
     _apply_live_compression_config(agent, {"compression": compression})
 
-    assert vars(engine) == before
+    expected_thresholds = _thresholds(compression)
+    after = dict(vars(engine))
+    assert after.pop("model_thresholds", {}) == expected_thresholds
+    assert after == before  # no compressor knob, no private pin
     assert agent.compression_enabled is (str(compression.get("enabled", True)).lower() in {"true", "1", "yes"})
     expected = _idle_seconds(compression)
-    if expected is not None:
-        assert agent.compression_idle_compact_after_seconds == expected
+    assert agent.compression_idle_compact_after_seconds == (0 if expected is None else expected)
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan"), "inf"])
+def test_non_finite_idle_seconds_keep_the_previous_value(value):
+    agent = _tui_agent(PluginEngine())
+    agent.compression_idle_compact_after_seconds = 600
+    _apply_live_compression_config(agent, {"compression": {"idle_compact_after_seconds": value}})
+    assert agent.compression_idle_compact_after_seconds == 600
+
+
+def test_non_finite_compressor_counts_do_not_abort_the_builtin_reload():
+    cc = ContextCompressor(model="gpt-5.6-sol", threshold_percent=0.85, config_context_length=272_000, quiet_mode=True)
+    before = cc.protect_last_n
+    _apply_live_compression_config(_tui_agent(cc), {"compression": {"protect_last_n": float("inf"), "target_ratio": 0.3}})
+    assert cc.protect_last_n == before
+    assert math.isclose(cc.summary_target_ratio, 0.3)
+
+
+def test_compression_only_edit_does_not_call_update_model():
+    engine = ContractEngine()
+    calls = engine.update_calls
+    _apply_live_compression_config(_tui_agent(engine), _cfg({"threshold_tokens": 50_000, "tail_mode": "legacy"}))
+    assert engine.update_calls == calls
+    assert (engine.context_length, engine.threshold_tokens) == (100_000, 75_000)
+
+
+@pytest.mark.parametrize("hosted", [False, True])
+def test_live_context_length_pin_moves_the_plugin_window_and_removal_restores_it(tmp_path, hosted):
+    plugin = ContractEngine(200_000)
+    engine = _hosted(plugin, tmp_path) if hosted else plugin
+    agent = _tui_agent(engine)
+    agent.base_url = "http://127.0.0.1:9/v1"
+    providers = [{"name": "local", "base_url": agent.base_url, "models": {"m": {"context_length": 128_000}}}]
+
+    cfg = _cfg(context_length=100_000)
+    cfg["model"]["base_url"], cfg["custom_providers"] = agent.base_url, providers
+    _apply_live_compression_config(agent, cfg)
+    assert agent._config_context_length == 100_000
+    assert (plugin.context_length, plugin.threshold_tokens) == (100_000, 75_000)
+    assert agent_compaction_session(agent).policy.context_length == 100_000
+    assert "_config_context_length" not in vars(plugin)  # the pin is the agent's alone
+
+    del cfg["model"]["context_length"]
+    _apply_live_compression_config(agent, cfg)
+    assert agent._config_context_length is None
+    assert (plugin.context_length, plugin.threshold_tokens) == (128_000, 96_000)
+    assert "_config_context_length" not in vars(plugin)
+
+
+def test_fallback_session_never_gets_the_primary_s_pin():
+    engine = ContractEngine(64_000)
+    agent = _tui_agent(engine)
+    agent.model, agent.base_url, agent._config_context_length = "backup", "", None
+    agent._fallback_activated, agent._primary_runtime = True, {"model": "m", "provider": "p"}
+
+    _apply_live_compression_config(agent, _cfg(context_length=100_000))
+
+    assert agent._primary_runtime["config_context_length"] == 100_000
+    assert agent._config_context_length is None
+    assert engine.context_length == 64_000
+
+
+def test_live_model_thresholds_reach_the_plugin_and_survive_a_switch():
+    engine = ContractEngine()
+    agent = _tui_agent(engine)
+    _apply_live_compression_config(agent, _cfg({"model_thresholds": {"m": 0.5}}))
+    assert engine.threshold_tokens == 50_000
+
+    _apply_live_compression_config(agent, _cfg({"model_thresholds": {"m": 0.65}}))
+    assert engine.threshold_tokens == 65_000
+    engine.update_model("x", 100_000, provider="p")
+    engine.update_model("m", 100_000, provider="p")
+    assert engine.threshold_tokens == 65_000
+
+    _apply_live_compression_config(agent, _cfg({}))  # removed: the configured percent again
+    assert engine.model_thresholds == {}
+    assert engine.threshold_tokens == 75_000 == ContractEngine().threshold_tokens
+
+
+def test_live_model_thresholds_reach_a_hosted_plugin(tmp_path):
+    plugin = ContractEngine()
+    agent = _tui_agent(_hosted(plugin, tmp_path))
+    _apply_live_compression_config(agent, _cfg({"model_thresholds": {"m": 0.6}}))
+    assert plugin.model_thresholds == {"m": 0.6}
+    assert plugin.threshold_tokens == 60_000
 
 
 def test_live_config_sync_logs_no_warning_on_a_plugin_engine(monkeypatch, caplog):
@@ -268,13 +404,15 @@ def test_live_config_sync_logs_no_warning_on_a_plugin_engine(monkeypatch, caplog
 def test_live_config_still_reconfigures_the_builtin_compressor():
     cc = ContextCompressor(model="gpt-5.6-sol", threshold_percent=0.85, config_context_length=272_000, quiet_mode=True)
     agent = _tui_agent(cc)
-    _apply_live_compression_config(agent, {"compression": {"threshold_tokens": 100_000, "target_ratio": 0.3}})
+    _apply_live_compression_config(agent, {"compression": {"threshold_tokens": 100_000, "target_ratio": 0.3,
+                                                           "model_thresholds": {"gpt-5.6": 0.5}}})
     assert math.isclose(cc.summary_target_ratio, 0.3)
+    assert cc.model_thresholds == {"gpt-5.6": 0.5}
     assert cc.threshold_tokens <= 100_000
 
 
 @pytest.mark.parametrize("hosted", [False, True])
-def test_live_config_on_a_hosted_engine_writes_nothing_to_the_plugin(tmp_path, hosted):
+def test_live_compressor_knobs_never_reach_the_plugin(tmp_path, hosted):
     plugin = PluginEngine()
     before = dict(vars(plugin))
     engine = _hosted(plugin, tmp_path) if hosted else plugin

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   extractReleaseHighlights,
-  fetchUpdateNoteItems,
+  fetchUpdateNotes,
   latestMergedPrTitles,
   updateNotesSource,
   updateNotesUrl,
@@ -10,6 +10,9 @@ import {
 } from './update-notes'
 
 const jsonResponse = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status })
+
+const fetchItems = async (...args: Parameters<typeof fetchUpdateNotes>): Promise<string[]> =>
+  (await fetchUpdateNotes(...args)).items
 
 let fakeNow = Date.now()
 
@@ -259,7 +262,7 @@ describe('update notes', () => {
       const fetchMock = vi.fn(async () => jsonResponse({ message: 'error' }, status))
       vi.stubGlobal('fetch', fetchMock)
 
-      await expect(fetchUpdateNoteItems({ kind: 'release', tag }, { channel: 'stable' })).resolves.toEqual([])
+      await expect(fetchItems({ kind: 'release', tag }, { channel: 'stable' })).resolves.toEqual([])
       expect(fetchMock).toHaveBeenCalledTimes(1)
     }
 
@@ -267,15 +270,13 @@ describe('update notes', () => {
       throw new TypeError('offline')
     })
     vi.stubGlobal('fetch', stableNet)
-    await expect(
-      fetchUpdateNoteItems({ kind: 'release', tag: 'v0.0.1-err-net' }, { channel: 'stable' })
-    ).resolves.toEqual([])
+    await expect(fetchItems({ kind: 'release', tag: 'v0.0.1-err-net' }, { channel: 'stable' })).resolves.toEqual([])
     expect(stableNet).toHaveBeenCalledTimes(1)
 
     const canary403 = vi.fn(async () => jsonResponse({ message: 'rate limited' }, 403))
     vi.stubGlobal('fetch', canary403)
     await expect(
-      fetchUpdateNoteItems({ kind: 'release', tag: 'canary.20261218T010101Z-v1.0.0' }, { channel: 'canary' })
+      fetchItems({ kind: 'release', tag: 'canary.20261218T010101Z-v1.0.0' }, { channel: 'canary' })
     ).resolves.toEqual([])
     expect(canary403).toHaveBeenCalledTimes(1)
 
@@ -284,43 +285,102 @@ describe('update notes', () => {
     })
     vi.stubGlobal('fetch', canaryNet)
     await expect(
-      fetchUpdateNoteItems({ kind: 'release', tag: 'canary.20261218T020202Z-v1.0.0' }, { channel: 'canary' })
+      fetchItems({ kind: 'release', tag: 'canary.20261218T020202Z-v1.0.0' }, { channel: 'canary' })
     ).resolves.toEqual([])
     expect(canaryNet).toHaveBeenCalledTimes(1)
   })
 
-  it('falls back to merged PRs on canary 404 and empty canary release notes', async () => {
-    advanceClock()
-    const fetch404 = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({ message: 'Not Found' }, 404))
-      .mockResolvedValueOnce(
-        jsonResponse([
-          { title: 'fix: canary fallback', merged_at: '2026-12-18T05:00:00Z', merge_commit_sha: 'aaaaaaa1' }
-        ])
+  describe('canary updates never list a merge from after their build', () => {
+    // The build is from 03:03; one merge is in it, the other landed on main two hours later.
+    const tag = 'canary.20261218T030303Z-v1.0.0'
+    const inBuild = { title: 'fix: in the build', merged_at: '2026-12-18T02:00:00Z', merge_commit_sha: 'aaaaaaa1' }
+    const afterBuild = {
+      title: 'feat: after the build',
+      merged_at: '2026-12-18T05:00:00Z',
+      merge_commit_sha: 'bbbbbbb1'
+    }
+    const known = { behind: 1, commits: [{ sha: 'aaaaaaa' }] }
+
+    const github = (body: null | string) =>
+      vi.fn(async (url: string | URL | Request) =>
+        String(url).includes('/pulls?')
+          ? jsonResponse([afterBuild, inBuild])
+          : body === null
+            ? jsonResponse({ message: 'Not Found' }, 404)
+            : jsonResponse({ body })
       )
-    vi.stubGlobal('fetch', fetch404)
 
-    await expect(
-      fetchUpdateNoteItems({ kind: 'release', tag: 'canary.20261218T030303Z-v1.0.0' }, { channel: 'canary' })
-    ).resolves.toEqual(['fix: canary fallback'])
-    expect(fetch404).toHaveBeenCalledTimes(2)
+    const linkOnly =
+      '**Full Changelog**: [prev...next](https://github.com/NousResearch/hermes-agent/compare/prev...next)'
 
+    it.each([
+      ['untagged', { kind: 'prs' }, null, 0, false],
+      ['tagged, release 404', { kind: 'release', tag }, null, 1, true],
+      ['tagged, empty body', { kind: 'release', tag }, '', 1, false],
+      ['tagged, link-only body', { kind: 'release', tag }, linkOnly, 1, false]
+    ] as const)(
+      'lists no PRs while its commit range is unknown (%s)',
+      async (_case, source, body, requests, missing) => {
+        for (const range of [{}, { behind: null, commits: [] }, { behind: 300, commits: [{ sha: 'aaaaaaa' }] }]) {
+          advanceClock()
+          const fetchMock = github(body)
+          vi.stubGlobal('fetch', fetchMock)
+
+          await expect(fetchUpdateNotes(source, { channel: 'canary', ...range })).resolves.toEqual({
+            items: [],
+            missing
+          })
+          expect(fetchMock).toHaveBeenCalledTimes(requests)
+        }
+      }
+    )
+
+    it.each([
+      ['untagged', { kind: 'prs' }, null, false],
+      ['tagged, release 404', { kind: 'release', tag }, null, true],
+      ['tagged, empty body', { kind: 'release', tag }, '', false]
+    ] as const)('lists only the PRs in its complete commit list (%s)', async (_case, source, body, missing) => {
+      advanceClock()
+      vi.stubGlobal('fetch', github(body))
+
+      await expect(fetchUpdateNotes(source, { channel: 'canary', ...known })).resolves.toEqual({
+        items: ['fix: in the build'],
+        missing
+      })
+    })
+
+    it('shows the notes of its published release, and main still lists the newest merges', async () => {
+      advanceClock()
+      vi.stubGlobal('fetch', github('## Features\n- Published canary note'))
+
+      await expect(fetchItems({ kind: 'release', tag }, { channel: 'canary' })).resolves.toEqual([
+        'Published canary note'
+      ])
+      await expect(fetchItems({ kind: 'prs' }, { channel: 'main', commits: [] })).resolves.toEqual([
+        'feat: after the build',
+        'fix: in the build'
+      ])
+    })
+  })
+
+  it('remembers a missing release per tag, and never reports a failed lookup as missing', async () => {
     advanceClock()
-    const fetchEmpty = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({ body: '## Updating\n- Auto-updates.' }, 200))
-      .mockResolvedValueOnce(
-        jsonResponse([
-          { title: 'feat: empty fallback', merged_at: '2026-12-18T06:00:00Z', merge_commit_sha: 'bbbbbbb1' }
-        ])
-      )
-    vi.stubGlobal('fetch', fetchEmpty)
+    const fetchMock = vi.fn(async (url: string | URL | Request) =>
+      String(url).endsWith('/v0.0.2-gone')
+        ? jsonResponse({ message: 'Not Found' }, 404)
+        : String(url).endsWith('/v0.0.2-down')
+          ? jsonResponse({ message: 'error' }, 500)
+          : jsonResponse({ body: '## Highlights\n- Published note' })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const lookup = (tag: string) => fetchUpdateNotes({ kind: 'release', tag }, { channel: 'stable' })
 
-    await expect(
-      fetchUpdateNoteItems({ kind: 'release', tag: 'canary.20261218T040404Z-v1.0.0' }, { channel: 'canary' })
-    ).resolves.toEqual(['feat: empty fallback'])
-    expect(fetchEmpty).toHaveBeenCalledTimes(2)
+    await expect(lookup('v0.0.2-gone')).resolves.toEqual({ items: [], missing: true })
+    await expect(lookup('v0.0.2-gone')).resolves.toEqual({ items: [], missing: true })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await expect(lookup('v0.0.2-there')).resolves.toEqual({ items: ['Published note'], missing: false })
+    await expect(lookup('v0.0.2-down')).resolves.toEqual({ items: [], missing: false })
   })
 
   it('expires cached latest release notes after the TTL', async () => {
@@ -331,19 +391,19 @@ describe('update notes', () => {
       .mockResolvedValueOnce(jsonResponse({ body: '## Highlights\n- Second latest note' }, 200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(fetchUpdateNoteItems({ kind: 'release', tag: null }, { channel: 'stable' })).resolves.toEqual([
+    await expect(fetchItems({ kind: 'release', tag: null }, { channel: 'stable' })).resolves.toEqual([
       'First latest note'
     ])
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
     advanceClock(5 * 60_000)
-    await expect(fetchUpdateNoteItems({ kind: 'release', tag: null }, { channel: 'stable' })).resolves.toEqual([
+    await expect(fetchItems({ kind: 'release', tag: null }, { channel: 'stable' })).resolves.toEqual([
       'First latest note'
     ])
     expect(fetchMock).toHaveBeenCalledTimes(1)
 
     advanceClock(5 * 60_000 + 1)
-    await expect(fetchUpdateNoteItems({ kind: 'release', tag: null }, { channel: 'stable' })).resolves.toEqual([
+    await expect(fetchItems({ kind: 'release', tag: null }, { channel: 'stable' })).resolves.toEqual([
       'Second latest note'
     ])
     expect(fetchMock).toHaveBeenCalledTimes(2)
@@ -410,7 +470,7 @@ describe('update notes', () => {
     expect(extractReleaseHighlights(body)).toEqual(['Real feature one', 'Real fix one'])
   })
 
-  it('skips colon-outside-bold Full Changelog and Release Date lines and falls back to PRs for link-only canary notes', async () => {
+  it('skips colon-outside-bold Full Changelog and Release Date lines, leaving link-only notes empty', () => {
     const linkOnly = [
       '# Hermes Agent v1.0.8 (canary.20261218T050505Z-v1.0.8)',
       '',
@@ -426,21 +486,5 @@ describe('update notes', () => {
     expect(extractReleaseHighlights('**Release Date**: December 18, 2026\n\nActual release summary.\n')).toEqual([
       'Actual release summary'
     ])
-
-    advanceClock()
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(jsonResponse({ body: linkOnly }, 200))
-      .mockResolvedValueOnce(
-        jsonResponse([
-          { title: 'fix: link-only canary fallback', merged_at: '2026-12-18T07:00:00Z', merge_commit_sha: 'ccccccc1' }
-        ])
-      )
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(
-      fetchUpdateNoteItems({ kind: 'release', tag: 'canary.20261218T050505Z-v1.0.8' }, { channel: 'canary' })
-    ).resolves.toEqual(['fix: link-only canary fallback'])
-    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })

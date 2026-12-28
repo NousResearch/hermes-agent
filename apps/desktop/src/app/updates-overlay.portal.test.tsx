@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { DesktopUpdateCommit } from '@/global'
+import type { DesktopUpdateCommit, DesktopUpdateStatus } from '@/global'
 import { I18nProvider } from '@/i18n/context'
 import { en } from '@/i18n/en'
 import { $shellChoice } from '@/store/shell-variant'
@@ -12,6 +12,7 @@ import {
   $updateStatus,
   resetUpdateApplyState
 } from '@/store/updates'
+import { mapBackendCheck } from '@/store/updates-backend-check'
 
 import { UpdatesOverlay } from './updates-overlay'
 
@@ -272,4 +273,115 @@ it('fetches latest release notes for an untagged Microsoft Store update and fail
   expect(retryRows[0].textContent).toContain(en.updates.changeLogFallbackItem)
   expect(within(retryDialog).getByText(en.updates.availableBodyAppInstaller)).toBeTruthy()
   expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+
+describe('canary update notes', () => {
+  const release = 'https://github.com/NousResearch/hermes-agent/releases/tag/'
+  let clock = Date.now() + 60 * 60_000
+
+  const canary = (releaseTag: string): DesktopUpdateStatus => ({
+    channel: 'canary',
+    commits: [],
+    mechanism: 'electron-updater',
+    releaseTag,
+    supported: true,
+    updateAvailable: true
+  })
+
+  /** GitHub with one merge from after every build, and `reply` for the release lookup. */
+  function stubGitHub(reply: (url: string) => Response) {
+    // Past the notes' cache, so each test reads its own replies.
+    clock += 60 * 60_000
+    vi.spyOn(Date, 'now').mockReturnValue(clock)
+
+    const fetchMock = vi.fn(async (url: string | URL | Request) =>
+      String(url).includes('/pulls?')
+        ? new Response(
+            JSON.stringify([
+              { title: 'After the build', merged_at: '2026-12-18T05:00:00Z', merge_commit_sha: 'aaaaaaa1' }
+            ])
+          )
+        : reply(String(url))
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    return fetchMock
+  }
+
+  async function show(status: DesktopUpdateStatus): Promise<{ link: null | string; rows: (null | string)[] }> {
+    cleanup()
+    $updateStatus.set(status)
+    $updateOverlayTarget.set('client')
+    $updateOverlayOpen.set(true)
+    await act(async (): Promise<void> => {
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <UpdatesOverlay />
+        </I18nProvider>
+      )
+    })
+
+    return await read()
+  }
+
+  async function read(): Promise<{ link: null | string; rows: (null | string)[] }> {
+    const dialog = screen.getByRole('dialog')
+    const rows = await within(dialog).findAllByRole('listitem')
+    const link = within(dialog).queryByRole('link', { name: en.updates.releaseNotes })
+
+    return { link: link?.getAttribute('href') ?? null, rows: rows.map(row => row.textContent) }
+  }
+
+  const generic = [`${en.updates.changeLogFallbackItem}01`]
+  const tag = 'canary.20261218T030303Z-v1.0.0'
+
+  it.each([
+    ['published notes', { body: '## Highlights\n- In the build' }, 200, ['In the build01'], release + tag],
+    ['an empty release', { body: '' }, 200, generic, release + tag],
+    ['a missing release', { message: 'Not Found' }, 404, generic, null],
+    ['a failed lookup', { message: 'error' }, 500, generic, release + tag]
+  ])(
+    'never pitches a later merge, and links the release unless it is missing: %s',
+    async (_case, body, status, rows, link) => {
+      stubGitHub(() => new Response(JSON.stringify(body), { status }))
+
+      await expect(show(canary(tag))).resolves.toEqual({ link, rows })
+    }
+  )
+
+  it('never pitches a later merge for a backend canary whose commits are unknown', async () => {
+    stubGitHub(() => new Response('{}', { status: 404 }))
+
+    const status = mapBackendCheck({
+      behind: -1,
+      can_apply: true,
+      channel: 'canary',
+      commits: [],
+      current_version: '1.0.5',
+      install_method: 'git',
+      message: null,
+      source_version: '1.0.6',
+      update_available: true,
+      update_command: null
+    })
+
+    expect((await show(status)).rows).toEqual(generic)
+  })
+
+  it('keeps the link hidden when a missing release is reopened, and shows it for the next one', async () => {
+    const next = 'canary.20261219T030303Z-v1.0.0'
+
+    const fetchMock = stubGitHub(url =>
+      url.endsWith(tag)
+        ? new Response('{}', { status: 404 })
+        : new Response(JSON.stringify({ body: '## Highlights\n- Next build' }))
+    )
+
+    expect((await show(canary(tag))).link).toBeNull()
+    expect((await show(canary(tag))).link).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    await act(async (): Promise<void> => $updateStatus.set(canary(next)))
+    await expect(read()).resolves.toEqual({ link: release + next, rows: ['Next build01'] })
+  })
 })

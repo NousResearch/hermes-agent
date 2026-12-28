@@ -3,9 +3,9 @@
  *
  * Stable channel: the release's own notes (Highlights headlines, else bullets
  * across non-skipped sections, else prose paragraphs or blockquotes). Canary:
- * its matching canary release when available, else the newest merged PR titles.
- * Main: the newest merged PR titles. All paths are best-effort; the caller
- * keeps the commit changelog when nothing comes back.
+ * its matching canary release when available, else the merged PRs in its known
+ * commit range. Main: the newest merged PR titles. All paths are best-effort;
+ * the caller keeps the commit changelog when nothing comes back.
  */
 
 const REPOSITORY = 'NousResearch/hermes-agent'
@@ -312,6 +312,16 @@ export function extractReleaseHighlights(body: string, max = MAX_ITEMS): string[
   return (state.paragraphs.length > 0 ? state.paragraphs : state.quotes).slice(0, max)
 }
 
+/** The update's commits when the list covers all of it; null when any may be missing. */
+function completeCommitShas(
+  commits: readonly { sha?: string }[] | undefined,
+  behind: null | number | undefined
+): null | string[] {
+  const shas = (commits ?? []).map(commit => commit.sha).filter(isSha)
+
+  return shas.length > 0 && behind === shas.length ? shas : null
+}
+
 /**
  * The newest merged PRs. A complete commit list pins them to this update exactly
  * (a merged PR's merge_commit_sha is a commit on main); otherwise the newest
@@ -323,12 +333,11 @@ export function latestMergedPrTitles(
   behind: null | number | undefined,
   max = MAX_ITEMS
 ): string[] {
-  const shas = commits.map(commit => commit.sha).filter(isSha)
-  const complete = shas.length > 0 && behind === shas.length
+  const shas = completeCommitShas(commits, behind)
 
   return pulls
     .filter(pull => pull.merged_at && pull.title?.trim())
-    .filter(pull => !complete || shas.some(sha => pull.merge_commit_sha?.startsWith(sha)))
+    .filter(pull => !shas || shas.some(sha => pull.merge_commit_sha?.startsWith(sha)))
     .sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at)))
     .slice(0, max)
     .map(pull => (pull.title ?? '').replace(/\s+/g, ' ').trim())
@@ -356,7 +365,7 @@ async function getJson(url: string): Promise<unknown> {
   return response.json()
 }
 
-const releases = new Map<string, { at: number; items: Promise<string[]> }>()
+const releases = new Map<string, { at: number; items: Promise<null | string[]> }>()
 let pulls: null | { at: number; rows: Promise<readonly PullRow[]> } = null
 
 function recentPulls(): Promise<readonly PullRow[]> {
@@ -375,7 +384,22 @@ function recentPulls(): Promise<readonly PullRow[]> {
   return pulls.rows
 }
 
-function releaseHighlights(tag: null | string): Promise<string[]> {
+/** A release's headlines; null when GitHub confirms the tag has no release. */
+async function readRelease(tag: null | string): Promise<null | string[]> {
+  try {
+    const release = await getJson(tag ? `${API}/releases/tags/${encodeURIComponent(tag)}` : `${API}/releases/latest`)
+
+    return extractReleaseHighlights(String((release as { body?: unknown })?.body ?? ''))
+  } catch (error) {
+    if (tag && error instanceof HttpStatusError && error.status === 404) {
+      return null
+    }
+
+    throw error
+  }
+}
+
+function releaseHighlights(tag: null | string): Promise<null | string[]> {
   const key = tag ?? 'latest'
   const cached = releases.get(key)
   const now = Date.now()
@@ -384,10 +408,7 @@ function releaseHighlights(tag: null | string): Promise<string[]> {
     return cached.items
   }
 
-  const items = getJson(tag ? `${API}/releases/tags/${encodeURIComponent(tag)}` : `${API}/releases/latest`).then(
-    release => extractReleaseHighlights(String((release as { body?: unknown })?.body ?? ''))
-  )
-
+  const items = readRelease(tag)
   const entry = { at: now, items }
   releases.set(key, entry)
   items.catch(() => {
@@ -400,23 +421,39 @@ function releaseHighlights(tag: null | string): Promise<string[]> {
 }
 
 function fetchPrItems(status: NotesStatus): Promise<string[]> {
+  // A canary build trails main, so without its whole commit list the newest merges may not be in it.
+  if (status.channel === 'canary' && !completeCommitShas(status.commits, status.behind)) {
+    return Promise.resolve([])
+  }
+
   return recentPulls()
     .then(rows => latestMergedPrTitles(rows, status.commits ?? [], status.behind))
     .catch(() => [])
 }
 
-/** The notes' items; [] when GitHub is unreachable or has none. Merged PRs are filtered per status. */
-export function fetchUpdateNoteItems(source: UpdateNotesSource, status: NotesStatus): Promise<string[]> {
+export interface UpdateNotes {
+  /** Empty when GitHub is unreachable or has none. */
+  items: string[]
+  /** GitHub confirmed the tagged release does not exist, so there is no page to link. */
+  missing: boolean
+}
+
+/** The notes for this update. Merged PRs are filtered per status. */
+export async function fetchUpdateNotes(source: UpdateNotesSource, status: NotesStatus): Promise<UpdateNotes> {
   if (source.kind !== 'release') {
-    return fetchPrItems(status)
+    return { items: await fetchPrItems(status), missing: false }
   }
 
-  const canary = status.channel === 'canary'
+  let items: null | string[]
 
-  return releaseHighlights(source.tag).then(
-    items => (canary && items.length === 0 ? fetchPrItems(status) : items),
-    (error: unknown) => {
-      return canary && error instanceof HttpStatusError && error.status === 404 ? fetchPrItems(status) : []
-    }
-  )
+  try {
+    items = await releaseHighlights(source.tag)
+  } catch {
+    return { items: [], missing: false }
+  }
+
+  return {
+    items: status.channel === 'canary' && !items?.length ? await fetchPrItems(status) : (items ?? []),
+    missing: items === null
+  }
 }

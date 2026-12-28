@@ -242,6 +242,7 @@ import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
+import { DEFAULT_PROJECT_DIR_CONFIG_FILENAME, writeDefaultProjectDirFile } from './default-project-dir'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { createDesktopLogBuffer } from './desktop-log-buffer'
@@ -4605,8 +4606,6 @@ function sanitizeWorkspaceCwd(cwd) {
 // renderer (see app/settings/sessions-settings.tsx). Stored as JSON in
 // userData so it survives self-updates without bleeding into the new
 // install. `null` means "no preference, fall back to the usual chain".
-const DEFAULT_PROJECT_DIR_CONFIG_FILENAME = 'project-dir.json'
-
 function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
@@ -4631,15 +4630,15 @@ function readDefaultProjectDir(usable = directoryExists) {
   return null
 }
 
-function writeDefaultProjectDir(dir) {
+function writeDefaultProjectDir(dir: null | string) {
   const target = defaultProjectDirConfigPath()
-  const payload = dir ? JSON.stringify({ dir: path.resolve(dir) }, null, 2) : JSON.stringify({}, null, 2)
 
   try {
-    fs.mkdirSync(path.dirname(target), { recursive: true })
-    fs.writeFileSync(target, payload, 'utf8')
+    writeDefaultProjectDirFile(target, dir)
   } catch (error) {
-    rememberLog(`[settings] write default project dir failed: ${errorMessage(error)}`)
+    const message = errorMessage(error)
+    rememberLog(`[settings] write default project dir failed: ${message}`)
+    throw new Error(`Could not save default project directory: ${message}`, { cause: error })
   }
 }
 

@@ -1,11 +1,6 @@
 import { isGatewayAuthRejection, normalizeRemoteBaseUrl, normAuthMode } from './connection-config'
 import { applyConnectionConfigAtomically } from './connection-config-apply'
-import {
-  connectionDialFieldsChanged,
-  type ConnectionRegistry,
-  type RegistryConnection,
-  upsertConnection
-} from './connection-registry'
+import { type ConnectionRegistry, type RegistryConnection, upsertConnection } from './connection-registry'
 import type { DesktopRemoteRoute } from './desktop-remote-route'
 
 type Config = Record<string, any>
@@ -14,7 +9,7 @@ type UrlRoute = Exclude<DesktopRemoteRoute, { kind: 'ssh' }>
 interface RouteIo {
   readConfig: () => Config
   writeConfig: (config: Config) => void
-  /** Encode a saved secret the way Desktop stores its own: throws if it may not, null if it cannot be read. */
+  /** Encode a saved secret the way Desktop stores its own; throws if it may not. */
   encode: (secret: unknown) => unknown
   log: (message: string) => void
 }
@@ -33,49 +28,41 @@ const isGatewayAt = (entry: RegistryConnection, url: unknown): boolean =>
 const holdsToken = (entry: RegistryConnection): boolean =>
   normAuthMode(entry.authMode) === 'token' && Boolean(entry.token)
 
+const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
 /**
- * connection.json with the saved gateway's session token and headers, or null when it names another
- * gateway. Boot dials connection.json before the saved list, so a token saved only in the list never
- * reached the next launch (#152260, #167625). A switch to a sign-in is not carried: the route's own token
- * keeps working until Apply.
+ * connection.json after a saved gateway was added or edited, or null when it stays as it is. Boot dials
+ * connection.json before the saved list, so a token saved only in the list never reached the next launch
+ * (#152260, #167625). Only what the edit changed is carried: Settings may have saved newer credentials to
+ * connection.json alone. A switch to a sign-in is not carried; the route's token keeps working until Apply.
  */
-export function routeFollowingGateway(
+export function routeAfterEdit(
   config: Config,
-  entry: RegistryConnection,
-  encode: RouteIo['encode']
-): Config | null {
-  if (config?.mode !== 'remote' || !isGatewayAt(entry, config.remote?.url)) {
-    return null
-  }
-
-  const { headers: _headers, ...remote } = config.remote
-  const headers = Object.entries(entry.headers ?? {}).map(([name, value]) => [name, encode(value)])
-  const token = holdsToken(entry) ? encode(entry.token) : undefined
-
-  // null: a secret that cannot be read right now. Keep what the route has.
-  if (token === null || headers.some(([, value]) => !value)) {
-    return null
-  }
-
-  return {
-    ...config,
-    remote: {
-      ...remote,
-      ...(token ? { authMode: 'token', token } : {}),
-      ...(headers.length ? { headers: Object.fromEntries(headers) } : {})
-    }
-  }
-}
-
-/** The route after an edit, or null when it stays as it is. */
-function editedRoute(
   before: RegistryConnection | undefined,
   after: RegistryConnection,
-  config: Config,
-  io: RouteIo
+  encode: RouteIo['encode']
 ): Config | null {
-  // Settings may have saved a newer sign-in to connection.json alone, so a rename carries nothing.
-  return before && !connectionDialFieldsChanged(before, after) ? null : routeFollowingGateway(config, after, io.encode)
+  if (config?.mode !== 'remote' || !isGatewayAt(after, config.remote?.url)) {
+    return null
+  }
+
+  const moved = before?.url !== after.url
+  const remote = { ...config.remote }
+
+  if (holdsToken(after) && (moved || !holdsToken(before!) || !sameJson(before!.token, after.token))) {
+    remote.authMode = 'token'
+    remote.token = encode(after.token)
+  }
+
+  if (moved || !sameJson(before!.headers, after.headers)) {
+    delete remote.headers
+
+    if (after.headers) {
+      remote.headers = Object.fromEntries(Object.entries(after.headers).map(([name, value]) => [name, encode(value)]))
+    }
+  }
+
+  return sameJson(remote, config.remote) ? null : { ...config, remote }
 }
 
 /**
@@ -90,7 +77,7 @@ export async function saveGatewayEdit(
   const nextRegistry = upsertConnection(registry, entry)
   const before = registry.connections.find(connection => connection.id === entry.id)
   const config = io.readConfig()
-  const nextConfig = editedRoute(before, entry, config, io)
+  const nextConfig = routeAfterEdit(config, before, entry, io.encode)
 
   if (!nextConfig) {
     io.writeRegistry(nextRegistry)
@@ -109,7 +96,7 @@ export async function saveGatewayEdit(
   })
 }
 
-/** Another writer (the Webapp) edited a saved gateway: carry its credentials to the app-global route. */
+/** Another writer (the Webapp) added or edited a saved gateway: carry its credentials to the app-global route. */
 export function followEditedGateway(
   before: ConnectionRegistry,
   after: ConnectionRegistry,
@@ -119,7 +106,7 @@ export function followEditedGateway(
   const [was, now] = [before, after].map(({ connections }) => connections.find(({ id }) => id === connectionId))
 
   try {
-    const next = was && now && editedRoute(was, now, io.readConfig(), io)
+    const next = now && routeAfterEdit(io.readConfig(), was, now, io.encode)
 
     if (next) {
       io.writeConfig(next)
@@ -147,7 +134,7 @@ export async function dialUrlRoute<T extends object>(
   registry: ConnectionRegistry,
   io: {
     dial: (route: UrlRoute) => Promise<T>
-    hasSignIn: (url: string) => boolean
+    hasSignIn: (url: string) => Promise<boolean>
     verify: (connection: T) => Promise<unknown>
     log: RouteIo['log']
   }
@@ -158,7 +145,7 @@ export async function dialUrlRoute<T extends object>(
       : undefined
 
   // Before the dial: a refused sign-in may be erased by it.
-  if (!saved || io.hasSignIn(route.url)) {
+  if (!saved || (await io.hasSignIn(normalizeRemoteBaseUrl(route.url)))) {
     return io.dial(route)
   }
 

@@ -7710,7 +7710,8 @@ function readAvailableConnections(): any {
 const globalRouteIo = {
   readConfig: readDesktopConnectionConfig,
   writeConfig: writeDesktopConnectionConfig,
-  encode: (secret, options = {}) => encryptDesktopSecret(decryptDesktopSecret(secret), options),
+  // One the keychain cannot open now is copied as it is, for a later launch.
+  encode: (secret, options = {}) => encryptDesktopSecret(decryptDesktopSecret(secret), options) ?? secret,
   log: rememberLog
 }
 
@@ -8985,7 +8986,7 @@ async function resolveRemoteBackend(
 
     connection = await dialUrlRoute<any>(route, registry, {
       dial: to => buildRemoteConnection(to.url, to.authMode, tokenOf(to), to.source, undefined, to.kind === 'cloud' ? 'cloud' : 'url', undefined, to.headers),
-      hasSignIn: url => _nativeTokenCache.urls().includes(normalizeRemoteBaseUrl(url)),
+      hasSignIn: async url => _nativeTokenCache.urls().includes(url) || hasLiveOauthSession(url),
       verify: dialed => fetchJsonForBackend(dialed, '/api/config', { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS }),
       log: rememberLog
     })
@@ -15866,7 +15867,7 @@ gatewayConnectionsStore.watch({
         if (isLightVariant()) { desktopProfilePreferences.connectionRemoved(change.connectionId) }
       }
 
-      if (change.reason === 'updated') { followEditedGateway(before, after, change.connectionId, globalRouteIo) }
+      followEditedGateway(before, after, change.connectionId, globalRouteIo)
       if (change.reason !== 'saved') {
         void stopRegistryConnectionBackends(change.connectionId)
         evictConnectionCaches(change.connectionId)

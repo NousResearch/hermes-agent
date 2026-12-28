@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 
 import { type ConnectionRegistry, normalizeRegistry } from './connection-registry'
-import { dialUrlRoute, followEditedGateway, routeFollowingGateway, saveGatewayEdit } from './connection-route-follow'
+import { dialUrlRoute, followEditedGateway, routeAfterEdit, saveGatewayEdit } from './connection-route-follow'
 import { resolveDesktopRemoteRoute } from './desktop-remote-route'
 
 const URL = 'https://gateway.example.invalid'
@@ -70,7 +70,7 @@ it('stores the carried token and headers the way Desktop stores its own', () => 
   const headers = { 'CF-Access': { encoding: 'plain', value: 'access' } }
   const encode = (secret: any) => ({ encoding: 'safeStorage', value: `sealed:${secret.value}` })
 
-  expect(routeFollowingGateway(stale(), row(list({ headers })), encode)?.remote).toEqual({
+  expect(routeAfterEdit(stale(), undefined, row(list({ headers })), encode)?.remote).toEqual({
     url: `${URL}/`,
     authMode: 'token',
     token: { encoding: 'safeStorage', value: 'sealed:saved-token' },
@@ -84,16 +84,16 @@ it.each([
   ['a local route', { mode: 'local', remote: { url: URL } }],
   ['an SSH route', { mode: 'ssh', remote: { host: 'box.example.invalid' } }]
 ])('leaves %s alone', (_name, config) => {
-  expect(routeFollowingGateway(config, row(list()), same)).toBeNull()
+  expect(routeAfterEdit(config, undefined, row(list()), same)).toBeNull()
 })
 
 it('paths that differ only in case are different gateways', () => {
-  expect(routeFollowingGateway(stale(`${URL}/Team`), row(list({ url: `${URL}/team` })), same)).toBeNull()
+  expect(routeAfterEdit(stale(`${URL}/Team`), undefined, row(list({ url: `${URL}/team` })), same)).toBeNull()
 })
 
 it('new proxy headers reach a route that signs in, and leave its sign-in alone', () => {
   const headers = { 'CF-Access': { encoding: 'plain', value: 'rotated' } }
-  const next = routeFollowingGateway(stale(), row(list({ ...signIn, headers })), same)
+  const next = routeAfterEdit(stale(), row(list(signIn)), row(list({ ...signIn, headers })), same)
   expect(next?.remote).toEqual({ url: `${URL}/`, authMode: 'oauth', headers })
 })
 
@@ -113,15 +113,25 @@ it('a secret Desktop may not store fails the save before either file changes', a
   expect(io.log).toHaveBeenCalledWith(expect.stringContaining('no keyring'))
 })
 
-it('a secret that cannot be read is saved to the list only', async () => {
-  const { io, state } = disk()
-  await saveGatewayEdit(row(list()), list(signIn), { ...io, encode: () => null })
-  expect(row(state.registry!).token).toEqual(token)
-  expect(state.config).toEqual(stale())
+it('removing a header leaves the token alone, even when Desktop may not store one', () => {
+  const headers = { 'CF-Access': { encoding: 'plain', value: 'access' } }
+  const newer = { encoding: 'safeStorage', value: 'newer' }
+  const config = { mode: 'remote', remote: { url: URL, authMode: 'token', token: newer, headers } }
+
+  const encode = () => {
+    throw new Error('no keyring')
+  }
+
+  expect(routeAfterEdit(config, row(list({ headers })), row(list()), encode)?.remote).toEqual({
+    url: URL,
+    authMode: 'token',
+    token: newer
+  })
 })
 
 it('a rename or a switch to sign-in keeps the working route', async () => {
-  const working = { mode: 'remote', remote: { url: URL, authMode: 'token', token } }
+  const headers = { 'CF-Access': { encoding: 'plain', value: 'newer' } }
+  const working = { mode: 'remote', remote: { url: URL, authMode: 'token', token, headers } }
 
   for (const [entry, config] of [
     [row(list({ label: 'Renamed' })), stale()],
@@ -153,6 +163,16 @@ it('a token changed by the Webapp reaches the route, a rename does not', () => {
   expect(state.config.remote).toMatchObject({ authMode: 'token', token })
 })
 
+it('a gateway the Webapp saved again under a new id reaches the route', () => {
+  const { io, state } = disk({
+    mode: 'remote',
+    remote: { url: URL, authMode: 'token', token: { encoding: 'plain', value: 'old' } }
+  })
+  const before = normalizeRegistry({ version: 2, connections: [{ id: 'local', kind: 'local', label: 'This device' }] })
+  followEditedGateway(before, list(), 'gw', io)
+  expect(state.config.remote.token).toEqual(token)
+})
+
 // --- files that already disagree -------------------------------------------
 
 const refused = Object.assign(new Error('not signed in'), { needsOauthLogin: true })
@@ -179,7 +199,10 @@ function dialing(
 
   const route = resolveDesktopRemoteRoute({ config: stale(), registry }) as Parameters<typeof dialUrlRoute>[0]
 
-  return { dial, connection: dialUrlRoute(route, registry, { dial, hasSignIn: () => hasSignIn, verify, log: vi.fn() }) }
+  return {
+    dial,
+    connection: dialUrlRoute(route, registry, { dial, hasSignIn: async () => hasSignIn, verify, log: vi.fn() })
+  }
 }
 
 it('uses the saved token when the gateway refuses the sign-in', async () => {

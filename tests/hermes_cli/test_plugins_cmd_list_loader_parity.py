@@ -401,7 +401,9 @@ def test_enable_refuses_a_recalled_project_plugin(project_plugins, monkeypatch, 
                         lambda: [RemovedEntry(name="recalled", repo="", reason="withdrawn")])
     with pytest.raises(SystemExit):
         plugins_cmd.cmd_enable("recalled")
-    assert "withdrawn" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "withdrawn" in shown and "plugins remove" not in shown
+    assert str(root / "recalled") in "".join(shown.split())
     assert plugins_cmd._get_enabled_set() == set()
 
 
@@ -413,6 +415,19 @@ def test_enable_asks_for_the_capabilities_a_project_plugin_declares(project_plug
                         lambda _console, key, declared, **_kw: asked.append((key, declared)))
     plugins_cmd.cmd_enable("repo-tools")
     assert asked == [("repo-tools", ["tools.override"])]
+
+
+def test_non_interactive_enable_names_only_commands_that_accept_a_project_plugin(project_plugins, monkeypatch, capsys):
+    home, root, _enable = project_plugins
+    monkeypatch.setattr(plugins_cmd, "_is_tty", lambda: False)
+    _write_plugin(home / "plugins", "installed", "name: installed\ncapabilities: [tools.override]\n")
+    _write_plugin(root, "repo-tools", "name: repo-tools\ncapabilities: [tools.override]\n")
+    plugins_cmd._enable_consent(plugins_cmd._console(), "installed", None)
+    assert "hermes plugins capabilities installed" in " ".join(capsys.readouterr().out.split())
+    plugins_cmd.cmd_enable("repo-tools")
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "NOT granted" in shown and "hermes plugins enable repo-tools" in shown
+    assert "plugins capabilities" not in shown
 
 
 @pytest.mark.parametrize("fmt", [{"json": True}, {"plain": True}])

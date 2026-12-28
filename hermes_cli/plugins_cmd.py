@@ -833,7 +833,8 @@ def _refuse_recalled_entry(entry: Optional[tuple]) -> None:
     ``obs/x`` beside a top-level ``x``)."""
     if entry is not None and entry[3] != "bundled":
         from hermes_cli.plugins_cmd_catalog import refuse_if_installed_removed
-        refuse_if_installed_removed(entry[0], entry[4])
+        remedy = f"It is a project plugin: delete {entry[4]} to remove it." if entry[3] == "project" else ""
+        refuse_if_installed_removed(entry[0], entry[4], remedy=remedy)
 
 
 def _apply_activation(enabled: set, disabled: set, key: str, aliases, *, enable: bool, keep=frozenset()) -> None:
@@ -988,7 +989,7 @@ def _enable_consent(console, key: str, allow_tool_override: Optional[bool], *, p
     declared_caps = (_declared_capabilities_from_manifest(_read_manifest(Path(project[4])), project[0]) if project
                      else _declared_capabilities_for_key(key))
     if declared_caps:
-        _run_capability_consent(console, key, declared_caps, context="enable")
+        _run_capability_consent(console, key, declared_caps, context="enable", project=project is not None)
     # Enabling a plugin is not a request for undeclared privileges. Keep existing
     # grants unchanged unless the operator explicitly grants or revokes one.
     if allow_tool_override is not None:

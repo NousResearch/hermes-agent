@@ -1,6 +1,6 @@
 name: famulor
 repo: https://github.com/Famulor-SI/hermes-plugin-famulor
-sha: "3fe38bf0b08951da6dedffc7a0fe4ff1260cf589"
+sha: "9440a15e40820ff317dc41af6513110f3a163ec1"
 description: "Official Famulor API v1 tools for Hermes Agent: AI voice assistants, call history (transcripts, summaries, recordings), outbound calls, campaigns and leads, phone numbers, knowledge bases and signed webhooks. Published by Famulor (BEK Service GmbH). Disclosure — calls only the Famulor API v1 HTTPS origin (https://app.famulor.io/api/v1, or an HTTPS white-label host from the optional FAMULOR_BASE_URL) with the profile-scoped secret FAMULOR_API_KEY; the six write tools (create assistant, update assistant, start a REAL outbound phone call that consumes Famulor credits, add a campaign lead that a running campaign may call or message, create webhook, delete webhook) escalate to Hermes human approval and fail closed when no person is present. Read tools may return personal data such as phone numbers and call transcripts. No third-party dependencies, shell commands, telemetry, or self-updater."
 maintainer: Famulor-SI
 tier: community

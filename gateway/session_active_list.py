@@ -33,6 +33,21 @@ def _statuses(entries) -> list[str]:
     return [_status(entry.live, entry.handle, entry.pending) for entry in entries]
 
 
+def _visible_to_viewer(connection, entry, internal_sources):
+    if entry.closed:
+        return False
+    source = entry.row.get('source')
+    if source not in internal_sources:
+        return True
+    # Desktop can resume a CLI one-shot. Its 45 s watchdog treats absence as
+    # completion. Only that attached viewer needs liveness; keep the run out
+    # of the picker and other connections' snapshots.
+    if source != 'oneshot':
+        return False
+    subscription = connection.subscriptions.get(entry.session_id)
+    return subscription is not None and entry.live.subscribers.get(subscription) == connection.actor
+
+
 async def active_list(connection, ref, params):
     if set(params) - {'profile', 'current_session_id'}:
         raise AuthorityRefusal('invalid_params')
@@ -42,10 +57,8 @@ async def active_list(connection, ref, params):
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
     authority = connection.authority
     current = str(params.get('current_session_id') or '')
-    # The same population as the live ``session.list`` feed, hidden chats included: a hidden chat open
-    # in a pane still needs its turn's liveness.
     entries = [entry for entry in await live_entries(authority, connection.actor)
-               if entry.row.get('source') not in INTERNAL_LISTING_SOURCES and not entry.closed]
+               if _visible_to_viewer(connection, entry, INTERNAL_LISTING_SOURCES)]
     if not entries:
         return {'sessions': []}
     statuses = await asyncio.to_thread(_statuses, entries)
@@ -56,6 +69,11 @@ async def active_list(connection, ref, params):
         if authority.sessions.get(entry.session_id) is not entry.live:
             continue  # retired or restored anew during the read, as ``live_entries`` drops one
         row = entry.row
+        # The viewer can detach while turn statuses are read off the event loop.
+        if row.get('source') == 'oneshot' and (
+            status == 'idle' or not _visible_to_viewer(connection, entry, INTERNAL_LISTING_SOURCES)
+        ):
+            continue
         sid, started = entry.session_id, float(row.get('started_at') or 0)
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,

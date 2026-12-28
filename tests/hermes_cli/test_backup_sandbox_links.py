@@ -89,6 +89,29 @@ def test_a_linked_folder_elsewhere_in_the_home_is_still_restored_through(home, t
     assert (home / "shared-skills" / "demo" / "SKILL.md").read_text() == "# demo\n"
 
 
+@pytest.mark.parametrize(("link", "profile"), [("sandboxes", ""), ("sandboxes/docker", ""), ("sandboxes/docker/default", ""),
+                                               ("profiles/work", "profiles/work/"),
+                                               ("profiles/work/sandboxes/docker/default", "profiles/work/")])
+def test_a_link_above_the_container_folders_is_followed_and_one_inside_them_is_not(home, tmp_path, link, profile):
+    """The container only writes below ``workspace`` and ``home``: a link further up is the user's own layout."""
+    (home / "moved").mkdir()
+    (home / link).parent.mkdir(parents=True, exist_ok=True)
+    (home / link).symlink_to(home / "moved", target_is_directory=True)
+    task = home / profile / "sandboxes" / "docker" / "default"
+    (task / "workspace").mkdir(parents=True)
+    (home / "cron").mkdir()
+    (task / "workspace" / "jobs.json").symlink_to(home / "cron" / "jobs.json")
+    (task / "home").symlink_to(home / "cron", target_is_directory=True)
+    prefix = f"{profile}sandboxes/docker/default"
+
+    assert _import(_archive(tmp_path, {f"{prefix}/workspace/notes/a.txt": "workspace file",
+                                       f"{prefix}/workspace/jobs.json": "workspace file",
+                                       f"{prefix}/home/b.txt": "workspace file"})) == 1
+
+    assert (task / "workspace" / "notes" / "a.txt").read_text() == "workspace file"
+    assert list((home / "cron").iterdir()) == []
+
+
 @pytest.mark.parametrize("member", [f"Sandboxes/{WORKSPACE.partition('/')[2]}/jobs.json",
                                     f"Profiles/work/SANDBOXES/{WORKSPACE.partition('/')[2]}/jobs.json"])
 def test_a_member_spelled_with_other_capitals_is_not_restored_through_a_link(home, tmp_path, member):

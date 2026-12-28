@@ -1032,6 +1032,13 @@ async def _handle_callback(self, request):
 
 For platforms with tight response deadlines (e.g., WeCom's 5-second limit), always acknowledge immediately and deliver the agent's reply proactively via API later. Agent sessions run 3–30 minutes — inline replies within a callback response window are not feasible.
 
+### Native Streams That Can Only Grow
+
+An adapter with `SUPPORTS_NATIVE_STREAMING` gets every frame through `send_stream_frame()`. If the platform refuses a
+frame that does not start with the previous one (QQ private chats), also set the class attribute
+`NATIVE_STREAM_PREFIX_STABLE = True`. Frames then carry no cursor, no tool lines and no temporary closing code fence,
+and the final frame keeps the text shown before the last tool call. The default is `False`.
+
 ### Inbound Deduplication
 
 Platforms redeliver: websocket resumes replay recent events, webhooks retry, and an unacknowledged poll batch comes back. Drop repeats with the shared helper, keyed on the platform's message ID:

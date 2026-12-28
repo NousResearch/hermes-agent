@@ -14,6 +14,7 @@ import contextlib
 import inspect
 import logging
 import queue
+import re
 import secrets
 import threading
 import time
@@ -34,7 +35,7 @@ from gateway.response_filters import (
     ends_with_partial_silence_marker as _ends_with_partial_silence_marker,
     strip_trailing_silence_marker as _strip_trailing_silence_marker)
 from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display
-from gateway.stream_consumer_fences import ensure_closed_code_fences
+from gateway.stream_consumer_fences import ensure_closed_code_fences, grow_shown_text
 from gateway.stream_consumer_redact import redact_settled, redact_to_fixpoint
 from gateway.stream_consumer_transport import StreamTransportMixin
 from gateway.stream_consumer_fallback import StreamFallbackMixin
@@ -216,6 +217,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._redacted_prefix = ""   # settled, redacted head of _accumulated (see redact_settled)
         self._settled_for = ""       # the _accumulated _redacted_prefix was computed for
         self._last_sent_text = ""    # skip redundant edits
+        # Prefix-stable native stream: where the text after the last tool starts, and the final it became.
+        self._native_segment_start, self._native_final = 0, None
         self._fallback_final_send = False
         self._fallback_prefix = ""
         # Fallback sends only the missing tail after a partial overflow delivery.
@@ -268,8 +271,14 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     @property
     def accepts_tool_progress(self) -> bool:
-        """True only when native streaming is active (gates in-stream tool progress)."""
-        return self._use_native_streaming
+        """True only when native streaming is active (gates in-stream tool progress). A tool line in
+        the bubble goes away again, which a prefix-stable stream cannot show."""
+        return self._use_native_streaming and not self._native_prefix_stable()
+
+    def _native_prefix_stable(self) -> bool:
+        """The native bubble only ever grows (QQ C2C): each frame must start with the previous one, so
+        frames carry the raw text, with no tool lines and no closing fence until the final one."""
+        return self._use_native_streaming and getattr(type(self.adapter), "NATIVE_STREAM_PREFIX_STABLE", False) is True
 
     def on_tool_progress(self, line: str, *, replace: bool = False) -> None:
         """Thread-safe: overlay a tool-progress line in the native bubble until the next delta.
@@ -323,6 +332,29 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not getattr(self, "_ceiling_hit", False):  # a reply being handed off as a file shows nothing more
             self._accumulated += text
         self._stream_ledger += text
+
+    def _extend_shown_text(self, final_raw: str) -> str:
+        """The turn's final as a prefix-stable bubble can show it. The final is only the text after the last tool
+        or redirect; what the bubble shows before it stays in front. A final that does not continue the shown
+        text is returned as it is (``_send_or_edit`` then closes the bubble and sends it alone)."""
+        if not self._native_prefix_stable() or _is_intentional_silence_response(self._clean_for_display(final_raw)):
+            return final_raw
+        text, start = self._accumulated, self._native_segment_start
+        for at in (start, *(m.end() for m in re.finditer(r"\n\n", text) if m.end() > start)):
+            tail = self._clean_for_display(text[at:]).strip()
+            grown = grow_shown_text(tail, final_raw.strip()) if tail or at == start else None
+            if grown is None:
+                continue
+            gap = text[at:len(text) - len(text[at:].lstrip())] if tail else "\n\n"
+            self._native_final = final_raw
+            return (text[:at] + gap if tail else text.rstrip() + gap) + grown
+        return final_raw
+
+    def grow_only_final_shown(self, final_text: str) -> bool:
+        """A prefix-stable platform already shows exactly ``final_text``, even if a plugin transformed it:
+        there is no message to edit, so sending it again would only repeat it."""
+        return (getattr(type(self.adapter), "NATIVE_STREAM_PREFIX_STABLE", False) is True
+                and self._final_content_delivered and self.delivered_final_matches(final_text) is True)
 
     def _mark_skip_redundant_finalize(self) -> None:
         """Mark the turn final as delivered by a prior mid-stream edit.  Records what was
@@ -820,8 +852,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if not self._turn_split_delivery:
             final_payload = self._clean_for_display(final_raw)
             if final_payload and final_payload != self._clean_for_display(self._accumulated):
-                self._accumulated = final_raw
-                self._stream_ledger = final_raw
+                self._accumulated = self._stream_ledger = self._extend_shown_text(final_raw)
             return
         ledger = self._stream_ledger
         if ledger and final_raw.startswith(ledger) and len(final_raw) > len(ledger):
@@ -1057,7 +1088,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         elif self._use_native_streaming:
             # Native streams MUST close with finish=true even when empty (tool-only
             # turns) — placeholder if needed.
-            if not tick.update_visible:
+            if not tick.update_visible and not self._accumulated and self._native_prefix_stable():
+                # Nothing was shown: no "✅" bubble next to the answer the gateway sends itself.
+                await self._close_empty_native_bubble("Empty finalize failed: %s")
+            elif not tick.update_visible:
                 await self._finalize_edit(self._accumulated or "✅", record=False)
             else:
                 self._mark_final_delivered()
@@ -1125,6 +1159,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         must keep its sentinel or every tool boundary posts a new message; the
         continuation goes out once via _send_fallback_final."""
         if self._cumulative_transport():
+            self._native_segment_start = len(self._accumulated)
             return
         await self._ceiling_segment_end(tick)
         # If the segment-break edit or send didn't land (flood control / fallback mode, or a

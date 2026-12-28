@@ -80,7 +80,7 @@ afterEach(() => {
 })
 
 describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
-  it('shows a dominant glyph + count roll-up on a collapsed project row without any arc, and hides it when expanded', () => {
+  it('shows a dominant glyph + count roll-up on a collapsed project row and hides it when expanded', () => {
     const running = makeCwdSession('/repo', {
       connection_id: 'studio',
       id: 'proj-running',
@@ -137,7 +137,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const collapsedBtn = collapsed.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(collapsedBtn.dataset.working).toBe('true')
-    expect(collapsedBtn.querySelector('.arc-border.arc-row')).toBeNull()
     const rollup = collapsedBtn.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
     expect(rollup).not.toBeNull()
     expect(rollup.dataset.state).toBe('needs-input')
@@ -150,7 +149,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const expandedBtn = expanded.container.querySelector<HTMLElement>('[data-slot="portal-project-row"]')!
 
     expect(expandedBtn.dataset.working).toBeUndefined()
-    expect(expandedBtn.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedBtn.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
     expect(expandedBtn.getAttribute('aria-label')).toBeNull()
   })
@@ -205,7 +203,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const heading = collapsed.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(heading.dataset.working).toBe('true')
-    expect(heading.querySelector('.arc-border.arc-row')).toBeNull()
     const rollup = heading.querySelector<HTMLElement>('[data-slot="collapsed-live-rollup"]')!
     expect(rollup).not.toBeNull()
     expect(rollup.dataset.state).toBe('needs-input')
@@ -217,7 +214,6 @@ describe('collapsed sidebar containers roll up live work (HADESK-284)', () => {
     const expandedHeading = expanded.container.querySelector<HTMLElement>('[data-slot="agent-heading"]')!
 
     expect(expandedHeading.dataset.working).toBeUndefined()
-    expect(expandedHeading.querySelector('.arc-border.arc-row')).toBeNull()
     expect(expandedHeading.querySelector('[data-slot="collapsed-live-rollup"]')).toBeNull()
   })
 })

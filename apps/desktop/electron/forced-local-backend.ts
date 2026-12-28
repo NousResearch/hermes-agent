@@ -1,13 +1,12 @@
 import { forgetFailedDescriptor } from './backend-descriptor-cache'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
-import { LocalGatewayEnsureError } from './local-gateway'
 
 const SERVICE_RETRY_BASE_MS = 60_000
 const SERVICE_RETRY_MAX_MS = 5 * SERVICE_RETRY_BASE_MS
 const SERVICE_START_REFUSALS = new Set(['service_start_failed', 'service_identity_unverified'])
 
 interface FailedStart {
-  error: LocalGatewayEnsureError
+  error: Error
   delayMs: number
   retryAt: number
 }
@@ -27,16 +26,21 @@ export function createForcedLocalBackendDialer<T>({ pool, start, onError }: Forc
   // Renderer ladders belong to individual windows. Suppress actual starts
   // here, where all windows share this pool, even after a failure evicts it.
   const failures = new Map<string, FailedStart>()
-  return async (profile: string, poolKey: string, { passive = false, retry = false } = {}) => {
+  return (profile: string, poolKey: string, { passive = false, retry = false } = {}): Promise<T> => {
     const existing = pool.get(poolKey)
-    if (existing) {
+    if (existing?.connectionPromise) {
       return existing.connectionPromise
     }
 
-    assertNotPassiveSpawn(passive, poolKey)
+    // Keep this a rejected Promise for IPC callers, without wrapping and losing the shared dial.
+    try {
+      assertNotPassiveSpawn(passive, poolKey)
+    } catch (error) {
+      return Promise.reject(error)
+    }
     const previous = failures.get(poolKey)
     if (!retry && previous && Date.now() < previous.retryAt) {
-      throw previous.error
+      return Promise.reject(previous.error)
     }
 
     const entry: ForcedLocalPoolEntry<T> = { connectionPromise: null, remoteBaseUrl: null }
@@ -50,7 +54,9 @@ export function createForcedLocalBackendDialer<T>({ pool, start, onError }: Forc
       error => {
         if (
           pool.get(poolKey) === entry &&
-          error instanceof LocalGatewayEnsureError &&
+          error instanceof Error &&
+          'reasonCode' in error &&
+          typeof error.reasonCode === 'string' &&
           SERVICE_START_REFUSALS.has(error.reasonCode)
         ) {
           const delayMs = previous ? Math.min(SERVICE_RETRY_MAX_MS, previous.delayMs * 2) : SERVICE_RETRY_BASE_MS

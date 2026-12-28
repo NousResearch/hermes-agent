@@ -18,8 +18,9 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
-from agent.turn_context_compaction import _refund_api_call
+from agent.compaction.turn.preflight_flow import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
+from agent.compaction.context_accounting import release_discarded_reply
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -127,7 +128,7 @@ def _retry_empty(
         n, budget, wait_time, agent.model,
     )
     _budget_note = (
-        " — high-cost request, reduced retry budget"
+        " — large request, reduced retry budget"
         if budget < _empty_guard.DEFAULT_EMPTY_RETRY_BUDGET else ""
     )
     agent._buffer_diagnostic_status(
@@ -153,11 +154,11 @@ def _terminal_empty(agent: Any, assistant_message: Any, finish_reason: str, mess
     """Retries and fallback exhausted: persist the ``(empty)`` sentinel row and return the
     delivery text. Reasoning is never copied into the delivery text here — the persisted row
     keeps the sentinel so later "continue" turns don't replay it and loop on empties."""
-    _streak_cost = _empty_guard.streak_cost_usd(agent)
-    if _streak_cost is not None:
+    _streak_tokens = _empty_guard.streak_input_tokens(agent)
+    if _streak_tokens:
         agent._buffer_diagnostic_status(
-            f"ℹ️ Estimated cost of these empty attempts: ~${_streak_cost:.2f} (input tokens are billed "
-            f"per attempt even when no answer is produced)"
+            f"ℹ️ These empty attempts sent {_streak_tokens:,} input tokens (input counts toward your usage "
+            f"on every attempt, even when no answer is produced)"
         )
     agent._flush_status_buffer()
     reasoning_text = agent._extract_reasoning(assistant_message)
@@ -260,6 +261,7 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     # gateway keeps treating it as silence and the wire keeps alternating.
     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
     assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
+    assistant_msg["display_kind"] = "hidden"
     append_message(messages, assistant_msg)
     return True
 
@@ -272,13 +274,16 @@ def recover_empty_response(
 ) -> EmptyResponseVerdict:
     """Recover without storing failed reasoning or synthetic conversation turns."""
     from agent.conversation_loop import (
-        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE, _sync_failover_system_message,
+        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE,
     )
 
     _turn_exit_reason = turn_exit_reason
     _preflight_compression_blocked = preflight_compression_blocked
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> EmptyResponseVerdict:
+        if action == "continue":
+            # Retried without appending this reply: its output must not stay in the context anchor.
+            release_discarded_reply(agent, messages)
         return EmptyResponseVerdict(
             action=action, result=result, final_response=final_response,
             turn_exit_reason=_turn_exit_reason, active_system_prompt=active_system_prompt,
@@ -381,7 +386,6 @@ def recover_empty_response(
         )
         agent._buffer_diagnostic_status("⚠️ Model returning empty responses — " "switching to fallback provider...")
         if agent._try_activate_fallback():
-            active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
             agent._empty_content_retries = 0
             agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
             logger.info(

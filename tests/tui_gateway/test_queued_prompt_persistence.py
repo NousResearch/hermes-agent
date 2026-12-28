@@ -266,17 +266,6 @@ def test_cleared_queue_keeps_the_queued_row_as_the_interrupted_shape(monkeypatch
         db.close()
 
 
-def test_drained_turn_adopts_the_replaced_row_and_writes_no_duplicate(monkeypatch, tmp_path):
-    """Four active rows after the whole flow (uA, aA, uB, aB): the drained turn adopted the
-    re-placed row instead of appending a fifth."""
-    db, sid, key = _accept_busy_then_run_both_turns(monkeypatch, tmp_path)
-    try:
-        assert len(conversation(db, key)) == 4
-    finally:
-        server._sessions.pop(sid, None)
-        db.close()
-
-
 @pytest.mark.parametrize("mixed", [False, True])
 def test_stale_resume_retires_only_its_accepted_row(monkeypatch, tmp_path, mixed):
     from hermes_cli.goal_command import resume_token

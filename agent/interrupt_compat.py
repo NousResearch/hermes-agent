@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
+import logging
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _accepts_keyword(callable_obj: Any, name: str) -> bool:
@@ -66,3 +70,16 @@ def request_hard_interrupt(
     else:
         interrupt(message, **kwargs)
     return True
+
+
+def request_children_hard_interrupt(agent: Any) -> None:
+    """Stop only the children *agent* registered (background reviews, plugin session forks), never
+    *agent* itself: they can outlive its turn, which a caller has already seen return."""
+    lock = getattr(agent, "_active_children_lock", None)
+    with lock if lock is not None else contextlib.nullcontext():
+        children = list(getattr(agent, "_active_children", None) or ())
+    for child in children:
+        try:
+            request_hard_interrupt(child)
+        except Exception:  # health: allow BLE001 -- one child's failure must not spare its siblings
+            logger.debug("Failed to interrupt a child of a returned turn", exc_info=True)

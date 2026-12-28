@@ -76,6 +76,10 @@ class PluginRegistration:
 class PluginLedgerMixin:
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
+    _unload_generation: int
+    _plugin_loaded_listeners: list[Callable]
+    _plugins_reloaded_listeners: list[Callable]
+    _stop_event_worker: Callable[[], None]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -270,12 +274,28 @@ class PluginLedgerMixin:
         with self._discovery_lock, _plugin_home_scope(self._name_leading_here() or self.home_path):
             return self._unload_scoped(plugin)
 
+    def finalize(self) -> None:
+        """The profile is gone: unload everything, then end what an unload keeps for the next load (listeners, the
+        live hosts, the event and stream workers, the plugin host process)."""
+        from agent.plugin_stream_hooks import stop_dispatchers_of
+        callbacks = [callback for hooks in list(self._hooks.values()) for callback in list(hooks)]
+        self.unload()
+        self._plugin_loaded_listeners.clear()
+        self._plugins_reloaded_listeners.clear()
+        self._gateway_message_injector = self._tui_message_injector = None
+        self._stop_event_worker()
+        stop_dispatchers_of(callbacks)
+        host = getattr(self, "_plugin_host_instance", None)
+        if host is not None and host.pid is not None:
+            host.shutdown()
+
     def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
         """Unload one plugin (or all when ``plugin=None``, as force rediscovery does). Every ledger registration
         — including on_unload callbacks and supervised tasks — is disposed in reverse acquisition order with
         identity-conditional inverses. Returns ``True`` when anything was found."""
         unload_all = plugin is None
         if unload_all:
+            self._unload_generation += 1
             target_keys = set(self._ownership_ledger) | set(self._plugins)
             registrations = list(self._registration_order)
         else:

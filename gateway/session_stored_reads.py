@@ -73,8 +73,10 @@ def _readable_target(connection, ref, params):
     judged at its compression tip by the rule the stored feed lists it by and a resume adopts it by,
     and is never adopted."""
     authority = connection.authority
+    from gateway.session_local_migration import local_segment_owner
+    read_ref = local_segment_owner(authority, connection.actor, ref)
     try:
-        authorize(connection, ref, params, 'session:read')
+        authorize(connection, read_ref, params, 'session:read')
     except AuthorityRefusal as exc:
         from gateway.session_listing import legacy_readable
         if exc.reason != 'not_found':
@@ -84,7 +86,7 @@ def _readable_target(connection, ref, params):
             raise
         return tip
     from gateway.session_local_recovery import transcript_target
-    return transcript_target(authority, ref)
+    return transcript_target(authority, read_ref)
 
 
 def _uint(value):

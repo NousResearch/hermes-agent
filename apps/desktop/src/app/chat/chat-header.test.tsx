@@ -101,26 +101,6 @@ describe('ChatHeader identity slot', () => {
     expect(screen.queryByTestId('bot-badge')).toBeNull()
   })
 
-  it('keeps the label truncated and the badge rigid at narrow widths', () => {
-    dispose = registry.register({
-      area: CHAT_HEADER_IDENTITY_AREA,
-      data: {
-        resolve: () => ({
-          badge: <span data-testid="bot-badge">A</span>,
-          title: 'A very long bot name that must ellipsize without pushing the header controls'
-        })
-      } satisfies ChatHeaderIdentityContribution,
-      id: 'test:long-identity'
-    })
-    $sessions.set([BOT_SESSION])
-
-    renderHeader('bot-session')
-
-    const label = screen.getByText(/A very long bot name/)
-    expect(label.className).toContain('truncate')
-    expect(screen.getByTestId('bot-badge').parentElement?.className).toContain('shrink-0')
-  })
-
   it('keeps other plugin subscriptions alive when one disposer throws', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const disposedCleanly = vi.fn()

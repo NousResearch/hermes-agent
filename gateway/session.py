@@ -2,7 +2,9 @@
 explicit resets and the dynamic "Current Session Context" system prompt section."""
 
 import asyncio
+import functools
 import hashlib
+import inspect
 import logging
 import os
 import json
@@ -17,7 +19,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, transport_profile_of
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, replace_source, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -104,6 +106,9 @@ class SessionSource:
     # The adapter declares this chat's session shared by every participant even though the
     # sender id is kept (Telegram observe mode: commands keep user_id for slash access checks).
     shared_session: bool = False
+    # Wire-INVISIBLE: ``shared_session`` is the adapter's cautious guess for this message (a member
+    # lookup failed), not a fact about the chat, so it is never saved on a route.
+    shared_session_assumed: bool = field(default=False, repr=False, compare=False)
     # Wire-INVISIBLE trust signal (never in to_dict/from_dict, so a peer cannot forge it): came
     # over the authenticated relay WebSocket. ``platform`` is the UNDERLYING platform, not
     # ``relay``, so authz must key upstream trust off THIS flag.
@@ -164,7 +169,7 @@ class SessionSource:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionSource":
-        plain = {
+        plain: dict[str, Any] = {
             name: data.get(name)
             for name in cls._ALWAYS_FIELDS[1:] + cls._OPTIONAL_PRE_SCOPE + cls._OPTIONAL_POST_SCOPE + cls._OPTIONAL_TAIL
             if name != "chat_type"
@@ -886,6 +891,8 @@ class _RouteDecision:
     # Healthy-path saves take the single-row UPSERT fast path; structural
     # transitions (recover/create) keep the full rewrite.
     metadata_only_save: bool = False
+    # The save would only advance updated_at (no origin / receiving-bot repair, no heal).
+    touch_only: bool = False
     needs_recover: bool = False
     # Auto-reset bookkeeping: reason (None = no auto-reset), whether the ended
     # session had activity, and its id (predecessor to end + continuity hint).
@@ -904,6 +911,28 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
+def _offload_store_call(sync):
+    @functools.wraps(sync, updated=())  # no __dict__ copy: a Mock's internals must not leak in
+    async def offloaded(*args, **kwargs):
+        return await asyncio.to_thread(sync, *args, **kwargs)
+
+    return offloaded
+
+
+_OFFLOADED_STORE_CALL_CODE = _offload_store_call(lambda: None).__code__
+
+
+def session_store_sync_target(operation):
+    """The sync store method behind an unmodified AsyncSessionStore call, else None.
+
+    Setup callers run the target on their own pool; anything else (a monkeypatched async override,
+    or a decorator around the call) must be awaited as-is.
+    """
+    if getattr(operation, "__code__", None) is not _OFFLOADED_STORE_CALL_CODE:
+        return None
+    return getattr(operation, "__wrapped__", None)
+
+
 class AsyncSessionStore:
     """Async boundary for the synchronous, thread-safe SessionStore."""
 
@@ -912,13 +941,10 @@ class AsyncSessionStore:
 
     def __getattr__(self, name: str):
         attr = getattr(self._store, name)
-        if not callable(attr):
+        if not callable(attr) or inspect.iscoroutinefunction(attr):
+            # An async override patched onto the sync store is already non-blocking: await it as-is.
             return attr
-
-        async def _offloaded(*args, **kwargs) -> Any:
-            return await asyncio.to_thread(attr, *args, **kwargs)
-
-        return _offloaded
+        return _offload_store_call(attr)
 
 
 class SessionStore(
@@ -1014,10 +1040,14 @@ class SessionStore(
 
     def get_or_create_session(
         self, source: SessionSource, force_new: bool = False, touch_activity: bool = True,
+        persist_touch: bool = True,
     ) -> SessionEntry:
         """Single-flight session lookup/create per routing key: overlapping calls for one key (even
         concurrent ``force_new``) share the owner's result so only one transition and SQLite row is
-        created. ``touch_activity=False`` (internal events) preserves the user-activity clock."""
+        created. ``touch_activity=False`` (internal events) preserves the user-activity clock.
+        ``persist_touch=False`` keeps a plain activity touch (updated_at only) in memory: the
+        caller's next write of this route (a turn's crash marker) carries it, or the caller saves
+        it. A touch that also repairs a missing origin or receiving bot is saved at once."""
         if detached_route_of(source):
             from gateway.session_detached import detached_entry
             return detached_entry(self, source)
@@ -1036,13 +1066,17 @@ class SessionStore(
             if slot.error is not None:
                 raise slot.error
             assert slot.result is not None
-            if touch_activity:
+            if touch_activity and persist_touch:
                 self.update_session(slot.result.session_key)
+            elif touch_activity:  # the owner's flight saved any repair; the plain touch waits too
+                with self._lock:
+                    if (live := self._entries.get(slot.result.session_key)) is not None:
+                        live.updated_at = _now()
             return slot.result
 
         try:
             slot.result = self._get_or_create_session_impl(
-                source, force_new=force_new, touch_activity=touch_activity,
+                source, force_new=force_new, touch_activity=touch_activity, persist_touch=persist_touch,
             )
             return slot.result
         except BaseException as exc:
@@ -1055,12 +1089,16 @@ class SessionStore(
 
     def _get_or_create_session_impl(
         self, source: SessionSource, force_new: bool = False, touch_activity: bool = True,
+        persist_touch: bool = True,
     ) -> SessionEntry:
         """One routing transition for the single-flight owner. All blocking I/O (SQLite SELECTs,
         index rewrite + fsync, recovery queries) runs *outside* ``self._lock``, which protects
         only ``_entries`` / ``_loaded`` mutations."""
         session_key = self._generate_session_key(source)
         now = _now()
+        # Everything below saves *source*; a guess would outlive the message it was made for.
+        if source.shared_session_assumed:
+            source = replace_source(source, shared_session=False, shared_session_assumed=False)
         if not force_new:
             self._adopt_legacy_slack_entry(source, session_key)
 
@@ -1093,6 +1131,8 @@ class SessionStore(
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
+        if decision.touch_only and not persist_touch:
+            decision.needs_save = decision.metadata_only_save = False
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
         if decision.restore_owner is not None:
@@ -1175,6 +1215,7 @@ class SessionStore(
                 decision.needs_recover = True
             else:
                 # Internal/system events preserve the user-activity clock.
+                before = (entry.origin, entry.transport_profile)
                 if touch_activity:
                     entry.updated_at = now
                 # Creation is the only other writer of origin, so an entry persisted without one
@@ -1182,6 +1223,13 @@ class SessionStore(
                 # inbound turn on this very route fills it.
                 if touch_activity and entry.origin is None:
                     entry.origin = source
+                # A "dm" key says nothing about how many people share the chat: only the adapter's flag
+                # does, and it can arrive after the route was saved (an adapter that starts to set it,
+                # a direct room that grew). Turns rebuilt from the origin must see it too. A new object,
+                # or the comparison below misses the change and the route is not saved.
+                elif (touch_activity and (origin := entry.origin) is not None and source.chat_type == "dm"
+                      and source.shared_session and not origin.shared_session):
+                    entry.origin = replace_source(origin, shared_session=True)
                 decision.entry = entry
                 decision.needs_save = touch_activity or healed
                 decision.metadata_only_save = touch_activity and not healed
@@ -1190,6 +1238,7 @@ class SessionStore(
                 # after a restart. Its next inbound turn records the bot that verifiably received it.
                 if touch_activity and entry.transport_profile is None:
                     entry.transport_profile = transport_profile_of(source)
+                decision.touch_only = decision.metadata_only_save and before == (entry.origin, entry.transport_profile)
         return decision
 
     def _route_recover(

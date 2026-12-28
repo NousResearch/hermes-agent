@@ -371,3 +371,135 @@ def _resolve_external_process_runtime(provider: str, requested_provider: str) ->
     return rp._runtime(provider, "chat_completions", creds.get("base_url", "").rstrip("/"), creds.get("api_key", ""),
                        command=creds.get("command", ""), args=list(creds.get("args") or []),
                        source=creds.get("source", "process"), requested_provider=requested_provider, **pooled)
+
+
+# ── Read-only endpoint preview ─────────────────────────────────────────────────────────────
+
+
+def preview_base_url(requested: str, model: str, config: dict[str, Any]) -> str:
+    """The endpoint :func:`~hermes_cli.runtime_provider.resolve_runtime_provider` picks for *requested* and *model*
+    under *config*, or "" when that is not certain. Mints no token, picks no pool row and contacts no endpoint.
+
+    A caller may send the user's key there. So this walks the ladder's rungs with their own URL rules, and answers
+    only when every login the ladder could pick leads to the same endpoint.
+    """
+    rp = _rp()
+    requested = (requested or "").strip().lower()
+    if requested in ("", "auto", "moa", *rp._VERTEX_NAMES) or not model:
+        return ""
+    section = config.get("model")
+    try:
+        # With a model set, no rung asks a local server which one it has loaded.
+        with rp.frozen_runtime_config({**config, "model": {**(section if isinstance(section, dict) else {}), "default": model}}):
+            rp._raise_if_provider_disabled(requested)
+            urls = _preview_candidates(rp, requested, model)
+    except (rp.AuthError, OSError, ValueError):  # unreadable login store, malformed URL, unknown or disabled provider
+        return ""
+    return urls.pop() if len(urls) == 1 else ""
+
+
+def _preview_candidates(rp, requested: str, model: str) -> set[str]:
+    """Every endpoint a rung or login could give *requested*. "" stands for one that is not known here."""
+    model_cfg = rp._get_model_config()
+    # On this opt-in codex calls the endpoint in its own config, for its own providers and for named entries.
+    codex = str(model_cfg.get("openai_runtime") or "").strip().lower() == "codex_app_server"
+    if codex and requested in ("openai", "openai-codex"):
+        return {""}
+    if requested != "azure-foundry":  # that rung comes before the named entries
+        if entry := rp._get_named_custom_provider(requested, resolve_credentials=False):
+            named = rp._normalize_custom_provider_name(requested) != "custom"  # codex has no id for a bare `custom`
+            return {""} if codex and named else _preview_named(rp, requested, model, entry)
+        if requested in rp._LLAMACPP_ALIASES:
+            return {""}  # the managed server
+        expanded, direct = rp.expand_direct_api_alias(requested, None)
+        if direct:
+            return {direct.rstrip("/")}
+        requested = expanded or requested
+    route = rp.resolve_provider(requested)
+    if codex and route == "openai-codex":
+        return {""}
+    if route == "custom":
+        url, configured, *_ = _openrouter_endpoint(route, model_cfg, None)
+        known = configured or get_secret_str("CUSTOM_BASE_URL", "").strip()
+        # A login stored for the bare `custom` route answers before the endpoint above, at its own URL.
+        rows = [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+        return {rp._runtime(route, "", url, "")["base_url"] if known else "",
+                *(_preview_login(rp, route, model, model_cfg, row) for row in rows)}
+    if route == "openrouter":
+        fallback = _openrouter_endpoint(requested, model_cfg, None)[0]
+        pooled = rp._openrouter_should_use_pool(requested, model_cfg, None, None)
+        return {fallback} | (_preview_logins(rp, route, model, model_cfg, "") if pooled else set())
+    if route == "bedrock":
+        return _preview_bedrock(rp, model)
+    registered = rp.PROVIDER_REGISTRY.get(route)
+    if registered is None:
+        return {""}
+    env_url = (rp._qwen_base_url() if route == "qwen-oauth" else rp.provider_env_base_url(registered)).rstrip("/")
+    default = (registered.inference_base_url or "").rstrip("/")
+    saved = rp._config_base_url_for_provider(model_cfg, route)
+    if _derives_endpoint(route, bool(saved), bool(env_url)):
+        return {""}
+    if requested == "azure-foundry":  # its rung reads no login
+        return {_preview_login(rp, route, model, model_cfg, {"base_url": env_url})}
+    urls = _preview_logins(rp, route, model, model_cfg, env_url)
+    host = base_url_hostname(saved)
+    # A URL left over from another provider. xai-oauth is not judged: its rung only takes xAI's own hosts.
+    leftover = (route != "xai-oauth" and host != base_url_hostname(default) and host in map(base_url_hostname, urls)
+                and rp._is_other_provider_inference_host(route, saved))
+    return {""} if leftover else urls
+
+
+def _preview_named(rp, requested: str, model: str, entry: dict[str, Any]) -> set[str]:
+    """A ``providers:`` entry's endpoint. OpenCode moves ``/v1`` by model, but only off the credential-pool path."""
+    from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
+    from hermes_cli.runtime_provider_custom import _opencode_family_for_custom
+
+    url = rp._runtime("custom", "", str(entry["base_url"]).rstrip("/"), "")["base_url"]
+    family = _opencode_family_for_custom(requested, url)
+    if family is None or entry.get("api_mode"):
+        return {url}
+    return {url, *(normalize_opencode_base_url(family, opencode_model_api_mode(family, name), url)
+                   for name in (model, str(entry.get("model") or "")) if name)}
+
+
+def _preview_bedrock(rp, model: str) -> set[str]:
+    from agent.bedrock_adapter import bedrock_openai_base_url, bedrock_openai_uses_mantle, resolve_bedrock_runtime_region
+
+    if not bedrock_openai_uses_mantle(model) or rp.auth_mod.read_credential_pool("bedrock"):
+        return {""}
+    return {bedrock_openai_base_url(resolve_bedrock_runtime_region())}
+
+
+def _derives_endpoint(route: str, saved: bool, from_env: bool) -> bool:
+    """Whether *route*'s profile picks its endpoint from the key. A *saved* URL replaces only the registry default,
+    so it does not settle the endpoint of a provider whose pool rows are seeded with the one their key gives. A URL
+    *from_env* does, unless the profile seeds its own rows: it may give each one an endpoint of its account."""
+    from agent.credential_pool.seeding import _ENV_SEED_PROFILE_BASE_URL
+    from providers import get_provider_profile
+    from providers.base import ProviderProfile
+
+    kind = type(get_provider_profile(route) or ProviderProfile(route))
+    if kind.seed_pool_credentials is not ProviderProfile.seed_pool_credentials:
+        return True
+    if from_env:
+        return False
+    return route in _ENV_SEED_PROFILE_BASE_URL if saved else kind.runtime_base_url is not ProviderProfile.runtime_base_url
+
+
+def _preview_logins(rp, route: str, model: str, model_cfg: dict[str, Any], env_url: str) -> set[str]:
+    """The endpoint of *route*'s environment key, of each stored pool row and of its sign-in."""
+    logins = [{"base_url": env_url, "source": "env:"}]
+    logins += [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+    state = rp.auth_mod.get_provider_auth_state(route) or {}
+    if own := state.get("inference_base_url") or state.get("base_url"):
+        logins.append({"base_url": own, "inference_base_url": own})
+    return {_preview_login(rp, route, model, model_cfg, login) for login in logins}
+
+
+def _preview_login(rp, route: str, model: str, model_cfg: dict[str, Any], login: dict[str, Any]) -> str:
+    """The URL half of ``_resolve_runtime_from_pool_entry`` for one stored login."""
+    from agent.credential_pool import PooledCredential
+
+    entry = PooledCredential.from_dict(route, login)
+    api_mode, url = rp._pool_entry_mode_and_url(route, entry, model_cfg, model, rp._pool_entry_base_url(entry).rstrip("/"))
+    return str(rp._runtime(route, api_mode, rp._finalize_base_url(route, api_mode, url), "")["base_url"] or "").rstrip("/")

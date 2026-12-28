@@ -337,6 +337,8 @@ async function assertWindowsRemoteInstallUpdateClear(ssh, hermesHome, python = '
         : 'The remote Hermes update marker is unreadable or malformed; refusing SSH startup.'
   )
 
+  // Proof that an update is running, unlike a marker nobody could judge (ssh-machine-updating.ts).
+  error.updateRunning = Boolean(live) || observation === 'HELD'
   error.kind = 'update-in-progress'
   throw error
 }

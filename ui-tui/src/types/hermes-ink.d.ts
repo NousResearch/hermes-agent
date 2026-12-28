@@ -91,6 +91,9 @@ declare module '@hermes/ink' {
     readonly getViewportHeight: () => number
     readonly getViewportTop: () => number
     readonly getLastManualScrollAt: () => number
+    readonly getScrollIntent: () => number
+    readonly getViewportWidth: () => number
+    readonly restoreScrollTop: (y: number) => void
     readonly isSticky: () => boolean
     readonly subscribe: (listener: () => void) => () => void
     readonly setClampBounds: (min: number | undefined, max: number | undefined) => void

@@ -115,6 +115,15 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('shows the selected route when the last response used a fallback', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    ...OPTIONS,
+    serving_fallback: { model: 'Hermes-4.5', provider: 'nous' }
+  })
+  renderPicker({ currentModel: 'Hermes-4.5', currentProvider: 'nous', sessionId: 's' })
+  expect(await screen.findByText(/Qwen3\.6-27B-UD-Q4_K_XL · llamacpp/)).toBeTruthy()
+})
+
 it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
   vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
   const onOpenChange = vi.fn()
@@ -155,6 +164,44 @@ describe('persistent pooled usage in the dialog', () => {
     expect(requestModelOptions).toHaveBeenCalledTimes(1)
     expect(screen.queryByText(/% remaining/)).toBeNull()
   })
+
+  it('fills in account readings that arrive after the picker opened, then stops asking', async () => {
+    const pool = (state: 'limited' | 'unknown'): ModelOptionProvider => ({
+      models: ['gpt-test'],
+      name: 'OpenAI Codex',
+      slug: 'openai-codex',
+      usage: {
+        accounts: ['one', 'two'].map(label => ({
+          id: label,
+          label,
+          state,
+          resets_at: null,
+          windows: state === 'limited' ? [{ label: 'Weekly', used_percent: 100 }] : []
+        }))
+      }
+    })
+
+    vi.mocked(requestModelOptions)
+      .mockResolvedValueOnce({ providers: [pool('unknown')] })
+      .mockResolvedValue({ providers: [pool('limited')] })
+    renderPicker()
+    expect(await screen.findByText('2 accounts')).toBeTruthy()
+    // Every account reads as limited once the reading lands, so the chip itself changes.
+    expect(await screen.findByText('Limited', undefined, { timeout: 10_000 })).toBeTruthy()
+    expect(requestModelOptions).toHaveBeenCalledTimes(2)
+    await new Promise(resolve => setTimeout(resolve, 3_500))
+    expect(requestModelOptions).toHaveBeenCalledTimes(2)
+  }, 15_000)
+
+  it('fills in a single login whose first reading was still pending', async () => {
+    const single: ModelOptionProvider = { models: ['gpt-test'], name: 'OpenAI Codex', slug: 'openai-codex' }
+
+    vi.mocked(requestModelOptions)
+      .mockResolvedValueOnce({ providers: [{ ...single, usage_pending: true }] })
+      .mockResolvedValue({ providers: [{ ...single, usage: { windows: [{ label: 'Weekly', used_percent: 8 }] } }] })
+    renderPicker()
+    expect(await screen.findByText('92% left', undefined, { timeout: 10_000 })).toBeTruthy()
+  }, 15_000)
 
   it('fetches on-demand usage once, merges it by slug and never selects from the popover', async () => {
     const onSelect = vi.fn()
@@ -741,6 +788,24 @@ describe('ModelPickerDialog search ranking', () => {
       const rows = screen.getAllByRole('option').map(el => el.textContent?.trim())
 
       expect(rows).toEqual(expected)
+    })
+  })
+
+  // The ranker took each query letter at its first occurrence, so `opus` and
+  // `opus55` were scattered over `anthropic`/`claude` and Sonnet came first.
+  it.each(['opus', 'opus55'])('puts the model named by %s first', async query => {
+    const catalog = ['qwen/qwen3-coder-plus', 'cohere/command-a-plus', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5']
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'qwen/qwen3-coder-plus', currentProvider: 'openrouter' })
+    await screen.findByText('qwen/qwen3-coder-plus')
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } })
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option')[0]?.textContent?.trim()).toBe('anthropic/claude-opus-5.5')
     })
   })
 

@@ -5,6 +5,11 @@ sidebar_label: Delegation provider plugins
 
 # Delegation Provider Plugins
 
+:::caution[Legacy native API]
+`ctx.register_delegation_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` with [`DelegationProvider`](./plugins/sdk/providers.md#delegation-provider); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 A delegation provider decides **how each `delegate_task` task becomes a child run**: which model,
 provider, endpoint and reasoning effort the subagent uses, or which Hermes agent it runs as. It can
 also add per-task parameters to the `delegate_task` schema, such as an enum of agent names or of
@@ -197,6 +202,9 @@ session with /new.
 ```
 
 A parameter no installed backend declares is refused the same way, with "Resend it without ..." first.
+
+`model` and `provider` are reserved, so no backend can declare them. A call naming one that differs from what a task's
+resolved route runs on is refused as a whole, before any subagent starts; restating the resolved value is accepted.
 
 ## Prompt caching
 

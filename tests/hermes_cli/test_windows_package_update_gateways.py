@@ -3,6 +3,8 @@
 import json
 import shutil
 import subprocess
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -58,6 +60,52 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
         "gateways": [{"pid": 41, "started": 1041.0, "profile": "default", "home": str(tmp_path / "default"),
                       "paused": True, "sessions_only": False, "idle_exit": False, "waiting_on": 1}],
     }
+
+
+def test_active_work_names_only_what_the_pause_would_wait_for_and_pauses_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", {
+        41: PAYLOAD_PYTHON, 42: r"C:\hermes\venv\Scripts\python.exe", 43: PAYLOAD_PYTHON}.get)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default"),
+        _gateway(42, "work", tmp_path / "work"),
+        _gateway(43, "stuck", tmp_path / "stuck"),
+    ])
+    # Python and the scan took 0.7 of the five seconds Desktop waits.
+    monkeypatch.setattr(release, "_process_started", lambda pid: time.time() - 0.7)
+    asked = []
+    both = threading.Barrier(2, timeout=10)  # a gateway that never answers leaves the other its time
+
+    def control(home, verb, *, timeout):
+        asked.append((Path(home).name, verb))
+        both.wait()
+        assert timeout < 4.3
+        if Path(home).name == "stuck" or timeout < 3.5:  # the busy one takes that long to answer
+            return None
+        return {"pid": 41, "active_work": [{"kind": "chat", "session": "local-1", "elapsed_s": 5, "pid": 41}]}
+
+    monkeypatch.setattr(gateway.control_socket, "query_gateway_control", control)
+
+    assert release.main(["active-work"]) == 0
+
+    work = json.loads(capsys.readouterr().out)["active_work"]
+    assert [(unit["kind"], unit["session_id"]) for unit in work] == [("chat", "local-1")]
+    assert sorted(asked) == [("default", "active-work"), ("stuck", "active-work")]
+
+
+def test_active_work_gives_a_lone_gateway_all_the_time_that_is_left(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_process_started", lambda pid: time.time() - 1.2)
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
+        _gateway(41, "default", tmp_path / "default")])
+    monkeypatch.setattr(gateway.control_socket, "query_gateway_control", lambda home, verb, *, timeout: {
+        "pid": 41, "active_work": [{"kind": "chat", "session": "local-1", "pid": 41}]} if timeout > 3.5 else None)
+
+    assert release.main(["active-work"]) == 0
+    assert len(json.loads(capsys.readouterr().out)["active_work"]) == 1
 
 
 def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeypatch):

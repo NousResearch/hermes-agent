@@ -233,7 +233,7 @@ def test_a_tail_that_fits_the_budget_still_anchors_the_active_request() -> None:
 def test_active_request_survives_repeated_compaction_and_restart(tmp_path) -> None:
     # Fallback compaction (no LLM summary) + SQLite reload between cycles:
     # the active request must be recognized from persisted content alone.
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from persistence.conversation.messages import NewMessage
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
@@ -513,7 +513,7 @@ def _plain_text_oversized_region() -> list[dict]:
 @pytest.mark.parametrize(
     ("build", "allow_split_turn"),
     [
-        # Rolling micro-compaction consumes complete exchanges only (allow_split_turn=False).
+        # A caller that consumes complete exchanges only (allow_split_turn=False).
         (_textless_oversized_turn, False),
         # Stale thinking never reaches the wire on this route, so the escape must price the
         # region like the walk does (#84371) and not drop a reply that fits (#29824).

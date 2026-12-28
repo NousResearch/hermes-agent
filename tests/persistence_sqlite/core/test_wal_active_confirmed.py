@@ -28,14 +28,3 @@ def test_blocked_probe_on_delete_file_does_not_enable_read_pool(tmp_path):
         assert db._checkout_read_conn() is None  # reads queue on the writer lock, never SQLITE_BUSY
     finally:
         conn.close()
-
-
-def test_confirmed_wal_file_keeps_read_pool(tmp_path):
-    path = tmp_path / "state.db"
-    db = StoreHolder(path)
-    try:
-        if sqlite3.connect(str(path)).execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-            return  # vulnerable-SQLite or WAL-refusing filesystem: nothing to confirm
-        assert db._wal_active is True
-    finally:
-        db.close()

@@ -30,7 +30,7 @@ async function freshStores() {
   // SAFETY: factsSource reads only `mode`; a local connection skips the machine comparison.
   session.$connection.set({ mode: 'local' } as never)
 
-  return { intro, liveSync, presence, run }
+  return { intro, liveSync, presence, run, session }
 }
 
 const ensureProfile = async (): Promise<void> => undefined
@@ -74,13 +74,35 @@ function slowBackend() {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.stubGlobal('hermesDesktop', { localProfile: 'default' })
 })
 
 afterEach(() => {
+  window.localStorage.clear()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
 describe('the launch due check', () => {
+  it('keeps its answer for the next launch, and a run that starts takes it back', async () => {
+    const { presence, run } = await freshStores()
+    expect(presence.onboardingWasNotDue()).toBe(false)
+
+    const backend = slowBackend()
+    const decided = run.decideOnboarding(backend.request, resume, { ensureProfile })
+    backend.answer({ eligible: true, run: false })
+    await decided
+    expect(presence.onboardingWasNotDue()).toBe(true)
+
+    // Local machine's remembered answer never counts when launching onto a remote machine.
+    vi.stubGlobal('hermesDesktop', { localProfile: null })
+    expect(presence.onboardingWasNotDue()).toBe(false)
+    vi.stubGlobal('hermesDesktop', { localProfile: 'default' })
+
+    await run.startOnboarding(backend.request, resume, { ensureProfile, rerun: true })
+    expect(presence.onboardingWasNotDue()).toBe(false)
+  })
+
   it('waits for a slow answer with no client deadline and still opens onboarding', async () => {
     const { run } = await freshStores()
     const backend = slowBackend()
@@ -133,5 +155,41 @@ describe('the launch due check', () => {
     expect(presence.$onboardingDecided.get()).toBe(true)
     run.resetPendingOnboardingDecision()
     expect(presence.$onboardingDecided.get()).toBe(true)
+  })
+
+  it('does not let a remote setup-guide rerun or remote write clear the local start hint', async () => {
+    const { presence, session } = await freshStores()
+    const [{ $shellChoice }, guide] = await Promise.all([import('./shell-variant'), import('./setup-guide')])
+    $shellChoice.set(true)
+
+    presence.rememberOnboardingDue(false)
+    expect(presence.onboardingWasNotDue()).toBe(true)
+
+    const request = vi.fn(async (method: string) => ({ run: method === 'onboarding.set_run' }))
+
+    // Remote launch (localProfile: null).
+    vi.stubGlobal('hermesDesktop', { localProfile: null })
+    session.setConnection({
+      baseUrl: 'https://remote.example',
+      connectionId: 'remote',
+      mode: 'remote',
+      profile: 'default'
+    } as never)
+    expect(await guide.startOnboarding(request as never, { connectionId: 'remote', profile: 'default' })).toBe(true)
+
+    // Local launch targeting a remote registry connection.
+    vi.stubGlobal('hermesDesktop', { localProfile: 'default' })
+    expect(await guide.startOnboarding(request as never, { connectionId: 'remote', profile: 'default' })).toBe(true)
+
+    // Local launch currently viewing an id-less direct remote connection.
+    session.setConnection({ baseUrl: 'https://direct.example', mode: 'remote', profile: 'default' } as never)
+    presence.rememberOnboardingDue(true)
+
+    session.setConnection({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    expect(presence.onboardingWasNotDue()).toBe(true)
+
+    // Rerunning the guide on the local connection itself still clears the local hint.
+    expect(await guide.startOnboarding(request as never, { connectionId: 'local', profile: 'default' })).toBe(true)
+    expect(presence.onboardingWasNotDue()).toBe(false)
   })
 })

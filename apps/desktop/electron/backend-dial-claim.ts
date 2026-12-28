@@ -31,7 +31,7 @@ export function backendDialClaimKey(
   const key = backendScopeKey(connectionId, profile)
   // In mixed mode the bare profile can resolve to the remote primary. A
   // registry-local dial must never settle its claim (or inherit its answer).
-  if (connectionId?.trim() !== LOCAL_CONNECTION_ID) {
+  if (String(connectionId ?? '').trim() !== LOCAL_CONNECTION_ID) {
     return key
   }
   // An explicit retry cannot inherit an automatic cooldown rejection. Both

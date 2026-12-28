@@ -67,3 +67,17 @@ def sync_flushed_message_markers(batch_msgs: list[dict[str, Any]], batch_rows: l
                     written[key] = canonical[key]
                 elif key not in ("role", "content"):
                     written.pop(key, None)
+
+
+def carry_flushed_identity(restored: list[dict[str, Any]], flushed: list[dict[str, Any]]) -> None:
+    """Give a rolled-back transcript the message identity *flushed*, the same list, got when it was written.
+
+    A rotation flushes the parent after its rollback snapshot was taken, and that flush outlives the aborted
+    publication. The restored rows stay unmarked, so a flush to another session still writes them; with their
+    identity the store skips the copy it already holds. Lists that no longer line up are left alone.
+    """
+    if len(restored) != len(flushed) or any(a.get("role") != b.get("role") for a, b in zip(restored, flushed)):
+        return
+    for row, written in zip(restored, flushed):
+        if not row.get(_DB_PERSISTED_MARKER):
+            copy_identity_fields(written, row)

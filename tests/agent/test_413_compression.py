@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 
 
 from agent.context_compressor import SUMMARY_PREFIX, _DB_PERSISTED_MARKER
-from agent.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 import run_agent
@@ -471,7 +471,7 @@ class TestPreflightCompression:
         with (
             patch.object(agent.context_compressor, "compress", side_effect=_fake_compress),
             patch.object(agent, "_build_system_prompt", return_value="new system prompt") as build_prompt,
-            patch("agent.conversation_compression.estimate_request_tokens_rough", return_value=42),
+            patch("agent.compaction.conversation_compression.estimate_request_tokens_rough", return_value=42),
         ):
             compressed, new_system_prompt = agent._compress_context(
                 [{"role": "user", "content": "hello"}],
@@ -502,7 +502,7 @@ class TestPreflightCompression:
         """The compacting status must land BEFORE the first-attempt feasibility probe (live catalog /
         provider lookups): a slow probe otherwise leaves the Desktop working row on a bare spinner with no
         \"Summarizing thread\" label (#111294). The probe's hard rejection still retires the phase."""
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         agent.compression_enabled = True
         agent._compression_feasibility_checked = False
@@ -518,7 +518,7 @@ class TestPreflightCompression:
                          side_effect=lambda a: events.append(("probe", "feasibility"))),
             patch.object(agent.context_compressor, "compress", side_effect=_fake_compress),
             patch.object(agent, "_build_system_prompt", return_value="new system prompt"),
-            patch("agent.conversation_compression.estimate_request_tokens_rough", return_value=42),
+            patch("agent.compaction.conversation_compression.estimate_request_tokens_rough", return_value=42),
         ):
             agent._compress_context([{"role": "user", "content": "hello"}], "system prompt", approx_tokens=1234)
 
@@ -859,6 +859,8 @@ class TestPreflightCompression:
         agent.compression_enabled = True
         agent.context_compressor.context_length = 200_000
         agent.context_compressor.threshold_tokens = 100_000
+        # Isolate the estimate-vs-real-usage preflight gate from a turn-end prepared pass.
+        agent.context_compressor.prepared_compaction = None
 
         big_history = []
         for i in range(20):
@@ -1357,7 +1359,7 @@ class TestPreflightCompression:
         agent.context_compressor.threshold_tokens = 130_000
         # Exercise the idle pass too: it runs before threshold preflight and must honor
         # the same one-response checkpoint latch on a long-idle restored session.
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.context_accounting import capture_usage_anchor, set_usage_anchor
 
         set_usage_anchor(agent, capture_usage_anchor(180_000, 100, history[:1]))
         agent.compression_idle_compact_after_seconds = 1

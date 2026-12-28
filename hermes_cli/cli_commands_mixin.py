@@ -789,11 +789,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # Best-effort chunked copy (a failed copy still yields a usable branch); the api_content
         # sidecar lets the branch's first turn replay the parent's exact wire bytes (warm cache).
         with suppress(Exception):
+            from session_rules.recovery import without_projected_orphans
             self._session_db.append_messages_batch(new_session_id, [
                 {"role": msg.get("role", "user"), "tool_name": msg.get("tool_name") or msg.get("name"),
                  "api_content": extract_api_content_sidecar(msg),
                  **{k: msg.get(k) for k in _BRANCH_COPY_KEYS}, **message_identity(msg, with_tool_uids=True)}
-                for msg in self.conversation_history], chunk_rows=500)
+                for msg in without_projected_orphans(self.conversation_history)], chunk_rows=500)
         with suppress(Exception):
             self._session_db.set_session_title(new_session_id, branch_title)
         # Switch to the new session
@@ -1747,6 +1748,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # A model that declares its levels (#164122) is offered only those.
         from hermes_cli.reasoning_persistent import persistent_rejection
         _base = getattr(self, "base_url", None)
+        from agent.codex_service_tiers import prime_catalog_efforts
+        prime_catalog_efforts(_route[0], _route[1], _base)
         # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
         _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state

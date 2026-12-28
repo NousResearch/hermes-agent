@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
+from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
 from hermes_cli.fallback_config import scoped_fallback_chain
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -58,10 +59,10 @@ def _get_subagent_approval_callback():
         return _subagent_auto_approve
     return _subagent_auto_deny
 
-def _knob(key: str, parse, default, invalid_msg: str):
-    """delegation.<key>, else the default. A config value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the
-    value) and yields the default."""
-    val = _load_config().get(key)
+def _knob(key: str, parse, default, invalid_msg: str, cfg: Optional[dict] = None):
+    """delegation.<key> from ``cfg`` (one already-read section; None reads it now), else the default. A config
+    value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the value) and yields the default."""
+    val = (_load_config() if cfg is None else cfg).get(key)
     if val is None:
         return default
     try:
@@ -91,16 +92,16 @@ def _get_oneshot_max_children() -> int:
 
 
 def _get_prefix_stagger_seconds() -> float:
-    """delegation.prefix_stagger_seconds: longest a batch sibling waits for the first child's response to start so
-    its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
+    """delegation.prefix_stagger_seconds: longest a batch sibling waits for its cache group's first child's
+    response to start so its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
     return _knob(
         "prefix_stagger_seconds", lambda v: min(60.0, max(0.0, float(v))), 0.0,
         "delegation.prefix_stagger_seconds=%r is not a number; the prompt-cache warm-up wait is off",
     )
 
 
-def _get_max_concurrent_children() -> int:
-    """delegation.max_concurrent_children, default 10.
+def _get_max_concurrent_children(cfg: Optional[dict] = None) -> int:
+    """delegation.max_concurrent_children, default 10 (``cfg``: see ``_knob``).
 
     Floor of 1 is the only bound enforced; there is no ceiling.
     """
@@ -108,6 +109,7 @@ def _get_max_concurrent_children() -> int:
         "max_concurrent_children", lambda v: max(1, int(v)),
         _DEFAULT_MAX_CONCURRENT_CHILDREN,
         f"delegation.max_concurrent_children=%r is not a valid integer; using default {_DEFAULT_MAX_CONCURRENT_CHILDREN}",
+        cfg,
     )
     if result > 10:
         _warn_once(
@@ -452,6 +454,8 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_bas
     return _credential_bundle(
         v["model"], provider, v["base_url"], api_key, api_mode,
         _merge_request_overrides(request_overrides, explicit_request_overrides),
+        # The user's name for this endpoint; not on a host that is itself a known other provider.
+        configured_provider=v["provider"] if provider == _RUNTIME_PROVIDER_CUSTOM else None,
     )
 
 def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_base_url: Optional[str] = None) -> dict:
@@ -506,6 +510,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
         command=pinned_command, args=list(runtime.get("args") or []),
+        configured_provider=configured_provider,  # the winner's name: a fallback's own, not the failed primary's
     )
 
     if explicit_base_url and not backup:
@@ -564,16 +569,43 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         )
     return _runtime_provider_credentials(values, explicit_request_overrides)
 
+class UnreadableDelegationConfig(dict):
+    """The ``delegation`` section served when config.yaml exists but could not be read and nothing of it was
+    recovered (no in-process or ``backups/config`` last-known-good): the defaults, which are not the user's
+    choice. Other knobs read it like any dict, as before; a new fan-out refuses on it (``limits_unavailable``)."""
+
+    def __init__(self, data: Any = (), *, reason: str):
+        super().__init__(data)
+        self.reason = reason
+
+
 def _load_config() -> dict:
     """The ``delegation`` config section (read-only — do NOT mutate; no deepcopy, since this runs on
     every get_definitions() rebuild)."""
     try:
         from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly().get("delegation") or {}
-    except Exception:
+        full = load_config_readonly()
+        cfg = full.get("delegation") or {}
+    except Exception as exc:
         logger.debug("delegation config unreadable; using its defaults", exc_info=True)
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+        return UnreadableDelegationConfig(reason=f"{type(exc).__name__}: {exc}")
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if isinstance(full, FailedConfigRead) and full.fallback == "defaults":
+        return UnreadableDelegationConfig(cfg, reason=f"{type(full.read_error).__name__}: {full.read_error}")
+    return cfg
+
+
+def limits_unavailable(cfg: dict) -> Optional[str]:
+    """The refusal for a new fan-out whose limits snapshot *cfg* holds no readable user choice, else None. A
+    missing config.yaml is not this: its defaults are the user's choice."""
+    if not isinstance(cfg, UnreadableDelegationConfig):
+        return None
+    return (
+        f"delegate_task refused: config.yaml could not be read ({cfg.reason}) and no last-known-good copy "
+        "exists, so delegation.max_concurrent_children is unknown. "
+        f"Fix or restore config.yaml (`hermes config check`; backups in {_backups_dir_display()}), "
+        "then retry. No subagent was started."
+    )
 
 # OpenRouter routing filters: inherited from the parent, but reset to these defaults under a pinned provider — parent
 # filters (e.g. only=["Anthropic"]) would silently force the child back onto the parent's provider.
@@ -637,6 +669,36 @@ def _complete_url_override(parent, model, provider, url, key, mode):
     return provider, key, mode
 
 
+class ChildEndpoint(NamedTuple):
+    """The provider identity and endpoint a child is built on."""
+
+    provider: Optional[str]
+    base_url: Optional[str]
+    parent_api_key: Any
+    requested_provider: Optional[str]
+
+
+def child_endpoint(parent_agent, override_provider: Optional[str], override_base_url: Optional[str],
+                   parent_api_key: Any = None, *, acp_command: Optional[str] = None) -> ChildEndpoint:
+    """The child's :class:`ChildEndpoint`: provider/base_url are one bundle, all from the override or all from the
+    parent. Per-field fallback built children like an override provider pointed at the PARENT's endpoint (e.g. one
+    provider's credentials on the parent's Codex URL), which 404s on every request and can't be rescued by the
+    fallback chain, whose dedup matches provider+model and so skips the entry as a self-loop.
+    ``_inherit_parent_endpoint`` recovers the parent's live endpoint (with its key), which is meaningless for a
+    different provider."""
+    provider = override_provider or getattr(parent_agent, "provider", None)
+    base_url = override_base_url
+    if not override_provider and not override_base_url:
+        base_url, parent_api_key = _inherit_parent_endpoint(
+            parent_agent, getattr(parent_agent, "base_url", None), parent_api_key)
+    # A named provider identity is endpoint-scoped. Preserve it only when the
+    # child inherits the exact parent route; an override owns its final identity.
+    requested = provider
+    if not override_provider and not override_base_url and not acp_command:
+        requested = getattr(parent_agent, "requested_provider", None) or provider
+    return ChildEndpoint(provider, base_url, parent_api_key, requested)
+
+
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
@@ -651,20 +713,8 @@ def _resolve_child_runtime(
     effective_model = model or parent_agent.model
     override_provider, override_api_key, override_api_mode = _complete_url_override(
         parent_agent, effective_model, override_provider, override_base_url, override_api_key, override_api_mode)
-    # provider/base_url are one bundle: all from the override, or all from the parent. Per-field fallback built
-    # children like an override provider pointed at the PARENT's endpoint (e.g. one provider's credentials on the
-    # parent's Codex URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
-    # matches provider+model and so skips the entry as a self-loop. _inherit_parent_endpoint recovers the
-    # parent's live endpoint (with its key), which is meaningless for a different provider.
-    if override_provider:
-        effective_provider = override_provider
-        effective_base_url = override_base_url
-    elif override_base_url:
-        effective_provider = getattr(parent_agent, "provider", None)
-        effective_base_url = override_base_url
-    else:
-        effective_provider = getattr(parent_agent, "provider", None)
-        effective_base_url, parent_api_key = _inherit_parent_endpoint(parent_agent, parent_agent.base_url, parent_api_key)
+    effective_provider, effective_base_url, parent_api_key, effective_requested_provider = child_endpoint(
+        parent_agent, override_provider, override_base_url, parent_api_key, acp_command=override_acp_command)
     # api_mode: each provider has its own wire, so a different provider re-derives (None) instead of inheriting (404s
     # otherwise). Nous Portal is dual-wire within one provider (anthropic/* → Messages, else chat_completions), so
     # same-provider inheritance would pin the child on the wrong wire — re-derive.
@@ -700,14 +750,6 @@ def _resolve_child_runtime(
         effective_acp_command, effective_acp_args = None, []
     # A pinned command arrives only with the runtime of the provider that resolved it, so the selected
     # provider (and its api_mode) is kept as is.
-
-    # A named provider identity is endpoint-scoped. Preserve it only when the
-    # child inherits the exact parent route; an override owns its final identity.
-    effective_requested_provider = effective_provider
-    if not override_provider and not override_base_url and not override_acp_command:
-        effective_requested_provider = (
-            getattr(parent_agent, "requested_provider", None) or effective_provider
-        )
 
     # Reasoning: the task route's effort (delegation provider) > delegation.reasoning_effort > parent.
     child_reasoning = _child_reasoning(parent_agent, delegation_cfg, override_reasoning_effort)

@@ -8,17 +8,16 @@ import type { ArtifactRecord as IndexedItem } from '@/app/artifacts/artifact-uti
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { ArtifactPreview } from '@/app/chat/right-rail/preview-artifact'
 import { formatItemTime, ItemThumb, itemTypeTag } from '@/app/library/library-collections'
+import { ShowItemInFolder } from '@/app/library/show-item-in-folder'
 import { Button } from '@/components/ui/button'
 import { PixelIcon } from '@/components/ui/pixel-icon'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ExternalLink, hostPathLabel, urlSlugTitleLabel, useLinkTitle } from '@/lib/external-link'
-import { localPreviewTarget } from '@/lib/local-preview'
 import type { PixelIconName } from '@/lib/pixel-icon-registry'
 import { artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 import { closeChatItems } from '@/store/chat-items'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { openPreview } from '@/store/preview'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
 import { PageTabs } from '../../redesign/page-header'
@@ -30,6 +29,7 @@ import { selectRoutine } from '../../routines/routines-store'
 import { useChatOwner } from '../use-chat-owner'
 
 import { type ChatItemsCopy, type ChatItemsTab, useChatItemsCopy } from './chat-items-copy'
+import { openItemPreview } from './open-item-preview'
 import { type ChatItems, useChatItems } from './use-chat-items'
 
 /** Rows a section of the All view shows before "See all" (1083:8349). */
@@ -90,28 +90,23 @@ function ArtifactRow({ artifact, onOpen }: { artifact: ArtifactRecord; onOpen: (
 }
 
 function FileRow({ chat, item }: { chat: IndexedChat | undefined; item: IndexedItem }) {
-  const open = () => {
-    const target = localPreviewTarget(item.value)
-
-    if (target) {
-      openPreview(target)
-    }
-  }
-
   return (
-    <ItemRow
-      icon={
-        item.kind === 'image' ? (
-          <ItemThumb chat={chat} className="chat-items-thumb" item={item} />
-        ) : (
-          <PixelIcon name="file" />
-        )
-      }
-      meta={`${itemTypeTag(item).toUpperCase()} · ${formatItemTime(item.timestamp)}`}
-      onOpen={open}
-      title={item.label}
-      trailing={<PixelIcon name="chevron-right" />}
-    />
+    <div className="flex items-center [&>.chat-items-row]:min-w-0 [&>.chat-items-row]:flex-1">
+      <ItemRow
+        icon={
+          item.kind === 'image' ? (
+            <ItemThumb chat={chat} className="chat-items-thumb" item={item} />
+          ) : (
+            <PixelIcon name="file" />
+          )
+        }
+        meta={`${itemTypeTag(item).toUpperCase()} · ${formatItemTime(item.timestamp)}`}
+        onOpen={() => void openItemPreview(item)}
+        title={item.label}
+        trailing={<PixelIcon name="chevron-right" />}
+      />
+      <ShowItemInFolder chat={chat} item={item} />
+    </div>
   )
 }
 

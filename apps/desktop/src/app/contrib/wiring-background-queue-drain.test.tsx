@@ -109,7 +109,6 @@ vi.mock('./surfaces', () => ({
   TerminalSurface: () => null
 }))
 vi.mock('../gateway/hooks/use-gateway-boot', () => ({ useGatewayBoot: () => ({}) }))
-vi.mock('../session/hooks/use-context-suggestions', () => ({ useContextSuggestions: () => ({}) }))
 vi.mock('../session/hooks/use-cwd-actions', () => ({ useCwdActions: () => ({}) }))
 vi.mock('../session/hooks/use-hermes-config', () => ({ useHermesConfig: () => ({}) }))
 vi.mock('../session/hooks/use-message-stream', () => ({ useMessageStream: () => ({}) }))
@@ -268,7 +267,7 @@ describe('ContribWiring background queue: independent remote owner', () => {
         </MemoryRouter>
       )
       const shell = container.querySelector<HTMLElement>('[data-testid="wired-shell"]')!
-      const cluster = container.querySelector<HTMLElement>('[data-window-controls]')
+      const cluster = window.document.body.querySelector<HTMLElement>('[data-window-controls]')
 
       expect(shell).not.toBeNull()
       expect(cluster).not.toBeNull()
@@ -278,5 +277,27 @@ describe('ContribWiring background queue: independent remote owner', () => {
     } finally {
       window.hermesDesktop = prior
     }
+  })
+
+  it('does not call complete.path eagerly when switching active sessions', async () => {
+    const requested: string[] = []
+    fixture.requestGateway = vi.fn(async (method: string) => {
+      requested.push(method)
+      return {} as never
+    })
+    $gatewayState.set('open')
+    $activeSessionId.set('rt-a')
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <ContribWiring>{null}</ContribWiring>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await act(async () => {
+      $activeSessionId.set('rt-b')
+      await Promise.resolve()
+    })
+    expect(requested).not.toContain('complete.path')
   })
 })

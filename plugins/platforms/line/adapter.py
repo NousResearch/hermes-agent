@@ -45,7 +45,7 @@ from gateway.platforms.base import (
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
     cache_video_from_bytes_async,
 )
-from gateway.platforms.helpers import MessageDeduplicator, cancel_task
+from gateway.platforms.helpers import STAR_EMPHASIS_RULES, MessageDeduplicator, cancel_task, strip_prose_markdown
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -90,13 +90,10 @@ _FALLBACK_PNG_PREVIEW = bytes.fromhex(
     "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
     "890000000d49444154789c63000100000005000100377a7ff20000000049454e"
     "44ae426082")
-# Markdown LINE can't render, applied in order (code blocks first so their content survives).
+# Markdown LINE can't render, applied in order to the prose around code.
 _MD_STRIP_RULES: tuple[tuple[re.Pattern, Any], ...] = (
-    (re.compile(r"```[a-zA-Z0-9_+-]*\n?(.*?)```", re.DOTALL), lambda m: m.group(1).rstrip("\n")),
-    (re.compile(r"`([^`]+)`"), r"\1"),
     (re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)"), lambda m: f"{m.group(1)} ({m.group(2)})"),
-    (re.compile(r"\*\*(.+?)\*\*"), r"\1"),
-    (re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"), r"\1"),
+    *STAR_EMPHASIS_RULES,
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
     (re.compile(r"^[\s]*[-*+]\s+", re.MULTILINE), "• "))
 
@@ -110,9 +107,13 @@ def strip_markdown_preserving_urls(text: str) -> str:
     """
     if not text:
         return text
-    for pattern, repl in _MD_STRIP_RULES:
-        text = pattern.sub(repl, text)
-    return text
+
+    def strip(prose: str) -> str:
+        for pattern, repl in _MD_STRIP_RULES:
+            prose = pattern.sub(repl, prose)
+        return prose
+
+    return strip_prose_markdown(text, strip)
 
 
 def split_for_line(text: str, max_chars: int = LINE_SAFE_BUBBLE_CHARS) -> list[str]:
@@ -579,11 +580,36 @@ class LineAdapter(BasePlatformAdapter):
             text=text, message_type=_LINE_MESSAGE_TYPES.get(msg_type, MessageType.TEXT), source=source_obj,
             raw_message=event, message_id=message_id, media_urls=media_urls, media_types=media_types))
 
+    async def _may_answer_postback(self, source: dict[str, Any]) -> bool:
+        """The gateway's current verdict for the tapping sender. Postbacks are answered here, not by the
+        gateway's message handler, so this asks for the verdict a message from *source* would get: same
+        user-id fallback, configured bot flag and profile route. No runner, no answer."""
+        runner: Any = self.gateway_runner
+        if runner is None:
+            return False
+        chat_id, chat_type = _resolve_chat(source)
+        sender = self.build_source(chat_id=chat_id, chat_type=chat_type, user_id=source.get("userId", "") or chat_id)
+        identity = self._canonicalize(sender)
+        if sender.profile_route_rejected:
+            return False
+        # Under multiplexing the check prepares the receiving bot's profile itself, and still answers when a
+        # reload invalidates it meanwhile. Only a standalone gateway's check needs a scope (read off the loop).
+        multiplexed = identity is not None and identity.multiplexed
+        try:
+            async with contextlib.nullcontext() if multiplexed else runner._async_profile_scope_for_source(sender):
+                return bool(await runner._authorize_source_prepared(sender))
+        except SystemExit:  # ConfigBackendUnavailable: this tap only, not the webhook's later events or the gateway
+            logger.warning("LINE: cannot check access for a postback; ignoring it", exc_info=True)
+            return False
+
     async def _handle_postback_event(self, event: dict[str, Any]) -> None:
         """User tapped the slow-LLM postback button — deliver the cached payload. READY replies (push
         fallback) and ERROR replies settle the entry; DELIVERED / PENDING just re-issue their notice."""
         reply_token = event.get("replyToken", "")
         chat_id, _ = _resolve_chat(event.get("source") or {})
+        if not await self._may_answer_postback(event.get("source") or {}):
+            logger.info("LINE: ignoring postback from unauthorized source %s", event.get("source"))
+            return
         try:
             parsed = json.loads((event.get("postback") or {}).get("data", "") or "")
         except (TypeError, json.JSONDecodeError):

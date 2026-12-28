@@ -117,6 +117,17 @@ def test_the_owner_stamped_client_is_committed_restored_and_never_a_note(client,
     assert submit_surface_fields({'text': 'x', 'client': client}) == {}
 
 
+def test_hud_origin_belongs_to_a_live_voice_turn_and_survives_the_worker_frame():
+    from gateway.session_surface import admit_surface, restore_surface
+    from persistence.core.errors import AuthorityRefusal
+    spoken = {'surface': 'voice-live', 'hud_origin': True}
+    assert restore_surface(admit_surface(spoken)['surface_v1']) == spoken
+    assert admit_surface(spoken | {'hud_origin': False}) == {'surface_v1': {'surface': 'voice-live'}}
+    for bad in ({'hud_origin': True}, spoken | {'surface': 'desktop'}, spoken | {'hud_origin': 'yes'}):
+        with pytest.raises(AuthorityRefusal):
+            admit_surface(bad)
+
+
 _BAD_CLIENTS = [{'name': 'Not A Name'}, 'hermes-desktop', {'name': 'hermes-desktop', 'extra': 1}]
 
 
@@ -183,7 +194,7 @@ def test_real_daemon_accepts_hud_and_voice_live_submits_and_notes_the_model(tmp_
             sid = created['result']['session_id']
             replies = {}
             for name, extra in (('window', {}), ('hud', {'surface': 'hud'}),
-                                ('voice', {'surface': 'voice-live', 'voice_context': 'User: earlier words'})):
+                                ('voice', {'surface': 'voice-live', 'voice_context': 'User: earlier words', 'hud_origin': True})):
                 replies[name] = await rpc(ws, 'prompt.submit', session_id=sid, submission_id=name, text=name.upper() + '_TURN', **extra)
                 await asyncio.to_thread(_wait_for, lambda: _admissions(home).get(name) == 'terminal')
             return replies

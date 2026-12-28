@@ -6,7 +6,7 @@ import { TimeoutError } from '@/lib/with-timeout'
 import { deferred } from '@/test/deferred'
 import { FakeWebSocket } from '@/test/fake-gateway-socket'
 
-vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setGatewayState: vi.fn() }))
+vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setComposerSelectionOwner: vi.fn(), setGatewayState: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 vi.mock('@/store/session-states', () => ({
   reconcileBusyStatesOnReconnect: vi.fn(),
@@ -53,6 +53,20 @@ function descriptor(): HermesConnection {
 const getConnectionFor = vi.fn(async () => descriptor())
 let stop: () => void
 
+const sshId = 'kept-ssh'
+function sshDescriptor(): HermesConnection {
+  return { ...descriptor(), connectionId: sshId, mode: 'remote', baseUrl: 'http://127.0.0.1:5002', wsUrl: 'ws://127.0.0.1:5002/api/ws' }
+}
+
+function registerKeptSshGateway(): void {
+  const registry = $connectionsRegistry.get()!
+  $connectionsRegistry.set({ ...registry, connections: [...registry.connections, {
+    id: sshId, kind: 'ssh', label: 'SSH', tokenSet: false, tokenPreview: null
+  }] })
+  getConnectionFor.mockResolvedValue(sshDescriptor())
+  window.hermesDesktop.getGatewayWsUrlFor = async () => sshDescriptor().wsUrl
+}
+
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('WebSocket', FakeWebSocket)
@@ -93,40 +107,34 @@ afterEach(() => {
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-const permanentErrors = [
-  'Gateway incompatible (runtime_protocol)',
-  'hermes gateway ensure produced no result (exit 2)',
-  'Invalid local gateway endpoint',
-  'Unsafe gateway control path'
-]
-
-it.each(permanentErrors)('parks an initial permanent failure until an explicit retry: %s', async message => {
-  getConnectionFor.mockRejectedValue(new Error(message))
-  stop = startPersistentGateways()
-  await vi.advanceTimersByTimeAsync(0)
+it('parks an initial permanent failure until an explicit retry', async () => {
+  getConnectionFor.mockRejectedValue(new Error('Unsafe gateway control path'))
+  await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
 
+  // The explicit open leaves one normal retry; the permanent refusal then parks it.
   await vi.advanceTimersByTimeAsync(180_000)
   reconnectSecondaryGateways()
   reconnectSecondaryGateways({ forceOpenSockets: true })
   await vi.advanceTimersByTimeAsync(0)
-  expect(getConnectionFor).toHaveBeenCalledTimes(1)
+  expect(getConnectionFor).toHaveBeenCalledTimes(2)
   expect(liveSecondaryConnectionIds().has('local')).toBe(false)
 
   await expect(requestGatewayForAgent('local', 'default', 'session.control.read')).rejects.toThrow()
-  expect(getConnectionFor).toHaveBeenCalledTimes(1)
+  expect(getConnectionFor).toHaveBeenCalledTimes(2)
 
   getConnectionFor.mockResolvedValue(descriptor())
   const retry = openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })
   await vi.advanceTimersByTimeAsync(0)
   await retry
   expect(liveSecondaryConnectionIds().has('local')).toBe(true)
-  expect(getConnectionFor).toHaveBeenCalledTimes(2)
+  expect(getConnectionFor).toHaveBeenCalledTimes(3)
 })
 
 it('does not rearm a permanent failure parked by socket reconnect, but a connection edit can recover it', async () => {
-  stop = startPersistentGateways()
+  const opening = openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })
   await vi.advanceTimersByTimeAsync(0)
+  await opening
   expect(liveSecondaryConnectionIds().has('local')).toBe(true)
 
   getConnectionFor.mockRejectedValue(new Error('Gateway incompatible (runtime_protocol)'))
@@ -144,6 +152,7 @@ it('does not rearm a permanent failure parked by socket reconnect, but a connect
 })
 
 it('recovers transient startup and socket failures automatically and refreshes kept-route listeners', async () => {
+  registerKeptSshGateway()
   const opened = vi.fn()
   const off = onKeptRouteOpened(opened)
   getConnectionFor.mockRejectedValueOnce(new Error('ECONNREFUSED'))
@@ -151,14 +160,14 @@ it('recovers transient startup and socket failures automatically and refreshes k
 
   try {
     await vi.advanceTimersByTimeAsync(20_000)
-    expect(liveSecondaryConnectionIds().has('local')).toBe(true)
+    expect(liveSecondaryConnectionIds().has(sshId)).toBe(true)
     expect(getConnectionFor).toHaveBeenCalledTimes(2)
     expect(opened).toHaveBeenCalledTimes(1)
 
     getConnectionFor.mockRejectedValueOnce(new Error('ECONNRESET'))
     FakeWebSocket.instances[0].drop()
     await vi.advanceTimersByTimeAsync(20_000)
-    expect(liveSecondaryConnectionIds().has('local')).toBe(true)
+    expect(liveSecondaryConnectionIds().has(sshId)).toBe(true)
     expect(getConnectionFor).toHaveBeenCalledTimes(4)
     expect(opened).toHaveBeenCalledTimes(2)
   } finally {
@@ -172,8 +181,7 @@ it('lets the This device retry timer, not repeated focus or wake, redial a refus
     "Error invoking remote method 'hermes:connection:for': Error: Gateway inaccessible (service_start_failed). Use hermes gateway status for recovery."
   )
   getConnectionFor.mockRejectedValue(refusal)
-  stop = startPersistentGateways()
-  await vi.advanceTimersByTimeAsync(0)
+  await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
 
   for (let nudge = 0; nudge < 3; nudge++) {
     reconnectSecondaryGateways()
@@ -190,8 +198,6 @@ it('lets the This device retry timer, not repeated focus or wake, redial a refus
 })
 
 it('keeps the active route on its remote while This device fails and another remote opens', async () => {
-  // Keep the jittered local retry out of the zero-time flushes below.
-  vi.spyOn(Math, 'random').mockReturnValue(0.9)
   const second: HermesConnection = {
     ...descriptor(),
     connectionId: 'ssh-second',
@@ -206,7 +212,7 @@ it('keeps the active route on its remote while This device fails and another rem
     connectionId === second.connectionId ? second.wsUrl : descriptor().wsUrl
 
   stop = startPersistentGateways()
-  await vi.advanceTimersByTimeAsync(0)
+  await expect(openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })).rejects.toThrow('service_start_failed')
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
   expect(activeGatewayConnectionId()).toBe('remote-primary')
 
@@ -223,6 +229,7 @@ it('keeps the active route on its remote while This device fails and another rem
 })
 
 it('keeps retrying a stall-parked gateway slowly, without refilling its budget, until it answers again', async () => {
+  registerKeptSshGateway()
   getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
   stop = startPersistentGateways()
   await vi.advanceTimersByTimeAsync(60_000)
@@ -236,12 +243,33 @@ it('keeps retrying a stall-parked gateway slowly, without refilling its budget, 
   expect(slowRetries).toBeLessThanOrEqual(6)
 
   // The host answers again: the keeper reconnects it with no user gesture.
-  getConnectionFor.mockResolvedValue(descriptor())
+  getConnectionFor.mockResolvedValue(sshDescriptor())
   await vi.advanceTimersByTimeAsync(5 * 60_000)
+  expect(liveSecondaryConnectionIds().has(sshId)).toBe(true)
+})
+
+it('retries an explicitly opened This device slowly after stalls without keeping it warm at startup', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.9)
+  stop = startPersistentGateways()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getConnectionFor).not.toHaveBeenCalled()
+
+  getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
+  await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(getConnectionFor).toHaveBeenCalledTimes(4)
+
+  getConnectionFor.mockResolvedValue(descriptor())
+  reconnectSecondaryGateways({ forceOpenSockets: true })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(getConnectionFor).toHaveBeenCalledTimes(4)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getConnectionFor).toHaveBeenCalledTimes(5)
   expect(liveSecondaryConnectionIds().has('local')).toBe(true)
 })
 
 it('coalesces overlapping maintenance and never resurrects a removed gateway when its dial finishes', async () => {
+  registerKeptSshGateway()
   const pending = deferred<HermesConnection>()
   getConnectionFor.mockReturnValueOnce(pending.promise)
   stop = startPersistentGateways()
@@ -252,12 +280,12 @@ it('coalesces overlapping maintenance and never resurrects a removed gateway whe
   await vi.advanceTimersByTimeAsync(60_000)
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
 
-  disposeSecondariesForConnection('local')
+  disposeSecondariesForConnection(sshId)
   const registry = $connectionsRegistry.get()!
-  $connectionsRegistry.set({ ...registry, connections: registry.connections.filter(c => c.id !== 'local') })
-  pending.resolve(descriptor())
+  $connectionsRegistry.set({ ...registry, connections: registry.connections.filter(c => c.id !== sshId) })
+  pending.resolve(sshDescriptor())
   await vi.advanceTimersByTimeAsync(180_000)
-  expect(liveSecondaryConnectionIds().has('local')).toBe(false)
+  expect(liveSecondaryConnectionIds().has(sshId)).toBe(false)
   expect(getConnectionFor).toHaveBeenCalledTimes(1)
   expect(FakeWebSocket.instances.every(socket => socket.readyState === FakeWebSocket.CLOSED)).toBe(true)
 })

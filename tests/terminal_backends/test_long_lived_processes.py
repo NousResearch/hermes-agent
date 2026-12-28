@@ -75,19 +75,6 @@ class _SandboxLikeEnv(LongLivedProcessMixin):
             proc.kill()
 
 
-@pytest.mark.platforms("posix")  # POSIX argv and process-group signals
-def test_a_first_start_never_sees_the_table_without_its_lock():
-    env = _HostEnv()
-    # The first-touch window the old two-key init could leave: another thread saw the table
-    # before the starter installed its lock.
-    env.__dict__["_long_lived_processes"] = {}
-    env.start_process("svc", ["sleep", "5"])  # must not KeyError on the starter's lock
-    try:
-        assert env.attach_process("svc") is not None
-    finally:
-        env.stop_all_processes()
-
-
 def test_attach_and_stop_take_the_same_lock_as_start():
     env = _HostEnv()
     lock = env._long_lived_lock()

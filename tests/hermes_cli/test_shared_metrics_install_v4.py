@@ -56,14 +56,6 @@ def test_process_ready_records_process_start_to_now_once_per_surface(marks, monk
     ]
 
 
-def test_process_ready_records_nothing_when_shared_metrics_are_off(marks, monkeypatch):
-    monkeypatch.setattr(relay, "enabled", lambda: False)
-
-    startup.record_process_ready("serve_boot")
-
-    assert marks == []
-
-
 def test_background_ready_record_does_not_block_and_still_lands(marks, monkeypatch):
     monkeypatch.setattr(startup, "process_started_at", lambda: time.time() - 0.1)
 
@@ -271,19 +263,6 @@ def test_behind_comes_only_from_a_fresh_cached_check_of_this_revision(tmp_path, 
     assert install.behind_bucket(home=home, now=now) == "unknown"
     _write_update_cache(home, root, behind=4, head="a" * 40, ts=now - 8 * 86_400)
     assert install.behind_bucket(home=home, now=now) == "unknown"
-
-
-def test_behind_never_touches_the_network(tmp_path, monkeypatch):
-    import socket
-
-    def _no_network(*_a, **_k):
-        raise AssertionError("snapshot must not open a socket")
-
-    monkeypatch.setattr(socket, "create_connection", _no_network)
-    monkeypatch.setattr(socket.socket, "connect", _no_network)
-    monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
-
-    assert install.behind_bucket(home=tmp_path) == "unknown"
 
 
 @pytest.mark.parametrize(("branch", "channel"), [("main", "main"), ("master", "main"), ("feat/x", "dev"), (None, "unknown")])

@@ -168,3 +168,96 @@ def test_a_pass_for_another_portal_or_machine_says_so_in_the_log(portal, rsa_key
     warnings = [r for r in caplog.records if r.name == nous_plugin.__name__ and r.levelno == logging.WARNING]
     assert len(warnings) == 1, [r.getMessage() for r in warnings]
     assert "agent:inst123" in warnings[0].getMessage() and look_alike not in warnings[0].getMessage()
+
+
+def test_cloud_webapp_mount_keeps_machine_passes_working_with_stale_registration(tmp_path, monkeypatch, rsa_keypair):
+    """On Hermes Cloud (``HERMES_HOSTING=nous_cloud``), a stale ``own_client: true`` registration on
+    disk must not make ``GatewayDashboardMount`` (via ``use_own_sign_in``) swap the Nous provider off
+    ``HERMES_DASHBOARD_OAUTH_CLIENT_ID`` and reject Desktop/mobile machine passes with 401."""
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    import httpx
+
+    import plugins.dashboard_auth._shared as shared_auth
+    from gateway.run_api import GatewayDashboardMount
+    from gateway.webapp_listener import WebappMount
+    from hermes_cli import web_server, webapp_access, webapp_sign_in
+    from hermes_cli.dashboard_auth import clear_providers, get_provider, listener_client, ws_tickets
+    from hermes_cli.dashboard_auth.registry import register_global_provider
+
+    portal_url = "https://portal.example.com"
+    cloud_client_id = "agent:cloud-inst"
+    home = tmp_path / "cloud-home"
+    reg = home / "webapp" / "sign-in-registration.json"
+    reg.parent.mkdir(mode=0o700, parents=True)
+    reg.write_text(json.dumps({
+        "own_client": True,
+        "portal": portal_url,
+        "client_id": "agent:stale-self",
+        "callback": "http://192.168.1.50:9120/auth/callback",
+    }) + "\n", encoding="utf-8")
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    dist = tmp_path / "dist-webapp"
+    dist.mkdir()
+    (dist / "index.html").write_text("<!doctype html><html><body>WEBAPP</body></html>", encoding="utf-8")
+
+    jwks_holder = nous_plugin.NousDashboardAuthProvider(client_id=cloud_client_id, portal_url=portal_url)
+    _patched_jwks(jwks_holder, rsa_keypair)
+    monkeypatch.setattr(shared_auth, "make_jwks_client", lambda _uri: jwks_holder._jwks_client)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", cloud_client_id)
+    monkeypatch.setenv("HERMES_DASHBOARD_PORTAL_URL", portal_url)
+    monkeypatch.setattr(webapp_access, "_WARNED_CLOUD_REGISTRATIONS", set(), raising=False)
+    for key in ("bound_host", "bound_port", "auth_required", "trusted_public_hosts"):
+        monkeypatch.setattr(web_server.app.state, key, getattr(web_server.app.state, key, None), raising=False)
+    for name in ("_current", "_swap"):
+        monkeypatch.setattr(listener_client, name, None)
+
+    discovery = SimpleNamespace(register_dashboard_auth_provider=register_global_provider)
+    clear_providers()
+    ws_tickets._reset_for_tests()
+    webapp_sign_in._reset_for_tests()
+
+    async def scenario():
+        state = SimpleNamespace(bound_host="0.0.0.0", bound_port=9120, webapp=WebappMount(dist, home))
+        mount = GatewayDashboardMount(SimpleNamespace(session_authority=None), state)
+        web = await mount.ensure()
+        try:
+            assert web.app.state.auth_required is True
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=mount), base_url="http://192.168.1.50:9120"
+            ) as browser:
+                responses = {}
+                for source in ("desktop", "mobile"):
+                    token = _mint_token(
+                        rsa_keypair,
+                        iss=portal_url,
+                        aud=cloud_client_id,
+                        agent_instance_id="cloud-inst",
+                        extra_claims=PASSES[source],
+                    )
+                    responses[source] = await browser.post("/api/auth/ws-ticket", headers=_bearer(token))
+            assert {s: r.status_code for s, r in responses.items()} == {"desktop": 200, "mobile": 200}, {
+                s: (r.status_code, r.text) for s, r in responses.items()
+            }
+            for source, resp in responses.items():
+                ticket = resp.json().get("ticket")
+                assert isinstance(ticket, str) and ticket, (source, resp.text)
+            assert listener_client.current() is None
+        finally:
+            await mount.close()
+        assert listener_client.current() is None
+        assert getattr(web.app.state, "gateway_runner", None) is None
+
+    try:
+        nous_plugin.register(discovery)
+        asyncio.run(scenario())
+    finally:
+        clear_providers()
+        ws_tickets._reset_for_tests()
+        webapp_sign_in._reset_for_tests()
+    assert get_provider("nous") is None
+    assert listener_client.current() is None

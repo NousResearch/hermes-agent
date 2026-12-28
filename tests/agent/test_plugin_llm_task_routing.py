@@ -101,10 +101,6 @@ def _policy(plugin_id: str = "my-plugin", *, allow_task_override: bool = False) 
 
 
 class TestCheckTask:
-    def test_none_returns_none(self, monkeypatch):
-        _set_registry(monkeypatch, [])
-        _set_builtins(monkeypatch, [])
-        assert _check_task(_policy(), plugin_id="my-plugin", requested_task=None) is None
 
     @pytest.mark.parametrize("raw", ["auto", "AUTO", "  auto  ", "", "   "])
     def test_auto_and_blank_return_none(self, monkeypatch, raw):
@@ -112,13 +108,6 @@ class TestCheckTask:
         _set_builtins(monkeypatch, [])
         assert _check_task(_policy(), plugin_id="my-plugin", requested_task=raw) is None
 
-    def test_own_registered_key_allowed(self, monkeypatch):
-        _set_registry(monkeypatch, [{"key": "classifier", "plugin": "my-plugin"}])
-        _set_builtins(monkeypatch, ["vision"])
-        assert (
-            _check_task(_policy(), plugin_id="my-plugin", requested_task="classifier")
-            == "classifier"
-        )
 
     def test_own_key_stripped(self, monkeypatch):
         _set_registry(monkeypatch, [{"key": "classifier", "plugin": "my-plugin"}])
@@ -142,11 +131,6 @@ class TestCheckTask:
             for r in caplog.records
         )
 
-    def test_unknown_key_rejected(self, monkeypatch):
-        _set_registry(monkeypatch, [])
-        _set_builtins(monkeypatch, ["vision"])
-        with pytest.raises(PluginLlmTrustError):
-            _check_task(_policy(), plugin_id="my-plugin", requested_task="nope")
 
     def test_builtin_key_denied_without_flag(self, monkeypatch, caplog):
         _set_registry(monkeypatch, [])

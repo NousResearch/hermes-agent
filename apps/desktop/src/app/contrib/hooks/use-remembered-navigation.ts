@@ -624,13 +624,12 @@ function useHiddenBotChat(id: null | string, owner: FocusedChat['owner'] | undef
           (!row.connection_id || row.connection_id === connectionId) &&
           row.hidden &&
           !row.archived &&
-          row.source !== 'subagent' &&
-          row.title === 'Bot Chat'
+          row.source !== 'subagent'
 
         setChecked({ lookup, row: live ? { ...row, connection_id: connectionId } : undefined })
       })
       // A failed read cannot prove deletion. Keep the keys for the next launch.
-      .catch(() => undefined)
+      .catch(() => current && settleLaunchRestore())
 
     return () => {
       current = false
@@ -710,8 +709,8 @@ export function useRememberedNavigation({
       $launchRestore.set('settled')
     } else if (userInput.acted) {
       settleLaunchRestore('declined')
-    } else if (!sessionsLoading && sessions.length === 0) {
-      // The list came back empty: the remembered chat is gone.
+    } else if (!sessionsLoading && sessions.length === 0 && bot !== null) {
+      // The list came back empty and no hidden Bot Chat is being looked up: the remembered chat is gone.
       settleLaunchRestore()
     }
 

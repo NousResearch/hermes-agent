@@ -727,7 +727,6 @@ describe('useDesktopIntegrations', () => {
     it.each([
       { archived: true },
       { hidden: false },
-      { title: 'Side chat' },
       { profile: 'work' },
       { connection_id: 'peer' },
       { id: 'bot-chat-longer' },
@@ -748,6 +747,14 @@ describe('useDesktopIntegrations', () => {
 
       await waitFor(() => expect(window.localStorage.getItem(idKey)).toBeNull())
       expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('reopens a Bot Chat whose title was numbered when it was compacted', async () => {
+      window.localStorage.setItem(idKey, id)
+      stubGetSession({ ...bot, title: 'Bot Chat #2' })
+      render({ profileReady: true, sessions: [] })
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/' + id, { replace: true }))
     })
 
     it('leaves the saved chat intact when the owner is offline', async () => {

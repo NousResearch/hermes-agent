@@ -289,6 +289,7 @@ function PinButton({ dependency, id }: { dependency: DependencyHover; id: string
           event.stopPropagation()
           dependency.togglePin(id)
         }}
+        title={label}
         type="button"
       >
         {/* WCAG 1.4.1: a pinned card is told apart by its glyph, not only its colour. */}

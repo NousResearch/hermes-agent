@@ -518,6 +518,16 @@ describe('kanban desktop board: navigation to off-screen linked cards', () => {
     expect(bandButton(DOWN)?.getAttribute('aria-label'), 'the next button names its position').toBe(
       'Next linked card (2 of 3)'
     )
+    expect(bandButton(UP)?.getAttribute('title'), 'the previous button explains its action on hover').toBe(
+      'Previous linked card (2 of 3)'
+    )
+    expect(bandButton(DOWN)?.getAttribute('title'), 'the next button explains its action on hover').toBe(
+      'Next linked card (2 of 3)'
+    )
+    expect(
+      h.bandRoot()?.querySelector('button[data-nav-count]')?.getAttribute('title'),
+      'the counter explains its return action on hover'
+    ).toContain('Back to the source card')
   })
 
   // A single focused arrow, along the reading order.

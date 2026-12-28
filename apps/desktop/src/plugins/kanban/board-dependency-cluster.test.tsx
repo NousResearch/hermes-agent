@@ -464,6 +464,19 @@ describe('kanban board: the legend', () => {
     ).toContain(legend)
   })
 
+  it('gives every legend entry and the legend group a native title', async () => {
+    await renderIn('hover')
+
+    const legend = legendOf()!
+    const entries = [...legend.querySelectorAll<HTMLElement>('li')]
+
+    expect(legend.getAttribute('title'), 'the legend group names itself on hover').toBe(en.dependencyLegendTitle)
+    expect(entries.length, 'the legend must expose its four entries').toBe(4)
+    for (const entry of entries) {
+      expect(entry.getAttribute('title'), 'each legend entry explains itself on hover').toBe(entry.textContent?.trim())
+    }
+  })
+
   it('lists the four fixed English labels in order, without the retired ones', async () => {
     await renderIn('hover')
 
@@ -1266,10 +1279,12 @@ describe('kanban board: pin shortcut is a registered action', () => {
     expect(legendText(), 'the legend must name the default pin key P').toMatch(/\bP\b/)
   })
 
-  it('the pin button names the current key without a native title', async () => {
+  it('the pin button names the current key in its label and native title', async () => {
     await renderIn('hover')
 
-    expect(pinButtonOf('t_c')!.hasAttribute('title'), 'the pin button must not use a native title').toBe(false)
+    const label = pinButtonOf('t_c')!.getAttribute('aria-label') ?? ''
+
+    expect(pinButtonOf('t_c')!.getAttribute('title'), 'the pin button must expose its action on hover').toBe(label)
     expect(pinButtonText('t_c'), 'the pin button must name the default key P').toMatch(/\bP\b/)
   })
 
@@ -1416,16 +1431,22 @@ describe('kanban board: whole-group shortcut is a registered action', () => {
 })
 
 describe('kanban board: whole-group switch shows its state and its key', () => {
-  it('shows its state in its visible text, not only in weight or colour, and has no native title', async () => {
+  it('shows its state in its visible text, not only in weight or colour, as a framed button with a native title', async () => {
     setRuntimeI18nLocale('en')
     await renderIn('hover')
     await hoverAndWait('t_c')
 
-    const offText = scopeButton()?.textContent ?? ''
+    const button = scopeButton()!
+    const offText = button.textContent ?? ''
 
-    expect(scopeButton()?.getAttribute('aria-pressed'), 'the direct scope is off: aria-pressed must be "false"').toBe(
-      'false'
-    )
+    expect(button.getAttribute('aria-pressed'), 'the direct scope is off: aria-pressed must be "false"').toBe('false')
+    expect(
+      button.getAttribute('title'),
+      'the switch must explain its action and key on hover without waiting for state styling'
+    ).toBe('Show or hide the whole dependency group (G)')
+    expect(button.classList.contains('border'), 'the switch must carry the desktop light frame').toBe(true)
+    expect(button.classList.contains('cursor-pointer'), 'the switch must read as clickable without hovering').toBe(true)
+    expect(button.classList.contains('bg-(--ui-bg-elevated)'), 'the switch must have the light button fill').toBe(true)
 
     pressKey('g')
 
@@ -1439,7 +1460,6 @@ describe('kanban board: whole-group switch shows its state and its key', () => {
     )
     expect(offText.toLowerCase(), 'the English text of the off state must name the group').toContain('group')
     expect(onText.toLowerCase(), 'the English text of the on state must name the group').toContain('group')
-    expect(scopeButton()!.hasAttribute('title'), 'the switch must not use a native title tooltip').toBe(false)
   })
 
   it('its accessible name names the current key G', async () => {

@@ -464,7 +464,7 @@ function pinKeysBlocked(event: KeyboardEvent): boolean {
     return true
   }
 
-  return document.querySelector('[role="dialog"]') !== null
+  return document.querySelector(OVERLAY_SURFACE_SELECTOR) !== null
 }
 
 /**
@@ -807,6 +807,7 @@ function EdgeNavBand({
   const k = useKanban()
   const upKey = shortcutOf(useKeybindHint(DEPENDENCY_PREVIOUS_ACTION))
   const downKey = shortcutOf(useKeybindHint(DEPENDENCY_NEXT_ACTION))
+  const returnKey = shortcutOf(useKeybindHint(DEPENDENCY_RETURN_ACTION))
   const { box, focus, id, list, at } = nav
   // The band is carried by its target after a step, else by the shown card.
   const carrier = focus ?? id
@@ -827,6 +828,7 @@ function EdgeNavBand({
           className="flex size-6 items-center justify-center rounded border border-(--ui-stroke-tertiary) bg-(--ui-bg-elevated) text-(--ui-text-tertiary) hover:text-foreground disabled:opacity-40"
           disabled={stepIndex(nav, down) < 0}
           onClick={() => stepNav(nav, down, hover, cards)}
+          title={label}
           type="button"
         >
           {down ? '\u2193' : '\u2191'}
@@ -849,17 +851,22 @@ function EdgeNavBand({
         {stepButton(false)}
         <Tip label={countTip}>
           {focus === null ? (
-            <span className="text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums" data-nav-count="">
+            <span
+              className="text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums"
+              data-nav-count=""
+              title={countTip}
+            >
               {count}
             </span>
           ) : (
             // flushSync: the band is back on the source when the click returns, not on the next frame.
             <button
-              aria-keyshortcuts="O"
+              aria-keyshortcuts={returnKey}
               aria-label={backLabel}
               className="text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums hover:text-foreground"
               data-nav-count=""
               onClick={() => flushSync(returnToDependencySource)}
+              title={backLabel}
               type="button"
             >
               {count}
@@ -1014,6 +1021,7 @@ export function DependencyLegend({
   }
 
   const scopeText = `${k.dependencyScopeLabel}: ${scope === 'cluster' ? k.dependencyScopeOn : k.dependencyScopeOff}`
+  const scopeTitle = scopeKey ? `${k.dependencyScopeShortcutLabel} (${scopeKey})` : k.dependencyScopeShortcutLabel
 
   const pinnedTask = board?.columns.flatMap(col => col.tasks).find(task => task.id === pinnedId)
   const pinnedTitle = pinnedTask ? pinnedTask.title || pinnedTask.id : null
@@ -1061,10 +1069,11 @@ export function DependencyLegend({
       className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-(--ui-text-tertiary)"
       data-kanban-edges-legend=""
       role="group"
+      title={k.dependencyLegendTitle}
     >
       <ul className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {entries.map(({ label, icon }) => (
-          <li className="flex items-center gap-1.5" key={label}>
+          <li className="flex items-center gap-1.5" key={label} title={label}>
             {icon}
             <span>{label}</span>
           </li>
@@ -1074,9 +1083,10 @@ export function DependencyLegend({
         <button
           aria-label={scopeKey ? `${scopeText} (${scopeKey})` : scopeText}
           aria-pressed={scope === 'cluster'}
-          className="rounded px-1 hover:text-foreground aria-pressed:font-semibold aria-pressed:text-foreground"
+          className="inline-flex min-h-6 cursor-pointer items-center rounded-[2.5px] border border-(--ui-stroke-tertiary) bg-(--ui-bg-elevated) px-1.5 py-0.5 text-[0.6875rem] leading-4 text-(--ui-text-secondary) transition-colors duration-100 hover:border-(--ui-stroke-secondary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary) focus-visible:border-ring focus-visible:ring-[0.1875rem] focus-visible:ring-ring/50 focus-visible:outline-hidden aria-pressed:border-(--dt-composer-ring) aria-pressed:bg-(--ui-control-active-background) aria-pressed:font-semibold aria-pressed:text-foreground"
           data-kanban-edges-scope=""
           onClick={hover.toggleScope}
+          title={scopeTitle}
           type="button"
         >
           {scopeText}
@@ -1090,12 +1100,16 @@ export function DependencyLegend({
         {pinnedTitle !== null && (
           <span className="flex min-w-0 items-center gap-1 font-semibold" data-kanban-edges-pinned="">
             <Tip label={pinnedTitle}>
-              <span className="min-w-0 truncate">{`${k.dependencyPinnedLabel} ${pinnedTitle}`}</span>
+              <span
+                className="min-w-0 truncate"
+                title={pinnedTitle}
+              >{`${k.dependencyPinnedLabel} ${pinnedTitle}`}</span>
             </Tip>
             <button
               className="inline-flex min-h-6 shrink-0 items-center underline"
               data-kanban-edges-unpin=""
               onClick={hover.unpin}
+              title={k.dependencyUnpinLabel}
               type="button"
             >
               {k.dependencyUnpinLabel}

@@ -76,6 +76,7 @@ const READING_TOPS = { t_s: 300, t_a: ABOVE, t_b: BELOW, t_c: ABOVE, t_d: BELOW,
 
 afterEach(() => {
   resetBinding('kanban.nextLinkedCard')
+  resetBinding('kanban.returnToDependencySource')
 })
 
 const openReading = () => h.open(readingBoard(), READING_TOPS)
@@ -415,6 +416,19 @@ describe('desktop board: linked cards off screen follow one reading order', () =
     expect(stepButton(DOWN)?.getAttribute('aria-keyshortcuts'), 'the down button declares the key in capitals').toBe(
       'J'
     )
+  })
+
+  it('after return is bound to u, the counter declares U', async () => {
+    setBinding('kanban.returnToDependencySource', ['u'])
+    await openReading()
+    h.hoverAndDraw('t_s')
+
+    step(DOWN)
+
+    expect(
+      band().querySelector('button[data-nav-count]')?.getAttribute('aria-keyshortcuts'),
+      'the counter must follow the return key rebinding'
+    ).toBe('U')
   })
 
   it('the legend states the step keys in one line', async () => {

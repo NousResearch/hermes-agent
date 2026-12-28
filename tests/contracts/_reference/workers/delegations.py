@@ -96,10 +96,20 @@ def _owned(table: Mapping[str, dict[str, Any]], session_id: str, execution_id: s
     return row
 
 
+def _delivery_policy(record: dict[str, Any]) -> tuple[str, str]:
+    mode = _text(record.get("result_delivery", "after_turn"))
+    turn = record.get("parent_turn_id", "")
+    if not isinstance(turn, str) or len(turn) > 512 or (mode != "after_turn" and not turn):
+        refuse("invalid_params")
+    return mode, turn
+
+
 def _dispatch(*, worker_pid: int, owner_started_at: Optional[int], probe_refused: Optional[str]) -> Handler:
     def handle(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
         units = dispatch_units(payload)
         _number(payload["dispatched_at"])
+        for task in units.values():
+            _delivery_policy(task)
         sid, eid = step.session_id, step.worker["execution_id"]
         session = step.sessions.get(sid)
         if session is None or session["source"] not in DELEGATION_ORIGIN_SOURCES:
@@ -140,7 +150,9 @@ def _complete(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     row = _owned(_ledger(step), step.session_id, step.worker["execution_id"], event.get("delegation_id"))
     if any(event.get(key, "") != (row[column] or "") for key, column in DELEGATION_ROUTE_KEYS.items()):
         raise denied("delegation", row["delegation_id"])
-    _number(event.get("completed_at"))
+    if _delivery_policy(event) != _delivery_policy(row["task"] or {}):
+        raise denied("delegation", row["delegation_id"])
+    _number(event["completed_at"])
     if row["state"] != "running":
         refuse("admission_conflict")
     row.update(state=event["status"], completed_at=event["completed_at"], updated_at=time.time(), event=event, result=payload["result"], delivery_state=delivery)
@@ -214,10 +226,19 @@ def _delivery(action: str) -> Handler:
     def handle(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
         _shape(payload, {"delegation_id", "claim_id"})
         row = _owned(_ledger(step), step.session_id, step.worker["execution_id"], payload["delegation_id"])
-        _text(payload["claim_id"])
-        if row["delivery_state"] != "pending" or row["delivery_claim"] != payload["claim_id"]:
+        token = payload["claim_id"]
+        if action == "status":
+            if not isinstance(token, str) or len(token) > 512:
+                refuse("invalid_params")
+            return {"value": {"state": row["delivery_state"],
+                              "owned": bool(token and row["delivery_state"] == "pending" and row["delivery_claim"] == token)}}
+        _text(token)
+        if row["delivery_state"] != "pending" or row["delivery_claim"] != token:
             return {"value": False}
         now = time.time()
+        if action == "renew":
+            row.update(updated_at=now, delivery_claimed_at=now)
+            return {"value": True}
         _DELIVERY[action](row, now)
         row.update(updated_at=now, delivery_claim=None, delivery_claimed_at=None)
         return {"value": True}
@@ -274,6 +295,12 @@ class InMemoryWorkerDelegationLedger:
 
     def ack_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
         return self._delivery_op("ack", claim, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+
+    def delivery_delegation_status(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> Mapping[str, JsonValue]:
+        return self._ledger_op("delegation.status", delegation_payload(claim), _delivery("status"), epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+
+    def renew_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
+        return self._delivery_op("renew", claim, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
 
     def drop_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
         return self._delivery_op("drop", claim, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)

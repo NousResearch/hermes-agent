@@ -25,6 +25,7 @@ from session_rules.legacy_local import same_owner
 
 from ..authority._runtime import _admission, _epoch, _execution_rows, _secret_digest, _session
 from ..authority.coordination import _claim_pending_delivery, reserve_report_slot
+from ..authority._delegation_delivery import completion_parent_matches, reconcile_tool_carrier
 from ..conversation._store.turn_clock import sync_turn_clock
 from ._receipt import apply_worker_receipt
 from ._runtime_workers import (
@@ -210,9 +211,18 @@ def _owned(conn, session_id, execution_id, delegation_id):
     row = conn.execute('SELECT * FROM async_delegations WHERE delegation_id=?', (delegation_id,)).fetchone()
     if row is None:
         raise AuthorityRefusal('not_found')
-    if row['parent_session_id'] != session_id or row['owner_execution_id'] != execution_id:
+    if (row['owner_execution_id'] != execution_id
+            or not completion_parent_matches(conn, row['parent_session_id'], session_id)):
         raise AuthorityRefusal('permission_denied')
     return row
+
+
+def _delivery_policy(task):
+    mode, turn = task.get('result_delivery', 'after_turn'), task.get('parent_turn_id', '')
+    if (not isinstance(mode, str) or not mode or len(mode) > 512 or not isinstance(turn, str)
+            or len(turn) > 512 or (mode != 'after_turn' and not turn)):
+        raise AuthorityRefusal('invalid_params')
+    return mode, turn
 
 
 # ``delegation.dispatch``: record a running delegation of this worker, its route checked against the session; on an
@@ -221,6 +231,8 @@ def _owned(conn, session_id, execution_id, delegation_id):
 def _dispatch(holder, conn, session_id, payload, *, execution_id, worker_pid, owner_started_at, probe_refused):
     units = dispatch_units(payload)
     _number(payload['dispatched_at'])
+    for task in units.values():
+        _delivery_policy(task)
     session = conn.execute('SELECT source,session_key FROM sessions WHERE id=?', (session_id,)).fetchone()
     # Only compute registrations are currently enabled. Native/child origins need
     # an owner-reserved source envelope, not worker-selected transport identities.
@@ -269,6 +281,8 @@ def _complete(holder, conn, session_id, payload, *, execution_id):
     row = _owned(conn, session_id, execution_id, event.get('delegation_id'))
     if any(event.get(key, '') != (row[column] or '') for key, column in _ROUTE.items()):
         raise AuthorityRefusal('permission_denied')
+    if _delivery_policy(event) != _delivery_policy(json.loads(row['task_json'] or '{}')):
+        raise AuthorityRefusal('permission_denied')
     _number(event.get('completed_at'))
     if row['state'] != 'running':
         raise AuthorityRefusal('admission_conflict')
@@ -313,6 +327,9 @@ def _claim(holder, conn, session_id, payload, *, execution_id):
     now = time.time()
     if row['state'] == 'running':
         return {'value': False}
+    if row['delivery_state'] == 'pending' and reconcile_tool_carrier(
+            conn, payload['delegation_id'], row['event_json']):
+        return {'value': False}
     return {'value': _claim_pending_delivery(conn, payload['delegation_id'], payload['claim_id'],
                                               row['delivery_attempts'], now)}
 
@@ -339,6 +356,27 @@ def _delivery(holder, conn, session_id, payload, *, execution_id, action):
     return {'value': changed == 1}
 
 
+def _status(holder, conn, session_id, payload, *, execution_id):
+    _shape(payload, {'delegation_id', 'claim_id'})
+    row = _owned(conn, session_id, execution_id, payload['delegation_id'])
+    token = payload['claim_id']
+    if not isinstance(token, str) or len(token) > 512:
+        raise AuthorityRefusal('invalid_params')
+    return {'value': {'state': row['delivery_state'],
+        'owned': bool(token and row['delivery_state'] == 'pending' and row['delivery_claim'] == token)}}
+
+
+def _renew(holder, conn, session_id, payload, *, execution_id):
+    _shape(payload, {'delegation_id', 'claim_id'})
+    _owned(conn, session_id, execution_id, payload['delegation_id'])
+    _text(payload['claim_id'])
+    now = time.time()
+    changed = conn.execute("UPDATE async_delegations SET delivery_claimed_at=?,updated_at=? "
+        "WHERE delegation_id=? AND delivery_state='pending' AND delivery_claim=?",
+        (now, now, payload['delegation_id'], payload['claim_id'])).rowcount
+    return {'value': changed == 1}
+
+
 # ``delegation.unscheduled``: delete a running delegation whose submit was never scheduled.
 def _unscheduled(holder, conn, session_id, payload, *, execution_id):
     _shape(payload, {'delegation_id'})
@@ -358,7 +396,7 @@ def worker_delegation_handlers(execution_id, worker_pid, worker_birth, owner_sta
     _number(worker_birth)
     handlers: dict[str, Callable[..., Any]] = {name: partial(fn, execution_id=execution_id) for name, fn in {
         'complete': _complete, 'child': _child, 'read': _read, 'claim': _claim,
-        'unscheduled': _unscheduled}.items()}
+        'unscheduled': _unscheduled, 'status': _status, 'renew': _renew}.items()}
     handlers['dispatch'] = partial(_dispatch, execution_id=execution_id, worker_pid=worker_pid,
                                    owner_started_at=owner_started_at, probe_refused=probe_refused)
     handlers.update({name: partial(_delivery, execution_id=execution_id, action=name) for name in _DELIVERY_UPDATES})

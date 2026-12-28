@@ -5,7 +5,11 @@ desktop UI wiring, HUD surface note. Bodies are rebound onto server.py's globals
 from __future__ import annotations
 
 import contextlib
+import threading
+import time
 from typing import Any
+
+from tools.process_completion_delivery import routing_lock as _notif_routing_lock
 
 from .method_ctx import bind_module
 
@@ -14,6 +18,7 @@ _session_profile_runtime_scope: Any
 _session_db: Any
 _persistence_for: Any
 _launch_home: Any
+_session_turn_admission: Any
 logger: Any
 
 
@@ -49,6 +54,11 @@ def _notif_lineage_tip(persistence, evt_key: str) -> str | None:
     answer is confirmed with ``lineage.tip``, which raises."""
     tip = persistence.lineage.resolve_resume_target(evt_key) or evt_key
     return None if tip == evt_key and persistence.lineage.tip(evt_key) != evt_key else tip
+
+
+def _notif_foreign_profile(session: dict, evt: dict) -> bool:
+    from hermes_constants import hermes_home_key
+    return bool(evt.get("profile_home")) and hermes_home_key(evt["profile_home"]) != _notif_store_key(session)
 
 
 def _notif_store_key(session: dict) -> str:
@@ -123,6 +133,8 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict, *,
     """True if ``evt`` is owned by a *different* live session. Background completions carry the ``session_key`` of the
     session that started the work; async delegation completions also carry ``origin_ui_session_id`` (the live TUI tab).
     ``resolve`` (a ``_NotifLineage``) shares lineage lookups across one judging pass."""
+    if _notif_foreign_profile(session, evt):
+        return True
     evt_ui_sid = str(evt.get("origin_ui_session_id") or "")
     if evt_ui_sid:
         if evt_ui_sid == str(sid or "") and not session.get("_finalized"):
@@ -180,7 +192,7 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, reso
     orphan-adoption fallback: its UI origin, or its ``session_key``'s continuation tip is one of this session's keys,
     or the raw key is its own and no live tab holds a continuation of it (a stale parent tab never owns its raw key
     while the live tip does). The sole live tab on its store keeps its own key without a read."""
-    if session.get("_finalized"):
+    if session.get("_finalized") or _notif_foreign_profile(session, evt):
         return False
     # A completion replayed at process start has no in-process owner. A matching
     # persisted key alone can belong to a detached runtime whose old lease survived;
@@ -807,7 +819,11 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
 def _notif_defer_event(evt, claim, put=None):
     from agent.subagents.background import defer_completion_delivery
     from terminal_backends.process_registry import process_registry
-    if claim:
+    if evt.get("type", "completion") == "completion":
+        from tools.process_completion_delivery import release
+        if claim:
+            release(process_registry, evt, claim)
+    elif claim:
         defer_completion_delivery(evt['delegation_id'], claim)
     (put or process_registry.completion_queue.put)(evt)
 
@@ -821,34 +837,39 @@ def _background_notifications_off(session: dict) -> bool:
     return raw is False or str(raw or "").strip().lower() == "off"
 
 
-def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None:
-    """Run the claimed (running=True) agent turn for one notification event."""
-    from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
+def _notif_requeue_if_pending(registry, evt: dict) -> bool:
+    """Return a contended durable event to the shared queue, never a settled duplicate."""
+    if evt.get("type") != "async_delegation":
+        return False
+    try:
+        from agent.subagents.background import get_event_delivery_state
+        pending = get_event_delivery_state(evt) == "pending"
+    except Exception:
+        # A transient DB failure cannot justify losing the sole RAM copy.
+        logger.debug("Could not classify unclaimed delegation event; keeping it for retry", exc_info=True)
+        pending = True
+    if pending:
+        with _notif_routing_lock(registry):
+            registry.completion_queue.put(evt)
+    return pending
+
+
+def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str, claim: str) -> None:
+    """Run a notification turn after the durable event and idle session were both claimed."""
+    from agent.subagents.background import complete_event_delivery, release_event_delivery
+    from terminal_backends.process_registry import process_registry
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     turn_claim = session.get("_notif_turn_claim")
-    try:
-        claim = claim_event_delivery(evt, "tui-poller")
-    except Exception as exc:  # shared ledger busy/unreadable: the durable row stays pending and replays
-        _notif_log_failure("notification delivery claim failed", exc)
-        claim = None
-    if claim is None:
-        # Another consumer holds the durable row — a gateway sharing this home claims before it verifies
-        # the target. No turn will run, and nothing else clears ``running``: a busy session is exempt
-        # from the reaper, keeps its lease, and never reaches its bot mailbox again.
-        _notif_release_claim(session, turn_claim)
-        return
-    evt_type = evt.get("type")
-    kwargs: dict = {}
-    if evt_type == "async_delegation":
+
+    kwargs: dict[str, Any] = {}
+    if evt.get("type") == "async_delegation":
         kwargs = {"display_kind": "async_delegation_complete", "display_metadata": _async_delegation_display_metadata(evt)}
-    elif evt_type == "heartbeat":
-        # Model-facing scaffolding: the process row on the status stack already says it is running,
-        # so the wake never paints as a user bubble (Desktop, TUI and the transcript preview all
-        # honour ``hidden``). Only what the agent says about the new output is visible.
+    elif evt.get("type") == "heartbeat":
+        # The process status row already shows the running job; hide the model-facing wake.
         from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
         kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND, "display_metadata": notice_presentation()}
-    elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # the card the gateway gives a local session
+    elif (kind := WAKE_NOTICE_KINDS.get(evt.get("type"))) is not None:  # the card the gateway gives a local session
         kwargs = {"display_kind": kind.display_kind, "display_metadata": {"display_text": kind.title(evt)}}
     else:  # a single watch match, watch notice or completion: a producer's result, never the user's words
         kwargs = {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND}
@@ -864,7 +885,9 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
             _notif_refusal_backoff(session)  # requeued: queue.get(timeout=...) would never wait
             return
     except Exception:
+        _notif_release_claim(session, turn_claim)
         release_event_delivery(evt, claim)
+        _notif_requeue_if_pending(process_registry, evt)
         return
     complete_event_delivery(evt, claim)
 
@@ -873,37 +896,62 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
 _TURN_BATCH_TYPES = ("completion", "async_delegation", "watch_match", "watch_disabled")
 
 
-def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, completions=None, *, owned=False,
-                        resolve=None) -> bool:
-    """Route one dequeued event: foreign (another live session owns it) → requeued, or onto ``deferred`` during the
-    shutdown drain; unowned (addressed but unprovable — never adopt an orphan) → parked for a bounded window so the
-    owner's resume can still claim it (``_notif_unowned_event``); ours (or ownerless legacy,
-    kept process-global) → status.update once, then an agent turn if idle. False = the drain must stop (session
-    busy). ``owned`` skips the ownership gates for events a caller already drained through
-    ``_session_owns_notification_event`` (the post-turn safety net), so lineage resolves once. ``resolve`` (a
-    ``_NotifLineage``) shares lineage lookups across the events of one ready snapshot."""
+def _notif_reserve_event(sid: str, session: dict, registry, *, event, owned: bool = False,
+                         resolve=None, deferred=None):
+    """Dequeue/classify one event while the caller holds ``completion_routing_lock``.
+
+    Formatting, durable claims, UI emission, sleeping, and model dispatch happen after
+    this reservation.  Busy/foreign events are visible in the queue again before the
+    lock is released, so the active current-turn carrier can never observe a false
+    empty boundary caused by this poller.
+    """
     queue = registry.completion_queue
-    evt_type, is_delegation = evt.get("type", "completion"), evt.get("type") == "async_delegation"
+    evt = event
+
+    evt_type = evt.get("type", "completion")
     from terminal_backends.hosted_scope import event_visible
-    if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt,
-                                                                                         resolve=resolve):
-        if deferred is not None:
-            deferred.append(evt)
-        else:  # the poller leaves foreign events queued (_notif_select_queued): its owner changed since that check
-            queue.put(evt)
-            time.sleep(0.1)
-        return True
+    if not event_visible(evt) or (not owned and _notification_event_belongs_elsewhere(
+            sid, session, evt, resolve=resolve)):
+        (deferred.append if deferred is not None else queue.put)(evt)
+        return None, "foreign"
     if (not owned and _notification_event_requires_owner(evt)
             and not _session_owns_notification_event(sid, session, evt, resolve=resolve)):
-        _notif_unowned_event(sid, evt, deferred)
-        return True
+        return evt, "unowned"
     if evt_type == "completion" and registry.is_completion_consumed(evt.get("session_id", "")):
-        return True
-    text = fmt(evt)
+        return None, "consumed"
+    # The receiver's own post-turn drain must not immediately launch another
+    # turn for the input it just rolled back. Pollers may retry after backoff.
+    if "_notif_retry_at" in evt:
+        if (owned and evt.pop("_notif_skip_followup", False)) or time.monotonic() < evt["_notif_retry_at"]:
+            queue.put(evt)
+            return None, "deferred"
+        evt.pop("_notif_retry_at", None)
+        evt.pop("_notif_skip_followup", None)
+
+    with session.get("history_lock", contextlib.nullcontext()):
+        busy = _notif_busy(session) or session.get("_finalized")
+    if busy:
+        queue.put(evt)
+        return evt, "busy"
+    return evt, "reserved"
+
+
+def _notif_handle_event(sid, session, evt, emitted, registry, fmt, action, completions) -> None:
+    """Format/emit outside routing reservation, then claim DB row before ``running``."""
+    evt_type, is_delegation = evt.get("type", "completion"), evt.get("type") == "async_delegation"
+    try:
+        text = fmt(evt)
+    except Exception:
+        if action == "reserved":
+            with _notif_routing_lock(registry):
+                registry.completion_queue.put(evt)
+        logger.exception("Could not format notification; kept for retry")
+        return
     if not text:
-        return True
-    # Emit once per dedup key: a re-queued completion would otherwise re-emit every 0.5s while the session is busy,
-    # while distinct watch_match events from one process must stay visible.
+        return
+
+    # Emit once per dedup key: a requeued completion would otherwise re-emit every
+    # poll while busy, while distinct watch matches remain visible.
     dedup_key = _notification_event_dedup_key(evt)
     if dedup_key not in emitted:
         from agent.completion_notices.rendering import (
@@ -921,40 +969,108 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     if evt_type not in OPT_IN_WAKE_TYPES and _background_notifications_off(session):
         # The user opted out of process-driven agent wakes: the status row above is the whole
         # delivery. Subagent results and async_rewake hook wakes are not process notifications and still land.
-        return True
+        return
+    if action != "reserved":
+        return
     if completions is not None and evt_type in _TURN_BATCH_TYPES:
         completions.append((evt, text))
-        return True
-    if not _notif_claim_turn(session):
-        queue.put(evt)
-        if deferred is not None:
-            return False
-        time.sleep(0.25)  # back off: the re-queued event keeps the queue non-empty, else this loop spins at 100% CPU
-        return True
-    _notif_dispatch_event(sid, session, evt, text)
-    return True
+        return
+
+    _notif_dispatch_single(sid, session, registry, evt, text)
+
+
+def _notif_dispatch_single(sid, session, registry, evt, text):
+    from agent.subagents.background import claim_event_delivery
+    # A racing user prompt gets priority.  Crucially, ``running`` is published only
+    # after the durable claim succeeds; reconciliation returning None cannot wedge UI.
+    try:
+        with _session_turn_admission(session) as admitted:
+            if (not admitted or session.get("running") or session.get("_finalized")
+                    or session.get("_turn_cancel_requested")):
+                claim = None
+                raced_busy = True
+            else:
+                raced_busy = False
+                claim = claim_event_delivery(evt, "tui-poller")
+                if claim is not None:
+                    session["running"] = True
+                    session["_notif_turn_claim"] = object()
+    except Exception:
+        _notif_requeue_if_pending(registry, evt)
+        logger.exception("Could not claim notification; kept for retry")
+        return
+    if raced_busy:
+        with _notif_routing_lock(registry):
+            registry.completion_queue.put(evt)
+        return
+    if claim is None:
+        _notif_requeue_if_pending(registry, evt)
+        return
+    _notif_dispatch_event(sid, session, evt, text, claim)
+
+
+def _notif_restore_completions(registry, notifications, deferred):
+    from tools.process_completion_delivery import delivered, requeue_front
+    retry = [event for event, _ in notifications if not delivered(registry, event)]
+    if deferred is not None:
+        deferred.extend(retry)
+    else:
+        requeue_front(registry, retry)
+
+
+def _notif_process_completion_receipt(registry, claimed, text):
+    """Settle claims from the receiver's terminal callback, never thread admission."""
+    from agent.subagents.background import complete_event_delivery, release_event_delivery
+    from agent.notification_delivery import notification_input_committed
+    from agent.completion_notices.rendering import PROCESS_COMPLETE_DISPLAY_KIND
+    once = threading.Lock()
+    settled = False
+
+    def receipt(payload):
+        nonlocal settled
+        with once:
+            if settled:
+                return
+            settled = True
+        if notification_input_committed(payload, text, PROCESS_COMPLETE_DISPLAY_KIND):
+            for event, _text, claim in claimed:
+                complete_event_delivery(event, claim)
+        else:
+            for event, _text, claim in claimed:
+                release_event_delivery(event, claim)
+                event["_notif_skip_followup"] = True
+                delay = min(_NOTIF_REFUSAL_BACKOFF_MAX_S, event.get("_notif_delay", _NOTIF_REFUSAL_BACKOFF_S))
+                event["_notif_retry_at"] = time.monotonic() + delay
+                event["_notif_delay"] = delay * 2
+            _notif_restore_completions(registry, [(event, text) for event, text, _ in claimed], None)
+    return receipt
 
 
 def _notif_dispatch_completions(sid, session, notifications, registry, deferred):
     from agent.completion_notices.rendering import PROCESS_COMPLETE_DISPLAY_KIND, ProcessNotificationBatch
-    from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
+    from agent.subagents.background import claim_event_delivery, release_event_delivery
 
     if not notifications:
         return
+    if len(notifications) == 1 and notifications[0][0].get("type", "completion") != "completion":
+        _notif_dispatch_single(sid, session, registry, *notifications[0])
+        return
     if not _notif_claim_turn(session):
-        for event, _text in notifications:
-            (deferred.append if deferred is not None else registry.completion_queue.put)(event)
+        with _notif_routing_lock(registry):
+            for event, _text in notifications:
+                (deferred.append if deferred is not None else registry.completion_queue.put)(event)
         if deferred is None:
             time.sleep(0.25)
         return
-    if len(notifications) == 1 and notifications[0][0].get("type", "completion") != "completion":
-        _notif_dispatch_event(sid, session, *notifications[0])
-        return
+    turn_claim = session.get("_notif_turn_claim")
     claimed: list = []
     try:
         for event, event_text in notifications:
-            if (claim := claim_event_delivery(event, "tui-completion-batch")) is not None:
+            claim = claim_event_delivery(event, "tui-completion-batch")
+            if claim is not None:
                 claimed.append((event, event_text, claim))
+            else:
+                _notif_requeue_if_pending(registry, event)
         batch = ProcessNotificationBatch(tuple((event, event_text) for event, event_text, _claim in claimed))
         text = batch.render(registry)
     except Exception as exc:
@@ -962,14 +1078,19 @@ def _notif_dispatch_completions(sid, session, notifications, registry, deferred)
         _notif_release_turn(session)
         for event, _text, claim in claimed:
             release_event_delivery(event, claim)
+        _notif_restore_completions(registry, notifications, deferred)
         return
     if text is None:
         _notif_release_turn(session)
+        for event, _text, claim in claimed:
+            release_event_delivery(event, claim)
+        return
     try:
         if text is not None:
             if not _notif_submit(f"__notif__{int(time.time() * 1000)}", sid, session, text,
                                  "completion batch dispatch failed", display_kind=PROCESS_COMPLETE_DISPLAY_KIND,
                                  report_ownership_refusal=False,
+                                 terminal_callback=_notif_process_completion_receipt(registry, claimed, text),
                                  display_metadata={"display_text": batch.display_text(registry)}):
                 for event, _text, claim in claimed:
                     _notif_defer_event(event, claim,
@@ -978,41 +1099,51 @@ def _notif_dispatch_completions(sid, session, notifications, registry, deferred)
                     _notif_refusal_backoff(session)
                 return
     except Exception:
+        _notif_release_claim(session, turn_claim)
         for event, _text, claim in claimed:
             release_event_delivery(event, claim)
+        _notif_restore_completions(registry, notifications, deferred)
         return
-    for event, _text, claim in claimed:
-        complete_event_delivery(event, claim)
 
 
-def _notif_handle_ready(sid, session, events, emitted, registry, fmt, deferred, *, owned=False, dispatch=None):
-    """One ready snapshot: ownership and UI emission per event, one turn per completion run. Events this pass
-    does not route (busy session, or an event whose routing raised) go back to ``deferred`` / the queue.
-    ``dispatch`` replaces the per-run turn (``_notif_take_for_turn`` collects the runs instead)."""
+def _notif_handle_ready(sid, session, events, emitted, registry, fmt, deferred, *, owned=False, reservations=None, dispatch=None):
+    """Present one bounded snapshot; classify post-turn events under the same routing reservation."""
+    # A collecting caller owns its returned events; the live consumer must restore
+    # foreign results to the shared queue before releasing the routing lock.
+    return_foreign = deferred if dispatch is not None else None
     dispatch = dispatch or _notif_dispatch_completions
     completions = []
     hand_back = deferred.append if deferred is not None else registry.completion_queue.put
     resolve = _NotifLineage(None, session)
     for index, event in enumerate(events):
-        if event.get("type", "completion") not in _TURN_BATCH_TYPES:
-            dispatch(sid, session, completions, registry, deferred)
-            completions = []
+        action = reservations[index] if reservations is not None else None
         try:
-            routed = _notif_handle_event(sid, session, event, emitted, registry, fmt, deferred, completions,
-                                         owned=owned, resolve=resolve)
+            if event.get("type", "completion") not in _TURN_BATCH_TYPES:
+                dispatch(sid, session, completions, registry, deferred)
+                completions = []
+            if reservations is None:
+                with _notif_routing_lock(registry):
+                    event, action = _notif_reserve_event(
+                        sid, session, registry, event=event, owned=owned, resolve=resolve,
+                        deferred=return_foreign)
+            if action == "unowned" and event is not None:
+                # The park takes a ledger hold outside the short routing reservation.
+                _notif_unowned_event(sid, event, deferred)
+            elif event is not None:
+                _notif_handle_event(sid, session, event, emitted, registry, fmt, action, completions)
         except Exception:
-            # The snapshot is the only in-memory copy of everything after this event: hand it back, and the
-            # failed delegation's offer to the ledger, before the caller logs the failure.
-            for remaining in events[index + 1:]:
-                hand_back(remaining)
+            # Busy/foreign copies are already queued; return only detached reservations.
+            with _notif_routing_lock(registry):
+                if event is not None and action in (None, "reserved", "unowned"):
+                    hand_back(event)
+                for offset, remaining in enumerate(events[index + 1:], index + 1):
+                    if reservations is None or reservations[offset] in ("reserved", "unowned"):
+                        hand_back(remaining)
             dispatch(sid, session, completions, registry, deferred)
             from agent.subagents.background import return_completion_offer
-            return_completion_offer(event)
+            if event is not None:
+                return_completion_offer(event)
             raise
-        if not routed:
-            for remaining in events[index + 1:]:
-                hand_back(remaining)
-            break
     dispatch(sid, session, completions, registry, deferred)
 
 
@@ -1035,11 +1166,13 @@ def _notif_take_for_turn(sid: str, session: dict):
         with _session_profile_runtime_scope(session), drained_for(registry, owns) as mine:
             events = [e for e in mine if should_surface_notification(e)]
             deferred += [e for e in events if e.get("type", "completion") not in _TURN_BATCH_TYPES]
+            results = [e for e in events if e.get("type", "completion") in _TURN_BATCH_TYPES]
             try:
                 _notif_handle_ready(
-                    sid, session, [e for e in events if e.get("type", "completion") in _TURN_BATCH_TYPES],
+                    sid, session, results,
                     session.setdefault("_notification_emitted", set()), registry, format_process_notification,
-                    deferred, owned=True, dispatch=lambda _s, _ss, notes, _r, _d: noted.extend(notes))
+                    deferred, owned=True, reservations=["reserved"] * len(results),
+                    dispatch=lambda _s, _ss, notes, _r, _d: noted.extend(notes))
             except Exception:  # the raising event's offer is returned; the rest is on ``deferred``
                 logger.exception("queued-prompt notification routing failed")
             for event, text in noted:
@@ -1061,6 +1194,52 @@ def _notif_take_for_turn(sid: str, session: dict):
     if text is None:
         settle(True)  # every claimed result was consumed meanwhile: nothing left to deliver
     return text, settle
+
+
+def _notif_drain_ready(sid, session, registry, *, snapshot=None):
+    """Reserve one queue snapshot without leaving a ready result temporarily invisible."""
+    ready, actions = [], []
+    with _notif_routing_lock(registry):
+        queue = registry.completion_queue
+        count = queue.qsize()
+        if snapshot is None:
+            from queue import Empty
+            snapshot = []
+            for _ in range(max(0, count)):
+                try:
+                    snapshot.append(queue.get_nowait())
+                except Empty:
+                    break
+        resolve = _NotifLineage(None, session)
+        for index, event in enumerate(snapshot):
+            try:
+                event, action = _notif_reserve_event(
+                    sid, session, registry, event=event, resolve=resolve)
+            except Exception:
+                # Classification failed before the caller received our reservations.
+                # Return detached copies too; busy/foreign copies already rejoined the queue.
+                from tools.process_completion_delivery import requeue_front
+                pending = [evt for evt, state in zip(ready, actions) if state in ("reserved", "unowned")]
+                requeue_front(registry, pending + snapshot[index:])
+                raise
+            if event is not None:
+                ready.append(event)
+                actions.append(action)
+    return ready, actions
+
+
+def _notif_process_boundary_allowed(sid, session):
+    from tui_gateway import server_requests
+    with session["history_lock"]:
+        return bool(session.get("running") and not session.get("_turn_cancel_requested")
+                    and not session.get("_finalized") and not session.get("queued_prompt")
+                    and not (sid and bool(server_requests.open_requests(sid)
+                                         or isinstance(session.get("_compute_host_open_request"), dict))))
+
+
+def _notif_bound_process_boundary_allowed(sid):
+    session = _notif_locked_sessions(lambda ss: ss.get(sid), None)
+    return session is not None and _notif_process_boundary_allowed(sid, session)
 
 
 def _notification_poller_loop(stop_event: threading.Event, sid: str, session: dict) -> None:
@@ -1086,8 +1265,6 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
     process_registry.restore_completions()  # first consumer in a TUI process (#123265)
     queue = process_registry.completion_queue
     emitted = session.setdefault("_notification_emitted", set())
-    handle = lambda events, deferred: _notif_handle_ready(
-        sid, session, events, emitted, process_registry, format_process_notification, deferred)
     foreign, waiting = notification_park.Passed(), notification_park.Passed()
     skip = lambda evt: evt in foreign or evt in waiting and _notif_busy(session)
     select = lambda events: _notif_select_queued(sid, session, events, foreign, waiting)
@@ -1120,32 +1297,46 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
             foreign.prune()
             waiting.prune()
         parked = _notif_claim_parked(sid, session, foreign)
-        ready = []
+        ready, actions, snapshot = [], [], []
         try:
-            # Nothing signals the end of a turn: look again sooner while a result of ours waits for it.
-            timeout = 0 if parked else 0.25 if waiting and _notif_busy(session) else 0.5
-            ready = take_ready(queue, timeout, skip=skip, select=select)
-            if not parked and not ready:
-                continue
-            handle(parked + ready, None)
+            # Reaper coverage and carrier visibility are separate handoffs: hold every
+            # dequeued owner, and return busy/foreign events before releasing routing.
+            with _notif_routing_lock(process_registry):
+                snapshot = take_ready(queue, 0, skip=skip, select=select)
+                ready, actions = _notif_drain_ready(sid, session, process_registry, snapshot=parked + snapshot)
+            if ready:
+                _notif_handle_ready(sid, session, ready, emitted, process_registry,
+                                    format_process_notification, None, reservations=actions)
         except Exception as exc:
-            # This thread is the session's only path to notifications, /loop, /heartbeat and its
-            # bot mailbox; one bad event must not end all four.
+            # Keep the session's bot mailbox and tickers alive after a bad event.
             _notif_log_failure("notification dispatch failed", exc)
         finally:
-            release_in_flight(ready)
+            release_in_flight(snapshot)
             notification_park.unhold(parked)
-    # Drain remaining events after the stop signal so nothing is lost on shutdown: unowned ones park for their
-    # owner's return; foreign ones (and delegations the park refused) go back to the shared queue afterwards, even
-    # when routing one of them raised (#140718).
-    deferred: list = []
-    ready = take_ready(queue, 0)
+        if not ready or "busy" in actions:
+            # Never keep the carrier routing lock while waiting for the next event.
+            timeout = 0.25 if ready or waiting and _notif_busy(session) else 0.5
+            if snapshot or parked:
+                stop_event.wait(timeout)
+            else:
+                with queue.not_empty:
+                    queue.not_empty.wait_for(lambda: any(not skip(evt) for evt in queue.queue), timeout)
+    # A bounded shutdown pass: park unowned events and return every unrouted copy.
+    snapshot, deferred = [], []
     try:
-        handle(ready, deferred)
+        with _notif_routing_lock(process_registry):
+            snapshot = take_ready(queue, 0)
+            ready, actions = _notif_drain_ready(sid, session, process_registry, snapshot=snapshot)
+        _notif_handle_ready(sid, session, ready, emitted, process_registry,
+                            format_process_notification, deferred, reservations=actions)
+    except Exception as exc:
+        _notif_log_failure("notification shutdown drain failed", exc)
+        logger.exception("Notification shutdown drain traceback")
     finally:
-        for evt in deferred:
-            queue.put(evt)
-        release_in_flight(ready)
+        with _notif_routing_lock(process_registry):
+            for evt in deferred:
+                queue.put(evt)
+        release_in_flight(snapshot)
 
 
 def _async_delegation_display_metadata(evt: dict) -> dict:

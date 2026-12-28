@@ -89,6 +89,7 @@ def annotation_page(conn, execution_id, payload, *, cache=True):
 
 
 from ..authority._runtime import _epoch, _json, _text
+from ._append import worker_append_result
 
 # The contract vocabulary keeps the one copy.
 _MESSAGE_FIELDS = WORKER_MESSAGE_FIELDS
@@ -112,9 +113,7 @@ def _worker_append(holder, conn, session_id, payload):
     lease_holder = payload.get('turn_lease_holder')
     if lease_holder is not None:
         _text(lease_holder)
-    from ..conversation._store.messages import _append_messages_in_transaction
-    count = _append_messages_in_transaction(holder, conn, session_id, messages, turn_lease_holder=lease_holder)
-    return {'count': count, 'annotations': row_annotations(messages)}
+    return worker_append_result(holder, conn, session_id, messages, turn_lease_holder=lease_holder)
 
 
 def _worker_turn(holder, conn, session_id, payload, operation):
@@ -293,6 +292,7 @@ def apply_worker_receipt(holder, *, epoch, execution_id, session_id, generation,
         # closes): a read-only receipt (context, history, lineage, lifecycle) must not make a
         # client's mutation built on the pre-read revision fail revision_conflict.
         changed = (conn.total_changes != changes and operation != 'receipt.annotations'  # a page read only fills its cache
+                   and result.get('delegation_claim_lost') is not True  # rolled back to the carrier savepoint
                    or operation == 'execution.finish')
         if operation == 'receipt.annotations':
             stored = json.dumps({'annotation_page': json.loads(encoded)})  # the page itself stays in its cache

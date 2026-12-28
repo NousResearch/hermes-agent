@@ -143,6 +143,8 @@ def _message_dict(message: NewMessage) -> dict[str, Any]:
         msg[RESTORED_FROM_STORE] = True
         if message.tool_write_retry:
             msg[TOOL_WRITE_RETRY] = True
+    if message.delegation_delivery_claims is not None:
+        msg["_delegation_delivery_claims"] = dict(message.delegation_delivery_claims)
     return msg
 
 

@@ -260,6 +260,20 @@ class DelegationLedger:
             return True
         return _claim_pending_delivery(row, claim_id, now)
 
+    def delivery_claim_status(self, *, delegation_id: DelegationId, claim_id: str) -> tuple[Optional[DeliveryState], bool]:
+        row = self._ledger().get(str(delegation_id))
+        if row is None:
+            return None, False
+        return DeliveryState(row["delivery_state"]), bool(claim_id and self._claimed(delegation_id, claim_id))
+
+    def renew_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+        row = self._claimed(delegation_id, claim_id)
+        if not claim_id or row is None:
+            return False
+        now = time.time()
+        row.update(delivery_claimed_at=now, updated_at=now)
+        return True
+
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         row = self._claimed(delegation_id, claim_id)
         if row is None:

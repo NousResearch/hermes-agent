@@ -66,6 +66,7 @@ from agent.subagents.results import (
     _apply_summary_budget, _build_child_preserving_parent_tools, _run_child_lifecycle, _summarize_tool_arguments,
     session_reset_epoch,
 )
+from agent.tool_result_carriers import delivery_modes
 from tools.registry import tool_error
 
 _ROLES = frozenset({"leaf", "orchestrator"})
@@ -690,6 +691,7 @@ def delegate_task(
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
     credentials_cfg: Optional[dict[str, Any]] = None, request_id: Optional[str] = None,
+    result_delivery: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
@@ -721,13 +723,19 @@ def delegate_task(
 
     payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
                "images": images, "background": background, "credentials_cfg": credentials_cfg}
+    delivery = str(result_delivery or "after_turn").strip().lower()
+    if delivery not in delivery_modes():
+        delivery = "after_turn"
+    # Keep default-mode receipts replayable across upgrades.
+    if delivery != "after_turn":
+        payload["result_delivery"] = delivery
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission))
+        credentials_cfg, admission, delivery))
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission) -> str:
+           credentials_cfg, admission, delivery) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -829,6 +837,6 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     batch = _Batch(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
-        live_home=_live_home, refused=refused, admission=admission,
+        result_delivery=delivery, live_home=_live_home, refused=refused, admission=admission,
     )
     return _run_batch(batch, background)

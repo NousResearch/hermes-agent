@@ -456,6 +456,21 @@ def test_prompt_submit_unknown_session_logs_warning(caplog):
     )
 
 
+def _use_immediate_prompt_threads(monkeypatch):
+    # Keep the stdlib's threading module intact: Windows subprocess pipes
+    # need real concurrent reader threads even during an inline prompt.
+    from agent import memory_provider
+
+    class _ImmediateThread(threading.Thread):
+        def start(self):
+            self.run()
+
+    inline = types.SimpleNamespace(**vars(threading))
+    inline.Thread = _ImmediateThread
+    monkeypatch.setattr(server, "threading", inline)
+    monkeypatch.setattr(memory_provider, "threading", inline)
+
+
 def test_prompt_submit_fails_open_inline_when_compute_host_dispatch_breaks(monkeypatch):
     class _BrokenSupervisor:
         def submit_turn(self, frame, *, on_complete=None):
@@ -469,14 +484,6 @@ def test_prompt_submit_fails_open_inline_when_compute_host_dispatch_breaks(monke
                     }
                 )
             raise BrokenPipeError("broken pipe")
-
-    class _ImmediateThread:
-        def __init__(self, target=None, **_kwargs):
-            self._target = target
-
-        def start(self):
-            assert self._target is not None
-            self._target()
 
     session = _session(agent=None, agent_ready=threading.Event())
     server._sessions["iso-fallback"] = session
@@ -494,7 +501,7 @@ def test_prompt_submit_fails_open_inline_when_compute_host_dispatch_breaks(monke
         "_run_prompt_submit",
         lambda rid, sid, _session, text, **_kwargs: inline_calls.append((rid, sid, text)),
     )
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    _use_immediate_prompt_threads(monkeypatch)
 
     try:
         resp = server.handle_request(
@@ -729,14 +736,6 @@ def test_slash_exec_compress_flag_on_applies_host_control_mirror(monkeypatch):
 
 
 def test_prompt_submit_golden_transcript_matches_flag_off_and_on(monkeypatch):
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_kwargs):
-            self._target = target
-
-        def start(self):
-            assert self._target is not None
-            self._target()
-
     class _Agent:
         model = "gold-model"
         provider = "gold-provider"
@@ -765,7 +764,7 @@ def test_prompt_submit_golden_transcript_matches_flag_off_and_on(monkeypatch):
 
     fixed_info = {"model": "gold-model", "provider": "gold-provider", "usage": {"total": 15}}
     usage = server._get_usage(_Agent())
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    _use_immediate_prompt_threads(monkeypatch)
     monkeypatch.setattr(server, "_ensure_session_db_row", lambda _session: None)
     monkeypatch.setattr(server, "_persist_branch_seed", lambda _session: None)
     monkeypatch.setattr(server, "_session_info", lambda _agent, _session=None: dict(fixed_info))
@@ -1497,7 +1496,7 @@ def test_run_prompt_submit_never_ticks_after_message_complete(monkeypatch):
         "_start_usage_ticker",
         lambda sid, agent, interval=1.0: real_ticker(sid, agent, interval=0.01),
     )
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    _use_immediate_prompt_threads(monkeypatch)
     monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
     monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
     monkeypatch.setattr(server, "_get_db", lambda: None)
@@ -7573,19 +7572,8 @@ def test_notification_poller_delivers_owned_events(
 def _configure_immediate_prompt_run(
     monkeypatch, tmp_path, *, immediate_threads=True
 ):
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **_kwargs):
-            self._target = target
-
-        def start(self):
-            if self._target is not None:
-                self._target()
-
-        def is_alive(self):
-            return False
-
     if immediate_threads:
-        monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+        _use_immediate_prompt_threads(monkeypatch)
     monkeypatch.setattr(server, "_emit", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(server, "make_stream_renderer", lambda _cols: None)
     monkeypatch.setattr(server, "render_message", lambda _raw, _cols: None)
@@ -7667,9 +7655,15 @@ class _RecordingAgent:
     def clear_interrupt(self):
         return None
 
-    def run_conversation(self, prompt, conversation_history=None, stream_callback=None, **_kwargs):
+    def run_conversation(self, prompt, conversation_history=None, stream_callback=None,
+                         persist_user_display_kind=None, **_kwargs):
         self._turns.append(prompt)
-        return {"final_response": "", "messages": []}
+        result = {"final_response": "", "messages": []}
+        if persist_user_display_kind and getattr(self, "commit_input", True):
+            turn_id = f"test-turn-{len(self._turns)}"
+            result.update(turn_id=turn_id, input_delivery={
+                "turn_id": turn_id, "content": _kwargs["persist_user_message"], "display_kind": persist_user_display_kind})
+        return result
 
 
 def test_run_prompt_submit_rejects_worker_when_close_wins_publication(
@@ -7733,11 +7727,7 @@ def test_run_prompt_submit_requeues_foreign_completion(
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     turns = []
     session_a = _session(session_key="session-a")
-    session_b = _session(
-        session_key="session-b",
-        agent=_RecordingAgent(turns),
-        running=True,
-    )
+    session_b = _session(session_key="session-b", agent=_RecordingAgent(turns), running=True)
     event = {
         "type": "completion",
         "session_id": f"proc_foreign_{exit_code}",
@@ -7764,18 +7754,17 @@ def test_run_prompt_submit_requeues_foreign_completion(
         process_registry._completion_consumed.discard(event["session_id"])
 
 
-def test_run_prompt_submit_delivers_completion_observed_by_poll(monkeypatch, tmp_path):
+@pytest.mark.parametrize("commit_input", [True, False])
+def test_run_prompt_submit_delivers_completion_observed_by_poll(monkeypatch, tmp_path, commit_input):
     import queue as _queue_mod
 
     from terminal_backends.process_registry import process_registry
 
     _configure_immediate_prompt_run(monkeypatch, tmp_path)
     turns = []
-    session = _session(
-        session_key="session-a",
-        agent=_RecordingAgent(turns),
-        running=True,
-    )
+    session = _session(session_key="session-a", agent=_RecordingAgent(turns), running=True)
+    monkeypatch.setattr(process_registry, "_completion_delivery_states", {}, raising=False)
+    session["agent"].commit_input = commit_input
     event = {
         "type": "completion",
         "session_id": "proc_polled",
@@ -7797,7 +7786,8 @@ def test_run_prompt_submit_delivers_completion_observed_by_poll(monkeypatch, tmp
         assert turns[0] == "session-a-turn"
         assert len(turns) == 2
         assert "proc_polled" in turns[1]
-        assert isolated_queue.empty()
+        # A missing receipt leaves exactly one retry, never a recursive follow-up turn.
+        assert list(isolated_queue.queue) == ([] if commit_input else [event])
     finally:
         server._sessions.pop("sid_a", None)
         process_registry._completion_consumed.discard(event["session_id"])
@@ -7923,11 +7913,7 @@ def test_run_prompt_submit_delivers_completion_owned_through_compression_lineage
         server, "_session_owns_notification_event", _record_ownership_check
     )
     turns = []
-    session = _session(
-        session_key="new-child-key",
-        agent=_RecordingAgent(turns),
-        running=True,
-    )
+    session = _session(session_key="new-child-key", agent=_RecordingAgent(turns), running=True)
     event = {
         "type": "completion",
         "session_id": "proc_precompression",
@@ -7971,11 +7957,7 @@ def test_run_prompt_submit_prefers_origin_ui_session_id(monkeypatch, tmp_path):
         server, "_session_owns_notification_event", _record_ownership_check
     )
     turns = []
-    session = _session(
-        session_key="current-key",
-        agent=_RecordingAgent(turns),
-        running=True,
-    )
+    session = _session(session_key="current-key", agent=_RecordingAgent(turns), running=True)
     event = {
         "type": "completion",
         "session_id": "proc_origin_owned",
@@ -8442,13 +8424,6 @@ def test_session_create_drops_pending_title_on_valueerror(monkeypatch):
     def _title_in_use(_key, _title):
         raise ValueError("Title already in use")
 
-    class _ImmediateThread:
-        def __init__(self, target=None, daemon=None, **kw):
-            self._target = target
-
-        def start(self):
-            self._target()
-
     agent = _Agent()
     session = {
         "agent": agent,
@@ -8475,7 +8450,7 @@ def test_session_create_drops_pending_title_on_valueerror(monkeypatch):
     monkeypatch.setattr(
         server, "_sync_session_key_after_compress", lambda *a, **kw: None
     )
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    _use_immediate_prompt_threads(monkeypatch)
 
     try:
         server.handle_request(
@@ -10076,16 +10051,6 @@ def test_session_list_returns_clean_error_when_state_db_is_unavailable(monkeypat
 # ---------------------------------------------------------------------------
 # prompt.submit — auto-title
 # ---------------------------------------------------------------------------
-
-
-class _ImmediateThread:
-    """Runs the target callable synchronously so assertions can follow."""
-
-    def __init__(self, target=None, daemon=None, **_thread_options):
-        self._target = target
-
-    def start(self):
-        self._target()
 
 
 # ── active live TUI sessions ─────────────────────────────────────────

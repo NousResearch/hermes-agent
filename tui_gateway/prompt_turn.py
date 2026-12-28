@@ -19,6 +19,8 @@ from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 from .method_ctx import HandlerRegistry, bind_module
 from .session_workdir import _SUBMIT_ROW_SESSION_KEY
 
+_notification_pollers: list
+
 _registry = HandlerRegistry()
 
 
@@ -531,6 +533,13 @@ def _run_post_turn_followups(
             session["running"] = True
             session["_notif_turn_claim"] = object()  # _dispatch_followup_turn's failure release frees only this claim
         _dispatch_followup_turn(rid, sid, session, goal_followup, "goal continuation dispatch")
+    # The matching live poller owns notification draining, including its shutdown pass.
+    # Keep post-turn as a fallback, not a competing consumer of the next ready snapshot.
+    # A stale stop token alone is not proof that the poller can still deliver the backlog.
+    notif_stop = session.get("_notif_stop")
+    if notif_stop is not None and any(
+            stop is notif_stop and thread.is_alive() for stop, thread in _notification_pollers):
+        return
     # Safety net for completion events that arrived mid-turn.  Ownership is positive-proof
     # and compression-chain aware (same fail-closed gate as the poller): session B must
     # not consume session A's event.  Unclaimable events are requeued for the poller.
@@ -539,6 +548,7 @@ def _run_post_turn_followups(
         # _release_turn_scopes / _post_turn_housekeeping have released the worker's runtime scopes. Queue ownership,
         # notification policy and nested dispatch still belong to this session.
         from agent.completion_notices.awaiting import drained_for
+        from tools.process_completion_delivery import requeue_front
         from agent.completion_notices.rendering import format_process_notification, should_surface_notification
         key = session.get("session_key", "")
         owns = lambda e: process_registry._owns_event(
@@ -547,12 +557,13 @@ def _run_post_turn_followups(
         # are requeued and ours are routed, so the reapers never see an owner whose notice is in nobody's hands.
         with _session_profile_runtime_scope(session), drained_for(process_registry, owns) as mine:
             deferred = []
-            _notif_handle_ready(
-                sid, session, [evt for evt in mine if should_surface_notification(evt)],
-                session.setdefault("_notification_emitted", set()), process_registry,
-                format_process_notification, deferred, owned=True)
-            for event in deferred:
-                process_registry.completion_queue.put(event)
+            try:
+                _notif_handle_ready(
+                    sid, session, [evt for evt in mine if should_surface_notification(evt)],
+                    session.setdefault("_notification_emitted", set()), process_registry,
+                    format_process_notification, deferred, owned=True)
+            finally:
+                requeue_front(process_registry, deferred)
     except Exception as _drain_exc:
         _hook_failure("completion queue drain", _drain_exc)
 
@@ -1202,6 +1213,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         st.terminal_callback({
             "status": {"interrupted": "cancelled", "error": "failed"}.get(status, "settled"),
             "text": raw if isinstance(raw, str) else str(raw),
+            "turn_id": result.get("turn_id"),
+            "input_delivery": result.get("input_delivery"),
             **({"error": str(error_value or raw)} if status == "error" else {})})
         st.receipt_committed = True
     if st.receipt_committed:

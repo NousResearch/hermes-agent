@@ -69,6 +69,80 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
 class GatewayNotificationOwnershipMixin:
     """Ownership proof and route resolution for pinned async and process completions."""
 
+    def _prepare_carrier_reservation(self, evt, *, delegation=False):
+        """Resolve the owning profile outside the lock; recheck the parent under it."""
+        import contextvars
+
+        from agent.runtime_scope import bind_profile_scope
+        from agent.tool_result_carriers import prepare_reservation
+        from gateway.config import Platform
+        from gateway.run import _AGENT_PENDING_SENTINEL  # health: allow PLC0415 -- the run facade imports this ownership mixin
+
+        kinds = {"async_delegation"} if delegation else {"completion", "watch_match"}
+        if evt.get("type", "completion") not in kinds:
+            return None
+        session_key = str(evt.get("session_key") or "").strip()
+        parent = (getattr(self, "_running_agents", None) or {}).get(session_key)
+        if parent is None or parent is _AGENT_PENDING_SENTINEL:
+            return None
+        runner = cast(Any, self)
+        source = runner._build_process_event_source(evt)
+        if source is None or (not delegation and source.platform != Platform.LOCAL):
+            return None
+        with bind_profile_scope(runner._resolve_profile_home_for_source(source)):
+            reserve = prepare_reservation(parent, evt)
+            if reserve is None:
+                return None
+            scope = contextvars.copy_context()
+        return lambda earlier: (
+            (getattr(self, "_running_agents", None) or {}).get(session_key) is parent
+            and scope.run(reserve, earlier)
+        )
+
+    async def _reserve_idle_async_delegation_events(self, registry) -> list[dict]:
+        """Active parents retain ordinary notices; older provider-timed results may fall back."""
+        from gateway.run import _AGENT_PENDING_SENTINEL  # health: allow PLC0415 -- the run facade imports this ownership mixin
+        from agent.completion_notices.awaiting import release, take_ready
+        from tools.process_completion_delivery import prepare_reservations, requeue_front, routing_lock
+
+        def prepare(evt):
+            return self._prepare_carrier_reservation(evt, delegation=True)
+
+        def deferred(evt, earlier):
+            session_key = str(evt.get("session_key") or "").strip()
+            parent = (getattr(self, "_running_agents", None) or {}).get(session_key)
+            if parent is _AGENT_PENDING_SENTINEL:
+                return True
+            reserve = reservations.get(id(evt))
+            if reserve is not None and reserve(earlier):
+                return True
+            if parent is None:
+                return False
+            event_turn = str(evt.get("parent_turn_id") or "")
+            same_active_turn = bool(event_turn and str(getattr(parent, "_active_turn_id", "") or "") == event_turn)
+            # Only a provider-recognized hint may opt out of the active-parent hold.
+            return reserve is None or same_active_turn
+
+        reservations = await prepare_reservations(registry, prepare)
+        idle_events: list[dict] = []
+        with routing_lock(registry):
+            snapshot = take_ready(registry.completion_queue, 0)
+            kept: list[dict] = []
+            try:
+                for index, evt in enumerate(snapshot):
+                    if evt.get("type") != "async_delegation" or deferred(evt, snapshot[:index]):
+                        kept.append(evt)
+                    else:
+                        idle_events.append(evt)
+            except Exception:
+                requeue_front(registry, snapshot)
+                release(snapshot)
+                raise
+            requeue_front(registry, kept)
+            # The delivery task (or immediate requeue) ends the remaining holds.
+            release(kept)
+        return idle_events
+
     async def _resolve_compression_lineage_target(
         self, store_aio: Any, session_entry: Optional[SessionEntry], pinned_session_id: str,
     ) -> tuple[str, Optional[str]]:

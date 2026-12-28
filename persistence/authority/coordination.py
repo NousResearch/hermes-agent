@@ -103,7 +103,7 @@ DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled"
 COMPLETION_DELIVERIES = ("pending", "delivered")
 #: The task fields a dispatch records, also the worker dispatch allowlist.
 DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes",
-                          "call_task_indexes", "inline")
+                          "call_task_indexes", "inline", "result_delivery", "parent_turn_id")
 DELEGATION_TASK_KEYS = frozenset(DELEGATION_TASK_FIELDS)
 #: Event route key -> ledger column.
 DELEGATION_ROUTE_KEYS: Mapping[str, str] = {
@@ -588,7 +588,15 @@ class CoordinationRepository(SubagentLedger, Protocol):
         ...
 
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
-        """Claim a free or stale pending delivery, spending one attempt. If none remain, drop it and return False. A live claim is untouched; a missing row is True with no write."""
+        """Claim a free or stale pending delivery, spending one attempt. If none remain, drop it and return False. A live claim is untouched; a missing row is True with no write. A committed tool carrier settles delivery before takeover."""
+        ...
+
+    def delivery_claim_status(self, *, delegation_id: DelegationId, claim_id: str) -> tuple[Optional[DeliveryState], bool]:
+        """The durable delivery state (None for a missing row) and whether this exact non-empty token owns a pending delivery."""
+        ...
+
+    def renew_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+        """Refresh the exact pending claim's lease and updated time, without another delivery attempt; another or empty token is False."""
         ...
 
     def release_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:

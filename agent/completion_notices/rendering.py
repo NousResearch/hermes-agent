@@ -27,9 +27,11 @@ class ProcessNotificationBatch:
     notifications: tuple[tuple[dict, str], ...]
 
     def _live(self, registry) -> list:
+        from tools.process_completion_delivery import delivered
         return [(event, text) for event, text in self.notifications
-                if event.get("type", "completion") != "completion"
-                or not registry.is_completion_consumed(event.get("session_id", ""))]
+                if not (event.get("type", "completion") == "completion"
+                        and registry.is_completion_consumed(event.get("session_id", "")))
+                and not delivered(registry, event)]
 
     def render(self, registry) -> str | None:
         live = self._live(registry)
@@ -597,6 +599,7 @@ class TimelineNotification(str):
     display_text: str
     display_kind: str
     notification_category: str
+    process_batch: ProcessNotificationBatch | None = None
 
     def __new__(cls, text: str, display_text: str, display_kind: str, notification_category: str = "result"):
         instance = super().__new__(cls, text)

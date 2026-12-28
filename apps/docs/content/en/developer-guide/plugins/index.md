@@ -2227,6 +2227,41 @@ def register(ctx):
 
 When multiple plugins return context from `pre_llm_call`, their outputs are joined with double newlines and appended to the user message together. The order follows plugin discovery order (alphabetical by plugin directory name).
 
+### Carry ready data on a fresh tool result
+
+For native plugins that need receipt-aware delivery of already-ready background data,
+register a `ToolResultCarrierProvider` with
+`ctx.register_tool_result_carrier(provider)`. Import the ABC and the optional host-owned
+`background_events` services from `agent.tool_result_carriers`.
+
+This is an **in-process** capability: callbacks receive live agent/message objects on the
+caller's thread, so isolated plugin hosts refuse registration rather than proxying it.
+Registration is profile-scoped and returns a disposable `PluginRegistration`. Unload
+removes future registrations; a captured turn snapshot retains its provider through
+persistence, receipt settlement and cleanup.
+
+| Provider member | Contract |
+|---|---|
+| `name` | Stable provider name, as a property inherited from `ProviderBase`. |
+| `delivery_modes` | Optional mapping of extra normalized `result_delivery` mode names to descriptions. `after_turn` remains built in; new schemas advertise only the current profile's registered modes. |
+| `prepare(agent, messages, *, storage_env=None, budget_config=None)` | Called only at a complete, fresh tool-result tail before its first persistence. May enrich that tail, never past context. Return provider-owned preparation state. Do not wait for background work. |
+| `settle(agent, messages, state, *, flush_result)` | Receives the exact real persistence outcome; a raised flush is reported as `False`. Confirm the persisted row and exact carrier identity before ACK. Roll back or retain uncertain delivery for retry. |
+| `release(agent, messages, *, turn_id)` | Turn-end and failure cleanup, including claims retained by an unloaded generation. Preserve results that were not durably received. |
+| `row_fields(agent, message)` | Return admission-only persistence fields, not model/display metadata. Duplicate keys from different providers are rejected. |
+| `prepare_reservation(agent, event)` | Optional queue arbitration: do slow work here, outside the routing lock. Return `None` if unavailable/unrecognized, or a synchronous, memory-only predicate accepting earlier queue events. A recognized predicate returning `False` leaves ordinary fallback eligible. |
+
+`background_events` exposes the host's existing process queue/receipts, durable delegation
+claim/renew/ACK operations, profile configuration, notification formatting and full-output
+storage. A provider owns delivery policy; it does not replace SQLite transactions, worker
+RPC authority or the shared completion queue. Process receipts remain in-memory; delegation
+receipts use the durable authority.
+
+Keep the provider and its registration in the plugin package. Do not monkeypatch the tool
+executor, mutate a historical row, add a user message to impersonate a request, or schedule
+extra inference to force a boundary. When a registered mode cannot be used, the ordinary
+after-turn delivery path remains available. Tool schemas already pinned in a conversation
+are not rewritten by plugin reload; open a new conversation to see changed mode choices.
+
 ### Middleware: change what happens
 
 Hooks observe the agent loop (with the few documented steering shapes above). **Middleware changes what happens**: request middleware rewrites the effective payload before anything downstream sees it, and execution middleware wraps the actual call. Register it from the same `register(ctx)` entry point:

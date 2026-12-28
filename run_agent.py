@@ -235,6 +235,8 @@ class AIAgent(
         "have been dropped to keep the conversation alive. See issue #15236.]"
     )
 
+    _tool_result_carrier_boundary_allowed: Callable[[], bool] | None = None
+
     @property
     def base_url(self) -> str:
         return self._base_url
@@ -1455,6 +1457,7 @@ class AIAgent(
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
             request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
+            result_delivery=function_args.get("result_delivery"),
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

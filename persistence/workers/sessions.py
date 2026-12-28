@@ -34,7 +34,7 @@ __all__ = [
 #: A ``tools[]`` freeze pin: ``{"version", "tools"[, "delegation_backend"][, "memory_provider_tool_names"]}`` or a legacy list of tool names.
 ToolPin = Mapping[str, JsonValue] | list[str]
 
-#: One transcript row on the worker wire: a message dict whose keys lie in :data:`persistence.workers.vocabulary.HANDOFF_MESSAGE_FIELDS` (``_compressed_summary_has_user_turn`` only on compaction handoffs).
+#: One transcript row on the worker wire: ordinary appends use WORKER_MESSAGE_FIELDS; compaction handoffs add ``_compressed_summary_has_user_turn`` and exclude admission-only ``_delegation_delivery_claims``.
 WorkerMessage = TypedDict("WorkerMessage", {
     "role": Required[str], "content": JsonValue, "tool_name": str | None, "tool_calls": list[JsonValue] | None,
     "tool_call_id": str | None, "token_count": int | None, "finish_reason": str | None, "reasoning": str | None,
@@ -47,6 +47,7 @@ WorkerMessage = TypedDict("WorkerMessage", {
     "_absorbed_message_uids": list[str], "_tool_call_uids": ToolCallUids, "_tool_call_uid": str,
     "_merged_durable_rows": int, "_unnamed_durable_rows": int, "_retired_durable_rows": JsonValue,
     "_absorbed_row_ids": list[int], "_compressed_summary_has_user_turn": bool,
+    "_delegation_delivery_claims": dict[str, str],
 }, total=False)
 
 
@@ -126,10 +127,15 @@ class RowAnnotation:
 
 @dataclass(frozen=True, slots=True)
 class WorkerAppendResult:
-    """A transcript append's receipt: the inserted row count and one annotation per sent message, in order."""
+    """A transcript append's receipt: the inserted row count and one annotation per sent message, in order.
+
+    ``delegation_claim_lost`` receipts a refused carrier without storing tokens: count 0, no annotations and
+    no transcript/revision change. The worker retires that operation before appending ordinary tool text.
+    """
 
     count: int
     annotations: tuple[RowAnnotation, ...]
+    delegation_claim_lost: bool = False
 
 
 class WorkerSessionVerbs(Protocol):

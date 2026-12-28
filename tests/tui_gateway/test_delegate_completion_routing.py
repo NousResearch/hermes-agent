@@ -6,6 +6,7 @@ reservation, first-turn metadata writers and the session store, not a stubbed re
 
 import queue
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -19,6 +20,7 @@ from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
 from tests.agent.subagents import test_delegate_transcript_readiness as transcript_readiness
 from agent.subagents.spawn import _build_child_agent
+from agent.completion_notices.awaiting import release, take_ready
 from agent.completion_notices.rendering import format_process_notification
 from tui_gateway import server
 
@@ -67,9 +69,11 @@ def test_parent_completion_never_delivered_to_delegate_child(
         emit = Mock()
         monkeypatch.setattr(server, "_run_prompt_submit", submit)
         monkeypatch.setattr(server, "_emit", emit)
-        monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claim")
+        claim = Mock(return_value="claim")
+        monkeypatch.setattr("agent.subagents.background.claim_event_delivery", claim)
         monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
-        registry = SimpleNamespace(completion_queue=queue.Queue(), is_completion_consumed=lambda _sid: False)
+        registry = SimpleNamespace(completion_queue=queue.Queue(), is_completion_consumed=lambda _sid: False,
+                                   completion_routing_lock=threading.RLock())
         event = {"type": event_type, "session_key": "parent"}
         if event_type == "async_delegation":
             # The original tab is gone, so the durable lineage must decide who
@@ -87,14 +91,20 @@ def test_parent_completion_never_delivered_to_delegate_child(
             "child-ui", child_ui, [event], set(), registry, format_process_notification, deferred)
         submit.assert_not_called()
         emit.assert_not_called()
-        assert deferred == [event]
+        claim.assert_not_called()
+        assert deferred == []
+        assert list(registry.completion_queue.queue) == [event]
         assert not child_ui["running"]
 
         # The parent (or its real compression continuation) must still receive
         # the retained event. This prevents a false fix that merely drops it.
         retained = []
-        server._notif_handle_ready(
-            "parent-ui", owner, deferred, set(), registry, format_process_notification, retained)
+        ready = take_ready(registry.completion_queue, 0)
+        try:
+            server._notif_handle_ready(
+                "parent-ui", owner, ready, set(), registry, format_process_notification, retained)
+        finally:
+            release(ready)
         submit.assert_called_once()
         assert submit.call_args.args[1] == "parent-ui"
         assert submit.call_args.args[2] is owner

@@ -89,17 +89,27 @@ def release(events) -> None:
 
 
 @contextlib.contextmanager
-def drained_for(registry, owns):
+def drained_for(registry, owns, *, restore=True):
     """Dequeue everything queued for a caller that consumes only the events ``owns`` accepts (the TUI's post-turn
     safety net). Every dequeued event's owner is held — foreign ones too — until the rejected events are back on
     the queue and the accepted ones (yielded) have been routed, so no owner is ever between queue and hold."""
-    registry.restore_completions()
-    ready = take_ready(registry.completion_queue, 0)
+    from tools.process_completion_delivery import requeue_front, routing_lock  # health: allow PLC0415 -- delivery uses take_ready and release from this module
+    if restore:
+        registry.restore_completions()
+    ready = []
     try:
-        mine = [evt for evt in ready if owns(evt)]
-        for evt in ready:
-            if not any(evt is m for m in mine):
-                registry.completion_queue.put(evt)
+        # A current-turn carrier looks for its copy under the same reservation. A
+        # reaper hold alone would still let it see a false empty queue here.
+        with routing_lock(registry):
+            ready = take_ready(registry.completion_queue, 0)
+            mine, foreign = [], []
+            try:
+                for event in ready:
+                    (mine if owns(event) else foreign).append(event)
+            except Exception:
+                requeue_front(registry, ready)
+                raise
+            requeue_front(registry, foreign)
         yield mine
     finally:
         release(ready)

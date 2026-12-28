@@ -238,6 +238,8 @@ class NewMessage:
     absorbed_row_ids: tuple[MessageId, ...] = ()
     restored_from_store: bool = False
     tool_write_retry: bool = False
+    # append_batch-only admission evidence for a fresh tool carrier, never stored or returned on reads.
+    delegation_delivery_claims: Optional[Mapping[str, str]] = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not self.role:
@@ -275,7 +277,8 @@ class NewMessage:
             token_count=get("token_count"), data_use=tuple(get("data_use") or ()),
             merged_durable_rows=_count(get("_merged_durable_rows")), unnamed_durable_rows=_count(get("_unnamed_durable_rows")),
             absorbed_row_ids=tuple(MessageId(i) for i in absorbed_ids if _count(i)) if isinstance(absorbed_ids, (list, tuple)) else (),
-            restored_from_store=get("_restored_from_store") is True, tool_write_retry=get("_tool_write_retry") is True)
+            restored_from_store=get("_restored_from_store") is True, tool_write_retry=get("_tool_write_retry") is True,
+            delegation_delivery_claims=get("_delegation_delivery_claims"))
 
 
 @dataclass(frozen=True, slots=True)

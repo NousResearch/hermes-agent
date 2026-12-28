@@ -225,7 +225,7 @@ providers:
 providers:
   my-local-llama:
     api: http://192.168.1.50:8080/v1
-    api_mode: chat_completions
+    transport: chat_completions
     key_env: MY_LLAMA_API_KEY
     prompt_progress: true
 ```

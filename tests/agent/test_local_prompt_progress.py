@@ -419,3 +419,49 @@ class TestCustomProviderPromptProgressOptIn:
         assert "return_progress" not in (sent.get("extra_body") or {})
         assert response.choices[0].message.content == "MoA answer"
         assert "model reading the prompt" in activities
+
+    @pytest.mark.parametrize("provider, base_url", [
+        ("my-remote-llama", "https://llama.example.com/v1"),
+        ("moa", ""),
+    ])
+    def test_monitor_shows_prompt_progress_for_remote_fqdn_and_moa(self, provider, base_url):
+        """StreamingWaitMonitor._poll_until_done must surface stream-carried prompt_progress even
+        when is_local_server() is False (remote public-FQDN llama-server or virtual MoA route)."""
+        from agent.chat_completion_stream_monitor import StreamingWaitMonitor
+        from agent.process_transport import is_local_server
+
+        assert is_local_server(base_url, provider) is False
+
+        mon = StreamingWaitMonitor()
+        notices = []
+        mon.agent = SimpleNamespace(
+            base_url=base_url,
+            provider=provider,
+            _interrupt_requested=False,
+            _emit_wait_notice=notices.append,
+            _touch_activity=lambda *_: None,
+        )
+        mon.api_kwargs = {"model": "qwen"}
+        mon._stream_stale_timeout = 900.0
+        now = time.time()
+        mon.last_chunk_time = {"t": now}
+        mon.clients = SimpleNamespace(diag={"first_chunk_at": None})
+        mon.prompt_progress = {"progress": {"total": 1000, "processed": 400}, "t": now}
+
+        ticks = 0
+
+        class _Done:
+            def is_set(self):
+                return ticks >= 2
+
+            def wait(self, timeout=None):
+                nonlocal ticks
+                ticks += 1
+                if ticks == 2:
+                    mon.clients.diag["first_chunk_at"] = time.time()
+                return False
+
+        mon._call_done = _Done()
+        mon._poll_until_done()
+
+        assert notices == ["⚙ processing prompt — 40%", ""]

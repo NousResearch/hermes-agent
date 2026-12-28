@@ -287,7 +287,7 @@ def _normalize_custom_provider_entry(
         normalized["ssl_verify"] = ssl_verify.strip()
 
     if "prompt_progress" in entry and entry.get("prompt_progress") is not None:
-        coerced = _coerce_ssl_verify(entry.get("prompt_progress"))
+        coerced = _coerce_bool(entry.get("prompt_progress"))
         if coerced is not None:
             normalized["prompt_progress"] = coerced
         else:
@@ -449,7 +449,7 @@ def _route_model_cfgs(
             yield model_cfg
 
 
-def _coerce_ssl_verify(value: Any) -> Optional[bool]:
+def _coerce_bool(value: Any) -> Optional[bool]:
     if value is None:
         return None
     if isinstance(value, bool):
@@ -458,6 +458,9 @@ def _coerce_ssl_verify(value: Any) -> Optional[bool]:
         lowered = value.strip().lower()
         return False if lowered in _FALSE_WORDS else True if lowered in _TRUE_WORDS else None
     return None
+
+
+_coerce_ssl_verify = _coerce_bool
 
 
 def get_custom_provider_tls_settings(
@@ -588,8 +591,8 @@ def get_custom_provider_prompt_progress(
     entries = list(_entries_for_route(base_url, custom_providers, config))
     owner = _named_route_entry(entries, provider_name)
     if owner is not None:
-        return _coerce_ssl_verify(owner.get("prompt_progress")) is True
-    return any(_coerce_ssl_verify(entry.get("prompt_progress")) is True for entry in entries)
+        return _coerce_bool(owner.get("prompt_progress")) is True
+    return any(_coerce_bool(entry.get("prompt_progress")) is True for entry in entries)
 
 
 def get_custom_provider_context_length(

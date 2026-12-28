@@ -15,6 +15,7 @@ string sniffing when absent or partial.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Optional
 
@@ -70,10 +71,13 @@ _NON_RETRYABLE_REASONS = {
 _CUSTOM_ENDPOINT_PROVIDERS = {"custom", "local", "llama.cpp", "llamacpp", "ollama", "lmstudio", "vllm"}
 
 # Mid-stream drop markers. Deliberately narrow: our own retry-exhaustion
-# summaries plus the OpenAI SDK's stream-abort errors.
-_STREAM_DROP_FRAGMENTS = (
-    "stream connection", "peer closed connection", "incomplete chunked read",
-    "connection broken", "stream ended prematurely", "sse", "mid-stream",
+# summaries plus the OpenAI SDK's stream-abort errors. ``sse`` counts only as its
+# own token (``SSE``, ``sse:``, ``SSEError``): as a bare substring it matched
+# "processed", "assessed", "passes".
+_STREAM_DROP_RE = re.compile(
+    r"stream connection|peer closed connection|incomplete chunked read|connection broken"
+    r"|stream ended prematurely|(?-i:(?<![A-Za-z])(?:sse|SSE)(?![a-z]))|mid-stream",
+    re.IGNORECASE,
 )
 
 # Exception top-level modules that mean "API/transport call failed" (vs. a bug
@@ -91,7 +95,7 @@ def _is_custom_endpoint(provider: Optional[str]) -> bool:
 
 
 def _looks_like_stream_drop(message: str) -> bool:
-    return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
+    return _STREAM_DROP_RE.search(message) is not None
 
 
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
@@ -250,7 +254,7 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
 
         if is_free_model(model):
             surface["free_model"] = True
-    if reason == "invalid_provider" and error_text:
+    if reason in ("invalid_provider", "persistent_rejected") and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
         surface["message"] = error_text
     if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":

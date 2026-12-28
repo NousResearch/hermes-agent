@@ -72,7 +72,7 @@ def is_capability_rejection(error: Optional[BaseException]) -> bool:
     """Whether a structured-output rejection speaks to the route/model's capability (memoisable) rather
     than to this request's schema (retry once, remember nothing)."""
     err_lower = str(error or "").lower()
-    if "invalid schema" in err_lower:
+    if "invalid schema" in err_lower or "output_config.format.schema" in err_lower:
         return False
     return any(marker in err_lower for marker in _CAPABILITY_REJECTION_MARKERS)
 

@@ -45,6 +45,7 @@ def record_cron_delivery(platform: Any, chat_id: Any, text: str, send_result: An
 
 def record_replayed_cron(row: dict, result: Any) -> None:
     # A satellite can borrow the primary adapter; its replies read the job owner's index.
+    from cron.delivery_outcome import settle_redelivered
     from gateway.run import _profile_runtime_scope
     from gateway.run_shutdown import _log_suppressed
     from hermes_cli.profiles import get_profile_dir
@@ -57,6 +58,12 @@ def record_replayed_cron(row: dict, result: Any) -> None:
         home = get_profile_dir(profile) if profile and profile != "custom" else get_process_hermes_home()
         with _profile_runtime_scope(home, hydrate_secrets=False):
             record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
+            # Outside its deleted topic is not where the job sends (the direct send books that as an error).
+            raw = getattr(result, "raw_response", None)
+            misrouted = row.get("thread_id") and isinstance(raw, dict) and raw.get("thread_fallback")
+            if getattr(result, "success", False) and not misrouted:
+                with _log_suppressed(logging.WARNING, "cron redelivery write-back failed", exc_info=True):
+                    settle_redelivered(row["obligation_id"])
 
 
 async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -> Any:

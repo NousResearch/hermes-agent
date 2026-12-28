@@ -8,7 +8,7 @@ sends a fitting request after a timeout (#113646, #114594); the pre-API gate mus
 
 from __future__ import annotations
 
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -74,7 +74,7 @@ def _run_with_timed_out_compression(agent):
 
     def _timed_out(messages, _system_message, **_kwargs):
         compression_calls.append(1)
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             mark_context_compression_timed_out,
             reset_context_compression_timeout_outcome,
         )
@@ -115,10 +115,10 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
     """A proactive pass falls through to the API call and undoes the pass's bookkeeping
     (attempt, progress baseline, prepared MoA request); a provider-proven overflow still
     fails closed."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         mark_context_compression_timed_out, reset_context_compression_timeout_outcome,
     )
-    from agent.compaction.turn.preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 
     def _timed_out(messages, _system, **_kwargs):
         reset_context_compression_timeout_outcome(agent)

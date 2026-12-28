@@ -20,6 +20,7 @@ from agent.compaction.context_accounting import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
 from agent.turn_context import build_api_messages
 from agent.turn_empty_response import add_empty_response_retry_hint
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -197,7 +198,7 @@ def assemble_api_request(
     # Build the request-local cache sections LAST, after every transcript mutation;
     # the canonical tool registry stays undecorated. Marked ``content`` becomes text
     # blocks the whitespace pass skips, so the same row's bytes vary across turns.
-    tools_for_api = agent.tools
+    tools_for_api = request_tools(agent, agent.tools)
     if agent._use_prompt_caching and agent.provider != "moa":
         _initial_cache_plan = plan_request_cache(agent, api_messages, tools_for_api)
         api_messages = _initial_cache_plan.messages

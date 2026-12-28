@@ -55,7 +55,7 @@ def _agent_with_db(db, session_id: str):
 
 def _mid_compression_durable_stamp(agent, db, session_id: str) -> None:
     """Drive one heartbeat tick through the real durable path, as a long compression does."""
-    from agent.conversation_compression import _CompressionActivityHeartbeat
+    from agent.compaction.conversation_compression import _CompressionActivityHeartbeat
 
     heartbeat = _CompressionActivityHeartbeat(agent, interval_seconds=3600.0)
     # Open the persist window so the tick writes through, exactly like a >60s compression.
@@ -79,7 +79,7 @@ def session(tmp_path):
 
 def test_host_timeout_stamp_is_durable_inside_persist_window(session):
     """Host compression timeout must not leave 'in progress' in the durable projection."""
-    from agent.compaction.turn.facade import _report_compression_timeout
+    from agent.compaction.turn.runtime_bridge import _report_compression_timeout
 
     _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
 
@@ -171,7 +171,7 @@ def test_background_compaction_preserves_idle_recency_ordering_and_read_state(tm
     """Regression for #166359: background cache_expiry / idle compaction keeps the in-memory
     liveness heartbeat alive, but must not bump durable ``last_activity_at``, ``last_active``,
     ``unread``, or sidebar ordering above an actively used conversation."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
     from persistence.sqlite.conversation._store.sessions import list_sessions_rich, session_unread
 
     db = storage_handle(tmp_path)
@@ -212,7 +212,7 @@ def test_background_compaction_preserves_idle_recency_ordering_and_read_state(tm
 )
 def test_foreground_and_in_turn_idle_compaction_still_persist_activity(tmp_path, monkeypatch, trigger, force, turn_lease):
     """User-initiated ``/compress`` and in-turn ``idle`` compaction still persist durable activity."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     db = storage_handle(tmp_path)
     now = time.time()
@@ -244,8 +244,8 @@ def test_background_compaction_timeout_does_not_bump_last_activity_at(tmp_path, 
         on_timeout(30.0, 30.0, 30.0)
         return messages, system_prompt_fallback()
 
-    monkeypatch.setattr("agent.conversation_compression.resolve_context_compression_timeouts", lambda: (30.0, 60.0))
-    monkeypatch.setattr("agent.conversation_compression.run_compress_context_with_progress_timeout", _fake_timeout_runner)
+    monkeypatch.setattr("agent.compaction.conversation_compression.resolve_context_compression_timeouts", lambda: (30.0, 60.0))
+    monkeypatch.setattr("agent.compaction.conversation_compression.run_compress_context_with_progress_timeout", _fake_timeout_runner)
 
     agent._compress_context(history, "system prompt", approx_tokens=60_000, trigger="cache_expiry")
 

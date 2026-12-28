@@ -999,7 +999,8 @@ export function useMessageStream({
       responseTransformed?: boolean,
       status?: string,
       responseReused?: boolean,
-      failureReason?: string
+      failureReason?: string,
+      runtimeFooter?: string
     ) => {
       let shouldHydrate = false
 
@@ -1070,6 +1071,7 @@ export function useMessageStream({
             ...message,
             durableComplete: persistedTurn?.complete === true,
             persistedTurn: persistedTurn ?? undefined,
+            ...(runtimeFooter ? { runtimeFooter } : {}),
             // A folded bubble can already address its first source row. Keep
             // that address and bind the final response's exact source as well.
             ...(hasFinalRow

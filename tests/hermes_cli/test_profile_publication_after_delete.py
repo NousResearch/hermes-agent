@@ -8,6 +8,8 @@ Import and rename publish the way create does, so a profile published under that
 wins cleanly: the loser raises the usual "already exists" and leaves no trace.
 """
 
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from unittest.mock import patch
@@ -64,6 +66,23 @@ def test_profile_published_under_a_deleted_name_is_live(profile_env, publish):
 
     assert "reused" in [p.name for p in profiles.list_profiles()]
     assert profiles.resolve_profile_env("reused") == str(profiles.get_profile_dir("reused"))
+
+
+def test_an_import_replaces_what_a_late_writer_left_of_a_deleted_profile_only(profile_env):
+    """Export, delete, import back (#175939): a background plugin check can write into the deleted home."""
+    archive = _archive(profile_env)
+    _create_and_delete("back")
+    home = profiles.get_profile_dir("back")
+    # Another process: this one refuses to write under a home it deleted.
+    subprocess.run([sys.executable, "-c", "import os, sys; os.makedirs(sys.argv[1])", str(home / "cache")], check=True)
+    assert profiles.import_profile(str(archive), name="back") == home
+    assert (home / "MARK_IMPORTED").exists()
+    # A folder no delete left behind may hold the user's files.
+    mine = profiles.get_profile_dir("mine") / "skills"
+    mine.mkdir(parents=True)
+    with pytest.raises(FileExistsError, match="Move or remove"):
+        profiles.import_profile(str(archive), name="mine")
+    assert mine.is_dir()
 
 
 def _archive(tmp_path: Path) -> Path:

@@ -55,7 +55,7 @@ def _payload_too_large(attempts, *, new_turn_dominates=False, pass_outcome=None,
 
 def _ending_pass(agent, outcome):
     """A no-progress compaction pass that ends aborted (``_last_compress_aborted``) or timed out."""
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
 
     def _pass(msgs, system, **_kw):
         if outcome == "aborted":
@@ -233,7 +233,7 @@ def test_stop_wins_in_restart_after_compression_even_when_pause_is_zero(monkeypa
 
 
 def test_stop_during_mid_turn_pre_api_compaction_wins_over_timeout_exhaustion():
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
 
     agent = _agent()
     compressor = agent.context_compressor
@@ -304,7 +304,7 @@ def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
     """The real idle pass runs; Stop pressed inside its compaction skips preflight and the prune."""
     import time
 
-    from agent.compaction.turn.context_compaction import run_turn_start_compaction
+    from agent.compaction.turn.preflight_flow import run_turn_start_compaction
 
     agent = _agent()
     agent.compression_idle_compact_after_seconds = 60
@@ -317,9 +317,9 @@ def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
         return messages, system
 
     admitted = SimpleNamespace(tokens=50_000, floor_tokens=10_000, last_compaction_tokens=0)
-    with patch("agent.compaction.turn.context_compaction.idle_compaction_admission", return_value=admitted), \
+    with patch("agent.compaction.turn.preflight_flow.idle_compaction_admission", return_value=admitted), \
             patch.object(agent, "_compress_context", side_effect=stopped_pass), \
-            patch("agent.compaction.turn.context_compaction._preflight_compression", side_effect=lambda *a: later.append("preflight")), \
+            patch("agent.compaction.turn.preflight_flow._preflight_compression", side_effect=lambda *a: later.append("preflight")), \
             patch("agent.compaction.stubs.turn_start_cold_prune", side_effect=lambda *a: later.append("prune")):
         run_turn_start_compaction(
             agent, messages=[{"role": "user", "content": "old"}, {"role": "assistant", "content": "a"}],

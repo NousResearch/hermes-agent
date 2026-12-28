@@ -55,10 +55,10 @@ import { dropPortalAgentProjects, rekeyPortalAgentProjects } from './portal-proj
 import {
   adoptPendingRuntimeTabs,
   migratePreviewTabsForProfile,
-  rekeyPreviewTabsSession,
-  setPreviewScope
+  rekeyPreviewTabsSession
 } from './preview'
 import { forgetPendingRuntimeTabs } from './preview-ownership'
+import { watchPreviewScope } from './preview-rail-scope'
 import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } from './preview-status'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
@@ -67,6 +67,7 @@ import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
 import { migrateResumeLastSessionForProfile } from './resume-last-session'
+import { roomMemberStoredId } from './room-views'
 import { projectRuntimeStatus, type RuntimeStatus } from './runtime-status'
 import {
   $activeSessionId,
@@ -150,6 +151,7 @@ export const $sessionStates = atom<Record<string, ClientSessionState>>({})
 // or secondary marker and record nothing, so single-source behavior is untouched.
 // ---------------------------------------------------------------------------
 
+export { $parkedTileStoredIds, setZoneParkedTiles } from './parked-tiles'
 export { frontMainIfSelected } from './session-focus'
 export { forgetProfileOnlyRuntimeOwners, runtimeSessionOwner, sessionEventScopeFor }
 
@@ -1268,34 +1270,6 @@ let visibleTileScope = tileScopeKey()
 // atom hydrates from the stored (runtime-less) tiles for the active profile.
 // A secondary window (single-chat pop-out) shows ONLY its routed session — no
 // tiles, and no repopulation on a profile switch.
-/** Stored ids of session tiles whose pane is PARKED (unmounted by the zone's
- *  bounded keep-alive, pane-lifecycle.ts). A parked tile still exists, so it
- *  used to count as "referenced" and its full transcript stayed pinned in the
- *  warm cache forever — the retained-`$messages` leak of #77311. Parked tiles
- *  are unreferenced for eviction; the tile's resume path re-hydrates from the
- *  backend on unpark exactly as a cold mount does. */
-export const $parkedTileStoredIds = atom<ReadonlySet<string>>(new Set())
-
-const parkedTilesByZone = new Map<string, readonly string[]>()
-
-/** Each pane zone reports its own parked session tiles; the atom is the union. */
-export function setZoneParkedTiles(zoneKey: string, storedSessionIds: readonly string[]): void {
-  if (storedSessionIds.length === 0) {
-    parkedTilesByZone.delete(zoneKey)
-  } else {
-    parkedTilesByZone.set(zoneKey, storedSessionIds)
-  }
-
-  const next = new Set([...parkedTilesByZone.values()].flat())
-  const prev = $parkedTileStoredIds.get()
-
-  if (next.size === prev.size && [...next].every(id => prev.has(id))) {
-    return
-  }
-
-  $parkedTileStoredIds.set(next)
-}
-
 export const $sessionTiles = atom<SessionTile[]>(
   isSecondaryWindow() || isBrowserWindow()
     ? []
@@ -1591,17 +1565,6 @@ setSessionOwnerResolver(knownOwnerForSession, (id, profile) => lineageAliases(id
   row => (!row.connection_id || row.connection_id === 'local') && normalizeProfileKey(row.profile) === profile && sessionMatchesStoredId(row, id)
 )))
 
-/** The profile whose chat is on screen — the rail's scope.
- *
- *  NOT `$activeGatewayProfile`: a focused tab does not swap the gateway socket,
- *  and every bot chat is served by one pooled backend, so the socket stays on
- *  the launch profile while you read another agent's chat. Keying the rail there
- *  showed one agent's previews in every agent's chat. `bot-row.tsx` documents
- *  the same trap for the roster highlight and resolves it the same way. */
-function railScopeForActiveSession(): string {
-  return previewScopeForRuntime($activeSessionId.get() ?? undefined)
-}
-
 /** The preview-rail profile a runtime's chat belongs to — the bucket whose
  *  pins its agent may use. Same resolution as the rail's own scope, so the
  *  primary's runtime always lands on the bucket in view. */
@@ -1612,13 +1575,7 @@ export function previewScopeForRuntime(runtimeId: string | undefined): string {
   return normalizeProfileKey(profile || $activeGatewayProfile.get())
 }
 
-/** Keep the rail on the chat in view, so switching agents re-homes it. */
-function syncPreviewScope() {
-  setPreviewScope(railScopeForActiveSession())
-}
-
-$activeSessionId.subscribe(syncPreviewScope)
-syncPreviewScope()
+const syncPreviewScope = watchPreviewScope(knownOwnerForSession, previewScopeForRuntime)
 
 /** The mode of the backend that serves `owner`: the route's own `mode`, else
  *  its registry connection's kind, else the socket already dialed for it (a
@@ -1735,9 +1692,7 @@ export function storedSessionIdForRuntimeId(sessionId: string): null | string {
   // the same tick, while the resume sets the runtime active before the view
   // republishes the mirror. The composer's control read lands in that gap
   // and, with nothing to translate, never reaches the stored-id hint.
-  const selected = $selectedStoredSessionId.get()
-
-  return sessionId === $activeSessionId.get() && selected ? selected : null
+  return (sessionId === $activeSessionId.get() && $selectedStoredSessionId.get()) || roomMemberStoredId(sessionId)
 }
 
 const BOT_CHAT_SCOPE_KEY = 'hermes.desktop.botChatSessions.v1'
@@ -2361,6 +2316,13 @@ export function focusedSessionWorkspaceScope(): SessionTileWorkspaceScope {
   }
 
   return { workspaceMode: 'sessions' }
+}
+
+/** Whether the chat has a tab, in the agent on screen or in one the user switched away from. */
+export function hasSessionTile(storedSessionId: string): boolean {
+  return [$sessionTiles.get(), ...Object.values(tilesByProfile)].some(tiles =>
+    tiles.some(tile => tile.storedSessionId === storedSessionId)
+  )
 }
 
 /** The open tab that's still an empty "New session" draft, if there is one.

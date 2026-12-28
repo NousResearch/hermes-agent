@@ -340,12 +340,32 @@ server_request("vault.code", params=VaultCodeRequestParams, result=ValueResult,
 class ReadRangeRequestParams(ServerRequestParams):
     start: int | None = None
     count: int | None = None
+    #: A group-chat member's read: only a window showing this group chat answers (``gateway/room_windows.py``).
+    room_id: str | None = None
+    profile: str | None = None
 
 
 server_request("terminal.read", params=ReadRangeRequestParams, result=ValueResult,
                doc="Read the visible in-app terminal buffer (JSON text answer).")
 server_request("preview.read", params=ReadRangeRequestParams, result=ValueResult,
                doc="Read the in-app browser preview's text (JSON text answer).")
+
+
+class PreviewTabRequestParams(ServerRequestParams):
+    """``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and
+    ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``
+    changes nothing: of the windows showing the group chat, the first to answer it gets the real request."""
+
+    action: Literal["open", "close", "claim"]
+    room_id: str
+    profile: str
+    cwd: str = ""
+    url: str = ""
+    label: str = ""
+
+
+server_request("preview.tab", params=PreviewTabRequestParams, result=ValueResult,
+               doc="Open or close a preview tab in the window showing the member's group chat (JSON text answer).")
 server_request("window.read", params=EmptyRequestParams, result=ValueResult,
                doc="Enumerate the native window below the app (JSON text answer).")
 
@@ -372,6 +392,9 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    #: A group-chat member's action, as in ``ReadRangeRequestParams``.
+    room_id: str | None = None
+    profile: str | None = None
     vault: PreviewVaultOperation | None = None
 
 

@@ -90,7 +90,7 @@ def db(tmp_path):
 
 def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
     """The ACP/gateway restore shape (no ``include_row_ids``) → compress() input → committed generation."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     sid = "20260928_120000_uid"
     stored = _seed(db, sid)
@@ -119,7 +119,7 @@ def test_compress_input_after_a_cold_restore_carries_every_rows_uid(db):
 def test_an_engine_authored_uid_survives_the_commit(db):
     """An engine that pre-stamps ``message_uid`` on the rows it emits gets that value written through the
     in-place commit, so it can recognise its own rows by uid afterwards."""
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     class _PreStamping(_CapturingEngine):
         def compress(self, messages, current_tokens=None, focus_topic=None, force=False):
@@ -442,7 +442,7 @@ def test_the_inflight_task_restated_onto_the_carrier_records_its_uid():
 
 def test_the_real_user_anchor_folded_into_scaffolding_keeps_the_anchors_uid():
     """The anchor's text leads the composite, so its uid is the composite's; the scaffolding row's is absorbed."""
-    from agent.conversation_compression import _insert_real_user_anchor, _merge_anchor_into_user_message
+    from agent.compaction.conversation_compression import _insert_real_user_anchor, _merge_anchor_into_user_message
 
     target = {"role": "user", "content": "[todo snapshot]", "message_uid": "t" * UID_LEN}
     anchor = {"role": "user", "content": "the real ask", "message_uid": "a" * UID_LEN,

@@ -16,9 +16,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
-from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.modes.prepared import PreparedCompaction
 
 
 @pytest.fixture
@@ -126,12 +126,15 @@ def _next_batch(start, n=24, chars=12_000):
 
 
 @pytest.mark.parametrize("stored", [True, False])
-def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home, stored):
+def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home, stored, monkeypatch):
     """A stored handoff's archive list stays on its state.db row, so the next summary does not repeat it
     (before the fix each compaction re-listed every earlier path and the summary grew without bound). With no
-    session store the old summary is the list's only copy, so its paths carry forward instead of vanishing."""
+    session store the old summary is the list's only copy, so its paths carry forward instead of vanishing
+    (within the list's size cap, which test_pipeline_invariants_properties pins; lifted here)."""
+    import tools.results
     from session_rules.turns import _DB_PERSISTED_MARKER
     from tools.results import ARCHIVE_LIST_HEADING, pruned_archive_refs
+    monkeypatch.setattr(tools.results, "ARCHIVE_LIST_MAX_CHARS", 10**7)
     msgs = _transcript()
     previous: set[str] = set()
     for rnd in range(3):
@@ -152,8 +155,11 @@ def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home
 @pytest.mark.parametrize("folder", ["user/my home", "Application Support/Hermes"])
 def test_a_home_with_spaces_archives_only_originals_and_keeps_each_one_named(tmp_path, monkeypatch, folder):
     """A stub naming ``~/my home/cache/pruned/...`` must read as already archived: archiving the stub instead left
-    the original named by no message, and the retention sweep then deleted it under a live session."""
+    the original named by no message, and the retention sweep then deleted it under a live session. The list's
+    size cap (pinned by test_pipeline_invariants_properties) is lifted: this pins the naming, not the cap."""
+    import tools.results
     from tools.results import pruned_archive_refs
+    monkeypatch.setattr(tools.results, "ARCHIVE_LIST_MAX_CHARS", 10**7)
     home = tmp_path / folder
     home.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(tmp_path / "user"))

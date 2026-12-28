@@ -79,7 +79,7 @@ from agent.compaction.summary import (
 from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
-from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.ui.telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
     walk_tail_budget as _cut_walk_tail_budget,
 )
@@ -132,7 +132,7 @@ logger = logging.getLogger(__name__)
 # ── Pinned summary route ───────────────────────────────────────────────── The summary call normally
 # resolves its provider/model from ``auxiliary.compression``. One caller needs to override that for a single
 # attempt: after the host's progress-aware timeout aborts a stalled summary (#78981),
-# ``agent.conversation_compression`` re-runs compression with the route pinned to a configured
+# ``agent.compaction.conversation_compression`` re-runs compression with the route pinned to a configured
 # ``fallback_chain`` entry. Nothing raised out of the stalled call, so the auxiliary client's own fallback
 # handling — which only runs from its exception path — never saw that failure. A ContextVar, not an
 # attribute on the compressor: the aborted worker is detached and still alive on the pool, and the
@@ -726,7 +726,7 @@ class ContextCompressor(
         # re-entered the same silent route ~1 min after burning the full window (#112420). A stall cooldown
         # can never be shorter than the window that just failed to show progress.
         with contextlib.suppress(Exception):
-            from agent.conversation_compression import resolve_context_compression_timeouts
+            from agent.compaction.conversation_compression import resolve_context_compression_timeouts
             idle, _ceiling = resolve_context_compression_timeouts()
             seconds = max(seconds, float(idle))
         self._record_compression_failure_cooldown(seconds, stamped)
@@ -1508,7 +1508,7 @@ class ContextCompressor(
         # Roll back the self-heal rehydration so the aborted attempt is a true no-op (#57835). Only the
         # attempt still owning summary work may roll back: a detached stale attempt (reachable here via
         # the deterministic summary pin) must not revert the fallback's _previous_summary.
-        from agent.conversation_compression import _caller_attempt_is_current
+        from agent.compaction.conversation_compression import _caller_attempt_is_current
 
         if _caller_attempt_is_current(self):
             self._previous_summary = previous_summary_before_scan
@@ -1713,7 +1713,7 @@ class ContextCompressor(
         """
         # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
         # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
-        from agent.conversation_compression import _raise_if_stale_attempt
+        from agent.compaction.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
         telemetry = self._begin_compress_attempt(current_tokens, force)
@@ -1780,7 +1780,7 @@ class ContextCompressor(
         # Choke point for staleness that arose during phases 1-2: everything below writes shared state
         # (feasibility counters, fallback diagnostics, finalize's cursor/rearm resets), and the inner
         # _summarize_window/_generate_summary gates cover staleness arising during the LLM call itself.
-        from agent.conversation_compression import _raise_if_stale_attempt
+        from agent.compaction.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
         feasibility_skip = not (force or prepared) and (

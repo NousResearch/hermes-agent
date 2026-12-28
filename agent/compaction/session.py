@@ -31,7 +31,8 @@ from agent.compaction.guard import (
     evaluate_local,
     trigger_class,
 )
-from agent.compaction.policy import CompactionPolicy, compute_tail_budget, compute_threshold, stated_window
+from agent.compaction.policy import CompactionPolicy, compute_tail_budget, stated_window
+from agent.compaction.route_plan import confirmed_window_budget
 # Re-exported API; in-tree callers import agent.compaction._engine_bindings directly (its docstring says why).
 from agent.compaction._engine_bindings import (
     close_context_engine_session_db,
@@ -162,10 +163,10 @@ def _clamp_policy(policy: CompactionPolicy, stated: int) -> CompactionPolicy:
     """*policy* rebuilt over a provider-stated window smaller than the one it was parsed for."""
     if stated >= policy.context_length:
         return policy
-    reserve = max(0, policy.context_length - policy.input_window)
-    effective = stated - reserve if stated - reserve > 0 else stated
-    ratio = policy.threshold / policy.input_window if policy.input_window > 0 else 0.5
-    threshold = min(policy.threshold, compute_threshold(effective, ratio))
+    effective, threshold = confirmed_window_budget(
+        context_window=policy.context_length, input_window=policy.input_window, threshold=policy.threshold,
+        confirmed=stated,
+    )
     return replace(
         policy,
         context_length=stated,

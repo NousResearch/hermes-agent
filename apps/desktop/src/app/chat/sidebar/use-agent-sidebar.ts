@@ -5,6 +5,7 @@ import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
+import { useRowHandlers } from '@/lib/use-row-handlers'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -40,6 +41,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { distinctChatCount } from '@/store/session-messaging-pages'
 import { $unconfirmedPinWrites, isUnconfirmedPinWriteForRow } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
@@ -59,10 +61,17 @@ import {
 } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
-import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
+import { ambiguousSessionIds, onePinnedRowPerChat, searchHitsWithoutCopies, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
-import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import {
+  agentKey,
+  savedConnectionFilter,
+  sessionAgentKey,
+  type SimplifiedAgent,
+  useSimplifiedAgents,
+  useSimplifiedOwner
+} from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -155,11 +164,13 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const pageableMessaging = useMemo(
     () =>
       allMessagingSessionSourceIds().filter(platform => {
-        const loaded = messaging.filter(
-          row =>
-            normalizeSessionSource(row.source) === platform &&
-            (messagingProfile === 'all' || (row.profile || 'default') === messagingProfile)
-        ).length
+        const loaded = distinctChatCount(
+          messaging.filter(
+            row =>
+              normalizeSessionSource(row.source) === platform &&
+              (messagingProfile === 'all' || (row.profile || 'default') === messagingProfile)
+          )
+        )
 
         const total = messagingTotals[messagingTotalsKey(messagingProfile, platform)]
 
@@ -186,29 +197,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // The open-route guard below is fed by the pins that already fold these install ids (HADESK-1258).
 
+  const allowed = useMemo(() => savedConnectionFilter(connectionsRegistry), [connectionsRegistry])
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
-    const liveConnectionIds = connectionsRegistry
-      ? new Set(connectionsRegistry.connections.map(connection => connection.id))
-      : null
-    const shelfRowAllowed = (row: SessionInfo) => {
-      if (!liveConnectionIds) {
-        return true
-      }
-
-      const cid = row.connection_id?.trim()
-
-      return !cid || cid === 'local' || liveConnectionIds.has(cid)
-    }
     const shelfRows: SessionInfo[] = []
 
     for (const entry of Object.values(portalProjectSessions)) {
       if (entry.shelfSessions?.length) {
         for (const row of entry.shelfSessions) {
-          if (shelfRowAllowed(row)) {
-            shelfRows.push(row)
-          }
+          shelfRows.push(row)
         }
       }
     }
@@ -216,16 +214,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     for (const rows of Object.values(portalNonExplicitShelf)) {
       if (rows.length) {
         for (const row of rows) {
-          if (shelfRowAllowed(row)) {
-            shelfRows.push(row)
-          }
+          shelfRows.push(row)
         }
       }
     }
 
-    const noProjectPreviewRows = sidebarPortalNoProjectPreviewRows(portalNoProjectPreview, owner).filter(
-      shelfRowAllowed
-    )
+    const noProjectPreviewRows = sidebarPortalNoProjectPreviewRows(portalNoProjectPreview, owner)
 
     // Older chats this window moved or pinned/running/loose-preview rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
@@ -238,12 +232,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       ).values()
     ]
       .filter(
-        row => !row.hidden && !isDelegatedSubagent(row) && !removed.has(row.id) && !removed.has(sessionRowKey(row))
+        row =>
+          allowed(row.connection_id?.trim() || owner) &&
+          !row.hidden &&
+          !isDelegatedSubagent(row) &&
+          !removed.has(row.id) &&
+          !removed.has(sessionRowKey(row))
       )
       .sort(byChatActivity(turnActivity))
   }, [
+    allowed,
     carried,
-    connectionsRegistry,
     portalNoProjectPreview,
     portalNonExplicitShelf,
     portalProjectSessions,
@@ -276,32 +275,34 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
   const restingPool = showArchived ? archivedCandidates : all
-  const searchRows = useMemo(
-    () =>
-      isSearching
-        ? [
-            ...new Map(
-              [
-                ...search.rows,
-                ...(showArchived ? archivedCandidates : allCandidates)
-                  .filter(matches)
-                  .map(row => withReportedActivity(row, search.reportedActivity))
-              ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
-            ).values()
-          ]
-        : restingPool,
-    [
-      allCandidates,
-      ambientOwner,
-      archivedCandidates,
-      isSearching,
-      matches,
-      restingPool,
-      search.reportedActivity,
-      search.rows,
-      showArchived
+  const searchRows = useMemo(() => {
+    if (!isSearching) {
+      return restingPool
+    }
+
+    const listed = showArchived ? archivedCandidates : allCandidates
+    const shown = listed.filter(matches)
+
+    return [
+      ...new Map(
+        [
+          ...searchHitsWithoutCopies(search.rows, shown, listed, ambientOwner, installIdOf),
+          ...shown.map(row => withReportedActivity(row, search.reportedActivity))
+        ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
+      ).values()
     ]
-  )
+  }, [
+    allCandidates,
+    ambientOwner,
+    archivedCandidates,
+    installIdOf,
+    isSearching,
+    matches,
+    restingPool,
+    search.reportedActivity,
+    search.rows,
+    showArchived
+  ])
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
   // routine runs stay out of the per-agent chats unless search is active (Classic parity:
@@ -310,6 +311,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const rows = useMemo(() => {
     const visible = searchRows.filter(
       row =>
+        allowed(row.connection_id?.trim() || owner) &&
         !row.hidden &&
         !isDelegatedSubagent(row) &&
         (showArchived
@@ -328,16 +330,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const provisional =
       showArchived || statusOrArchivedFiltering
         ? []
-        : isSearching
-          ? provisionalChats.filter(row => matches(row))
-          : provisionalChats
+        : provisionalChats.filter(row => allowed(row.connection_id?.trim() || owner) && (!isSearching || matches(row)))
 
     return provisional.length ? [...provisional, ...filtered] : filtered
   }, [
+    allowed,
     dotStates,
     hideMessaging,
     isSearching,
     matches,
+    owner,
     provisionalChats,
     removed,
     searchRows,
@@ -375,7 +377,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       unconfirmed
     ]
   )
-  const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  // Every row is handed these two sets, so each is a new object only when its members change: one
+  // chat starting anywhere re-buckets the list, and must not redraw every row for it.
+  const pinnedKey = JSON.stringify(pinnedBase.map(row => sessionRowKey(row)))
+  const pinnedIds = useMemo(() => new Set<string>(JSON.parse(pinnedKey)), [pinnedKey])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
   // an unpinned chat leaves the pinned rows (and everything built on them) alone.
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
@@ -390,16 +395,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         .map(tile => [tile.storedSessionId, tile.runtimeId, tile.ownerRoute])
     )
   )
-  const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf),
+  const ambiguousKey = useMemo(
+    () => JSON.stringify([...ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf)]),
     [all, ambientOwner, installIdOf, rows]
   )
-  const shared = {
-    contextSessions: all,
-    searching: Boolean(query.trim()),
-    markArchived: !showArchived,
-    pinnedIds,
-    pinPending: pinWrites.pending,
+  const ambiguousIds = useMemo(() => new Set<string>(JSON.parse(ambiguousKey)), [ambiguousKey])
+  const rowHandlers = useRowHandlers({
+    onArchiveSession: props.onArchiveSession,
+    onBranchSession: props.onBranchSession,
+    onDeleteSession: props.onDeleteSession,
+    onResumePinned: resumePinned,
     onResumeSession: (id: string, row?: SessionInfo) => {
       // A provisional row has no stored conversation to resume: it fronts the
       // draft tab (or main workspace) that already owns the unsent prompt.
@@ -411,14 +416,32 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
       props.onResumeSession(id, row)
     },
-    onDeleteSession: props.onDeleteSession,
-    onArchiveSession: props.onArchiveSession,
-    onBranchSession: props.onBranchSession,
-    ambiguousIds,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
-    }
-  }
+    },
+    onLoadMore: loadMore
+  })
+
+  // Handed to every list. Only a search draws from the whole pool, so only a search hands it over:
+  // it is new on every message anywhere.
+  const contextSessions = isSearching ? all : undefined
+  const pinPending = pinWrites.pending
+  const shared = useMemo(
+    () => ({
+      contextSessions,
+      searching: isSearching,
+      markArchived: !showArchived,
+      pinnedIds,
+      pinPending,
+      ambiguousIds,
+      onArchiveSession: rowHandlers.onArchiveSession,
+      onBranchSession: rowHandlers.onBranchSession,
+      onDeleteSession: rowHandlers.onDeleteSession,
+      onResumeSession: rowHandlers.onResumeSession,
+      onUpdate: rowHandlers.onUpdate
+    }),
+    [ambiguousIds, contextSessions, isSearching, pinPending, pinnedIds, rowHandlers, showArchived]
+  )
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     try {
@@ -566,8 +589,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loading: loading || (showArchived && archivedLoading),
     error,
     loadingMore,
-    loadMore,
-    resumePinned,
+    loadMore: rowHandlers.onLoadMore,
+    resumePinned: rowHandlers.onResumePinned,
     ordering,
     turnActivity,
     statusFilter,

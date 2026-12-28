@@ -25,10 +25,12 @@ _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
-# cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel. A turn the handler would have
+# cached agent, the /debug summary upload, /blueprint's job creation, /pause's global estop sentinel,
+# /refresh's prompt-refresh epoch request (one state_meta row in the serving profile's store — the
+# call the CLI verb makes, so a hosted Desktop/Webapp session can ask for its own rebuild). A turn the handler would have
 # pushed onto the adapter FIFO comes back as a ``send`` directive (gateway/session_command_sink.py).
 _HANDLER_CONTROLS = frozenset({'goal', 'loop', 'review', 'refine', 'debug', 'curator',
-                               'login', 'autoprune', 'pause'})
+                               'login', 'autoprune', 'pause', 'refresh'})
 # Idle-path commands the messaging gateway answers by rewriting the turn (``_hm_cmd_<name>``,
 # gateway/run_inbound.py): the rewritten text is returned as the client's ``send`` directive.
 _PROMPT_COMMANDS = frozenset({'plan', 'learn', 'init', 'moa', 'blueprint'})
@@ -52,6 +54,11 @@ _INFO_READS = frozenset({'toolsets', 'platforms'})
 _OWNER_COMMANDS = frozenset({'cron'})
 # Commands that move the session's goal/loop state (a saved heartbeat answers to /loop too): every viewer's cards repaint after them.
 _AUTOMATION_COMMANDS = frozenset({'goal', 'loop'})
+# Controls whose handler takes the session explicitly (a ``session_id=`` keyword) for its bare "this
+# session" scope: a desktop route already holds ``ref.session_id``, so it hands the id over instead of
+# leaving the handler to re-derive one from a synthetic local source
+# (gateway/slash_commands_refresh.py ``_handle_refresh_command``).
+_SESSION_SCOPED_CONTROLS = frozenset({'refresh'})
 
 # Kanban verbs that only read the board. ``create`` would also subscribe the LOCAL chat to
 # messaging notifications, and every other verb mutates the board.
@@ -115,9 +122,16 @@ _CONTROL_ARGUMENTS = {
 _REFUSED_ARGUMENTS = {
     'voice': lambda arg: arg.strip().lower() == 'tts',
     'platforms': lambda arg: _first_word(arg) in {'pause', 'resume'},  # a running gateway's adapter, from a chat
+    # `/refresh all` asks through the messaging destructive-slash confirmation — one prompt-cache break
+    # per session in the profile is a real cost, and a local session has no chat to answer in. Targeting
+    # one session (bare `/refresh` or `/refresh <prefix>`) runs here.
+    'refresh': lambda arg: _first_word(arg) in {'all', '--all'},
 }
 
 
+# `/refresh all` asks in a messaging chat; its refusal hint names what a local session can do instead.
+_REFRESH_ALL_HINT = ('Confirm `/refresh all` from a messaging chat. Here: `/refresh <session-prefix>` per '
+                     'session, or `hermes sessions refresh-prompts` in a terminal.')
 # What to use instead, for the client-local commands a shared-gateway session cannot run: they act
 # on the host's profiles, state snapshots, terminal or git checkout, which the gateway may not share
 # with the client. Rides the ``unsupported_command`` refusal as ``data.detail`` (the reason stays the
@@ -133,6 +147,8 @@ REFUSAL_HINTS = {
     'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
     'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
+    'refresh all': _REFRESH_ALL_HINT,
+    'refresh --all': _REFRESH_ALL_HINT,
 }
 
 
@@ -456,8 +472,13 @@ def _session_workspace(runner, source):
         reset_session_cwd(cwd_token)
 
 
-def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
-    """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run."""
+def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition, *, busy_text=None):
+    """Raise ``unsupported_command`` (with what to use instead) for a command this session cannot run.
+    *busy_text*: the command's own mid-run reject text when a turn is running — the busy dispatcher
+    answers that instead, so a busy refusal never wears the idle-path hint (``/refresh all``: the
+    reason is the running turn, not the messaging-chat confirm it falls back to when idle)."""
+    if busy_text is not None:
+        return
     if verdict == 'refused' or (verdict == 'control' and canonical in _OWNER_COMMANDS
                                 and ref.session_id in connection.subscriptions):
         raise AuthorityRefusal('unsupported_command', detail=REFUSAL_HINTS.get(
@@ -545,7 +566,18 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+    # While a turn runs, a command whose busy route names its own refusal text answers with that text
+    # (``run_busy._busy_slash_route`` -> ``_BUSY_REJECT_TEXT``): the mid-run dispatch below returns it,
+    # so the idle-path verdict must not refuse first — ``/refresh all`` is refused for its messaging
+    # confirm when idle, but busy is the reason once a turn is running.
+    busy_route = (authority.runner._busy_slash_route(definition)
+                  if definition is not None and authority._handle(ref).execution_state != 'idle' else None)
+    busy_text = None
+    if busy_route and busy_route[0] == 'reject':
+        # No table entry means the shared mid-turn template owns the message — same shape as /usage.
+        from agent.i18n import t as _t
+        busy_text = busy_route[1] or _t("gateway.busy.slash_rejected", command=canonical)
+    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition, busy_text=busy_text)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against
@@ -602,7 +634,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                 await commit_reasoning_command(authority, actor, ref,
                                                *GatewayConfigLoadersMixin._parse_reasoning_command_args(arg))
             handler = runner._command_handler_table((canonical,))[canonical]
-            output = await handler(event)
+            output = await handler(event, **({'session_id': ref.session_id}
+                                             if canonical in _SESSION_SCOPED_CONTROLS else {}))
     if canonical in _APPROVAL_COMMANDS:
         # Settle the answered prompt for every viewer now (`approval.settled`), as approval.respond does.
         handle = authority._handle(ref)

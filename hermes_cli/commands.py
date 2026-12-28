@@ -168,6 +168,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
                args_hint="<prompt>", busy_policy="reject", busy_handler="moa"),
     CommandDef("status", "Show session, model, token, and context info", "Session",
                busy_policy="dispatch"),
+    CommandDef("refresh", "Ask continuing session(s) to rebuild their system prompt once on the next turn (updated SOUL.md, skills and context files are adopted)", "Session",
+               gateway_only=True, args_hint="[all | <session-prefix>]", busy_policy="reject", busy_handler="refresh"),
     CommandDef("context", "Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput", "Session",
                aliases=("ctx",), args_hint="[all]", subcommands=("all",), busy_policy="dispatch"),
     CommandDef("whoami", "Show your slash command access (admin / user)", "Info"),

@@ -25,6 +25,20 @@ def test_memory_review_verbs_are_local_session_controls():
     assert command_verdict('memory', 'search user') == 'refused'
 
 
+def test_refresh_is_a_local_session_control_and_refuses_the_profile_wide_form():
+    """/refresh runs its messaging handler for a hosted local session (verdict 'control'), but the
+    profile-wide form asks through a messaging confirmation: here it is refused, with a hint naming
+    what does run (the hint is what the client prints under the refusal)."""
+    from gateway.session_commands import REFUSAL_HINTS, command_verdict
+
+    assert command_verdict('refresh') == 'control'
+    assert command_verdict('refresh', 'sess-a1') == 'control'
+    for arg in ('all', '--all', ' ALL '):
+        assert command_verdict('refresh', arg) == 'refused'
+    assert 'hermes sessions refresh-prompts' in REFUSAL_HINTS['refresh all']
+    assert REFUSAL_HINTS['refresh --all'] == REFUSAL_HINTS['refresh all']
+
+
 @pytest.mark.platforms("linux")
 def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tmp_path):
     root = Path(__file__).resolve().parents[2]

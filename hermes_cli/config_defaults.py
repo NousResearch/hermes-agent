@@ -2457,7 +2457,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # registers (or repairs) the task at install time — needed to drive Windows over SSH,
         # where Session 0 has no interactive desktop (see the computer-use guide).
         "autostart": False,
-        "native_wayland": False,
+        "native_wayland": False,  # XWayland unless opted in here or via CUA_DRIVER_RS_ENABLE_WAYLAND.
         # Cap driver screenshot longest edge (pixels) via set_config at session start; shrinks SOM
         # multimodal payloads. 0 disables.
         "max_image_dimension": 1456,

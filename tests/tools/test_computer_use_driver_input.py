@@ -13,6 +13,13 @@ _PINNED = {  # cua-driver 0.82.1
     "press_key": ("pid", "window_id", "key", "session", "delivery_mode"),
 }
 
+_FOLDED = {  # cua-driver 0.87.0
+    "click": (*_PINNED["click"], "count"),
+    "drag": _PINNED["drag"],
+    "press_key": (*_PINNED["press_key"], "modifiers"),
+    "hover": ("target", "x", "y", "session"),
+}
+
 
 @pytest.fixture
 def driver(monkeypatch):
@@ -20,7 +27,7 @@ def driver(monkeypatch):
     def build(schemas=_PINNED, read=None):
         backend, sent = CuaDriverBackend(), []
         backend._set_active_target({"pid": 41, "window_id": 12})
-        backend._session._tool_schemas = {name: {"properties": dict.fromkeys(props)} for name, props in schemas.items()}
+        backend._session._tool_schemas = {name: {"properties": {p: {} for p in props}} for name, props in schemas.items()}
         monkeypatch.setattr(backend._session, "_has_tool", schemas.__contains__)
 
         def call_tool(name, args, **_):
@@ -50,6 +57,26 @@ def test_plain_double_click_carries_nothing_the_driver_would_refuse(driver, mode
     backend, sent = driver()
     assert backend.click(x=5, y=5, click_count=2, **mode).ok
     assert sent == [("double_click", {"x": 5, "y": 5, **mode})]
+
+
+@pytest.mark.parametrize("mode", [{}, {"delivery_mode": "foreground"}], ids=["background", "foreground"])
+def test_folded_tools_do_the_same_input_under_the_old_result_name(driver, mode):
+    backend, sent = driver(_FOLDED)
+    window = {"kind": "window", "pid": 41, "window_id": 12}
+    results = [backend.click(x=5, y=5, click_count=2, **mode), backend.key("ctrl+option+n", **mode), backend.move_cursor(4, 6)]
+    assert all(r.ok for r in results) and [r.action for r in results] == ["double_click", "hotkey", "move_cursor"]
+    assert sent == [("click", {"x": 5, "y": 5, "count": 2, **mode}),
+                    ("press_key", {"key": "n", "modifiers": ["ctrl", "alt"], **mode}), ("hover", {"target": window, "x": 4, "y": 6})]
+    sent.clear()  # what the old double click refused stays refused
+    assert not backend.click(x=5, y=5, click_count=2, button="right").ok and sent == []
+
+
+@pytest.mark.parametrize("path", [[[4, 6], [8, 9], [12, 12]], [[4, 6], [8, 9], [12, 6]]])
+def test_held_paths_never_fall_back_to_physical_pointer_drag(driver, path):
+    backend, sent = driver(_FOLDED)
+    result = backend.drag_path(path, lambda: None)
+    assert not result.ok and result.code == "drag_path_unsupported"
+    assert not sent
 
 
 _GESTURES = [({"button": "right"}, {"button": "right"}), ({"button": "middle"}, {"button": "middle"}),

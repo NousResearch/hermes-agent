@@ -257,6 +257,13 @@ installed is read, a developer venv built by hand with `uv` included.
 `security.allow_lazy_installs` controls on-demand installation. Already installed
 dependencies remain usable when this setting is false.
 
+On Linux X11 (glibc x64 or arm64), Computer Use can install
+`cua-driver-gestures` on first use of a continuous, multi-point drag.
+This separately pinned helper is not part of the default install and does
+not replace `cua-driver` on PATH. To prepare for offline use or to keep
+on-demand installs disabled, run `hermes pm install cua-driver-gestures`
+while online.
+
 ```bash
 hermes config set security.allow_lazy_installs false
 ```

@@ -128,6 +128,10 @@ class _InputMixin:
         def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
         def _changed_refusal(self, name: str, args: dict[str, Any]) -> Optional[ActionResult]: ...
         def _gws_args(self) -> dict[str, Any]: ...
+        def _wire(self, name: str) -> str: ...
+        def _held_paths_need_helper(self) -> bool: ...
+        def _drag_path_by_helper(self, path: list[list[int]], target: dict[str, Any],
+                                 fence: Callable[[], None]) -> ActionResult: ...
         def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
 
     def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
@@ -185,7 +189,7 @@ class _InputMixin:
         if delivery_mode != "foreground":
             return _refuse(action, f"unknown delivery_mode {delivery_mode!r} — use background|foreground.",
                            code="bad_delivery_mode")
-        if not self._session.supports_input_property(action, "delivery_mode"):
+        if not self._session.supports_input_property(self._wire(action), "delivery_mode"):
             return _refuse(action, _FOREGROUND_UNSUPPORTED_MSG, code="foreground_unsupported", delivery_mode="foreground")
         args["delivery_mode"] = "foreground"
         return None
@@ -330,6 +334,7 @@ class _InputMixin:
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
     def _gesture_supported(self, name: str, *fields: str) -> bool:
+        name = self._wire(name)
         return self._session._has_tool(name) and all(
             self._session.supports_input_property(name, field) for field in (*fields, "session"))
 
@@ -340,7 +345,7 @@ class _InputMixin:
             return refusal
         window = {"kind": "window", **target}
         if not (self._gesture_supported("move_cursor", "target", "x", "y")
-                and self._session.supports_input_value("move_cursor", "target", window)):
+                and self._session.supports_input_value(self._wire("move_cursor"), "target", window)):
             return _refuse("move_cursor", "Window hover unavailable.", code="hover_unavailable")
         result = self._action("move_cursor", {"target": window, "x": x, "y": y})
         if result.meta.get("hover_delivered") is False:
@@ -355,6 +360,13 @@ class _InputMixin:
             return refusal
         if len(path) < 2:
             return _refuse("drag_path", "A held path requires at least two points.")
+        if self._session._has_tool("drag") and not self._session._has_tool("mouse_button_down"):
+            # cua-driver 0.86 has no separate press, move and release.
+            if self._held_paths_need_helper():
+                return self._drag_path_by_helper(path, target, fence)
+            # A foreground drag takes over the real pointer, even on a straight path.
+            return _refuse("drag_path", "This driver cannot hold a path without moving your pointer. No input was sent.",
+                           code="drag_path_unsupported")
         if not (self._gesture_supported("mouse_button_down", *target, "x", "y")
                 and self._gesture_supported("mouse_drag", *target, "x", "y", "steps", "duration_ms")
                 and self._gesture_supported("mouse_button_up", *target)):

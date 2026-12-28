@@ -10,7 +10,7 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
@@ -20,7 +20,7 @@ from tools.computer_use.cua_backend_parse import (
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
     _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
 )
-from tools.computer_use.atspi_page import UNSETTLED, Page
+from tools.computer_use.atspi_page import UNSETTLED, Page, PageReader
 from tools.computer_use.native_ax import AXRead, parse_read
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -196,6 +196,7 @@ class _CaptureMixin:
         _active_window_id: Optional[int]
 
         def _clear_active_target(self) -> None: ...
+        def _page_reader(self, target: dict[str, int]) -> Optional[tuple[PageReader, dict[str, str]]]: ...
         def _set_active_target(self, target: dict[str, Any]) -> None: ...
         def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
 
@@ -371,8 +372,10 @@ class _CaptureMixin:
     def can_wait_for_label(self, *, pid: int, window_id: int, label: str) -> bool:
         accepts = self._session.supports_input_value
         read = self._ax_args(pid, window_id, include_screenshot=True)
+        # Cua >= 0.87 has no verify_state: the fresh reads that confirm a label also find it.
         return (read.get("tree_format") == "elements"
-                and all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
+                and (not self._session._has_tool("verify_state")
+                     or all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items()))
                 and all(accepts("get_window_state", k, v) for k, v in read.items()))
 
     def _native_wait(self, pid: int, window_id: int, label: str) -> Optional[bool]:
@@ -385,11 +388,34 @@ class _CaptureMixin:
             out = self._session.call_tool("run_steps", args)
             return _wait_receipt(out)
 
+    def _read_wait(self, pid: int, window_id: int, label: str, deadline: float) -> bool:
+        """Fresh reads until a control contains ``label``. On a local X display the app's own change signals wake the
+        next read; the timed read is for apps that send none, and the only wake everywhere else."""
+        found = self._page_reader({"pid": pid, "window_id": window_id})
+        with found[0].changes() if found else nullcontext() as changed:
+            while True:
+                try:
+                    cap = self.read_ax(pid=pid, window_id=window_id, query=self._label_query(label)).capture
+                    if cap and any(label in row.label for row in cap.elements):
+                        return True
+                except ValueError:
+                    pass  # an incomplete walk, as while the window redraws, proves nothing either way
+                if (remaining := deadline - time.monotonic()) <= 0:
+                    return False
+                (changed or time.sleep)(min(0.25 if changed else 0.05, remaining))
+
+    def _label_query(self, label: str) -> Optional[str]:
+        """Filtering is optional; a complete, token-validated structured read is not."""
+        return label if (not self._local_mac() and len(label) <= 512
+                         and self._session.supports_input_property("get_window_state", "query")) else None
+
     def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
         """A wake is not a target. Only an unsupported check may fall back, within one budget."""
         args = self._wait_args(pid, window_id, label)
         started = time.monotonic()
         satisfied = self._native_wait(pid, window_id, label)
+        if satisfied is None and not self._session._has_tool("verify_state"):
+            satisfied = self._read_wait(pid, window_id, label, started + args["timeout_ms"] / 1000)
         if satisfied is None:
             args["timeout_ms"] -= int((time.monotonic() - started) * 1000)
             if args["timeout_ms"] > 0:
@@ -402,11 +428,8 @@ class _CaptureMixin:
 
     def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
         """Resolve a bound press on a new projection, never a cached or differential read."""
-        # Filtering is optional; a complete, token-validated structured read is not.
         # A generic capture can silently omit a second match beyond the driver's cap.
-        can_filter = (not self._local_mac() and len(label) <= 512
-                      and self._session.supports_input_property("get_window_state", "query"))
-        result = self.read_ax(pid=pid, window_id=window_id, query=label if can_filter else None)
+        result = self.read_ax(pid=pid, window_id=window_id, query=self._label_query(label))
         if result.capture is None:
             raise ValueError("No fresh AX projection")
         return result.capture

@@ -215,3 +215,41 @@ def test_only_an_explicit_refusal_can_retry_and_all_success_flags_are_required()
                    {"ok": True, "steps": [{**_STEP_OK, "ok": False}]},
                    {"ok": True, "steps": [{**_STEP_OK, "tool": "click"}]}):
         assert _wait_receipt({"isError": False, "structuredContent": result}) is False
+
+
+def _waiting_backend(monkeypatch, tools, replies):
+    backend, calls = _backend(monkeypatch), []
+    props = {k: {} for k in ("pid", "window_id", "session", "max_elements", "include_screenshot", "query", "timeout_ms")}
+    backend._session._tool_schemas = {"get_window_state": {"properties": {**props, "tree_format": _FORMAT}},
+                                      **{name: {"properties": {}} for name in tools}}
+    backend._session._capabilities = {name: set() for name in ("get_window_state", *tools)}
+    monkeypatch.setattr(backend, "_page_reader", lambda target: None)  # no local screen: only timed reads
+    monkeypatch.setattr(backend, "_local_mac", lambda: False)
+    monkeypatch.setattr(backend, "page_shown", lambda target: None)
+
+    def call_tool(name, args):
+        calls.append(name)
+        rows = [_WINDOW, *(dict(_BUTTON, label=label) for label in replies[min(len(calls), len(replies)) - 1])]
+        return {"structuredContent": {"pid": 101, "window_id": 202, "snapshot_id": "s1234abcd", "elements": rows,
+                                      "truncated": len(rows) > 2, "elements_complete": len(rows) == 2,
+                                      "total_element_count": len(rows), "returned_element_count": len(rows)}}
+
+    monkeypatch.setattr(backend._session, "call_tool", call_tool)
+    return backend, calls
+
+
+def test_a_driver_without_verify_state_confirms_the_label_by_fresh_complete_reads(monkeypatch):
+    target = {"pid": 101, "window_id": 202, "label": "Ready"}
+    # The second read shows the label in an incomplete walk, which proves nothing.
+    backend, calls = _waiting_backend(monkeypatch, (), [["Slot"], ["Ready", "Slot"], ["Ready"]])
+    assert backend.can_wait_for_label(**target)
+    backend.wait_for_label(**target)
+    assert calls == ["get_window_state"] * 3 and backend._last_target == {"pid": 101, "window_id": 202}
+
+    backend, calls = _waiting_backend(monkeypatch, (), [["Slot"]])
+    with pytest.raises(ValueError, match="Control not confirmed"):
+        backend.wait_for_label(**target)
+    assert len(calls) > 1 and backend._last_target is None
+
+    # A driver that has the tool but refuses these arguments keeps its old answer.
+    assert not _waiting_backend(monkeypatch, ("verify_state",), [["Ready"]])[0].can_wait_for_label(**target)

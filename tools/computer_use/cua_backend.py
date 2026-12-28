@@ -28,8 +28,9 @@ from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
 from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
     resolve_cua_driver_cmd)
+from tools.computer_use.cua_backend_held import _HeldPathMixin
 from tools.computer_use.cua_backend_input import _InputMixin
-from tools.computer_use.cua_backend_parse import _action_result_from
+from tools.computer_use.cua_backend_parse import _RENAMED_TOOLS, _action_result_from
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
 
 from tools.computer_use.notebook import Notebook
@@ -163,8 +164,9 @@ def backend_display_stale(recorded: str, current: str) -> bool:
 
 def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Env for spawning cua-driver: ``base_env`` (default ``os.environ``) plus ``CUA_DRIVER_RS_TELEMETRY_ENABLED=0``
-    unless the user opted in, plus the native-Wayland bridge (``computer_use.native_wayland`` config opt-in, only when
-    the child has a Wayland display). Used by every spawn site (MCP, status, doctor, install) so CLI and gateway
+    unless the user opted in, plus an explicit native-Wayland choice when the child has a Wayland display:
+    ``computer_use.native_wayland: true`` turns it on, else a value the user exported stands, else it is off
+    (cua-driver 0.87 turns it on by itself on GNOME, KDE and others when nothing is said). Used by every spawn site (MCP, status, doctor, install) so CLI and gateway
     runtimes share one policy."""
     env = dict(os.environ if base_env is None else base_env)
     # A running Bot Desktop for this profile owns the agent's screen: DISPLAY/XAUTHORITY/DBUS point there so
@@ -173,8 +175,11 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
     env = _bot_desktop_env(env)
     if _cua_telemetry_disabled():
         env[_CUA_TELEMETRY_ENV_VAR] = "0"
-    if sys.platform == "linux" and env.get("WAYLAND_DISPLAY") and bool(_computer_use_cfg().get("native_wayland", False)):
-        env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "1"
+    if sys.platform == "linux" and env.get("WAYLAND_DISPLAY"):
+        if bool(_computer_use_cfg().get("native_wayland", False)):
+            env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "1"
+        elif not env.get(_CUA_NATIVE_WAYLAND_ENV_VAR, "").strip():  # the driver reads a blank as "not set"
+            env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "0"
     return env
 
 def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
@@ -312,7 +317,7 @@ def _x11_probe(env: dict[str, str], *args: str) -> str:
                           text=True, encoding="utf-8", timeout=0.5, env=env).stdout
 
 
-class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
+class CuaDriverBackend(_CaptureMixin, _InputMixin, _HeldPathMixin, ComputerUseBackend):
     """Default computer-use backend. Cross-platform via cua-driver MCP."""
 
     def __init__(self, permission_mode: str = "standard") -> None:
@@ -410,10 +415,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             max_dim = _computer_use_max_image_dimension()
             if max_dim:  # smaller screenshots cost less over the daemon socket and per turn
                 self._best_effort("set_config(max_image_dimension) failed",
-                                  self.set_config, max_image_dimension=max_dim)
+                                  self._limit_images, max_dim)
             if _cua_no_overlay():  # belt-and-suspenders when --no-overlay is unsupported or ignored
                 self._best_effort("set_agent_cursor_enabled failed",
                                   self.set_agent_cursor_enabled, False, cursor_id=self._session_id)
+
+    def _limit_images(self, max_dim: int) -> None:
+        if self.set_config(max_image_dimension=max_dim).ok:  # a manifest can refuse the setting
+            self._image_cap = max_dim
 
     def stop(self) -> None:
         if hasattr(self, "notebook"):
@@ -427,6 +436,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             self._embedded_daemon is None or teardown.callback(self._embedded_daemon.stop)
             teardown.callback(self._bridge.stop)
             teardown.callback(self._session.stop)
+            teardown.callback(self._drop_held_helper)
 
     @staticmethod
     def _best_effort(what: str, fn, *args: Any, **kwargs: Any) -> None:
@@ -623,6 +633,13 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
                                 message="Control changed since capture. No input was sent. Capture again.")
         return None
 
+    def _wire(self, name: str) -> str:
+        """The tool that does *name* on this driver, going by its live schemas: itself unless it was folded away."""
+        if name not in _RENAMED_TOOLS or self._session._has_tool(name):
+            return name
+        new, needs, _ = _RENAMED_TOOLS[name]
+        return new if self._session.supports_input_property(new, needs) else name
+
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:
         # Attach the snapshot's `element_token` to an `element_index` call so a superseded snapshot yields an explicit
         # 'stale' error. Two ways to establish support, the live input schema first: cua-driver 0.21+ stopped
@@ -630,6 +647,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # bare `element_index` (`snapshot_id_required`) — gating on the capability alone broke EVERY element click and
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
+        wire = self._wire(name)
+        if wire != name:
+            args = _RENAMED_TOOLS[name][2](args)
         idx = args.get("element_index")
         if (changed := self._changed_refusal(name, args)) is not None:
             return changed
@@ -638,10 +658,10 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # drop `element_index` entirely, so sending both gets the action rejected before it runs
         # (#132876). Older drivers' schemas keep `element_index` and accept both, so only a schema
         # that names the token but not the index warrants stripping the index.
-        token_only = (self._session.supports_input_property(name, "element_token")
-                      and not self._session.supports_input_property(name, "element_index"))
-        if token and (self._session.supports_input_property(name, "element_token")
-                      or self._session.supports_capability("accessibility.element_tokens", tool=name)):
+        token_only = (self._session.supports_input_property(wire, "element_token")
+                      and not self._session.supports_input_property(wire, "element_index"))
+        if token and (self._session.supports_input_property(wire, "element_token")
+                      or self._session.supports_capability("accessibility.element_tokens", tool=wire)):
             args["element_token"] = token
             if token_only:
                 args.pop("element_index", None)
@@ -655,9 +675,9 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         if inject_session:  # setdefault preserves any explicit session a caller already supplied
             args.setdefault("session", self._session_id)
         try:
-            out = self._session.call_tool(name, args)
+            out = self._session.call_tool(wire, args)
         except Exception as e:
-            logger.exception("cua-driver %s call failed", name)
+            logger.exception("cua-driver %s call failed", wire)
             return ActionResult(ok=False, action=name, message=f"cua-driver error: {e}")
         data = out["data"]
         structured = out.get("structuredContent") or {}

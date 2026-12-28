@@ -7,7 +7,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, UIElement
@@ -145,6 +145,17 @@ _MODIFIER_NAMES = frozenset({"cmd", "command", "shift", "option", "alt", "ctrl",
 # Send Alt as "alt": every driver accepts it. The Linux and Windows ones do not know "option" as a hotkey modifier;
 # they drop it, press the bare key and report success. (tool.py's block list has its own canonical names.)
 _KEY_ALIASES = {"command": "cmd", "option": "alt", "control": "ctrl"}
+
+# Input tools cua-driver 0.86 folded into another one: old name -> (new name, the property it needs, new arguments).
+# Callers and results keep the old name; `CuaDriverBackend._wire` applies this only when the driver lacks the old tool.
+_RENAMED_TOOLS: dict[str, tuple[str, str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
+    "double_click": ("click", "count", lambda a: {**a, "count": 2}),
+    "hotkey": ("press_key", "modifiers", lambda a: {
+        **{k: v for k, v in a.items() if k != "keys"}, "key": a["keys"][-1], "modifiers": a["keys"][:-1]}),
+    "move_cursor": ("hover", "target", dict),
+    # A session owns exactly one cursor there, so the session names it.
+    "set_agent_cursor_enabled": ("set_agent_cursor", "enabled", lambda a: {k: v for k, v in a.items() if k != "cursor_id"}),
+}
 
 def _parse_key_combo(keys: str) -> tuple[Optional[str], list[str]]:
     """Parse 'cmd+s' / 'ctrl-alt-t' into (key, modifiers); last non-modifier wins."""

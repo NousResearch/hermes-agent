@@ -1,6 +1,8 @@
 """Driver endpoints follow the remote device OS, not the agent host (#166200)."""
 import json
 import shlex
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -68,6 +70,7 @@ def test_windows_capture_and_click_share_one_pipe():
     session.start()
     session.call_tool("get_window_state", {"pid": 1, "window_id": 2})
     session.call_tool("click", {"pid": 1, "x": 3, "y": 4})
+    assert any("cua-driver mcp --embedded" in s for s in scripts)  # without it, 0.87 lists only packed tools
     expected_pipe = session._socket
     assert expected_pipe.startswith("//./pipe/hcua-")
     capture = [s for s in scripts if "get_window_state" in s]
@@ -80,3 +83,25 @@ def test_windows_capture_and_click_share_one_pipe():
 def test_backend_defaults_to_a_unix_socket():
     session = device.DeviceCuaBackend(Mock, "/tmp")._session
     assert shlex.split(session._driver("status"))[-1].endswith(".sock")
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.skipif(not shutil.which("cua-driver"), reason="needs cua-driver on this machine")
+def test_real_driver_lists_the_schemas_hermes_acts_through(tmp_path):
+    """0.87 answered a plain ``mcp --socket`` with packed tools only, so every foreground action was refused."""
+    class Shell:
+        def execute(self, script, *, cwd, timeout, stdin_data=None, **_):
+            ran = subprocess.run(["bash", "-c", script], cwd=cwd, timeout=timeout, input=stdin_data or "",
+                                 capture_output=True, text=True, encoding="utf-8", check=False)
+            return {"output": ran.stdout + ran.stderr, "returncode": ran.returncode}
+
+        def can_run_unasked(self):
+            return True
+
+    session = device._DeviceCuaSession(Shell, str(tmp_path), "standard")
+    try:
+        session.start()
+        for tool in ("click", "press_key", "type_text"):
+            assert session.supports_input_property(tool, "delivery_mode"), sorted(session._tool_schemas)
+    finally:
+        session.stop()

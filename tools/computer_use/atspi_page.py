@@ -10,7 +10,12 @@ no document, there is no answer and callers decide without one.
 from __future__ import annotations
 
 import json
+import os
+import select
 import subprocess
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 
 from hermes_platform.resolver import LookupContext, locate_command
 
@@ -23,6 +28,12 @@ _FAILURES = (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexErr
 # One ``(bus name, frame, documents)`` per window that could be the target; usually exactly one.
 Page = tuple[tuple[str, str, tuple[str, ...]], ...]
 UNSETTLED: Page = (("", "", ()),)  # the page kept changing while its frame was taken: equal to no later read
+
+
+def _readable(fd: int, seconds: float) -> bool:
+    poller = select.poll()  # select() refuses descriptors past 1023, which a busy gateway reaches
+    poller.register(fd, select.POLLIN)
+    return bool(poller.poll(seconds * 1000))
 
 
 class PageReader:
@@ -61,6 +72,43 @@ class PageReader:
             return page != UNSETTLED and all(self._documents(frame, app) == docs for app, frame, docs in page)
         except _FAILURES:
             return False
+
+    @contextmanager
+    def changes(self) -> Generator[Callable[[float], bool] | None, None, None]:
+        """``wait(seconds)``: True once this process reports any accessibility change, else False. None when changes
+        cannot be followed. Only this process's signals are delivered, and their contents are discarded unread."""
+        feed = None
+        try:
+            if self._busctl and (self._app or self._find_app()):
+                feed = subprocess.Popen([*self._busctl, *self._bus, f"--match=type='signal',sender='{self._app}'", "monitor"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self.env)
+        except _FAILURES:
+            self._app, self._bus = "", []
+        if feed is None:
+            yield None
+            return
+        with feed:
+            try:
+                assert feed.stdout and feed.stderr
+                out, err = feed.stdout.fileno(), feed.stderr.fileno()
+                # busctl says so once it is subscribed; a change after that line cannot be missed.
+                ready = _readable(err, 0.5) and os.read(err, 4096).startswith(b"Monitoring")
+
+                def wait(seconds: float) -> bool:
+                    if not _readable(out, seconds):
+                        return False
+                    time.sleep(0.01)  # one change sends a burst
+                    for _ in range(16):
+                        if not _readable(out, 0):
+                            break
+                        if not os.read(out, 65536):  # the feed ended: from here on only time passes
+                            time.sleep(seconds)
+                            return False
+                    return True
+
+                yield wait if ready else None
+            finally:
+                feed.kill()
 
     def _call(self, *args: str, bus: list[str] | None = None) -> list:
         done = subprocess.run([*self._busctl, *(self._bus if bus is None else bus), "--json=short", "call", *args],

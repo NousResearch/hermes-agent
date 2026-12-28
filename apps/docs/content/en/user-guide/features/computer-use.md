@@ -105,13 +105,21 @@ and `find` without a model round trip. Use at most four refreshes and 16 inputs
 in total. If a later group stops, earlier actions still count. Never replay them.
 
 For a control that appears asynchronously in the same window, use
-`yield refresh("Next")` instead of guessing a sleep duration. Hermes asks the
-installed driver to wait for the text (1.5-second sampling budget). With a
-supported driver, a window change can wake the wait between checks. Hermes
-still requires one exact label in a fresh, complete control list. This spends one of the
-four reads. Missing or duplicate labels, incomplete scans, unsupported drivers
+`yield refresh("Next")` instead of guessing a sleep duration. Hermes uses a
+1.5-second budget to look for the label (a slow read can finish later).
+If the driver has no built-in wait, Hermes reads the window again. On local
+Linux X11, accessibility events from the target app can trigger an earlier
+read. Hermes still requires one exact label in a fresh, complete control list.
+This spends one of the four reads. Missing or duplicate labels, incomplete scans, unsupported drivers
 and changed windows stop the program. Inspect the receipt instead of repeating
 earlier clicks. A label does not prove a control is enabled.
+
+For freehand drawing on local Linux X11, `drag([[20, 40], [50, 10], [80, 40]])`
+keeps the button down across the points. This requires foreground permission.
+If the managed driver lacks held gestures, Hermes downloads a separate
+[gesture helper](../../reference/package-management.md#lazy-install-policy)
+on first use. Ordinary clicks, screenshots and two-point drags don't need it.
+Some apps ignore synthetic pointer events, so check the canvas after drawing.
 
 Keep a window reference with `var editor = bindApp()`. In a later cell,
 `editor.press("Save")` by itself looks up a unique exact label in that same
@@ -617,9 +625,11 @@ computer_use:
   capability_manifest: ""          # capability manifest path, required for bounded
 ```
 
-On Linux, native Wayland support remains an explicit opt-in. Hermes passes the
-opt-in to every cua-driver process, including gateway sessions, only when that
-process also has `WAYLAND_DISPLAY`:
+On Linux, native Wayland support remains an explicit opt-in. cua-driver 0.87
+turns it on by itself on GNOME, KDE, Hyprland, Sway and niri, so Hermes tells
+every cua-driver process it starts, including gateway sessions, to leave it off
+unless you opt in. This applies only when that process also has
+`WAYLAND_DISPLAY`:
 
 ```yaml
 computer_use:
@@ -627,6 +637,13 @@ computer_use:
 ```
 
 Restart a running gateway after changing this setting.
+
+With the setting off, a `CUA_DRIVER_RS_ENABLE_WAYLAND` value you exported
+yourself is kept: `1` turns native Wayland on. For a computer connected through
+Hermes Desktop, this config setting does not apply. Set the variable to `1` in
+the environment Desktop starts from on that computer instead. A `cua-driver
+serve` service you wrote yourself also needs its own value: set it to `0` to
+keep native Wayland off.
 
 Override the driver binary path (tests / CI / local builds):
 

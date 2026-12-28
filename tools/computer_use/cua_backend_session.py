@@ -160,6 +160,14 @@ def _cli_result(parsed: Any, shot_file: Optional[str]) -> dict[str, Any]:
     return _tool_envelope(data, [shot] if shot else [], parsed, is_error)
 
 
+def pixel_frame(result: dict[str, Any]) -> Optional[tuple[Any, ...]]:
+    """What x/y mean after this window read: ``(pid, image size, window size)``, or None when it took no screenshot."""
+    sc = result.get("structuredContent") or {}
+    bounds = sc.get("window_bounds") or {}
+    frame = (sc.get("pid"), sc.get("screenshot_width"), sc.get("screenshot_height"), bounds.get("width"), bounds.get("height"))
+    return frame if all(frame) else None
+
+
 def _logical_error_text(result: dict[str, Any]) -> str:
     """Flatten a logical MCP error into text for narrow classification."""
     chunks: list[str] = []
@@ -200,9 +208,13 @@ class _CuaDriverSession:
     _timeout_suspect = False
 
     notebook_start = False
+    _driver_cmd: Optional[str] = None  # a fixed binary; None selects the managed or overridden main driver
+    driver_version: Optional[str] = None
 
-    def __init__(self, bridge: _AsyncBridge, embedded_daemon: Optional[Any] = None) -> None:
+    def __init__(self, bridge: _AsyncBridge, embedded_daemon: Optional[Any] = None,
+                 driver_cmd: Optional[str] = None) -> None:
         self._bridge, self._embedded_daemon, self._session = bridge, embedded_daemon, None
+        self._driver_cmd = driver_cmd
         self._lock, self._started = threading.Lock(), False
         # Per-tool capability-token sets from `tools/list` (read via supports_capability). Raw input schemas are
         # the source of truth for action properties: 0.9-era drivers advertise delivery_mode in inputSchema
@@ -214,6 +226,8 @@ class _CuaDriverSession:
         self._capabilities: dict[str, set] = {}
         self._tool_schemas: dict[str, dict[str, Any]] = {}
         self.event_waits = False
+        # The screenshot this driver process last measured each window's x/y in: (pid, image size, window size).
+        self.pixel_frames: dict[Any, tuple[Any, ...]] = {}
         self._ready_event = threading.Event()
         self._shutdown_event: Optional[asyncio.Event] = None  # created on bridge loop
         self._lifecycle_future = None  # concurrent.futures.Future
@@ -239,7 +253,7 @@ class _CuaDriverSession:
         # reports HOW FAR it got instead of an opaque "never reached ready".
         self._startup_phase = "binary-check"
         try:
-            driver_cmd = _driver.resolve_cua_driver_cmd()
+            driver_cmd = self._driver_cmd or _driver.resolve_cua_driver_cmd()
             sandbox_inv = _cb.sandbox_mcp_invocation()
             if not driver_cmd and sandbox_inv is None:
                 raise RuntimeError(_driver.cua_driver_install_hint())
@@ -269,8 +283,10 @@ class _CuaDriverSession:
                     async with ClientSession(read, write) as session:
                         info = _mcp_field(await session.initialize(), "server_info", "serverInfo")
                         # Older drivers advertise wait_for too, but implement it by polling.
-                        self.event_waits = (getattr(info, "name", None) == "cua-driver"
-                                            and getattr(info, "version", None) == "0.82.1")
+                        self.driver_version = (getattr(info, "version", None)
+                                               if getattr(info, "name", None) == "cua-driver" else None)
+                        self.event_waits = self.driver_version == "0.82.1"
+                        self.pixel_frames = {}
                         _t_init = _time.monotonic()
                         # Capabilities BEFORE exposing the session: the first call sees them.
                         self._startup_phase = "capability-discovery"
@@ -499,7 +515,7 @@ class _CuaDriverSession:
                     logger.debug("cua-driver session cleanup before reconnect failed: %s", e)
                 self._started = False
                 self._capabilities, self._tool_schemas = {}, {}
-                self.event_waits = False
+                self.event_waits, self.driver_version = False, None
                 self._start_lifecycle_locked()
                 self._started = True
             if clear_timeout_suspect:
@@ -522,7 +538,7 @@ class _CuaDriverSession:
             fd, shot_file = _tempfile.mkstemp(prefix="cua_shot_", suffix=".png")
             os.close(fd)
             call_args["screenshot_out_file"] = shot_file
-        driver_command = _driver.resolve_cua_driver_cmd()
+        driver_command = self._driver_cmd or _driver.resolve_cua_driver_cmd()
         if not driver_command:
             raise RuntimeError(_driver.cua_driver_install_hint())
         child_env, socket_args = _cb.cua_driver_child_env(), []
@@ -598,4 +614,6 @@ class _CuaDriverSession:
                     result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)
         elif name == "end_session" and ok and declared_id == self._declared_session_id:
             self._declared_session_id = None
+        elif name == "get_window_state" and ok and (frame := pixel_frame(result)):
+            self.pixel_frames[args.get("window_id")] = frame
         return result

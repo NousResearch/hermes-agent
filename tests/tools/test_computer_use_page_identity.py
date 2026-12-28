@@ -1,5 +1,6 @@
 """A frame is bound to one loaded browser page, or to none when the page changed while the frame was taken."""
 import json
+import os
 import subprocess
 from unittest.mock import MagicMock
 
@@ -107,3 +108,28 @@ def test_the_reader_reaches_the_session_bus_of_the_drivers_screen(monkeypatch):
     monkeypatch.setattr(PageReader, "read", lambda self, *_: seen.append(self.env))
     backend.page_shown({"pid": 7, "window_id": 1})
     assert seen == [{"DISPLAY": ":7", "DBUS_SESSION_BUS_ADDRESS": "unix:path=b"}]
+
+
+@pytest.mark.platforms("posix")
+def test_a_change_after_the_subscription_wakes_the_wait_and_a_dead_feed_only_passes_time(tmp_path):
+    """A real child process stands in for ``busctl monitor``: it reports a change per line it is told to."""
+    say = tmp_path / "say"
+    os.mkfifo(say)
+    feed = tmp_path / "busctl"
+    feed.write_text(f"#!/bin/sh\necho \"$@\" > {tmp_path}/args\necho Monitoring bus message stream. >&2\nexec cat {say}\n")
+    feed.chmod(0o755)
+    reader = PageReader(7, {"PATH": f"{tmp_path}:/usr/bin:/bin"})
+    reader._busctl, reader._app = [str(feed)], ":1.9"
+    with reader.changes() as changed:
+        with open(say, "w") as app:
+            assert not changed(0.05)
+            app.write("Member=PropertyChange\n")
+            app.flush()
+            assert changed(30)
+            assert not changed(0.05)  # one change, one wake
+        assert not changed(0.05) and not changed(0.05)
+    assert "sender=':1.9'" in (tmp_path / "args").read_text()
+
+    feed.write_text("#!/bin/sh\necho Access denied >&2\n")
+    with reader.changes() as changed:
+        assert changed is None

@@ -78,10 +78,14 @@ describe('detectDeviceFacts', () => {
   it('reads the Linux name from os-release and finds a PM-installed cua-driver', () => {
     const facts = detectDeviceFacts(
       host({
-        exists: file => file === '/bin/bash' || file === '/h/tools/cua-driver-0.52.0-linux-x64/cua-driver',
+        exists: file => file === '/bin/bash' || file.endsWith('-linux-x64/cua-driver'),
         hermesToolsDirs: ['/h/tools'],
         readText: () => 'NAME="Ubuntu"\nPRETTY_NAME="Ubuntu 26.04 LTS"\n',
-        readdir: () => ['cua-driver-0.21.0-linux-x64', 'cua-driver-0.52.0-linux-x64']
+        readdir: () => [
+          'cua-driver-0.21.0-linux-x64',
+          'cua-driver-0.52.0-linux-x64',
+          'cua-driver-gestures-0.82.1-linux-x64'
+        ]
       }),
       'd'
     )

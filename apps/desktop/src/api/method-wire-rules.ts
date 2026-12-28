@@ -1,5 +1,11 @@
 // Per-method rules for the gateway wire: which calls need an attached socket, and which params a legacy peer refuses.
 
+import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
+
+/** The gateway refused the request's shape before running it: 4000 on the legacy door, `invalid_params` on the owner's. */
+export const refusesParams = (error: unknown): boolean =>
+  (error instanceof JsonRpcGatewayError && error.code === 4000) || jsonRpcErrorReason(error) === 'invalid_params'
+
 // Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
 // permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
 // preview.restart gate on the same subscription as prompt.submit (gateway/session_ancillary.py,
@@ -34,6 +40,12 @@ export const PARENT_ATTACH_REQUIRED = new Set([
   'session.branch_whole',
   'session.workspace.move'
 ])
+
+// About the socket or the whole machine, never one agent: sent as the caller wrote them.
+const UNSCOPED = new Set(['gateway.capabilities', 'machine.facts', 'ping', 'runtime.describe'])
+
+/** Whether a request naming no chat may name the agent its socket was dialed for. */
+export const mayNameDialedProfile = (method: string): boolean => !method.startsWith('client.') && !UNSCOPED.has(method)
 
 // Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
 // (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`

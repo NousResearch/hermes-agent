@@ -8,11 +8,13 @@ on loopback that answers every request itself, so nothing leaves the machine.
 from __future__ import annotations
 
 import http.server
+import socket
 import threading
 
 import httpx
 import pytest
 
+from utils import url_safety
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_async_client, create_ssrf_safe_client
 
 START = "http://media.example/start"
@@ -87,6 +89,71 @@ def test_a_redirect_followed_for_one_request_only_is_checked_too(proxy):
     with create_ssrf_safe_client(timeout=5) as client:
         with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
             client.get(START, follow_redirects=True)
+    assert proxy.seen == [START]
+
+
+PROXY_ONLY = "http://proxy-only.example/final"
+
+
+@pytest.fixture
+def unresolvable(monkeypatch, proxy):
+    """``proxy-only.example`` and address literals do not resolve on this machine."""
+    resolve = url_safety._getaddrinfo
+
+    def lookup(hostname, port=None):
+        if hostname in ("proxy-only.example", "127.0.0.1"):
+            raise socket.gaierror(socket.EAI_NONAME, "not known")
+        return resolve(hostname, port)
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", lookup)
+
+
+@pytest.fixture(params=["system-proxy", "proxy-argument", "mounts-argument"])
+def proxy_without_variable(request, proxy, unresolvable, monkeypatch):
+    """Client options that lead to the proxy while no ``*_PROXY`` variable is set."""
+    address = f"http://127.0.0.1:{proxy.server_address[1]}"
+    monkeypatch.delenv("HTTP_PROXY")
+    if request.param == "system-proxy":
+        monkeypatch.setattr("httpx._utils.getproxies", lambda: {"http": address})
+        return lambda transport: {}
+    if request.param == "proxy-argument":
+        return lambda transport: {"proxy": address}
+    return lambda transport: {"mounts": {"http://": transport(proxy=address)}}
+
+
+def test_a_name_only_the_proxy_resolves_is_followed_without_a_proxy_variable(proxy, proxy_without_variable):
+    proxy.redirects = {START: (302, PROXY_ONLY)}
+    options = proxy_without_variable(httpx.HTTPTransport)
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True, **options) as client:
+        assert client.get(START).content == b"final-body"
+    assert proxy.seen == [START, PROXY_ONLY]
+
+
+@pytest.mark.asyncio
+async def test_async_name_only_the_proxy_resolves_is_followed_without_a_proxy_variable(proxy, proxy_without_variable):
+    proxy.redirects = {START: (302, PROXY_ONLY)}
+    options = proxy_without_variable(httpx.AsyncHTTPTransport)
+    async with create_ssrf_safe_async_client(timeout=5, follow_redirects=True, **options) as client:
+        assert (await client.get(START)).content == b"final-body"
+    assert proxy.seen == [START, PROXY_ONLY]
+
+
+@pytest.mark.parametrize("target", [INTERNAL, "http://metadata.google.internal/"])
+def test_a_failed_lookup_does_not_let_an_address_or_metadata_host_through(proxy, unresolvable, target):
+    proxy.redirects = {START: (302, target)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get(START)
+    assert proxy.seen == [START]
+
+
+def test_an_unresolvable_redirect_is_refused_at_connect_on_a_direct_connection(proxy, unresolvable, monkeypatch):
+    proxy.redirects = {START: (302, PROXY_ONLY)}
+    monkeypatch.delenv("HTTP_PROXY")
+    start_only = {"http://media.example": httpx.HTTPTransport(proxy=f"http://127.0.0.1:{proxy.server_address[1]}")}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True, mounts=start_only) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="DNS resolution failed"):
+            client.get(START)
     assert proxy.seen == [START]
 
 

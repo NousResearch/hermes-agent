@@ -596,7 +596,7 @@ def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
                     "DNS resolution failed for %s — proxy configured, allowing through for proxy-side resolution",
                     hostname)
                 return UrlVerdict.SAFE
-            logger.warning("Blocked request — DNS resolution failed for: %s", hostname)
+            logger.warning("URL safety check: DNS resolution failed for: %s", hostname)
             return UrlVerdict.UNRESOLVED if _parse_ip(hostname) is None else UrlVerdict.BLOCKED
         for raw, ip_str, ip in _iter_resolved_ips(addr_info):
             if ip is None:
@@ -829,15 +829,22 @@ def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
     return SSRFConnectionBlocked(f"Blocked redirect: {_url_hostname(url) or '<unparseable>'} failed the URL safety check")
 
 
+def _redirect_hop_allowed(url: str) -> bool:
+    """:func:`is_safe_url` for a redirect hop, except that a name that does not resolve here passes.
+    httpx may send the hop through a proxy no ``*_PROXY`` variable names (system proxy, ``proxy=``,
+    ``mounts=``), which resolves the name itself; a direct connection is refused at connect."""
+    return check_url(url) is not UrlVerdict.BLOCKED
+
+
 def _check_redirect_hop(request: Any) -> None:
     url = _redirect_hop_url(request)
-    if url and not is_safe_url(url):
+    if url and not _redirect_hop_allowed(url):
         raise _blocked_redirect_error(url)
 
 
 async def _async_check_redirect_hop(request: Any) -> None:
     url = _redirect_hop_url(request)
-    if url and not await async_is_safe_url(url):
+    if url and not await asyncio.to_thread(_redirect_hop_allowed, url):
         raise _blocked_redirect_error(url)
 
 
@@ -861,7 +868,8 @@ def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
     certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
     the client follows is also checked with :func:`is_safe_url` before it is sent, proxied or
-    not. Sends ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
+    not; a name that does not resolve here is left to the proxy or the connect-time check. Sends
+    ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
     client = httpx.AsyncClient(**_with_redirect_check(
         _with_default_user_agent(kwargs), _async_note_redirect, _async_check_redirect_hop))

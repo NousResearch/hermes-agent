@@ -190,6 +190,18 @@ describe('parseMultipleKeypresses text control splitting', () => {
     expect(keys.at(-1)).toEqual(expect.objectContaining({ raw: ' end\r' }))
   })
 
+  it('holds a CR that arrives as its own read inside a non-bracketed paste', () => {
+    const [, mid] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline two', 1_000)
+    const [alone, held] = parseMultipleKeypresses(mid, '\r', 1_100)
+    const [rest] = parseMultipleKeypresses(held, 'line three', 1_200)
+    const [submitted] = parseMultipleKeypresses(held, null, 1_100 + BURST_END_QUIET_MS)
+
+    expect(alone).toEqual([])
+    expect(rest).toEqual([expect.objectContaining({ raw: '\rline three' })])
+    // Nothing followed: it was the user's Enter after all.
+    expect(submitted).toEqual([expect.objectContaining({ name: 'return' })])
+  })
+
   it('keeps the trailing CR of a multi-line non-bracketed paste inside the text token', () => {
     const [keys] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline two\r')
 

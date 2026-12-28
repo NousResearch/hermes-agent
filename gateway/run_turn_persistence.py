@@ -11,7 +11,9 @@ import os
 import queue
 import threading
 import time
+import uuid
 from agent.i18n import t
+from agent.turn_facade_lease import STOPPED_BEFORE_START_EXIT
 from agent.turn_failure_copy import failed_turn_notice
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE
 from agent.session_activity import format_iteration_progress
@@ -43,6 +45,9 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+# How long a turn ended in setup waits for its message to be stored; the write itself is never dropped.
+_ENDED_SETUP_WRITE_WAIT_S = 5.0
 
 
 def _acp_launch(runner, source) -> bool:
@@ -320,6 +325,28 @@ class GatewayTurnPersistenceMixin:
             logger.debug("runtime_footer build failed: %s", _footer_err)
             return ""
 
+    async def _hmwa_footered_reply(self, agent_result, source, session_id, response, turn_seconds, silent):
+        """``(footer_line, reply)``: the reply with its footer, unless streaming already sent the text (the
+        footer then goes out as a trailing send).
+
+        A local viewer draws the chat again from the stored rows, so its footer is display metadata on the
+        reply's own row (the model never reads it) and shows only when that row took it: live and reopened
+        then agree. A turn that stored no finished reply (failed, stopped) has none."""
+        footer = self._hmwa_runtime_footer_line(agent_result, source, turn_seconds)
+        if not footer or not response or silent:
+            return footer, response
+        if source.platform == Platform.LOCAL:
+            row_id = (agent_result.get("persisted_turn") or {}).get("final_assistant_row_id")
+            if row_id is None or not await self.async_session_store.set_reply_footer(session_id, row_id, footer):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return "", response
+            from gateway.session_results import execution_result
+            captured = (execution_result.get() or {}).get("result")
+            if isinstance(captured, dict):
+                captured["runtime_footer"] = footer  # ``completion_payload`` names it to the viewers
+        from gateway.runtime_footer import FooteredReply
+        # Its send may put it on a photo caption (#74547).
+        return footer, response if agent_result.get("already_sent") else FooteredReply(response, footer)
+
     async def _hmwa_post_turn_hooks(self, hook_ctx, agent_result, response):
         """agent:end hook, process-watcher scheduling, and watch-notification drain."""
         await self.hooks.emit("agent:end", {
@@ -435,13 +462,10 @@ class GatewayTurnPersistenceMixin:
                 "session intact; the next message retries normally.",
                 session_entry.session_id if session_entry else "?",
             )
-        elif agent_result.get("compression_exhausted") and (
-                getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source)):
-            # The caller addresses an API conversation by its id and every API door re-validates that
-            # binding (``restore_api_session``): a rotated entry would refuse each later request to it
-            # (``admission_conflict``). A conversation its chat moved past has no route of its own to
-            # reset (gateway/session_detached.py): its app viewer gets the start-fresh guidance a
-            # failed overflow turn gives. Never a reset that did not happen.
+        elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(source, event):
+            # Never announce a reset that did not happen: a detached conversation's app viewer gets the
+            # start-fresh guidance a failed overflow turn gives, a local turn's own failure copy already
+            # says how to go on.
             logger.info("Keeping session %s after compression exhaustion.",
                         session_entry.session_id if session_entry else "?")
             from gateway.run import _context_overflow_reply
@@ -457,6 +481,21 @@ class GatewayTurnPersistenceMixin:
                     session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
+
+    @staticmethod
+    def _keeps_exhausted_session(source, event) -> bool:
+        """Whether a turn that exhausted compression leaves its conversation in place.
+
+        An API caller addresses its conversation by id and every API door re-validates that binding
+        (``restore_api_session``): a rotated entry would refuse each later request to it
+        (``admission_conflict``). A conversation its chat moved past has no route of its own to reset
+        (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
+        a bigger model, /compress or /new; a reset emptied it under them and dropped its project
+        (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
+        so that turn still resets."""
+        if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
+            return not str(getattr(event, "message_id", None) or "").startswith("bot:")
+        return getattr(source, "platform", None) == Platform.API_SERVER or bool(detached_route_of(source))
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).
@@ -599,6 +638,70 @@ class GatewayTurnPersistenceMixin:
             _user_entry["message_id"] = str(event.message_id)
         return _user_entry
 
+    async def _hmwa_persist_unrun_turn(self, turn_ctx, result):
+        """Store the message of a turn that ended before its agent took it: one stopped before the model
+        was contacted, or a queued follow-up refused before its agent was built (signed out meanwhile).
+
+        A refused follow-up's result travels back to the handler of the message that opened the chain,
+        which would write THAT message again; it drains nothing, so it is always the last of its chain.
+        A stopped turn's handler may discard its result unwritten (/stop moved the run generation)."""
+        if not isinstance(result, dict) or result.get("agent_persisted") is not False:
+            return
+        stopped = result.get("turn_exit_reason") == STOPPED_BEFORE_START_EXIT
+        if not stopped and not (turn_ctx._interrupt_depth and result.get("failed")):
+            return
+        text = turn_ctx.persist_user_message if turn_ctx.persist_user_message is not None else turn_ctx.message
+        result["agent_persisted"] = True  # nothing is left for the opening message's handler
+        row = {"role": "user", "content": text, "timestamp": turn_ctx.persist_user_timestamp or time.time(),
+               "display_kind": turn_ctx.persist_user_display_kind, "message_id": turn_ctx.inbound_message_id,
+               "display_metadata": turn_ctx.persist_user_display_metadata}
+        await self._hmwa_store_unrun_message(
+            turn_ctx.session_id, {key: value for key, value in row.items() if value},
+            result["final_response"] if stopped else self._hmwa_failed_turn_notice(result), stopped=stopped)
+
+    async def _hmwa_store_unrun_message(self, sid, row, notice, *, stopped):
+        """The user row of a turn no agent ran. A stopped message stays on screen marked with *notice* and out
+        of the model's history (a resend would reach it twice); any other is closed by *notice*: left open, it
+        would be merged into the next request."""
+        store, message_id = self.async_session_store, row.get("message_id")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if not row.get("content") or (message_id and await store.has_platform_message_id(sid, message_id)):
+            return
+        metadata = {"gateway_input_owner": uuid.uuid4().hex, **(row.get("display_metadata") or {})}
+        await store.append_to_transcript(sid, {**row, "display_metadata": metadata})
+        # A row with a display kind is no one's typed message: showing it would surface machinery.
+        if (stopped and not row.get("display_kind")
+                and await self._hmwa_show_only(sid, metadata["gateway_input_owner"], notice)):
+            return  # no closing row: the live reply says the notice
+        await self._hmwa_close_failed_turn(sid, notice)
+        if stopped:
+            from gateway.session_results import execution_result
+            captured = (execution_result.get() or {}).get("result")
+            if isinstance(captured, dict):
+                captured["stored_notice"] = notice  # ``completion_payload``: the stored row says it
+
+    async def _hmwa_show_only(self, sid, owner, notice):
+        """Keep *owner*'s stored message for display only, as a refused one is. False when it could not be."""
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        try:
+            located = await store.live_input_row(sid, owner)
+            return located is not None and bool(await store.retain_refused_turn_for_display(
+                located[0], notice=notice, boundary_row_id=located[1]))
+        except Exception:  # health: allow BLE001 -- the message is stored; its closing row still follows
+            logger.warning("Could not take the stopped message of %s out of the model history", sid, exc_info=True)
+            return False
+
+    async def hmwa_keep_message_of_ended_setup(self, event, session_id, notice, *, stopped):
+        """A turn ended in setup (a Stop, or its deadline) keeps the message it accepted. Bounded: setup may
+        have hung on this same store, and the ended turn must still release its session."""
+        from gateway.response_filters import display_kind_for_event
+        from gateway.run_inbound_media import unprepared_user_text
+        text = unprepared_user_text(event)
+        prepared = self._PreparedTurn([], "", text, text, None, display_kind_for_event(event), session_id, "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        write = asyncio.ensure_future(self._hmwa_store_unrun_message(
+            session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()), notice, stopped=stopped))
+        self._retain_background_task(write)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await asyncio.wait({write}, timeout=_ENDED_SETUP_WRITE_WAIT_S)
+
     async def _hmwa_persist_turn_transcript(
         self, *, event, source, session_entry, session_key, agent_result, agent_messages,
         prepared, response, agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure,
@@ -626,6 +729,8 @@ class GatewayTurnPersistenceMixin:
 
         if is_context_overflow_failure:
             pass  # Skip all transcript writes — don't grow a broken session
+        elif agent_failed_early and not agent_persisted and not _user_row["content"]:
+            pass  # Restart recovery sends a blank event; refused before an agent, it said nothing.
         elif agent_result.get("failure_reason") == "content_policy_blocked":
             # A safety refusal is deterministic for the unchanged conversation (the filter judges the
             # whole thread), so a persisted refused turn re-trips the filter on every later message and

@@ -24,6 +24,8 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from agent.turn_surface_tools import request_tools
+
 logger = logging.getLogger(__name__)
 
 SIDE_QUESTION_ORIGIN = "side_question"
@@ -68,7 +70,7 @@ def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Si
         messages=copy.deepcopy(messages),
         system_prompt=agent._cached_system_prompt,
         system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
+        tools=copy.deepcopy(request_tools(agent, agent.tools) or []),
         session_id=agent.session_id,
         turn_id=turn_id,
         runtime=runtime_key(agent),

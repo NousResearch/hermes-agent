@@ -4,8 +4,9 @@
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { frontendArgs, isMain, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
+import { frontendArgs, isMain, precompress, productOutput, withProduct, workspaceTool } from './frontend-common.mjs'
 import { buildInputs, outputIntact, recordProduct, sourceHash } from './freshness.mjs'
+import { startupChunksPlugin } from './startup-chunks.mjs'
 
 // Vite's build manifest (apps/desktop/vite.config.ts names it too): the files a generation emitted.
 const manifestName = 'renderer-manifest.json'
@@ -88,12 +89,13 @@ export async function buildWebapp({ source, workspace, out }) {
       root: join(workspace, app),
       configLoader: 'runner',
       cacheDir: join(scratch, 'vite-cache'),
-      plugins: [preloadMainBundle()],
+      plugins: [startupChunksPlugin(), preloadMainBundle()],
       build: { outDir: product, emptyOutDir: true, manifest: manifestName },
     })
     if (!existsSync(join(product, 'index.html'))) throw new Error('Webapp build did not produce index.html')
     // Before the receipt, whose output hash covers the kept files too.
     keepPreviousGeneration(out, product)
+    await precompress(product)
     recordProduct({ source, product: 'webapp', out: product, inputs })
   }, { source })
   return { out, index: join(out, 'index.html') }

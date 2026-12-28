@@ -16,6 +16,9 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
+from agent.codex_persistent_turn import (
+    PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
+)
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
@@ -86,6 +89,21 @@ def handle_api_error(
         thinking_spinner = None
     if agent.thinking_callback:
         agent.thinking_callback("")
+
+    # A Persistent request whose reasoning setting the endpoint refused ends the turn before any
+    # recovery: resending it would be refused again, and another effort or provider is not what was asked.
+    if (_refused := leave_refused_persistent(agent, api_error, api_kwargs)) is not None:
+        logger.warning("%sPersistent reasoning refused by the endpoint; turned off: %s", agent.log_prefix, api_error)
+        agent._invoke_api_request_error_hook(
+            task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
+            api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
+            error_type=type(api_error).__name__, error_message=str(api_error),
+            status_code=refused_request_status(api_error), retry_count=retry_count, max_retries=max_retries,
+            retryable=False, reason=PERSISTENT_REJECTED,
+        )
+        agent._flush_status_buffer()
+        agent._persist_session(messages, conversation_history)
+        return _verdict("return", refused_persistent_result(_refused, messages, api_call_count))
 
     _recovered, active_system_prompt = recover_before_classification(
         agent, api_error, messages=messages, api_messages=api_messages, api_kwargs=api_kwargs,

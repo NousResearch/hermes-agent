@@ -9,7 +9,7 @@ import {
 } from '@/lib/browser-transport'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hasBrowserHostBootstrap, isBrowserHostedDesktop } from '@/lib/platform'
-import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS, RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 
 // Bounded self-heal for a failed REMOTE boot (#82679): main classifies every
 // fault it can see (via getBootProgress().retryable); the renderer adds the one
@@ -68,9 +68,12 @@ export function mintBootGatewayWsUrl(
     return resolveDesktopGatewayWsUrl(desktop, connection, { signal })
   }
 
+  // The first local mint can still be bringing the runtime up: main resolves it again for the ticket
+  // helper, with its own slow cold-start probes. That is boot work, so it gets the boot budget. A local
+  // boot failure is not auto-retried, so the short budget went straight to the recovery screen.
   return withTimeout(
     resolveDesktopGatewayWsUrl(desktop, connection),
-    RECONNECT_ATTEMPT_TIMEOUT_MS,
+    connection.mode === 'remote' ? RECONNECT_ATTEMPT_TIMEOUT_MS : BACKEND_BOOT_WAIT_TIMEOUT_MS,
     'Timed out minting the gateway WebSocket URL'
   )
 }

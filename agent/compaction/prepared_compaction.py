@@ -62,7 +62,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from agent.compaction.conversation_compression_deadline import CompressionClock, request_exceeds_model_window
+from agent.compaction.persistence.locks import CompressionClock, request_exceeds_model_window
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.compaction.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
@@ -234,8 +234,6 @@ def _allow_tool_jump(agent: Any, compressor: Any, pressure: int) -> bool:
     if (getattr(agent, "compression_checkpoint_required", False) or getattr(agent, "_interrupt_requested", False)
             or getattr(agent, "_steer_undispatched_rows", None) or pressure < compressor.threshold_tokens):
         return False
-    if getattr(agent, "post_tool_latency_first", False) is True:
-        return True
     usage = getattr(agent, "_last_turn_usage", None)
     if not isinstance(usage, dict) or usage.get("prompt_tokens") != compressor.last_prompt_tokens:
         return False

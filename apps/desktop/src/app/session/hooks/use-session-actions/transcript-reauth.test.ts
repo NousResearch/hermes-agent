@@ -70,7 +70,9 @@ it.each([
 })
 
 it('offers sign-in when the dial itself was refused, before any history read', () => {
-  expect(offer(new GatewayReauthRequiredError('The remote Hermes machine uses OAuth, but you are not signed in.'))).toBe(true)
+  expect(
+    offer(new GatewayReauthRequiredError('The remote Hermes machine uses OAuth, but you are not signed in.'))
+  ).toBe(true)
   expect($historySignIn.get()?.connectionId).toBe(connectionId)
 })
 
@@ -89,7 +91,12 @@ it('uses the pinned saved gateway, ignores the supplied login URL, and never res
 
   const done = action()
   await Promise.resolve()
-  expect(login).toHaveBeenCalledExactlyOnceWith(origin, { connectionId, kind: 'remote', authMode: 'oauth', renew: true })
+  expect(login).toHaveBeenCalledExactlyOnceWith(origin, {
+    connectionId,
+    kind: 'remote',
+    authMode: 'oauth',
+    renew: true
+  })
   expect($historySignIn.get()?.pending).toBe(true)
   action()
   expect(login).toHaveBeenCalledTimes(1)

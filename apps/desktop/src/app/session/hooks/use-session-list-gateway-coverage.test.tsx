@@ -216,12 +216,24 @@ it('limits primary profile-error carry-forward to primary-owned rows so a health
 it('keeps failed local primary rows and honors healthy remote deletions on a remote-pinned Electron window', async () => {
   const { result } = renderHook(() => useSessionListActions({ profileScope: 'all' }))
   const laptopRow = (id: string, connection_id: string) =>
-    makeSessionInfo({ connection_id, id, last_active: 1000, message_count: 2, profile: 'laptop', source: 'desktop', title: id })
+    makeSessionInfo({
+      connection_id,
+      id,
+      last_active: 1000,
+      message_count: 2,
+      profile: 'laptop',
+      source: 'desktop',
+      title: id
+    })
 
   windowOn('office')
   setApiRequestConnection('office')
   answer = {
-    rows: [laptopRow('local-laptop', 'local'), laptopRow('office-deleted', 'office'), laptopRow('office-kept', 'office')],
+    rows: [
+      laptopRow('local-laptop', 'local'),
+      laptopRow('office-deleted', 'office'),
+      laptopRow('office-kept', 'office')
+    ],
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
@@ -246,7 +258,12 @@ it('preserves a failed local copy when a healthy remote copy shares the same pro
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 
   // Local `default` fails while healthy `office` still returns its own `shared-1` copy.
   answer = {
@@ -255,7 +272,12 @@ it('preserves a failed local copy when a healthy remote copy shares the same pro
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 })
 
 it('keeps secondary partial profile errors out of primary $sessionProfilesFailed while still carrying forward secondary rows', async () => {
@@ -305,14 +327,24 @@ it('preserves an offline remote copy sharing profile and session id with a healt
     uncovered: []
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 
   answer = {
     rows: [row('shared-1', 'local')],
     uncovered: ['office']
   }
   await act(() => result.current.refreshSessions())
-  expect($sessions.get().map(s => `${s.connection_id}:${s.id}`).sort()).toEqual(['local:shared-1', 'office:shared-1'])
+  expect(
+    $sessions
+      .get()
+      .map(s => `${s.connection_id}:${s.id}`)
+      .sort()
+  ).toEqual(['local:shared-1', 'office:shared-1'])
 })
 
 it('preserves secondary partial profile messaging threads during periodic refreshMessagingSessions', async () => {

@@ -54,7 +54,9 @@ describe('gateway Group Chats in the roster', () => {
     }
 
     const names = (gatewayFilter: string) =>
-      derive({ gatewayFilter, gatewayRooms: [gatewayRoom, elsewhere] }).sortedGroupRows.map(row => row.name).sort()
+      derive({ gatewayFilter, gatewayRooms: [gatewayRoom, elsewhere] })
+        .sortedGroupRows.map(row => row.name)
+        .sort()
 
     expect(names('all')).toEqual(['Elsewhere', 'Team'])
     expect(names('local')).toEqual(['Team'])

@@ -19,7 +19,7 @@ from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
-from terminal_backends.local import strip_launch_profile_env
+from terminal_backends.local import routed_terminal_base
 from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
@@ -137,11 +137,12 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
 
 
 def _session_environ() -> dict[str, str]:
-    """What this turn's script, interpreter probe and interpreter choice start from. The process
-    environment is the LAUNCH profile's: for another served profile its ``.env`` values are dropped
-    first, as for the terminal (``routed_terminal_base``), or a name the scrub admits by prefix
-    (and ``CONDA_PREFIX``) would be the launch profile's. A no-op for the launch profile itself."""
-    return toolchain_environ(strip_launch_profile_env(os.environ.copy()))
+    """What this turn's script, interpreter probe and interpreter choice start from: the terminal's own
+    base. The process environment is the LAUNCH profile's; for another served profile its ``.env``
+    values are dropped and, under multiplex, that profile's own take their place, or a name the scrub
+    admits by prefix (and ``CONDA_PREFIX``) would be the launch profile's. The script's and
+    the probe's scrub still filters every value."""
+    return toolchain_environ(routed_terminal_base())
 
 
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,

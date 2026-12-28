@@ -117,18 +117,50 @@ def test_served_profile_script_does_not_see_launch_profile_secrets(served_profil
     assert run_code(READ_NAMES, mode="strict") == EXPECTED
 
 
-def test_served_profile_passthrough_gets_its_own_value(served_profile):
+@pytest.fixture
+def bound_scope():
+    """Bind a served profile's own values as a multiplexed turn does, once its ``.env`` is written."""
+    tokens = []
+    set_multiplex_active(True)
+    try:
+        yield lambda home: tokens.append(set_secret_scope(build_profile_secret_scope(home)))
+    finally:
+        for token in reversed(tokens):
+            reset_secret_scope(token)
+        set_multiplex_active(False)
+
+
+def test_served_profile_passthrough_gets_its_own_value(served_profile, bound_scope):
     """An opted-in name arrives with the served profile's value, never the launch profile's."""
     from terminal_backends.env_passthrough import register_env_passthrough
     (served_profile / ".env").write_text(f"{PLUGIN_SECRETS[0]}={SERVED_VALUE}\n", encoding="utf-8")
     register_env_passthrough([PLUGIN_SECRETS[0]])
-    set_multiplex_active(True)
-    token = set_secret_scope(build_profile_secret_scope(served_profile))
-    try:
-        assert run_code(READ_NAMES, mode="strict") == {**EXPECTED, PLUGIN_SECRETS[0]: SERVED_VALUE}
-    finally:
-        reset_secret_scope(token)
-        set_multiplex_active(False)
+    bound_scope(served_profile)
+    assert run_code(READ_NAMES, mode="strict") == {**EXPECTED, PLUGIN_SECRETS[0]: SERVED_VALUE}
+
+
+def test_served_profile_script_gets_its_own_ordinary_values(served_profile, bound_scope):
+    """The served profile's own values replace the dropped ones, and its own secrets stay out."""
+    from terminal_backends.env_passthrough import register_env_passthrough
+    _install_plugin(served_profile)
+    own = ["XDG_SECOND_ONLY", "USER_BOTH", "TERMINAL_OPTED_IN"]
+    _write_launch_env(served_profile.parent.parent, USER_BOTH=VALUE, TERMINAL_OPTED_IN=VALUE)
+    os.environ.update(USER_BOTH=VALUE, TERMINAL_OPTED_IN=VALUE)
+    (served_profile / ".env").write_text(
+        "".join(f"{name}={SERVED_VALUE}\n" for name in [*own, *PLUGIN_SECRETS, "USER_API_KEY"]), encoding="utf-8")
+    register_env_passthrough(["TERMINAL_OPTED_IN"])
+    bound_scope(served_profile)
+    names = [*own, *PLUGIN_SECRETS, "USER_API_KEY"]
+    seen = run_code(f"import json, os; print(json.dumps({{k: os.environ.get(k) for k in {names!r}}}))", mode="strict")
+    assert seen == {**dict.fromkeys(names), **dict.fromkeys(own, SERVED_VALUE)}
+
+
+def test_served_profile_project_mode_uses_its_own_conda_prefix(
+        served_profile, bound_scope, project_python):  # health: allow F811 -- pytest fixture name doubles as the test parameter
+    _python, root = project_python
+    (served_profile / ".env").write_text(f"CONDA_PREFIX={root}\n", encoding="utf-8")
+    bound_scope(served_profile)
+    assert Path(run_code(READ_PREFIX, mode="project")).resolve() == root.resolve()
 
 
 def test_served_profile_project_interpreter_starts_without_launch_profile_secrets(

@@ -39,6 +39,14 @@ CODEX_ASTRA_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6-astra", "gpt-6-astra-900k"})
 GPT62_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.2-astra", "gpt-6.2-sol"})
 GPT63_ASTRA_MODEL_IDS: frozenset[str] = frozenset({"gpt-6.3-astra"})
+#: Account-gated OpenAI families: no bundled static row may advertise their ids — availability is
+#: account-scoped, so only a successful per-key ``/models`` discovery may confirm them (#176305).
+#: The Astra tiers (GPT-6, GPT-6.3) and the GPT-6.2 family; base ids, ``-900k`` picker aliases,
+#: ``-healthcare`` routes and dated snapshots all share the family prefix. Catalog gating only —
+#: request contracts keep keying off the exact-id sets above.
+ACCOUNT_GATED_OPENAI_PREFIXES: tuple[str, ...] = (
+    "gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra",
+)
 #: GPT-6 Sol/Terra/Luna (the 5.6 successors; ``-pro``/``-900k``/dated snapshots share the prefix).
 GPT6_TIER_PREFIXES: tuple[str, ...] = ("gpt-6-sol", "gpt-6-luna")
 #: GPT-6.1 Sol takes Astra's ``low..max`` ladder (``none`` 400s, live 2026-09-29) without Astra's
@@ -150,6 +158,23 @@ def is_gpt62_model(model: Optional[str]) -> bool:
 def is_gpt63_astra_model(model: Optional[str]) -> bool:
     """``gpt-6.3-astra`` or its Hermes-side ``-900k`` picker alias, with or without ``vendor/``."""
     return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k") in GPT63_ASTRA_MODEL_IDS
+
+
+def _openai_slug_base(model: Optional[str]) -> str:
+    """Lowercased id without its ``vendor/`` prefix or ``-900k`` picker alias — the shape the
+    account-gated family prefixes match."""
+    return (model or "").strip().lower().rsplit("/", 1)[-1].removesuffix("-900k")
+
+
+def is_account_gated_openai_model(model: Optional[str]) -> bool:
+    """Whether *model* is an account-gated OpenAI chat id: an Astra tier (GPT-6/6.3 naming) or a
+    GPT-6.2 family id, with or without a ``vendor/`` prefix or ``-900k`` picker alias (#176305).
+
+    One shared answer for both OpenAI catalog callers — the live ``/models`` salvage in
+    ``_openai_catalog`` and the disk-cache gate ``_model_requires_account_discovery``: only a
+    successful account-scoped discovery may advertise an id of one of these families.
+    """
+    return _openai_slug_base(model).startswith(ACCOUNT_GATED_OPENAI_PREFIXES)
 
 
 def model_supports_persistent_reasoning(model: Optional[str]) -> bool:

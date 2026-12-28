@@ -570,7 +570,7 @@ describe('createMediaProtocolHandler', () => {
     }
   })
 
-  it('names the chat and its profile to a profile override, then only the file when that chat is unknown (#174620)', async () => {
+  it('names the chat and its profile to a profile override, then the file in that profile when the chat is unknown (#174620)', async () => {
     const fetchRemote = vi
       .fn<MediaProtocolDependencies['fetchRemote']>()
       .mockResolvedValueOnce(new Response('{"detail":"Session not found"}', { status: 404 }))
@@ -592,7 +592,7 @@ describe('createMediaProtocolHandler', () => {
     expect((await createMediaProtocolHandler(deps)(request(url))).status).toBe(206)
     expect(fetchRemote.mock.calls.map(([asked]) => new URL(asked).search)).toEqual([
       '?path=%2Fsrv%2Fclip.mp4&profile=work&session_id=sess-1',
-      '?path=%2Fsrv%2Fclip.mp4'
+      '?path=%2Fsrv%2Fclip.mp4&profile=work'
     ])
   })
 

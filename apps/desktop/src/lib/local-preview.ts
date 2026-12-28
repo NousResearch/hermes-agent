@@ -10,6 +10,7 @@ import {
 } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import { classifyLocalPreviewFile, fileBasename } from '@/lib/preview-file-target'
+import { chatRunsElsewhere } from '@/lib/profile-override'
 import type { PreviewTarget } from '@/store/preview'
 
 // Mirrors `_FS_HTML_DATA_URL_MAX_BYTES` in the backend filesystem endpoint (supports large HTML artifacts with embedded images).
@@ -905,9 +906,13 @@ export async function prepareRemoteHtmlTarget(
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
+async function enrichPreviewTarget(
+  target: PreviewTarget | null,
+  scope?: DesktopFsSessionScope,
+  onGateway = isDesktopFsRemoteMode(scope)
+): Promise<PreviewTarget | null> {
   if (
-    !isDesktopFsRemoteMode(scope) ||
+    !onGateway ||
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
@@ -954,11 +959,11 @@ export async function normalizeOrLocalPreviewTarget(
 ): Promise<PreviewTarget | null> {
   // From a window on this computer, another machine's chat names files this disk either lacks or
   // holds a different file for: its own gateway answers for them.
-  if (!isDesktopFsRemoteMode() && isDesktopFsRemoteMode(scope)) {
+  if (!isDesktopFsRemoteMode() && (isDesktopFsRemoteMode(scope) || (await chatRunsElsewhere(scope)))) {
     const target = localPreviewTarget(rawTarget, cwd)
 
     if (target?.kind === 'file') {
-      return enrichPreviewTarget(target, scope)
+      return enrichPreviewTarget(target, scope, true)
     }
   }
 

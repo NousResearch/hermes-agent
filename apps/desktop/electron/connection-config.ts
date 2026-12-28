@@ -1205,7 +1205,7 @@ function pathForRegistryBackendRequest(path, profile, backend: RegistryBackendRe
 
   const translated = translateSelfProfileQuery(path, profile, backend.remoteProfile)
 
-  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, profile) : translated
+  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, backend.remoteProfile || profile) : translated
 }
 
 /**

@@ -8913,7 +8913,7 @@ async function resolveRemoteBackend(
       log: rememberLog
     })
     // A plugin's launcher serves this route: the renderer lists the host's profiles, not its own.
-    connection.launcher = route.launcher
+    Object.assign(connection, { launcher: route.launcher, remoteProfile: route.remoteProfile })
   }
 
   return route.connectionId ? { ...connection, connectionId: route.connectionId } : connection

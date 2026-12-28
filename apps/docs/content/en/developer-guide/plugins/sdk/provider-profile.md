@@ -34,6 +34,7 @@ ProviderProfile(
     supports_model_listing: bool = True,
     auth_handler: Callable[[str, Any], Any] | None = None,
     refresh_credential: Callable[[Any], Any] | None = None,
+    recheck_signed_out: Callable[[Any], Any] | None = None,
     classify_api_error: Callable[..., Any] | None = None,
     supports_vision: bool = False,
     supports_vision_tool_messages: bool = True,

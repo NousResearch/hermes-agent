@@ -41,9 +41,11 @@ const RAIL_ACTION =
  *  exists. Each square is a tab (name + hotkey on hover). The redesign lays tabs
  *  out in a wrapping, horizontally readable row: a long command title either
  *  truncates to its own pill or takes the next row, never pushes its siblings
- *  out of an unscrollable strip. Every tab carries its own × that closes only
- *  that shell; the strip's trailing chevron HIDES the pane and keeps the tabs
- *  (and their shells) alive — it is not a close-all. */
+ *  out of an unscrollable strip. Every redesigned pill carries its own × that
+ *  closes only that shell; classic's icon squares close by middle/⌘-click or the
+ *  context menu, so none of their pixels is a close target. The strip's trailing
+ *  chevron HIDES the pane and keeps the tabs (and their shells) alive — it is
+ *  not a close-all. */
 export function TerminalRail() {
   const redesigned = usePortalShell()
   const { t } = useI18n()
@@ -104,8 +106,8 @@ export function TerminalRail() {
             type="button"
           >
             {/* A chevron, not ×: this collapses the whole pane with its tabs and
-                live shells intact. The per-tab × (below) is the only control
-                that ends a single terminal. */}
+                live shells intact. The redesigned pill's per-tab × is the only
+                control that ends a single terminal. */}
             <Codicon name="chevron-down" size="0.8125rem" />
           </button>
         </Tip>
@@ -183,11 +185,14 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               {!horizontal && <TerminalHostBadge host={shown} />}
             </button>
           </Tip>
-          {/* One × per tab: ends THIS shell and nothing else. It is a sibling of
-              the tab button (a nested button is invalid and a click would select
-              the tab before closing it). The pane-wide control stays the trailing
+          {/* One × per tab in the redesign's horizontal pills: ends THIS shell and
+              nothing else. Classic keeps its icon-square tabs gesture-only
+              (middle/⌘-click and the context menu), so no pixel of a 28px tab
+              can kill a running shell by accident. The close sits beside the tab
+              button (a nested button is invalid and a click would select the tab
+              before closing it). The pane-wide control stays the trailing
               chevron above; the context menu keeps Close others / Close all. */}
-          <TerminalTabClose active={active} horizontal={horizontal} term={term} />
+          <TerminalTabClose horizontal={horizontal} term={term} />
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -206,26 +211,28 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
 }
 
 interface TerminalTabCloseProps {
-  active: boolean
   horizontal: boolean
   term: TerminalEntry
 }
 
-/** The per-tab ×. Kept out of TerminalRailItem so each component stays under the
- *  code-health complexity budget and the close gesture reads in one place. */
-function TerminalTabClose({ active, horizontal, term }: TerminalTabCloseProps) {
+/** The redesign pill's ×. Kept out of TerminalRailItem so each component stays
+ *  under the code-health complexity budget and the close gesture reads in one
+ *  place. Classic renders nothing: its tabs close by gesture or context menu, so
+ *  no pixel of the 28px square is a close target. */
+function TerminalTabClose({ horizontal, term }: TerminalTabCloseProps) {
   const { t } = useI18n()
+
+  if (!horizontal) {
+    return null
+  }
+
   const closeLabel = `${t.common.close} ${term.title}`
 
   return (
-    <Tip label={closeLabel} placement={horizontal ? 'toolbar' : 'right-rail'}>
+    <Tip label={closeLabel} placement="toolbar">
       <button
         aria-label={closeLabel}
-        className={cn(
-          'absolute z-10 grid place-items-center rounded text-(--ui-text-secondary) transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring',
-          horizontal ? 'right-1 top-1/2 size-5 -translate-y-1/2' : 'right-0.5 top-0.5 size-3.5 bg-(--ui-canvas)',
-          active || horizontal ? 'opacity-100' : 'opacity-0 group-hover/tab:opacity-100'
-        )}
+        className="absolute right-1 top-1/2 z-10 grid size-5 -translate-y-1/2 place-items-center rounded text-(--ui-text-secondary) transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring"
         onClick={event => {
           // Never let the strip's own handlers (select, drag, context menu) read
           // a close as a tab press.
@@ -235,7 +242,7 @@ function TerminalTabClose({ active, horizontal, term }: TerminalTabCloseProps) {
         }}
         type="button"
       >
-        <Codicon name="close" size={horizontal ? '0.75rem' : '0.625rem'} />
+        <Codicon name="close" size="0.75rem" />
       </button>
     </Tip>
   )

@@ -824,13 +824,13 @@ export function useTerminalSession({
     return term ? registerTerminalReader(id, makeTerminalReader(term)) : undefined
   }, [id, status])
 
-  // On (re)activation: a WebGL terminal doesn't paint while visibility:hidden, so
-  // it reveals a stale/garbled frame. Refit, rebuild the glyph atlas, and force a
-  // full redraw against the live buffer, then focus. The atlas is shared across
-  // every terminal with the same render config, so rebuild ALL of them (see
-  // redrawAllTerminals) — refreshing only this one leaves its siblings drawing
-  // from wiped atlas pages. Also covers the first open: status flips to 'open'
-  // once the shell attaches.
+  // On (re)activation, a WebGL terminal doesn't paint while hidden, so it comes
+  // back showing a stale frame: rebuild the glyph tables and repaint, then take
+  // focus. The fit belongs to observeActiveTerminalResize (its activation frame
+  // runs the start-or-fit), so this effect must not fit a second time. The glyph
+  // tables are shared across every terminal with the same render config, so
+  // rebuild ALL of them (see redrawAllTerminals) — refreshing only this one
+  // leaves its siblings drawing from wiped atlas pages.
   useEffect(() => {
     if (!active || status !== 'open') {
       return
@@ -838,8 +838,6 @@ export function useTerminalSession({
 
     const frame = requestAnimationFrame(() => {
       const term = termRef.current
-
-      fitRef.current?.()
 
       if (webglPendingRef.current) {
         scheduleWebglRef.current?.()

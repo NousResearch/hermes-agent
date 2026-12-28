@@ -104,10 +104,11 @@ async def test_a_provider_or_endpoint_named_on_the_trial_runs_there_on_its_own_m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('pick', [{'provider': 'bare'}, {'base_url': 'http://typed.invalid/v1'},
-                                  {'provider': 'nous', 'base_url': 'http://typed.invalid/v1'}])
+@pytest.mark.parametrize('pick', [{'provider': 'bare'}, {'base_url': 'http://typed.invalid/sk-in-path/v1'},
+                                  {'provider': 'nous', 'base_url': 'http://typed.invalid/sk-in-path/v1'}])
 async def test_a_route_with_no_known_model_is_refused_on_the_trial(trial, pick):
     from persistence.core.errors import AuthorityRefusal
     with pytest.raises(AuthorityRefusal) as refused:
         trial(**pick)
     assert refused.value.field == 'model' and 'add -m' in refused.value.detail
+    assert 'sk-in-path' not in refused.value.detail

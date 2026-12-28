@@ -95,6 +95,7 @@ class TestDetectDefaultWindows:
         ({"UserChoiceLatest\\ProgId": "MSEdgeHTM", "UserChoice": None}, "edge"),
         ({"UserChoiceLatest\\ProgId": "ChromeHTML", "UserChoice": "MSEdgeHTM"}, "chrome"),
         ({"UserChoice": "BraveHTML"}, "brave"),  # pre-25H2
+        ({"UserChoiceLatest\\ProgId": "HeliumHTM.ABC123"}, "helium"),
         ({"UserChoice": "FirefoxURL-308046B0AF4A39CB"}, None),
     ])
     def test_registry_fallback_prefers_userchoicelatest(self, values, expected):
@@ -142,7 +143,8 @@ class TestDetectDefaultDarwin:
             ("com.brave.Browser.origin", "brave-origin"),
             ("com.microsoft.edgemac", "edge"),
             ("org.chromium.Chromium", "chromium"),
-            ("net.imput.helium", None),
+            ("net.imput.helium", "helium"),
+            ("company.thebrowser.dia", None),  # another profile layout: stays refused
             ("com.brave.Browser.origin.beta", bc.UNSUPPORTED_CHANNEL),
             ("com.brave.Browser.origin.nightly", bc.UNSUPPORTED_CHANNEL),
         ],
@@ -207,6 +209,8 @@ class TestLinuxProfileDir:
     def test_helium_native_path(self, tmp_path, monkeypatch):
         self._env(monkeypatch, tmp_path)
         assert bc.real_profile_data_dir("helium", "Linux") == str(tmp_path / ".config" / "net.imput.helium")
+        mac = bc.real_profile_data_dir("helium", "Darwin")
+        assert mac is not None and mac.endswith("/Library/Application Support/net.imput.helium")
 
     def test_snap_chromium_profile_is_found(self, tmp_path, monkeypatch):
         self._env(monkeypatch, tmp_path)

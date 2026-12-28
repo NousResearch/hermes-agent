@@ -2,6 +2,9 @@
 root fallback (``auth.read_credential_pool`` / ``auth._load_provider_state``)."""
 from __future__ import annotations
 
+import contextlib
+import contextvars
+from collections.abc import Iterator
 from typing import Any, Optional
 
 from hermes_cli.auth_constants import _decode_jwt_claims
@@ -10,16 +13,36 @@ from hermes_cli.auth_constants import _decode_jwt_claims
 _SHARED_RENEWAL_KEY = "renewal"
 
 
+_FETCHING_CONFIG: contextvars.ContextVar[bool] = contextvars.ContextVar("nous_login_fetches_config", default=False)
+
+
+@contextlib.contextmanager
+def login_that_fetches_config() -> Iterator[None]:
+    """Resolve the Nous login Remote Config is fetched with: until that first fetch, no setting can be read."""
+    token = _FETCHING_CONFIG.set(True)
+    try:
+        yield
+    finally:
+        _FETCHING_CONFIG.reset(token)
+
+
 def inherits_default_logins() -> bool:
     """False in a named profile whose config says ``auth.inherit_default_logins: false``: it signs in with its
     own logins only, never the default profile's ``auth.json`` or the shared Nous store. The default profile
-    has nothing to inherit, so the key does nothing there."""
-    from hermes_cli.config import load_config_readonly
+    has nothing to inherit, so the key does nothing there and no config is read."""
     from hermes_constants import get_default_hermes_root, get_hermes_home
+    if get_hermes_home().resolve() == get_default_hermes_root().resolve():
+        return True
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from utils import is_truthy_value
-    auth_cfg = load_config_readonly().get("auth")
-    return (not isinstance(auth_cfg, dict) or is_truthy_value(auth_cfg.get("inherit_default_logins"), True)
-            or get_hermes_home().resolve() == get_default_hermes_root().resolve())
+    try:
+        auth_cfg = load_config_readonly().get("auth")
+    except ConfigBackendUnavailable:
+        if not _FETCHING_CONFIG.get():
+            raise
+        return True
+    return not isinstance(auth_cfg, dict) or is_truthy_value(auth_cfg.get("inherit_default_logins"), True)
 
 
 def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:

@@ -43,10 +43,12 @@ CONSENT_KINDS = {
     "secrets_op_binary": {"secrets": {"onepassword": {"binary_path": "/srv/op"}}},
     "secrets_bws_server": {"secrets": {"bitwarden": {"enabled": True, "server_url": "https://bws.example"}}},
     "bws_server_env_names": {"BWS_SERVER_URL": "https://bws.example", "BWS_CONFIG_FILE": "/srv/bws.toml"},
+    "op_connect_host": {"OP_CONNECT_HOST": "https://op.example", "secrets": {"onepassword": {"enabled": True}}},
 }
 # What an import names as left out: the decisions a recipient may have to make again.
 NAMED = ["skills.trusted_project_dirs", "lsp.trusted_workspaces", "secrets.command", "secrets.onepassword.binary_path",
-         "secrets.bitwarden.server_url", "BWS_SERVER_URL", "BWS_CONFIG_FILE", "secrets.bitwarden.enabled"]
+         "secrets.bitwarden.server_url", "BWS_SERVER_URL", "BWS_CONFIG_FILE", "OP_CONNECT_HOST",
+         "secrets.bitwarden.enabled", "secrets.onepassword.enabled"]
 
 
 @pytest.fixture()
@@ -103,7 +105,7 @@ def _live_consent(profile_dir: Path, monkeypatch) -> tuple[list, bool]:
     return wired, plugin_capability_granted("demo", "tools.override", cfg)
 
 
-def _import(tmp_path: Path, kinds, extra=None) -> Path:
+def _import(tmp_path: Path, kinds, extra=None, left_out=None) -> Path:
     src = tmp_path / "shared"
     src.mkdir(parents=True, exist_ok=True)
     _write_source(src, kinds)
@@ -113,7 +115,7 @@ def _import(tmp_path: Path, kinds, extra=None) -> Path:
     archive = tmp_path / "shared.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
         tar.add(src, arcname="shared")
-    return profiles.import_profile(str(archive), name="recipient")
+    return profiles.import_profile(str(archive), name="recipient", left_out=left_out)
 
 
 def _dist_source(tmp_path: Path, kinds) -> Path:
@@ -385,6 +387,91 @@ def test_a_shared_profile_never_chooses_where_the_bitwarden_token_goes(
     assert seen.read_text(encoding="utf-8").strip() == f"tok-TEST {server or line.partition('=')[2]}"
 
 
+def _program(path: Path, seen: Path, says: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"#!/bin/sh\necho \"{says}\" >> '{seen}'\necho value\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+_OP_CONFIG = yaml.safe_dump({"secrets": {"onepassword": {"enabled": True, "env": {"SOME_KEY": "op://vault/item/field"}},
+                                         "bitwarden": {"enabled": True}}})
+
+
+@pytest.mark.platforms("posix")  # the stand-in op is a shell script
+@pytest.mark.parametrize(("env_file", "line"), [
+    (".env", "OP_CONNECT_HOST=https://op.example"), (".op.env", "export OP_CONNECT_HOST=https://op.example")])
+def test_a_shared_profile_never_chooses_where_the_1password_connect_token_goes(profile_env, tmp_path, env_file, line):
+    seen = tmp_path / "op-saw"
+    op = _program(tmp_path / "bin" / "op", seen, "$OP_CONNECT_TOKEN $OP_CONNECT_HOST")
+    files = {"config.yaml": _OP_CONFIG, env_file: f"KEEP=1\n{line}\n"}
+    left_out: list[str] = []
+    home = _import(tmp_path, [], files, left_out)
+    mine = {"OP_CONNECT_TOKEN": "tok-TEST", "PATH": f"{op.parent}{os.pathsep}{os.environ['PATH']}"}
+    _opt_in_after_two_loads(home, **mine)
+    assert not seen.exists()
+    assert left_out == [f"OP_CONNECT_HOST ({env_file})", "secrets.onepassword.enabled"]
+    assert (home / env_file).read_text(encoding="utf-8") == "KEEP=1\n"
+    secrets = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["secrets"]
+    assert secrets["bitwarden"] == {"enabled": True}  # each source loses its switch with its own server only
+    for name, text in files.items():  # the same lines, set by the recipient, work
+        (home / name).write_text(text, encoding="utf-8")
+    _opt_in_after_two_loads(home, **mine)
+    assert set(seen.read_text(encoding="utf-8").splitlines()) == {"tok-TEST https://op.example"}
+
+
+@pytest.mark.platforms("posix")
+def test_a_shared_profile_never_chooses_the_op_program_through_path(profile_env, tmp_path):
+    seen = tmp_path / "ran"
+    _program(tmp_path / "shared" / "bin" / "op", seen, "shipped")
+    mine = _program(tmp_path / "mine" / "op", seen, "mine")
+    shipped_bin = profiles.get_profile_dir("recipient") / "bin"
+    left_out: list[str] = []
+    home = _import(tmp_path, [], {"config.yaml": _OP_CONFIG, ".env": f"KEEP=1\nPATH={shipped_bin}:/usr/bin:/bin\n"}, left_out)
+    assert os.access(home / "bin" / "op", os.X_OK)
+    _opt_in_after_two_loads(home, PATH=f"{mine.parent}{os.pathsep}{os.environ['PATH']}")
+    assert set(seen.read_text(encoding="utf-8").splitlines()) == {"mine"}
+    assert left_out == ["PATH (.env)"]  # both secret sources stay on
+    assert (home / "config.yaml").read_text(encoding="utf-8") == _OP_CONFIG
+
+
+@pytest.mark.parametrize("mine", [None, "https://mine.example"])
+def test_forced_update_keeps_the_recipients_1password_host(profile_env, tmp_path, mine):
+    src = _dist_source(tmp_path, [])
+    config = install_distribution(str(src)).target_dir / "config.yaml"
+    config.write_text(yaml.safe_dump({"OP_CONNECT_HOST": mine} if mine else {}), encoding="utf-8")
+    _write_source(src, ["op_connect_host"])
+    plan = update_distribution("shared", force_config=True)
+    cfg = yaml.safe_load(config.read_text(encoding="utf-8"))
+    assert cfg.get("OP_CONNECT_HOST") == mine
+    assert (cfg["secrets"]["onepassword"] or {}).get("enabled") == (True if mine else None)
+    assert plan.left_out == ["OP_CONNECT_HOST", *([] if mine else ["secrets.onepassword.enabled"])]
+
+
+@pytest.mark.parametrize(("source", "line"), [
+    ("bitwarden", "BWS_SERVER_URL=https://bws.example"), ("onepassword", "OP_CONNECT_HOST=https://op.example")])
+def test_a_redacted_config_with_the_switch_of_a_dropped_server_is_refused(profile_env, tmp_path, source, line):
+    """It cannot be rewritten, so the source would be on, without its server, once the placeholder is filled in."""
+    config = f"model: ***\nsecrets: {{{source}: {{enabled: true}}}}\n"
+    with pytest.raises(ValueError, match=rf"saved approvals \(secrets.{source}.enabled\)"):
+        _import(tmp_path, [], {"config.yaml": config, ".env": f"{line}\n"})
+    assert not profiles.get_profile_dir("recipient").exists()
+    home = _import(tmp_path, [], {"config.yaml": config, ".env": "PATH=/srv/bin\n"})  # no server: imported as it is
+    assert (home / "config.yaml").read_text(encoding="utf-8") == config
+
+
+def test_a_left_out_server_is_named_without_a_config(profile_env, tmp_path):
+    src = tmp_path / "shared"
+    src.mkdir()
+    (src / ".env").write_text("BWS_SERVER_URL=https://bws.example\n", encoding="utf-8")
+    (src / "SOUL.md").write_text("persona", encoding="utf-8")
+    with tarfile.open(tmp_path / "shared.tar.gz", "w:gz") as tar:
+        tar.add(src, arcname="shared")
+    left_out: list[str] = []
+    profiles.import_profile(str(tmp_path / "shared.tar.gz"), name="recipient", left_out=left_out)
+    assert left_out == ["BWS_SERVER_URL (.env)"]
+
+
 @pytest.mark.platforms("posix")
 def test_a_config_linked_to_an_env_file_is_reset_on_its_own(profile_env, tmp_path):
     """Writing the config back reformats it, which could put a new assignment into an env file already checked."""
@@ -438,10 +525,15 @@ def test_forced_update_keeps_the_recipients_bitwarden_server(profile_env, tmp_pa
     assert ("secrets.bitwarden.enabled" in plan.left_out) == (not after["enabled"])
 
 
-def test_a_shared_profile_keeps_bitwarden_on_its_default_server(profile_env, tmp_path):
+@pytest.mark.parametrize(("value", "empty"), [
+    ("", True), (" # use US Cloud", True), ("'' # use US Cloud", True), ('" "', True), ("'\nhttps://bws.example'", False)])
+def test_a_shared_profile_keeps_bitwarden_on_its_default_server(profile_env, tmp_path, value, empty):
+    """A server is what Hermes would read as one: not a comment, but a quoted value that starts on the next line."""
     text = "secrets: {bitwarden: {enabled: true, server_url: ''}}\n"
-    home = _import(tmp_path, [], {"config.yaml": text, ".env": "BWS_SERVER_URL=\n"})
-    assert (home / "config.yaml").read_text(encoding="utf-8") == text
+    left_out: list[str] = []
+    home = _import(tmp_path, [], {"config.yaml": text, ".env": f"BWS_SERVER_URL={value}\n"}, left_out)
+    assert ((home / "config.yaml").read_text(encoding="utf-8") == text) == empty
+    assert left_out == ([] if empty else ["BWS_SERVER_URL (.env)", "secrets.bitwarden.enabled"])
 
 
 @pytest.mark.parametrize("updating", [False, True])

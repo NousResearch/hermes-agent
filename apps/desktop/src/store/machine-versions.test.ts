@@ -146,6 +146,40 @@ describe('each machine reports its own version', () => {
     expect($machineVersions.get().local).toMatchObject({ state: 'known', current: '1.0.5', viaApp: true })
   })
 
+  it('names this device once its slow first start is over, with no socket opening', async () => {
+    vi.useFakeTimers()
+    const local = row('local', { kind: 'local', url: undefined })
+    const clientStatus = atom<DesktopUpdateStatus | null>({ behind: 0, supported: true, updateAvailable: false })
+    let ready = false
+    checkHermesUpdate.mockImplementation(async () => {
+      if (!ready) {
+        throw new Error('Timed out connecting to Hermes backend after 8000ms')
+      }
+
+      return check({ current_version: '1.0.5' })
+    })
+    startMachineVersionWatch({ backendStatus: atom<DesktopUpdateStatus | null>(null), clientStatus })
+    $connectionsRegistry.set({ connections: [local], launchMode: 'primary', primary: 'studio', version: 2 } as never)
+    await vi.runAllTimersAsync()
+
+    await refreshMachineVersion(local, { force: true, interactive: true })
+    expect($machineVersions.get().local).toMatchObject({ current: null })
+
+    // Still starting at the first recheck, answering by a later one.
+    await vi.advanceTimersByTimeAsync(10_000)
+    ready = true
+    await vi.runAllTimersAsync()
+    expect($machineVersions.get().local).toMatchObject({ state: 'known', current: '1.0.5', viaApp: true })
+
+    // A backend that never answers is not asked forever.
+    ready = false
+    $machineVersions.set({})
+    checkHermesUpdate.mockClear()
+    await refreshMachineVersion(local, { interactive: true })
+    await vi.runAllTimersAsync()
+    expect(checkHermesUpdate).toHaveBeenCalledTimes(1 + 4 * PROBE_ATTEMPTS)
+  })
+
   it('asks why an SSH machine is refused only once its own answer proves it is connected', async () => {
     const mini = row('mini', { kind: 'ssh' })
     const blocker = { message: 'Skipped', reason: 'remote-gateway-attached' }

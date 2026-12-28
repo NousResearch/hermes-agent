@@ -1,5 +1,6 @@
 import { type BundledLocale, type Locale, type Translations, useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
+import type { BlockedMachine } from '@/store/machine-versions'
 
 /** Copy for each machine's Hermes version (Settings ▸ Machines rows, About & Updates, the updates
  *  window and Update all). Redesign-only: "machine" is the redesign's noun for a Hermes backend. */
@@ -348,5 +349,14 @@ export function machinePlanCopy(
     updateOnRemote: machineVersionCopy(locale).updateOnRemote,
     upToDate: s.updateUpToDate,
     version: version => `v${version}`
+  }
+}
+
+/** A bulk update left this machine out although it is behind: say so, what to run there, and why. */
+export function blockedMachineNotice({ blocker, connection }: BlockedMachine, copy: MachinePlanCopy) {
+  return {
+    detail: blocker.message,
+    message: `${copy.updateAvailable} · ${copy.updateOnRemote}`,
+    title: connection.label
   }
 }

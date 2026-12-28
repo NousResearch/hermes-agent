@@ -200,6 +200,33 @@ function publish(row: DesktopRegistryConnection, result: MachineVersion, target:
   $machineVersions.setKey(row.id, answer)
 }
 
+// A check the user asked for starts this device's backend but waits only seconds for it. Ask again,
+// passively, while it finishes starting: no socket has to open for that backend to answer.
+const LOCAL_RECHECK_DELAYS_MS = [5_000, 15_000, 30_000, 60_000]
+let localRecheck: ReturnType<typeof globalThis.setTimeout> | undefined
+
+const namesVersion = (version: MachineVersion | undefined) => version?.state === 'known' && version.current !== null
+
+function recheckLocalVersion(row: DesktopRegistryConnection, attempt = 0): void {
+  globalThis.clearTimeout(localRecheck)
+
+  if (attempt >= LOCAL_RECHECK_DELAYS_MS.length) {
+    return
+  }
+
+  localRecheck = globalThis.setTimeout(() => {
+    if (namesVersion($machineVersions.get()[row.id])) {
+      return
+    }
+
+    void refreshMachineVersion(row).then(answer => {
+      if (!namesVersion(answer)) {
+        recheckLocalVersion(row, attempt + 1)
+      }
+    })
+  }, LOCAL_RECHECK_DELAYS_MS[attempt])
+}
+
 /** Re-probe one machine (after its update, or on the user's ask). */
 export async function refreshMachineVersion(
   row: DesktopRegistryConnection,
@@ -208,6 +235,12 @@ export async function refreshMachineVersion(
   const target = connectionTargetKey(row)
   const previous = probes.get(row.id)
   const generation = (previous?.generation ?? 0) + 1
+  const askedLocal = row.kind === 'local' && Boolean(options.interactive)
+
+  // A background recheck must not start over the user's own check and discard its answer.
+  if (askedLocal) {
+    globalThis.clearTimeout(localRecheck)
+  }
 
   if (!$machineVersions.get()[row.id] || answeredTargets.get(row.id) !== target) {
     $machineVersions.setKey(row.id, { state: 'checking' })
@@ -232,7 +265,13 @@ export async function refreshMachineVersion(
   }
 
   // The caller acts on this answer itself: a newer background probe may own the shared entry.
-  return answerFor(row, result, target)
+  const answer = answerFor(row, result, target)
+
+  if (askedLocal && !namesVersion(answer)) {
+    recheckLocalVersion(row)
+  }
+
+  return answer
 }
 
 // A machine restarts after its update; ask it again once it has had time to come back.
@@ -356,6 +395,7 @@ export function stopMachineVersionWatch(): void {
   watchUnsubs.forEach(unsub => unsub())
   watchUnsubs = []
   clientUpdater = null
+  globalThis.clearTimeout(localRecheck)
 }
 
 export interface MachineBehind {
@@ -416,5 +456,18 @@ export function uncheckedMachines(plan: UpdateAllPlan): DesktopRegistryConnectio
     !isCloudMachineRow(connection) && (version?.state !== 'known' || (!version.checked && !version.cloud))
       ? [connection]
       : []
+  )
+}
+
+export interface BlockedMachine {
+  blocker: DesktopMachineUpdateBlocker
+  connection: DesktopRegistryConnection
+}
+
+/** The machines a bulk update leaves out although they are behind: Desktop's SSH updater refuses
+ *  them, so each has to be updated on the machine itself. */
+export function blockedMachines(plan: UpdateAllPlan): BlockedMachine[] {
+  return plan.rows.flatMap(({ connection, version }) =>
+    version?.state === 'known' && version.behind && version.blocker ? [{ blocker: version.blocker, connection }] : []
   )
 }

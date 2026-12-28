@@ -60,3 +60,16 @@ async def test_refused_bare_path_stays_in_reply_text(home):
     assert out.local_files == [str((home / "report.pdf").resolve())]
     assert "【~/.claude/settings.json】" in out.text_content and "【~/.claude.json】" in out.text_content
     assert "~/report.pdf" not in out.text_content
+
+
+def test_other_profiles_sandbox_credentials_are_refused(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "a"))
+    monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", root)
+    monkeypatch.delenv("TERMINAL_SANDBOX_DIR", raising=False)
+    monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)
+    for owner in (root / "profiles" / "a", root / "profiles" / "b", root):
+        sandbox = owner / "sandboxes" / "docker" / "default" / "home"
+        sandbox.mkdir(parents=True)
+        (sandbox / ".claude.json").write_text("AUTH_TOKEN=placeholder", encoding="utf-8")
+        assert validate_media_delivery_path(str(sandbox / ".claude.json")) is None, owner

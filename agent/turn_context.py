@@ -17,7 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from agent.conversation_compression import recover_rotated_compression_session
+from agent.compaction.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
 from agent.memory_context import build_memory_context_block, sanitize_context
@@ -252,7 +252,7 @@ def _stamp_typed_ask_once(agent: Any, turn_user_msg: dict) -> None:
     Taken from the human-authored view of what the row will persist (a list persist override drops
     API-only parts; turn-start compaction may have wrapped the row or folded a todo snapshot onto it)."""
     from agent.context_compressor import user_originated_turn_view
-    from agent.conversation_compression import _strip_stale_todo_snapshot
+    from agent.compaction.conversation_compression import _strip_stale_todo_snapshot
     from agent.session_persistence import durable_user_row_content
 
     content = turn_user_msg.get("content")
@@ -550,7 +550,7 @@ class PreflightCompressionTimedOut(RuntimeError):
 def timed_out_request_fits_window(agent, request_tokens: int) -> bool:
     """True (and log the uncompressed send) when the estimated request fits the model window;
     an unknown window is not a fit."""
-    from agent.conversation_compression import request_exceeds_model_window
+    from agent.compaction.conversation_compression import request_exceeds_model_window
 
     if request_exceeds_model_window(agent, request_tokens) is not False:
         return False
@@ -568,7 +568,7 @@ def _fail_closed_after_preflight_timeout(agent, request_tokens: int) -> None:
     request that merely sits above the compression threshold is sent unchanged, exactly as the
     cooldown-blocked path sends it every turn — otherwise a slow summariser turns a session that still
     fits its window into a turn that can never run (#113646, #114594)."""
-    from agent.conversation_compression import context_compression_timed_out
+    from agent.compaction.conversation_compression import context_compression_timed_out
 
     if not context_compression_timed_out(agent):
         return
@@ -593,7 +593,7 @@ def _fail_closed_on_insufficient_progress(agent, request_tokens: int) -> None:
     fitting request keeps the send-as-is behaviour — and a pass skipped by the summary-failure
     cooldown is a defer, not proof of incompressibility, so it keeps its typed cooldown result.
     """
-    from agent.conversation_compression import compression_blocked_transiently, request_exceeds_model_window
+    from agent.compaction.conversation_compression import compression_blocked_transiently, request_exceeds_model_window
 
     if request_exceeds_model_window(agent, request_tokens) is not True:
         return

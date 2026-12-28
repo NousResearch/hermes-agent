@@ -127,6 +127,7 @@ export const BOTS_RU: BotsMessages = {
     chatEmptyAsk: name => `Что поручить боту «${name}»?`,
     openReasonParked: name => `Бот «${name}» сейчас не запущен на этом компьютере. Попробуйте чуть позже.`,
     openReasonUnreachable: 'Не удалось связаться с компьютером бота. Проверьте, включён ли он и подключён ли к сети.',
+    openReasonUpdating: machine => `Hermes на ${machine} обновляется. Повторите попытку после завершения обновления.`,
     openReasonTimeout: name => `Бот «${name}» не успел ответить. Попробуйте ещё раз.`,
     editTitle: 'Изменить профиль',
     helpPromptPlaceholder: 'С чем должен помогать этот бот?',

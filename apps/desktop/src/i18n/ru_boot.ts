@@ -33,9 +33,12 @@ export const ruBoot = {
       desktopBootFailed: 'Не удалось запустить приложение',
       gatewayConnectionLost: 'Hermes потерял соединение',
       gatewayConnectionLostDetail: 'Продолжаем попытки переподключиться. Можно и дальше читать и писать черновики. Если это не прекратится, переподключитесь сейчас или проверьте настройки подключения.',
+      machineUpdating: machine => `Hermes на ${machine} обновляется`,
+      machineUpdatingDetail: 'Чаты снова откроются, когда обновление закончится. Hermes переподключится сам.',
       reconnectNow: 'Переподключиться сейчас',
       connectionSettings: 'Настройки подключения',
       gatewaySignInRequired: 'Удалённый Hermes завершил ваш сеанс',
+      machineSignedOut: machine => `Вы вышли из системы на ${machine}`,
       gatewaySignInRequiredDetail: 'Войдите снова, чтобы восстановить соединение. Ваши чаты и настройки сохранены.',
       signInAgain: 'Войти снова',
       ipcBridgeUnavailable: 'Hermes Desktop не может связаться со своим фоновым слоем. Перезапустите приложение.'

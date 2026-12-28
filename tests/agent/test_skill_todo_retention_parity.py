@@ -30,7 +30,7 @@ from agent.context_compressor import (
     _MAX_PRUNED_SKILL_MARKERS,
     _skill_pruned_marker,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _PRUNED_SKILL_RELOAD_NOTICE_HEADER,
     _pruned_skill_reload_notice,
     _strip_stale_todo_snapshot,
@@ -205,7 +205,7 @@ class TestSkillGuidanceSurvivesWithTodos:
         """A snapshot+notice appended as its own row must still classify as
         compression scaffolding, never as a real user turn."""
         from agent.context_compressor import ContextCompressor
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
 
         summary = (
             "[CONTEXT COMPACTION] summary\n\n## Pruned Skills\n"

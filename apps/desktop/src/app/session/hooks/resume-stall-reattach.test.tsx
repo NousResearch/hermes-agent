@@ -4,6 +4,7 @@ import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useChatConnectionStatus } from '@/app/chat/connection-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $resumeExhaustedSessionId,
   $sessionResumeRequest,
@@ -18,6 +19,7 @@ import { _supersedeSignalCountForTests, singleFlightSessionResume } from './use-
 import { MAX_RESUME_STALL_ATTEMPTS, resumeStallDelayMs } from './use-resume-reattach'
 import { retryManualRouteResume, useRouteResume } from './use-route-resume'
 import { MAX_RESUME_RETRIES, resumeRetryDelayMs } from './use-session-actions/resume-latches'
+import { $historySignIn, offerHistorySignIn } from './use-session-actions/transcript-reauth'
 
 const reconnectGateway = vi.hoisted(() => vi.fn(async () => undefined))
 const machineOverride = vi.hoisted(() => new Map<string, string>())
@@ -308,6 +310,59 @@ describe('a chat whose resume stalls on a healthy connection', () => {
       cleanup()
       $resumeVisit.set({ expiredSequence: 0 })
       window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('leaves a chat that needs a sign-in alone, so a slow sign-in still reopens it', async () => {
+    vi.useFakeTimers()
+    const owner = { connectionId: 'studio', profile: 'default' }
+    let finishSignIn: (result: { connected: boolean; ok: boolean }) => void = () => undefined
+    const previousDesktop = window.hermesDesktop
+    window.hermesDesktop = {
+      oauthLoginConnectionConfig: () => new Promise(resolve => (finishSignIn = resolve))
+    } as never
+    $connectionsRegistry.set({
+      connections: [{ authMode: 'oauth', id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example' }],
+      primary: 'studio',
+      version: 2
+    } as never)
+    machineOverride.set('studio', 'open')
+
+    try {
+      // Every resume withdraws the offer at entry, as resumeSession does.
+      const resumeSession = vi.fn(async () => $historySignIn.set(null))
+      render(<Harness {...strandedProps(resumeSession, { locationSearch: '?connection=studio&profile=default' })} />)
+      resumeSession.mockClear()
+      act(() => {
+        offerHistorySignIn({
+          error: new Error('401: {"error":"session_expired","reason":"invalid_or_expired_session"}'),
+          isCurrent: () => true,
+          owner,
+          scope: owner,
+          storedSessionId: 'session-1'
+        })
+      })
+      act(() => {
+        $historySignIn.get()!.signIn()
+      })
+
+      runStallCycle()
+      expect(resumeSession).not.toHaveBeenCalled()
+      expect($resumeExhaustedSessionId.get()).toBeNull()
+
+      vi.useRealTimers()
+      finishSignIn({ connected: true, ok: true })
+      await vi.waitFor(
+        () => expect($sessionResumeRequest.get()).toMatchObject({ ownerRoute: owner, sessionId: 'session-1' }),
+        { timeout: 10_000 }
+      )
+    } finally {
+      cleanup()
+      window.hermesDesktop = previousDesktop
+      $resumeVisit.set({ expiredSequence: 0 })
+      $connectionsRegistry.set(null)
+      $historySignIn.set(null)
+      $sessionResumeRequest.set(null)
     }
   })
 

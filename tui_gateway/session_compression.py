@@ -149,6 +149,16 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     # Same scoping rule as construction and the switch path: the pin describes the configured default
     # route, so a session that /model-switched elsewhere must not have it re-applied on a config save
     # (None = absent, invalid, or scoped out).
+    # This settings revision is consumed once, even if a backup is still serving. Update
+    # the saved primary against its own identity, without giving its pin to the backup.
+    primary = getattr(agent, "_primary_runtime", None)
+    if getattr(agent, "_fallback_activated", False) and isinstance(primary, dict) and primary.get("model"):
+        from agent.voice_turn_route import _SessionRuntimeView
+        view = _SessionRuntimeView(agent, {"snapshot": primary})
+        pin = config_context_length_for_runtime(view, cfg)
+        if pin != primary.get("config_context_length"):
+            primary["config_context_length"] = pin
+            primary["compressor_context_length"] = pin  # None: infer on restore, not while on backup.
     new_ctx = config_context_length_for_runtime(agent, cfg)
     if new_ctx is not None:
         # Both cached copies: the compressor's (its own re-resolution) and the agent's
@@ -273,7 +283,7 @@ def _compress_session_history(
     FULL compress focused on the literal text. ``--preview`` returns without touching history."""
     from dataclasses import replace
 
-    from agent.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.modes.manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
     from agent.compaction.ui.display import CompressionOutcome

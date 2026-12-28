@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-import agent.conversation_compression as facade
+import agent.compaction.conversation_compression as facade
 from agent.compaction import _engine_bindings as engine_module
 from agent.compaction._engine_bindings import (
     _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,

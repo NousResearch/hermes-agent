@@ -139,14 +139,59 @@ export function isLeftOut(result: unknown): boolean {
   return failed.length > 0 && failed.every(inner => inner.declined === true)
 }
 
+/** Tools whose refused call reads "Blocked" instead of "Ran" (the only rows
+ *  and summary clause that carry that verb). Elsewhere a refusal stays an
+ *  ordinary failure: a browser URL-policy "Blocked: …" is still a failed call. */
+const REFUSABLE_COMMAND_TOOLS: ReadonlySet<string> = new Set(['execute_code', 'terminal'])
+
+/** A command's result fields. From the second identical failure on, the agent
+ *  appends advice in a paragraph after the JSON line
+ *  (agent/tool_guardrails.py::append_tool_result_note). */
+function refusedCommandResult(result: unknown): Record<string, unknown> {
+  const whole = parseMaybeObject(result)
+
+  return typeof result === 'string' && !Object.keys(whole).length
+    ? parseMaybeObject(result.split('\n', 1)[0])
+    : whole
+}
+
+/** A command an approval gate or command guard refused, so it never ran: a
+ *  denied, timed-out or undeliverable approval, a hardline/deny-rule block, a
+ *  supervised gateway's lifecycle guard. terminal marks approval refusals
+ *  `status: "blocked"` and a missing workdir `executed: false`; both tools open
+ *  the error with `BLOCKED` (approval) or `Blocked:` (lifecycle and workdir
+ *  guards); a human decision also carries `user_summary`
+ *  (tools/approval.py::_denied). */
+export function toolCallBlocked(part: { result?: unknown; toolName?: string }): boolean {
+  if (!REFUSABLE_COMMAND_TOOLS.has(part.toolName ?? '')) {
+    return false
+  }
+
+  const result = refusedCommandResult(part.result)
+
+  return (
+    result.status === 'blocked' ||
+    result.executed === false ||
+    (typeof result.user_summary === 'string' && Boolean(result.user_summary.trim())) ||
+    (typeof result.error === 'string' && /^(?:BLOCKED\b|Blocked:)/.test(result.error.trim()))
+  )
+}
+
+/** A refused call with its result as fields, without any advice that follows them. */
+export function withRefusalFields<T extends { result?: unknown; toolName?: string }>(part: T): T {
+  return toolCallBlocked(part) ? { ...part, result: refusedCommandResult(part.result) } : part
+}
+
 /** A call that reported failure, from the part's flag or its result body.
- *  Explicit success beats stale envelope errors, as in individual rows. */
+ *  Explicit success beats stale envelope errors, as in individual rows. A
+ *  blocked call did not fail: it never ran (`toolCallBlocked`). */
 export function toolCallFailed(part: { isError?: boolean; result?: unknown; toolName?: string }): boolean {
   const result = parseMaybeObject(part.result)
 
   return (
     !isNeutralFailure(part.toolName, part.result) &&
     !isLeftOut(part.result) &&
+    !toolCallBlocked(part) &&
     result.success !== true &&
     result.ok !== true &&
     Boolean(part.isError || result.success === false || result.ok === false || extractToolErrorMessage(part.result))

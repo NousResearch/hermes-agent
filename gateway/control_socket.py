@@ -17,9 +17,12 @@ import inspect
 import json
 import logging
 import os
+import re
 import shlex
 import socket
 import stat
+import struct
+import subprocess
 import sys
 import tempfile
 import time
@@ -722,10 +725,39 @@ def _system_unit_runs_home_as(home: Path, uid: int) -> bool:
     return False
 
 
+def _system_service_serves_home(sock: socket.socket, home: Path, path: Path, uid: int) -> bool:
+    """Whether the listener is a process of a system service that systemd started as the account ``uid``,
+    and that account published the socket in ``home``. This covers what the unit file alone does not show:
+    drop-ins, ``EnvironmentFile=``, specifiers, a ``--profile`` in ``ExecStart``. Two facts, because either
+    alone is too weak: root's configuration vouches for the account (other accounts may be able to write
+    in a shared home), and the entry in the home, which a gateway creates itself on every start, says
+    which home it serves (the account may run any service). Neither is taken from the process's own claims."""
+    entry = home / (_SOCKET_FILENAME if path.name == _SOCKET_FILENAME else _POINTER_FILENAME)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        if not hasattr(socket, "SO_PEERCRED") or entry.lstat().st_uid != uid:
+            return False
+        # A pid reused since the listener started cannot help another account: ``uid`` is the kernel's too.
+        pid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        # The outermost service, below slices only: a service or container names the groups inside its own.
+        # ``user@<uid>.service`` is the account's own service manager, so it vouches for nothing. Bytes, because
+        # a group name may hold any line end but "\n", and text mode would let it start a line of its own.
+        groups = Path(f"/proc/{pid}/cgroup").read_bytes().decode("utf-8", "replace")
+        unit = re.search(r"^(?:0:|\d+:name=systemd):(?:/[^/\n]+\.slice)*/_?(?!user@)([^/\n]+\.service)(?:/|$)",
+                         groups, re.MULTILINE)  # systemd puts "_" before a name the kernel reserves (memory.service)
+        if unit is None:
+            return False
+        # ``UID`` is what the running service was started as. The server drops a silent client after 2 s.
+        shown = subprocess.run(["systemctl", "show", "--property=UID", "--value", "--", unit[1]], check=False,
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               timeout=min(1.5, sock.gettimeout() or 1.5))
+        return shown.returncode == 0 and shown.stdout.strip() == str(uid)
+    return False
+
+
 def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bool:
     """Whether the process listening on the connected ``sock`` runs as this user, as the owner of
     ``home`` (a root CLI asking a service account's gateway) or as root. A root caller also accepts
-    the account a system unit runs on ``home``, which need not own it. The pointer can outlive
+    the account a system service runs on ``home``, which need not own it. The pointer can outlive
     the directory it names (a shared temp dir is emptied at boot), where any local account can then
     bind that path; the kernel names who listens (``socket_peer_uid``). Platforms it cannot ask
     keep the path alone, as before."""
@@ -736,7 +768,9 @@ def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bo
     except OSError:
         return False
     if not trusted and os.getuid() == 0:  # windows-footgun: ok — POSIX socket peer only
-        trusted = _system_unit_runs_home_as(home, uid)
+        with contextlib.suppress(AttributeError, ImportError, OSError):  # an updater's older modules lack some names
+            trusted = _system_unit_runs_home_as(home, uid)
+        trusted = trusted or _system_service_serves_home(sock, home, path, uid)
     if not trusted:
         logger.warning("Ignoring control socket %s: its listener runs as uid %s", path, uid)
     return trusted

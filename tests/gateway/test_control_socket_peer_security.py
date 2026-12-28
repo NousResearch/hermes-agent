@@ -1,5 +1,6 @@
 """Control-socket trust boundary: server identity, home writability, pointer mode, fallback root."""
 import os
+import re
 import socket
 from pathlib import Path
 
@@ -147,19 +148,21 @@ def test_clients_refuse_a_control_listener_run_by_another_uid(tmp_path, monkeypa
     asyncio.run(run())
 
 
-def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None, units=None):
+def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None, units=None, prepare=None, timeout=2.0, home=None):
     """``(result, reached, answered)`` of a control query to a real listener the kernel reports as
     running under *listener_uid* (None: its real one), asked by *client_uid* (None: the real one).
     *units*: the system unit files, as ``name -> text`` with ``{home}`` for the queried home,
-    escaped as systemd needs."""
+    escaped as systemd needs. *prepare*: called with the patcher before the client asks.
+    *home*: an existing one to use."""
     import asyncio
     import tempfile
     from gateway import control_socket
     from hermes_cli import gateway
     from hermes_cli import gateway_runtime_discovery as discovery
-    home = Path(tempfile.mkdtemp(dir=tmp_path, prefix="50%"))  # 0700, one per call
+    home = home or Path(tempfile.mkdtemp(dir=tmp_path, prefix="50%"))  # 0700, one per call
     unit_dir = Path(tempfile.mkdtemp(dir=tmp_path))
     for name, text in (units or {}).items():
+        (unit_dir / name).parent.mkdir(exist_ok=True)
         (unit_dir / name).write_text(text.format(home=str(home).replace("%", "%%")))
     answered = []
 
@@ -174,7 +177,10 @@ def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None, units=None)
                     patch.setattr(discovery, "socket_peer_uid", lambda _sock: listener_uid)
                 if client_uid is not None:
                     patch.setattr(control_socket.os, "getuid", lambda: client_uid)
-                return await asyncio.to_thread(control_socket.query_gateway_control_checked, home, "identify")
+                if prepare is not None:
+                    prepare(patch)
+                return await asyncio.to_thread(control_socket.query_gateway_control_checked, home, "identify",
+                                               timeout=timeout)
         finally:
             await server.stop()
     result, reached = asyncio.run(run())
@@ -231,6 +237,120 @@ def test_root_reaches_the_service_account_a_system_unit_runs_on_this_home(tmp_pa
                  _unit("svc", "LANG=C.UTF-8\n[X-Note]\nEnvironment=HERMES_HOME={home}"),
                  _unit("no-such-account"), _unit("svc") + "DynamicUser=yes\n"):
         assert ask(service, 0, {"hermes-gateway.service": text}) == refused, text
+
+
+_SHOW_UID = "show --property=UID --value -- "
+
+
+def _systemd(tmp_path, cgroup, uids, entry_owner, script=None):
+    """A ``prepare`` for :func:`_answer_as`: this process (the real listener) is in *cgroup* (a path in the
+    unified hierarchy, or the whole ``/proc/<pid>/cgroup``; ``None``: the process is gone), *entry_owner*
+    owns the socket entry in the home, and ``systemctl`` is a program that knows the started uid of the
+    units in *uids*, or runs *script* (``None`` as *uids*: it is not installed)."""
+    import tempfile
+    bin_dir = Path(tempfile.mkdtemp(dir=tmp_path))
+    if uids is not None:
+        cases = "".join(f"'{_SHOW_UID}{unit}') echo {uid};;\n" for unit, uid in uids.items())
+        (bin_dir / "systemctl").write_text(script or f"#!/bin/sh\ncase \"$*\" in\n{cases}*) echo '[not set]';;\nesac\n")
+        (bin_dir / "systemctl").chmod(0o755)
+    real_lstat, real_read = Path.lstat, Path.read_bytes
+
+    def lstat(path):
+        node = real_lstat(path)
+        if not path.name.startswith("gateway.sock"):
+            return node
+        return os.stat_result([*node[:4], entry_owner, *node[5:]])
+
+    def read_bytes(path):
+        if path != Path(f"/proc/{os.getpid()}/cgroup"):
+            return real_read(path)
+        if cgroup is None:
+            raise ProcessLookupError
+        return (f"0::{cgroup}\n" if cgroup.startswith("/") else cgroup).encode()
+
+    def prepare(patch):
+        patch.setenv("PATH", str(bin_dir))
+        patch.setattr(Path, "lstat", lstat)
+        patch.setattr(Path, "read_bytes", read_bytes)
+    return prepare
+
+
+def test_root_reaches_a_service_whose_account_or_home_the_unit_file_does_not_show(tmp_path, monkeypatch):
+    # systemd reports what it started, so it does not matter where root wrote the account or the home.
+    import tempfile
+    service = os.getuid() + 1000
+    bot = "/system.slice/bot.service"
+    execstart = "ExecStart=/usr/bin/hermes --profile work gateway run\n"
+    for units, cgroup in (
+            ({"bot.service": _unit("root"), "bot.service.d/account.conf": f"[Service]\nUser={service}\n"}, bot),
+            ({"bot.service": _unit(service, "LANG=C"),
+              "bot.service.d/home.conf": "[Service]\nEnvironment=HERMES_HOME={home}\n"}, bot),
+            ({"bot.service": f"[Service]\nUser={service}\nEnvironmentFile=/etc/bot.env\n"}, bot),
+            ({"bot@.service": _unit(service, "HERMES_HOME=/srv/%i")}, "/system.slice/system-bot.slice/bot@team.service"),
+            ({"bot.service": _unit(service, "HERMES_HOME=/srv/bot") + execstart}, bot),
+            ({}, bot + "/worker"),  # a unit in /usr/lib, and a gateway in a group the service made itself
+            ({}, "/bot.service"),  # ``Slice=-.slice``
+            ({}, "/system.slice/_memory.service"),  # systemd's escape of a name the kernel reserves
+            ({}, "4:memory:/x\n1:name=systemd:/system.slice/bot.service\n0::/\n")):  # cgroup v1
+        unit = re.search(r"_?([^/]+\.service)", cgroup)[1]
+        prepare = _systemd(tmp_path, cgroup, {unit: service}, service)
+        assert _answer_as(tmp_path, monkeypatch, service, client_uid=0, units=units, prepare=prepare) == (
+            {"pid": 1}, True, ["identify"]), (units, cgroup)
+    # The entry is the socket itself in a short home and the pointer to it in a long one.
+    with tempfile.TemporaryDirectory(dir="/tmp") as short:
+        long = tmp_path / ("p" * 90)
+        long.mkdir(mode=0o700)
+        for home in (Path(short), long):
+            for owner, reached in ((service, True), (service + 1, False)):
+                prepare = _systemd(tmp_path, bot, {"bot.service": service}, owner)
+                assert _answer_as(tmp_path, monkeypatch, service, client_uid=0, prepare=prepare, home=home)[1] is reached
+
+
+def test_root_refuses_an_account_that_no_system_service_runs_on_this_home(tmp_path, monkeypatch):
+    service, other = os.getuid() + 1000, os.getuid() + 2000
+    bot, uids = "/system.slice/bot.service", {"bot.service": service}
+    own = f"/user.slice/user-{service}.slice/user@{service}.service"
+
+    def ask(listener, cgroup, uids, entry_owner, client=0, script=None):
+        prepare = _systemd(tmp_path, cgroup, uids, entry_owner, script)
+        return _answer_as(tmp_path, monkeypatch, listener, client_uid=client, prepare=prepare)
+    assert ask(service, bot, uids, service)[1]  # each row below changes one thing in this
+    for why, row in {
+            "another account, whose pid now belongs to the service": (other, bot, uids, other),
+            "the listener is gone": (service, None, uids, service),
+            "the account runs a service, but not on this home": (service, bot, uids, other),
+            "a service that runs as root": (service, bot, {}, service),
+            "the account's own unit": (service, own + "/app.slice/bot.service",
+                                       {**uids, f"user@{service}.service": service}, service),
+            "a login session": (service, f"/user.slice/user-{service}.slice/session-1.scope/bot.service", uids, service),
+            "a group named by another service": (service, "/system.slice/web.service/bot.service", uids, service),
+            "a group named by a container": (service, "/system.slice/box.scope/system.slice/bot.service", uids, service),
+            "a scope with the service's name in its own": (service, "/system.slice/bot.service.scope", uids, service),
+            "a group whose name imitates a line": (
+                service, f"1:name=systemd:{own}/x\r0::/system.slice/bot.service\n0::{own}\n", uids, service),
+            "a group whose name imitates a line, other separator": (
+                service, f"1:name=systemd:{own}/x\v0::/system.slice/bot.service\n0::{own}\n", uids, service),
+            "a caller that is not root": (service, bot, uids, service, other),
+            "no systemctl": (service, bot, None, service),
+            "systemctl fails": (service, bot, uids, service, 0, f"#!/bin/sh\necho {service}\nexit 1\n"),
+            "systemctl hangs": (service, bot, uids, service, 0, f"#!/bin/sh\necho {service}\nexec /bin/sleep 30\n"),
+    }.items():
+        assert ask(*row) == (None, False, []), why
+
+
+def test_the_service_lookup_copes_with_older_modules_and_keeps_the_callers_timeout(tmp_path, monkeypatch):
+    # ``hermes update`` can run this file beside ``hermes_cli`` modules loaded before the checkout moved.
+    from hermes_cli import gateway, gateway_systemd_unit_text
+    service, bot = os.getuid() + 1000, "/system.slice/bot.service"
+    known = _systemd(tmp_path, bot, {"bot.service": service}, service)
+
+    for module, name in ((gateway_systemd_unit_text, "account_ids"), (gateway, "_SYSTEM_UNIT_DIR")):
+        assert _answer_as(tmp_path, monkeypatch, service, client_uid=0,
+                          prepare=lambda patch: (known(patch), patch.delattr(module, name))) == (
+            {"pid": 1}, True, ["identify"]), name
+    # Right, but later than this caller waits.
+    late = _systemd(tmp_path, bot, {"bot.service": service}, service, f"#!/bin/sh\n/bin/sleep 0.4\necho {service}\n")
+    assert _answer_as(tmp_path, monkeypatch, service, client_uid=0, prepare=late, timeout=0.05) == (None, False, [])
 
 
 def test_long_home_survives_a_squatted_shared_fallback_directory(tmp_path, monkeypatch):

@@ -154,6 +154,12 @@ def handle_api_error(
         base_url=str(getattr(agent, "base_url", "") or ""),
         api_key=getattr(agent, "api_key", None),
     )
+    if classified.error_context.get("quota_scope") == "model":
+        # The provider named a model-local retry window. Preserve it for fallback's
+        # primary-route cooldown; do not infer availability of an exhausted bucket.
+        reset_at = classified.error_context.get("reset_at")
+        if reset_at is not None:
+            error_context = {**(error_context or {}), "reset_at": reset_at}
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
         classified.reason.value, classified.status_code,
@@ -365,7 +371,10 @@ def settle_unrecovered_error(
     )
     _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
     is_client_error = (
-        is_local_validation_error
+        (classified.reason == FailoverReason.upstream_rate_limit
+         and classified.error_context.get("quota_scope") == "model"
+         and bool(classified.error_context.get("quota_zero")))
+        or is_local_validation_error
         or shrink_spent
         or reasoning_spent
         or (
@@ -479,7 +488,7 @@ def settle_unrecovered_error(
     wait_time = compute_error_backoff(
         agent, api_error, retry_count=retry_count, max_retries=max_retries,
         is_rate_limited=is_rate_limited, is_zai_coding_overload=_is_zai_coding_overload,
-        base_url=_base, model=_model,
+        base_url=_base, model=_model, error_context=classified.error_context,
     )
     # Same preserve-redirect rule as the invalid-response wait: a steering correction
     # must survive backoff, not die as "Operation interrupted".

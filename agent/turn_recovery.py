@@ -1467,6 +1467,7 @@ def reset_hint(api_error: Exception) -> str:
 def compute_error_backoff(
     agent: Any, api_error: Exception, *, retry_count: int, max_retries: int, is_rate_limited: bool,
     is_zai_coding_overload: bool, base_url: Any, model: Any,
+    error_context: Optional[dict[str, Any]] = None,
 ) -> float:
     """Pick the wait before the next API retry and announce it. Retry-After wins for
     rate limits and any other retryable error (capped at ``RETRY_AFTER_CAP_S``), except a
@@ -1491,6 +1492,11 @@ def compute_error_backoff(
     _retry_after = provider_retry_after_seconds(api_error)
     if _retry_after is not None:
         _retry_after = min(_retry_after, RETRY_AFTER_CAP_S)
+    # Model-local provider minima must not be shortened by the generic wait cap.
+    model_minimum = (error_context or {}).get("retry_after") if (
+        error_context or {}).get("quota_scope") == "model" else None
+    if isinstance(model_minimum, (float, int)) and model_minimum > 0 and math.isfinite(model_minimum):
+        _retry_after = max(_retry_after or 0.0, model_minimum)
     wait_time = _retry_after if _retry_after is not None else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
     _backoff_policy = None
     _adaptive = is_rate_limited or is_zai_coding_overload
@@ -1948,6 +1954,11 @@ def route_classified_error(
     ) and not _err_ctx.get("hook_declines_fallback") and (
         not _err_ctx.get("usage_window") or _fallback_on_usage_window()
     )
+    if (
+        _err_ctx.get("quota_scope") == "model" and not _err_ctx.get("quota_zero")
+        and 0 < (_err_ctx.get("retry_after") or 0) <= 60 and retry_count < max_retries
+    ):
+        _should_fallback = False
     if _should_fallback and agent._fallback_index < len(agent._fallback_chain):
         # No eager fallback while credential pool rotation may recover. Exception: an
         # upstream-aggregator 429 — the pool can't help, always fall back.

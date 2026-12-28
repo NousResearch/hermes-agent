@@ -1073,6 +1073,13 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Status-agnostic: the stream-relayed ban has no status, and a 403 variant is not a bad key.
     if any(p in msg for p in _ACCOUNT_POLICY_BLOCK_PATTERNS):
         return _V_POLICY_BLOCKED
+    if (status is None and c.code not in _BILLING_ERROR_CODES
+            and not any(p in msg for p in _BILLING_PATTERNS + ("key limit exceeded", "spending limit", "requires a subscription", "upgrade for access"))):
+        from utils import base_url_host_matches
+        if (c.provider_slug in {"nvidia", "nvidia-nim", "nim"} or
+                base_url_host_matches(c.base_url, "integrate.api.nvidia.com")) and (
+                "worker local total request limit reached" in msg):
+            return _v(_R.overloaded, should_fallback=True)
     # ChatGPT Codex masks a rejected encrypted-reasoning replay behind the same bare
     # ``invalid_prompt: Request blocked.`` it uses for real blocks (#92353). Exact envelope
     # + provider only. The verdict keeps format_error's abort-and-fallback hints; the one
@@ -1432,6 +1439,25 @@ def _status_429(c: _Ctx) -> Verdict:
     # this handler always returns, so _by_error_code never sees the code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
+    from utils import base_url_host_matches
+    if c.provider_slug in {"nvidia", "nvidia-nim", "nim"} or base_url_host_matches(
+        c.base_url, "integrate.api.nvidia.com"
+    ):
+        if ("worker local total request limit reached" in c.msg
+                and not any(p in c.msg for p in _BILLING_PATTERNS + ("key limit exceeded", "spending limit", "requires a subscription", "upgrade for access"))):
+            return _v(_R.overloaded, should_fallback=True)
+    if (c.provider_slug in {"gemini", "google"} or base_url_host_matches(
+            c.base_url, "generativelanguage.googleapis.com")) and not any(
+            p in c.msg for p in _BILLING_PATTERNS + ("key limit exceeded", "spending limit", "requires a subscription", "upgrade for access")):
+        from agent.gemini_quota import gemini_quota_context, gemini_retry_after_seconds
+        quota = gemini_quota_context(c.body)
+        if quota:
+            delay = gemini_retry_after_seconds(c.body, c.headers)
+            if delay is not None and not quota["quota_zero"]:
+                quota["retry_after"] = delay
+                quota["reset_at"] = time.time() + delay
+            return _v(_R.upstream_rate_limit, retryable=not quota["quota_zero"],
+                      should_rotate_credential=False, should_fallback=True, error_context=quota)
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):

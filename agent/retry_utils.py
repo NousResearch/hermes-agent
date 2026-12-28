@@ -520,9 +520,20 @@ def provider_retry_after_seconds(error: Any) -> Optional[float]:
     (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
     cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
     error = retry_error_source(error)
-    value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    value = parse_retry_after_seconds(headers)
+    body = reset_envelope(error, getattr(error, "body", None))
+    if isinstance(body, dict):
+        from agent.gemini_quota import gemini_error_payload, gemini_retry_after_seconds
+        payload = gemini_error_payload(body)
+        details = payload.get("details")
+        # A typed Google RPC RetryInfo is a provider-declared minimum, not a general
+        # heuristic for plain-text errors on other routes.
+        if isinstance(details, list) and any(isinstance(d, dict) and
+                d.get("@type") == "type.googleapis.com/google.rpc.RetryInfo" for d in details):
+            google_minimum = gemini_retry_after_seconds(body, headers)
+            value = max(value or 0.0, google_minimum or 0.0)
     if not value:
-        body = reset_envelope(error, getattr(error, "body", None))
         if isinstance(body, dict):
             nested = body.get("error")
             value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))

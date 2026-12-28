@@ -189,5 +189,5 @@ def candidate_ladder(
         raise failure.error
     aux._quarantine_fallback_candidate(
         task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag, reason=reason,
-        model=failure.verdict.model or destination.model)
+        model=failure.verdict.model or destination.model, verdict=failure.verdict)
     return None

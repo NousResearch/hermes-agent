@@ -203,9 +203,9 @@ class TestClassifyApiError:
             provider="nvidia",
             model="nvidia/nemotron-3-ultra-550b-a55b",
         )
-        assert result.reason == FailoverReason.rate_limit
+        assert result.reason == FailoverReason.overloaded
         assert result.retryable is True
-        assert result.should_rotate_credential is True
+        assert result.should_rotate_credential is False
         assert result.should_fallback is True
 
     def test_anthropic_429_usage_limit_without_reset_is_billing(self):

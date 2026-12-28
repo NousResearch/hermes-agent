@@ -203,7 +203,7 @@ class GatewaySessionStore:
         self._adopt(snapshot)
         return snapshot
 
-    def open_session(self, cli, launch=None):
+    def open_session(self, cli, launch=None, *, title=None):
         """Create (or resume) the gateway session for this CLI and adopt its id. A resume target the
         gateway does not know is left as is: main's own "Session not found" path reports it."""
         key = self.connection.launch_api_key = (launch or {}).get("api_key") or None
@@ -220,7 +220,7 @@ class GatewaySessionStore:
             _check_resume_launch({**(launch or {}), "toolsets": getattr(cli, "_typed_toolsets", None),
                                   "ignore_rules": getattr(cli, "_explicit_ignore_rules", None) or None}, snapshot)
             return self._adopt(snapshot)
-        return self.create(launch)
+        return self.create(launch, title=title)
 
     def create(self, launch=None, title=None, *, record_cwd=True):
         """``session.create`` with the launch policy (and ``title``: the owner's resolve -> create ->

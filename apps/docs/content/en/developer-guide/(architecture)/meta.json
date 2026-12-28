@@ -15,6 +15,7 @@
     "../multiplexing-gateway",
     "../completion-backlog-delivery",
     "../session-storage",
+    "../session-hygiene",
     "../state-db-recovery",
     "../provider-runtime",
     "../config-backend",

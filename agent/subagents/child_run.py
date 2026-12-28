@@ -69,6 +69,19 @@ def _child_brief_title(brief: Any) -> Optional[str]:
     return None
 
 
+def _child_title_prefix() -> str:
+    """Optional mission prefix for brief-derived child titles (HERMES_CHILD_TITLE_PREFIX).
+
+    A supervising process (the mission supervisor) exports the value
+    ``"mission <slug> — "`` so mission-spawned subagent children carry the mission slug
+    in their title at creation. Unset or blank means no prefix: the derived title is
+    exactly the brief-derived one (PR B behavior, byte-identical).
+    """
+    prefix = os.environ.get("HERMES_CHILD_TITLE_PREFIX", "")
+    collapsed = " ".join(prefix.split())
+    return collapsed + " " if collapsed else ""
+
+
 def _title_child_transcript(child: Any, brief: Any) -> None:
     """Title the child's reserved row from its brief (derived provenance; a user/LLM title wins).
 
@@ -79,6 +92,10 @@ def _title_child_transcript(child: Any, brief: Any) -> None:
     line = _child_brief_title(brief)
     if not line:
         return
+    prefix = _child_title_prefix()
+    if prefix:
+        # prefix + brief under the same head-cut/sanitize rule below.
+        line = prefix + line
     sessions = getattr(getattr(child, "persistence", None), "sessions", None)
     if sessions is None:
         return

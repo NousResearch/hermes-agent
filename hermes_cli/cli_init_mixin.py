@@ -440,6 +440,7 @@ class CLIInitMixin:
         self._last_turn_finished_at: Optional[float] = None
         self._init_session_store()
         self._pending_title: Optional[str] = None
+        self._startup_title: Optional[str] = None
         self._resumed = bool(resume)
         self.session_id = resume or new_session_id(self.session_start)
         getattr(self, "_write_terminal_breadcrumb", lambda: None)()
@@ -496,7 +497,8 @@ class CLIInitMixin:
         from hermes_cli.gateway_owner_restart import through_owner_restart
         with lease_handed_over(self, held):
             # An owner draining for a restart refuses session.create: wait for its successor.
-            sid = through_owner_restart(self, store, lambda: store.open_session(self, launch))
+            sid = through_owner_restart(self, store, lambda: store.open_session(
+                self, launch, title=getattr(self, "_startup_title", None)))
             self._gateway_session_open = True
             from hermes_cli import gateway_plugin_commands
             from tools import toolsets

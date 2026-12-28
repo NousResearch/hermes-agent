@@ -92,6 +92,17 @@ def _replica_row_state(conn: sqlite3.Connection, room_id: str) -> tuple[sqlite3.
     return row, int(row["authority_epoch"]), int(row["last_seq"]), int(row["event_bytes"])
 
 
+def _members_from_row(row: sqlite3.Row) -> list[JsonValue]:
+    """The stored roster; one that is not a JSON list refuses ``ReplicaError``."""
+    try:
+        members = json.loads(row["members_json"])
+    except (ValueError, TypeError, RecursionError) as exc:  # malformed / non-text / over-nested roster
+        raise ReplicaError("stored replica members are invalid") from exc
+    if not isinstance(members, list):
+        raise ReplicaError("stored replica members are invalid")
+    return members
+
+
 def _store_replica(
     conn: sqlite3.Connection, *, row: sqlite3.Row | None, room_id: str, room_name: str, members_json: str,
     page: ReplicaPage, new_last: int, added_bytes: int, now: float) -> int:
@@ -247,14 +258,14 @@ class SQLiteHostedRoomReplicaRepository:
 
     # ── reads ───────────────────────────────────────────────────────────────
 
-    # The caller validates the arguments first; refuses a room with no replica.
+    # The caller validates the arguments first; refuses a room with no replica or an unreadable stored roster.
     def replica_state(self, *, placement: HostedPlacement, room_id: str) -> Mapping[str, JsonValue]:
         with translated():
             row = self._files._hosted_read(placement, lambda conn: conn.execute(_SELECT_REPLICA, (room_id,)).fetchone())
         if row is None:
             raise ReplicaError("replica not found")
         return {
-            "room_id": row["room_id"], "name": row["name"], "members": json.loads(row["members_json"]),
+            "room_id": row["room_id"], "name": row["name"], "members": _members_from_row(row),
             "authority": {"gateway_id": row["authority_gateway_id"], "epoch": int(row["authority_epoch"])},
             "last_seq": int(row["last_seq"]), "latest_seq": int(row["latest_seq"]), "event_bytes": int(row["event_bytes"]),
             "created_at": float(row["created_at"]), "updated_at": float(row["updated_at"])}

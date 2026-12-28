@@ -1654,3 +1654,60 @@ async def test_cards_and_media_go_through_app_send_with_the_cached_service_url(k
         assert (await adapter.send_image(chat, "https://example.invalid/i.png")).success
     assert send.await_args.args[0] == chat and send.await_args.kwargs["service_url"] == url
     assert "sent-1" in adapter._sent_ids
+
+
+@pytest.mark.asyncio
+async def test_teams_thread_placement_and_history(monkeypatch, caplog):
+    from gateway.platforms.base import _reply_anchor_for_event
+    from gateway.session import build_session_key
+
+    adapter = TeamsAdapter(_make_config(client_id=_APP_ID, tenant_id=_TENANT, require_mention=False))
+    adapter._app = SimpleNamespace(id=_APP_ID, reply=AsyncMock(), send=AsyncMock())
+    adapter.handle_message = AsyncMock()
+    adapter._get_botframework_token = AsyncMock(return_value="test-token")
+    session = _FakeAiohttpSession([_FakeAiohttpResponse(201, {"id": "22"}),
+                                   _FakeAiohttpResponse(201, {"id": "12"}),
+                                   _FakeAiohttpResponse(400, {})])
+    _install_fake_aiohttp(monkeypatch, session)
+
+    async def receive(mid, root, kind="personal"):
+        fields = {"chat": {"id": "19:chat"}, "replyChain": {"id": root}}
+        data = SimpleNamespace(model_dump=lambda **kwargs: fields)
+        if kind == "channel":
+            data = SimpleNamespace(channel=SimpleNamespace(id="19:channel"), reply_chain=SimpleNamespace(id=root))
+        activity = SimpleNamespace(
+            id=mid, channel_data=data, text="hello", from_=SimpleNamespace(id="user"),
+            conversation=SimpleNamespace(id="19:channel;messageid=50" if kind == "channel" else "a:opaque", conversation_type=kind),
+        )
+        await adapter._on_message(SimpleNamespace(activity=activity, conversation_ref=None))
+        event = adapter.handle_message.await_args.args[0]
+        assert event.message_id == mid
+        return event
+
+    async def deliver(event):
+        return await adapter.send(event.source.chat_id, "answer", reply_to=_reply_anchor_for_event(event))
+
+    parent = await receive("10", "10")
+    first = await receive("11", "10")
+    second = await receive("21", "20")
+    assert build_session_key(parent.source) == build_session_key(first.source) == build_session_key(second.source)
+    assert (await deliver(second)).message_id == "22"
+    assert (await deliver(first)).message_id == "12"
+    assert "12" in adapter._sent_ids
+    assert [url for url, _ in session.calls] == [
+        f"https://smba.trafficmanager.net/teams/v3/conversations/19:chat/replyChains/{root}" for root in ("20", "10")
+    ]
+    options = session.calls[0][1]
+    assert options["json"] == {"type": "message", "text": "answer", "textFormat": "markdown"}
+    assert options["headers"]["Authorization"] == "Bearer test-token"
+    assert options["allow_redirects"] is False
+    await deliver(parent)
+    await deliver(await receive("30", None))
+    await adapter.send("a:opaque", "proactive")
+    assert adapter._app.send.await_count == 3
+    await deliver(await receive("51", "50", "channel"))
+    adapter._app.reply.assert_awaited_once_with("19:channel", "50", "answer")
+    assert (await deliver(first)).success
+    assert "Teams replyChains failed, falling back to flat send: 400" in caplog.text
+    adapter._app.send.assert_awaited_with("a:opaque", "answer")
+    assert adapter._app.send.await_count == 4

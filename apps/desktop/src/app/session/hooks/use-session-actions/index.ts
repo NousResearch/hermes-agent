@@ -34,7 +34,7 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
-import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { noteDesktopChatSession } from '@/store/native-notifications'
 import { setNewSessionTitle } from '@/store/new-session-title'
@@ -139,7 +139,7 @@ import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
-import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
+import { applyFreshDraftWorkspace, settledFreshDraftCwd } from './fresh-draft-workspace'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -538,7 +538,7 @@ export function useSessionActions({
       try {
         // The draft's folder: a one-shot target wins, Home scope stays detached so a stale
         // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
-        const cwd = resolveFreshDraftCwd()
+        const cwd = await settledFreshDraftCwd()
 
         // The EXACT owner for this create: an explicit agent route, else the
         // (registry source, profile) pair the draft was made on. Read ONCE at

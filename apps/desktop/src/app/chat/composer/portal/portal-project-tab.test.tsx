@@ -4,12 +4,12 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SessionViewProvider } from '@/app/chat/session-view'
-import { applyFreshDraftWorkspace } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
+import { applyFreshDraftWorkspace, settledFreshDraftCwd } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
 import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { I18nProvider } from '@/i18n'
 import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { setInterfaceMode } from '@/store/interface-mode'
-import { releasePendingPortalProjectForFolder } from '@/store/portal-project-draft'
+import { draftProjectSettled, releasePendingPortalProjectForFolder } from '@/store/portal-project-draft'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -21,8 +21,8 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import { patchLoadedSessionProjectId } from '@/store/portal-projects-sync'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $messages, setCurrentCwd, setNewChatWorkspaceTarget } from '@/store/session'
+import { $activeGatewayProfile, $newChatProfile } from '@/store/profile'
+import { $messages, rotateFreshDraftKey, setCurrentCwd, setNewChatWorkspaceTarget } from '@/store/session'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
@@ -277,4 +277,92 @@ it('forgets a choice when the next new chat starts, and keeps a project’s own 
   armPortalProjectNewChat(OWNER, 'p_docs', [])
   applyFreshDraftWorkspace({ workspaceTarget: '/work/docs' })
   expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_docs')
+})
+
+const pickFolder = () => {
+  openMenu()
+  fireEvent.click(screen.getByText('Open a folder…'))
+}
+
+/** Hold one gateway method until `release`; everything else answers as usual. */
+const holdMethod = (held: string) => {
+  const answer = gateway.request.getMockImplementation()!
+  let release = () => undefined as void
+  const gate = new Promise<void>(resolve => (release = resolve))
+  gateway.request.mockImplementation(async (...args: unknown[]) => {
+    if (args[2] === held) {
+      await gate
+    }
+
+    return answer(...args)
+  })
+
+  return () => act(async () => release())
+}
+
+it('holds main’s first send until the project being created for it exists', async () => {
+  const release = holdMethod('projects.create')
+  gateway.pick.mockResolvedValue('/else/site')
+  mount()
+  pickFolder()
+  await waitFor(() => expect(gateway.request.mock.calls.some(call => call[2] === 'projects.create')).toBe(true))
+
+  const cwd = settledFreshDraftCwd()
+  // Sending shows the message at once, which takes the tab away.
+  act(() => $messages.set([{ id: 'm', parts: [], role: 'user' }] as never))
+  await release()
+
+  expect(await cwd).toBe('/else/site')
+  expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_new')
+})
+
+it('holds a tab’s send while the tab is moving', async () => {
+  recordPortalBackendProjectSupport(OWNER, true)
+  const release = holdMethod('session.workspace.move')
+  mountTab('tab-4')
+  openMenu()
+  fireEvent.click(screen.getByRole('option', { name: /^Docs/ }))
+  await waitFor(() => expect(draftProjectSettled('rt')).toBeDefined())
+
+  await release()
+  await waitFor(() => expect(draftProjectSettled('rt')).toBeUndefined())
+  expect(newChatProject('tab-4')).toBe('p_docs')
+})
+
+it('leaves the next draft alone when /new comes before the answer', async () => {
+  let answer: (path: string) => void = () => undefined
+  gateway.pick.mockReturnValueOnce(new Promise(resolve => (answer = resolve)))
+  mount()
+  pickFolder()
+  act(() => void rotateFreshDraftKey())
+  await act(async () => answer('/work/shop'))
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+  const release = holdMethod('projects.create')
+  gateway.pick.mockResolvedValue('/else/site')
+  pickFolder()
+  await waitFor(() => expect(gateway.request.mock.calls.some(call => call[2] === 'projects.create')).toBe(true))
+  act(() => void rotateFreshDraftKey())
+  await release()
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  expect(resolveFreshDraftCwd()).toBe('')
+})
+
+it('drops the folder when the draft is handed to another agent', async () => {
+  await applyDraftProject({ owner: OWNER }, ROWS[0])
+  expect(await settledFreshDraftCwd()).toBe('/work/shop')
+
+  $newChatProfile.set('other')
+  expect(await settledFreshDraftCwd()).toBe('')
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  $newChatProfile.set(null)
+})
+
+it('waits for a new agent’s project list before calling a folder unclaimed', async () => {
+  $portalAgentProjects.set({})
+  gateway.pick.mockResolvedValue('/work/shop')
+  mount()
+  pickFolder()
+  await waitFor(() => expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_shop'))
+  expect(gateway.request.mock.calls.some(call => call[2] === 'projects.create')).toBe(false)
 })

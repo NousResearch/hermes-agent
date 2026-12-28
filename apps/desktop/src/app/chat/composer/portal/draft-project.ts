@@ -2,8 +2,9 @@ import { applyFreshDraftWorkspace } from '@/app/session/hooks/use-session-action
 import { noteNewChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { settleDraftFolder } from '@/app/session/workspace-session-target'
 import { pathLeaf } from '@/lib/display-path'
-import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
+import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { $composerDraftOwner } from '@/store/portal-project-draft'
 import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
 import {
   $portalAgentProjects,
@@ -17,9 +18,10 @@ import {
 import {
   createPortalProjectSynced,
   moveSessionToPortalProjectSynced,
-  moveWorkspaceSession
+  moveWorkspaceSession,
+  syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
-import { $activeSessionId, $sessions, setCurrentBranch } from '@/store/session'
+import { $activeSessionId, $freshDraftKey, $sessions, setCurrentBranch } from '@/store/session'
 import { writeSessionState } from '@/store/session-states'
 
 /** An unsent chat: main's sessionless draft (no `storedId`), or a tab whose session exists but has no turn. */
@@ -41,6 +43,8 @@ export async function applyDraftProject(
 
   if (!storedId) {
     applyFreshDraftWorkspace({ workspaceTarget: folder })
+
+    $composerDraftOwner.set({ draftKey: $freshDraftKey.get(), ownerKey: agentSidebarKey(owner) })
 
     if (folder) {
       settleDraftFolder(owner, folder, () => Boolean($activeSessionId.get()))
@@ -88,6 +92,8 @@ export async function applyDraftProject(
 /** The project a picked folder belongs to, created from the folder's name when no project holds it yet. Null when
  *  the create failed (already reported). */
 export async function projectForFolder(owner: AgentSidebarOwner, folder: string): Promise<null | PortalProject> {
+  // An agent just connected has no list yet, and every folder would look unclaimed.
+  await syncPortalAgentProjects(owner)
   const projects = activePortalProjects(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects)
   const existing = matchActiveFolderPortalProject(projects, [folder])
 

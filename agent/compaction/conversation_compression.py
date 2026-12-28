@@ -1695,6 +1695,9 @@ def compress_context(
         agent._last_compression_outcome = (
             committed_outcome if lifecycle.history_kept else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
+            from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+            note_overflow_progress(agent)  # every committed compaction, whichever path asked for it
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             with contextlib.suppress(Exception):
                 from tools.vision_tools_history_budget import forget_compacted_attachments

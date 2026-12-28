@@ -238,7 +238,8 @@ def repeated_hour_second_pass(croniter: Any, expr: str, base_local: datetime, zo
     Only a job that runs both passes (``_runs_both_passes``) gets one; a fixed-time job such as
     ``30 1 * * *`` fires once. *croniter* is passed in because ``cron.jobs`` imports it lazily.
     """
-    shift = base_local.utcoffset() - base_local.replace(fold=1).utcoffset()
+    first, second = base_local.utcoffset(), base_local.replace(fold=1).utcoffset()
+    shift = first - second if first is not None and second is not None else timedelta(0)
     if base_local.fold or shift <= timedelta(0) or not _runs_both_passes(expr):
         return None  # the wall clock is not repeated, the base is already in the second pass, or a fixed time
     base_wall = base_local.replace(tzinfo=None)

@@ -161,6 +161,8 @@ def no_local_lookup(monkeypatch, proxy):
 @pytest.mark.parametrize("host", [
     "localhost", "app.localhost", "127.1", "0x7f.1", "2130706433", "0", "10.1", "0xa9fea9fe",
     "0x7f.0x.0x.1", "0x.0x.0.1", "0x", "0XA.0X.1",  # a bare 0x is 0 to a WHATWG parser, not to glibc
+    "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6", "localhost6.localdomain6",
+    "ip6-localhost", "ip6-loopback", "instance-data.ec2.internal",
 ])
 def test_another_spelling_of_an_internal_address_is_not_left_to_the_proxy(proxy, no_local_lookup, host):
     proxy.redirects = {START: (302, f"http://{host}/internal")}
@@ -171,7 +173,7 @@ def test_another_spelling_of_an_internal_address_is_not_left_to_the_proxy(proxy,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("host", ["app.localhost", "0x7f.0x.0x.1"])
+@pytest.mark.parametrize("host", ["app.localhost", "0x7f.0x.0x.1", "ip6-localhost"])
 async def test_async_other_spelling_of_an_internal_address_is_not_left_to_the_proxy(proxy, no_local_lookup, host):
     proxy.redirects = {START: (302, f"http://{host}/internal")}
     async with create_ssrf_safe_async_client(timeout=5, follow_redirects=True) as client:
@@ -181,8 +183,8 @@ async def test_async_other_spelling_of_an_internal_address_is_not_left_to_the_pr
 
 
 @pytest.mark.parametrize("host, followed", [
-    ("app.localhost", True), ("10.1", True), ("0x7f.0x.0x.1", True),
-    ("0xa9fea9fe", False), ("0xa9.0xfe.0x.1", False),
+    ("app.localhost", True), ("10.1", True), ("0x7f.0x.0x.1", True), ("ip6-localhost", True),
+    ("0xa9fea9fe", False), ("0xa9.0xfe.0x.1", False), ("instance-data.ec2.internal", False),
 ])
 def test_allow_private_urls_covers_the_other_spellings_but_not_metadata(proxy, no_local_lookup, monkeypatch, host, followed):
     monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
@@ -198,7 +200,8 @@ def test_allow_private_urls_covers_the_other_spellings_but_not_metadata(proxy, n
 
 
 @pytest.mark.parametrize("host", [
-    "notlocalhost", "localhost.example", "127.1.example", "134744072", "8.0x.0x.8", "0x.example", "0xg.1",
+    "notlocalhost", "localhost.example", "127.1.example", "134744072", "8.0x.0x.8", "0x.example", "0xg.1", "metadata",
+    "instance-data",
 ])
 def test_a_name_or_public_address_that_only_looks_internal_is_still_left_to_the_proxy(proxy, no_local_lookup, host):
     target = f"http://{host}/final"

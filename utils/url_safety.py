@@ -835,17 +835,25 @@ def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
     return SSRFConnectionBlocked(f"Blocked redirect: {_url_hostname(url) or '<unparseable>'} failed the URL safety check")
 
 
+# Hosts-file and cloud names for an internal address, as the IPv4 address whose verdict they get. The
+# bare ``metadata`` and ``instance-data`` are left out: an intranet may use them for its own hosts.
+_INTERNAL_HOST_ALIASES = {
+    **dict.fromkeys(("localhost", "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6",
+                     "localhost6.localdomain6", "ip6-localhost", "ip6-loopback"), "127.0.0.1"),
+    "instance-data.ec2.internal": "169.254.169.254",
+}
+
+
 def _spells_blocked_address(hostname: str) -> bool:
     """True when *hostname* means an address the policy refuses without any lookup: a ``localhost``
-    name, or an IPv4 address in the short, hex, octal or integer form a resolver may accept. A bare
-    ``0x`` part is 0 to a WHATWG URL parser, which a proxy may use, but glibc does not read it."""
-    if hostname == "localhost" or hostname.endswith(".localhost"):
-        ip = ipaddress.IPv4Address("127.0.0.1")
-    else:
-        try:
-            ip = ipaddress.IPv4Address(socket.inet_aton(re.sub(r"(?<![^.])0x(?![^.])", "0", hostname)))
-        except (OSError, ValueError):
-            return False
+    name, another well-known name of an internal host, or an IPv4 address in the short, hex, octal
+    or integer form a resolver may accept. A bare ``0x`` part is 0 to a WHATWG URL parser, which a
+    proxy may use, but glibc does not read it."""
+    alias = "127.0.0.1" if hostname.endswith(".localhost") else _INTERNAL_HOST_ALIASES.get(hostname)
+    try:
+        ip = ipaddress.IPv4Address(socket.inet_aton(alias or re.sub(r"(?<![^.])0x(?![^.])", "0", hostname)))
+    except (OSError, ValueError):
+        return False
     return _resolved_ip_block_reason(ip, _global_allow_private_urls()) is not None
 
 
@@ -891,8 +899,8 @@ def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
     the client follows is also checked against the :func:`is_safe_url` policy before it is sent,
     proxied or not, with two exceptions: a name that does not resolve here is left to the proxy or
-    the connect-time check, unless it is another spelling of an internal address, and a login kept
-    from the same origin is accepted. Sends
+    the connect-time check, unless it is another spelling or a known name of an internal address,
+    and a login kept from the same origin is accepted. Sends
     ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
     client = httpx.AsyncClient(**_with_redirect_check(

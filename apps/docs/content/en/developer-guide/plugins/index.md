@@ -413,7 +413,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 |---|---|
 | `agent.compaction_display` | `agent.compaction.ui.display` |
 | `agent.context_pin` | `agent.compaction.context_accounting` |
-| `agent.conversation_compression_manual` | `agent.compaction.conversation_compression_manual` |
+| `agent.conversation_compression_manual` | `agent.compaction.modes.manual` |
 | `agent.image_token_cost` | `agent.compaction.context_accounting` |
 | `tools.ansi_strip` | `utils.text` |
 | `tools.approval_detection` | `approval.detection.patterns` |

@@ -679,6 +679,86 @@ def _rule_block_unblock_cycling(task, events, runs, now, cfg) -> list[Diagnostic
     )]
 
 
+def _rule_decompose_refused(task, events, runs, now, cfg) -> list[Diagnostic]:
+    """A triage card auto-decompose refuses or gave up on, or a card it parked.
+
+    Three shapes: a card in ``triage`` that can never decompose (an existing
+    ``decomposed`` graph, or a block-loop park), a triage card whose transient
+    attempts are exhausted, and a card auto-decompose parked ``blocked`` /
+    ``needs_input`` out of triage. Auto-clears once the card leaves that state.
+    """
+    from hermes_cli import kanban_decompose_state as dstate
+
+    events = list(events)
+    status = _task_field(task, "status")
+    task_id = str(_task_field(task, "id") or "")
+    attempts = dstate.decompose_attempts_from_events(events)
+
+    code = reason = title = detail = ""
+    if status == "triage":
+        refusal_code, refusal_reason = dstate.terminal_decompose_refusal(events)
+        if refusal_code:
+            code, reason = refusal_code, refusal_reason
+            title = ("Triage card was already decomposed"
+                     if refusal_code == "already_decomposed"
+                     else "Triage card parked by the block-loop breaker")
+            if refusal_code == "block_loop":
+                detail = (
+                    f"{refusal_reason}. The auto-decomposer refuses this card before the "
+                    f"auxiliary LLM call, so it costs nothing while it sits here. "
+                    f"Unblocking the card requeues it for work without decomposition."
+                )
+            else:
+                detail = (
+                    f"{refusal_reason}. The auto-decomposer refuses this card before the "
+                    f"auxiliary LLM call, so it costs nothing while it sits here; the next "
+                    f"tick parks it blocked (needs_input), where unblocking requeues the "
+                    f"card for work without re-decomposing it."
+                )
+        elif attempts.exhausted:
+            code = "attempts_exhausted"
+            reason = attempts.last_reason
+            title = f"Auto-decompose gave up on this triage card after {attempts.attempts} failures"
+            detail = (
+                f"The last failure was: {attempts.last_reason}. Automatic retries for this "
+                f"card are spent; fix the cause and move it out of triage to clear this."
+            )
+    elif status == "blocked":
+        newest = dstate.last_state_event(events)
+        payload = dstate.event_payload(newest) if newest is not None else {}
+        if dstate.event_kind(newest) == "blocked" and payload.get("source_status") == "triage":
+            code = "parked"
+            reason = str(payload.get("reason") or "")
+            title = "Auto-decompose parked this card (blocked / needs_input)"
+            if payload.get("resume_status") == "triage":
+                next_step = "Clear the cause, then unblock the card to retry decomposition."
+            else:
+                next_step = (
+                    "Unblock the card to requeue it for work; it will not be "
+                    "re-decomposed automatically."
+                )
+            detail = (
+                f"Auto-decompose parked the card out of triage instead of leaving it in "
+                f"the decomposer queue: {reason}. {next_step}"
+            )
+    if not code:
+        return []
+
+    actions: list[DiagnosticAction] = []
+    if task_id:
+        cmd = f"hermes kanban events {task_id}"
+        actions.append(_cli_hint(f"Inspect the card's events: {cmd}", cmd, suggested=True))
+        if status == "blocked" or code == "block_loop":
+            unblock = f"hermes kanban unblock {task_id}"
+            actions.append(_cli_hint(f"Requeue the card: {unblock}", unblock))
+    return [Diagnostic(
+        kind="decompose_refused", severity="warning", title=title, detail=detail,
+        actions=actions, first_seen_at=int(now), last_seen_at=int(now),
+        count=max(1, attempts.attempts),
+        data={"reason_code": code, "reason": reason, "attempts": attempts.attempts},
+    )]
+
+
 def _rule_stranded_in_ready(task, events, runs, now, cfg) -> list[Diagnostic]:
     """Assigned, unclaimed, ``ready`` for >= cfg["stranded_threshold_seconds"]
     (default 30 min). Deliberately age-based and identity-agnostic so it
@@ -818,6 +898,7 @@ _RULES: list[RuleFn] = [
     _rule_running_with_open_parents,
     _rule_stuck_in_blocked,
     _rule_block_unblock_cycling,
+    _rule_decompose_refused,
     _rule_stranded_in_ready,
     _rule_stale_running,
 ]

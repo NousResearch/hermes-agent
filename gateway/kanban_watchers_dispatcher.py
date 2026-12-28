@@ -374,27 +374,127 @@ class _KanbanDispatcher:
                     for tid in triage_ids:
                         if attempted >= auto_decompose_per_tick:
                             break
+                        # A card inside its durable failure backoff must not eat a
+                        # per-tick slot (fresh triage cards would starve behind it).
+                        if _in_decompose_backoff(slug, tid):
+                            continue
                         attempted += 1
                         successes += self._decompose_one(_decomp, slug, tid)
         return successes
 
     @staticmethod
     def _decompose_one(_decomp: Any, slug: str, tid: str) -> int:
-        """Decompose one triage task; returns 1 on success, 0 otherwise."""
+        """Decompose one triage task; returns 1 on success, 0 otherwise.
+
+        The outcome is typed: a ``terminal`` refusal parks the card at once (no
+        attempt is charged); a ``transient`` failure is recorded durably and the
+        card is parked once the retry budget is spent. Either way the next tick
+        no longer lists the card in triage, so the aux LLM is not paid again.
+        """
         try:
             outcome = _decomp.decompose_task(tid, author="auto-decomposer")
-        except Exception:
+        except Exception as exc:
             logger.exception("kanban auto-decompose: decompose_task crashed on %s", tid)
+            return _record_decompose_failure(slug, tid, f"crashed: {type(exc).__name__}")
+        if outcome.ok:
+            if outcome.fanout and outcome.child_ids:
+                logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
+            else:
+                logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
+            return 1
+        kind = getattr(outcome, "kind", "") or "transient"
+        if kind == "terminal":
+            if getattr(outcome, "code", "") == "not_triage":
+                # The card left triage on its own (promoted, archived, raced):
+                # nothing to park — never block a card that is now ready/running.
+                logger.debug("kanban auto-decompose [%s]: %s left triage before decompose (%s)",
+                             slug, tid, outcome.reason)
+                return 0
+            # Both permanent bars (``block_loop`` and ``already_decomposed``)
+            # stay true after an unblock: a loop park resumes to work (#122271)
+            # and a card that already carries a ``decomposed`` graph can be
+            # worked as a single task, never re-decomposed. Sending either back
+            # to ``triage`` would only be parked here again on the next tick.
+            _park_decompose_refusal(slug, tid, outcome.reason, resume_status="ready")
             return 0
-        if not outcome.ok:
-            # Common no-op reasons (no aux client) must not spam logs every tick.
-            logger.debug("kanban auto-decompose [%s]: %s skipped: %s", slug, tid, outcome.reason)
-            return 0
-        if outcome.fanout and outcome.child_ids:
-            logger.info("kanban auto-decompose [%s]: %s → %d children", slug, tid, len(outcome.child_ids))
-        else:
-            logger.info("kanban auto-decompose [%s]: %s → single task (no fanout)", slug, tid)
-        return 1
+        return _record_decompose_failure(slug, tid, outcome.reason)
+
+
+def _in_decompose_backoff(slug: str, tid: str) -> bool:
+    """True while the card's durable ``next_at`` backoff has not elapsed."""
+    from hermes_cli import kanban_decompose_state as dstate
+    try:
+        wait = dstate.decompose_retry_after(tid)
+    except Exception as exc:
+        logger.debug("kanban auto-decompose [%s]: %s backoff read failed (%s)", slug, tid, exc)
+        return False
+    if wait > 0:
+        logger.debug("kanban auto-decompose [%s]: %s in decompose backoff for %ds", slug, tid, wait)
+        return True
+    return False
+
+
+def _record_decompose_failure(slug: str, tid: str, reason: str) -> int:
+    """Record one transient failure durably; park the card once the budget is spent."""
+    from hermes_cli import kanban_decompose_state as dstate
+    try:
+        state = dstate.record_decompose_failure(tid, reason)
+    except Exception:
+        logger.exception("kanban auto-decompose [%s]: attempt bookkeeping failed on %s", slug, tid)
+        return 0
+    if state.exhausted:
+        _park_decompose_refusal(
+            slug, tid,
+            f"auto-decompose failed {state.attempts} times in a row; last error: {state.last_reason}",
+            resume_status="triage",
+        )
+        return 0
+    # First (and every) failure is visible: a silent debug log is how the
+    # original every-tick loop stayed unseen for days (#109566).
+    logger.warning(
+        "kanban auto-decompose [%s]: %s attempt %d/%d failed (%s); next try after %ds backoff",
+        slug, tid, state.attempts, state.limit, state.last_reason,
+        max(0, state.next_at - int(time.time())),
+    )
+    return 0
+
+
+def _park_decompose_refusal(slug: str, tid: str, reason: str, *, resume_status: str) -> bool:
+    """Park a triage card auto-decompose cannot finish as blocked/needs_input.
+
+    A triage card is the decomposer's input queue, not a human queue: the park
+    moves it to ``blocked`` with an explanatory comment and a WARNING, so it is
+    visible on the board and leaveable through the normal unblock path.
+    """
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    next_step = (
+        "unblock it to requeue the card for work" if resume_status == "ready"
+        else "unblock it to retry decomposition"
+    )
+    comment = (
+        f"Auto-decomposer parked this card (blocked / needs_input): {reason}. "
+        f"It will not be retried automatically; {next_step}."
+    )
+    try:
+        with kbc.connect_closing() as conn:
+            parked = kb.block_task(
+                conn, tid, reason=reason, kind="needs_input", resume_status=resume_status,
+                expected_status="triage",
+            )
+            if parked:
+                kb.add_comment(conn, tid, "auto-decomposer", comment)
+    except Exception:
+        logger.exception("kanban auto-decompose [%s]: failed to park %s", slug, tid)
+        return False
+    if not parked:
+        # The card moved out of triage between the listing and this park: no-op.
+        logger.debug("kanban auto-decompose [%s]: %s not parked (left triage); %s", slug, tid, reason)
+        return False
+    logger.warning(
+        "kanban auto-decompose [%s]: %s parked blocked (needs_input): %s", slug, tid, reason,
+    )
+    return True
 
 
 @contextlib.contextmanager

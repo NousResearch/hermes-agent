@@ -29,12 +29,14 @@ else a copy in the sandbox temp dir; (3) ``enforce_turn_budget``.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import math
 import os
 import re
 import shlex
+import stat
 import tempfile
 import threading
 import time
@@ -307,14 +309,94 @@ def _spillover_retention_hours() -> int:
 # (the store reads the same rules when a delete retires a session's archives).
 
 
-_ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(?:spillover|hermes-results|pruned)[/\\][^/\\]+$")
+_ARCHIVE_PATH_RE = re.compile(r"(?:^|[/\\])(spillover|hermes-results|pruned)[/\\]([^/\\]+)$")
+_ARCHIVE_KIND_SUBDIRS = {"pruned": PRUNED_SUBDIR, "spillover": SPILLOVER_SUBDIR}
+_MAX_ARCHIVE_CANDIDATES = 5
+_ARCHIVE_EXT_RE = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,7}$")
+_SPILLOVER_DIGEST_RE = re.compile(r"_(?P<digest>[0-9a-f]{16})(?:_[0-9a-f]{32})?$")
+_PRUNED_ID_RE = re.compile(
+    r"^(?:(?P<session>.+)_)?\d{6,8}T\d{4,6}Z?_(?:.*?_)?(?P<short_id>[0-9a-f]{8})"
+    r"(?:_\d{1,3})?(?:_[0-9a-f]{10,32}){0,3}(?:\.[A-Za-z0-9]{1,8})?$"
+)
+
+
+def _archive_candidate_matcher(kind: str, basename: str):
+    """Return a predicate matching sibling archive filenames in *kind* for a miscopied *basename*."""
+    req_stem = _ARCHIVE_EXT_RE.sub("", basename)
+    if not req_stem:
+        return None
+    if kind == "pruned":
+        m = _PRUNED_ID_RE.match(basename)
+        req_key = (m.group("session") or "", m.group("short_id")) if m else None
+
+        def _match_pruned(name: str) -> bool:
+            if _ARCHIVE_EXT_RE.sub("", name) == req_stem:
+                return True
+            cand = _PRUNED_ID_RE.match(name) if req_key is not None else None
+            return cand is not None and (cand.group("session") or "", cand.group("short_id")) == req_key
+        return _match_pruned
+
+    rm = _SPILLOVER_DIGEST_RE.search(req_stem)
+    req_id = req_stem[:rm.start()] if rm else req_stem
+
+    def _match_spillover(name: str) -> bool:
+        cand_stem = _ARCHIVE_EXT_RE.sub("", name)
+        if cand_stem == req_stem:
+            return True
+        cm = _SPILLOVER_DIGEST_RE.search(cand_stem)
+        cand_id = cand_stem[:cm.start()] if cm else cand_stem
+        if cand_id and (cand_id == req_id or cand_id == req_stem):
+            return True
+        return bool(cand_id and cm and req_stem.startswith(cand_id + "_")
+                    and len(tail := req_stem[len(cand_id) + 1:]) >= 6 and cm.group("digest").startswith(tail))
+    return _match_spillover
+
+
+def _find_archive_candidates(kind: str, basename: str) -> list[str]:
+    """Up to 5 readable sibling archive paths inside this home's archive dir, newest first."""
+    subdir = _ARCHIVE_KIND_SUBDIRS.get(kind)
+    backend = _archive_backend() if subdir and basename not in (".", "..") else None
+    matcher = _archive_candidate_matcher(kind, basename) if backend is not None else None
+    if subdir is None or matcher is None:
+        return []
+    home = hermes_constants.get_hermes_home()
+    archive_dir = home / subdir
+    scored: list[tuple[int, str, str]] = []
+    try:
+        if not archive_dir.is_dir() or not archive_dir.resolve().is_relative_to(home.resolve()):
+            return []
+        with os.scandir(archive_dir) as entries:
+            for entry in entries:
+                name = entry.name
+                if (name == basename or not name.endswith((".json", ".txt"))
+                        or not _ARCHIVE_NAME_RE.fullmatch(name) or not matcher(name)):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    scored.append((info.st_mtime_ns, name, str(archive_dir / name)))
+    except OSError:
+        return []
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    if backend == "local":
+        return [host_path for _, _, host_path in scored[:_MAX_ARCHIVE_CANDIDATES]]
+    return list(itertools.islice((shown for _, _, host_path in scored if (shown := _archive_stub_path(host_path))), _MAX_ARCHIVE_CANDIDATES))
 
 
 def expired_archive_fields(path: str) -> dict:
-    """Extra read_file not-found fields for a persisted-tool-result path: the archive was pruned,
-    so the model gets "expired" instead of a generic miss it might take for a typo (#126351)."""
-    if not isinstance(path, str) or not _ARCHIVE_PATH_RE.search(path):
+    """Extra read_file not-found fields for a persisted-tool-result path: suggest sibling candidates
+    when the archive still exists under a miscopied name, else report it as expired (#126351)."""
+    match = _ARCHIVE_PATH_RE.search(path) if isinstance(path, str) else None
+    if match is None:
         return {}
+    if (candidates := _find_archive_candidates(match.group(1), match.group(2))):
+        return {"archive_candidates": candidates, "hint": (
+            "No archive exists at that exact path; the filename may have been miscopied "
+            "(for example, a wrong timestamp or extension). A saved result for this call may "
+            "still exist at archive_candidates — try read_file on a candidate path before "
+            "re-running the original tool.")}
     return {"expired": True, "hint": (
             "This was a persisted tool result archive and it has expired (pruned with its "
             "session or by the cache sweep); the full output is no longer recoverable. Inspect "

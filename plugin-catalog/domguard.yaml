@@ -2,22 +2,7 @@ name: domguard
 title: DOMGuard
 repo: https://github.com/mellow-sh/hermes-domguard
 sha: d967017f390127e9316af788077397d54e13931b
-description: >-
-  Headless Chromium checks for rendered HTML layout bugs, open Shadow DOM, and cloaked or demoted
-  text. Also checks composited WCAG 2.1 contrast, mobile/table/RTL issues, opt-in interactive
-  traps, and dropped facts after an edit, wrapping mellow-sh/domguard (v0.2.0).
-  Disclosure: runs the user-installed `domguard` executable via `domguard_bin` or absolute `PATH`
-  entries only (no CWD lookup or Python module fallback; fails closed if missing) as a one-shot
-  `domguard mcp` subprocess per call (no daemon). The child process inherits the parent
-  environment. Blocks Service Workers and non-`http(s)` redirects. Blocks cross-origin
-  redirects when `allow_external: false`. Blocks redirects from public origins into loopback,
-  RFC1918, link-local, or reserved IPs. Local loopback HTTP disables directory listings (403) and
-  rejects escaping symlinks. Regular sibling files inside `html_path.parent` or `site_root` stay
-  readable without per-file read-policy checks (same parent-dir scope under single-file `file://`
-  offline). Defaults to `allow_external: false` and `interactive: false`. When
-  `allow_external: true`, public external subresources bypass Hermes navigation policy. Writes
-  PNGs only when `save_shots_dir` is set. No auto-downloads, self-updates, telemetry, or
-  credential reads.
+description: "Headless Chromium checks for rendered HTML layout bugs, open Shadow DOM, and cloaked or demoted text. Also checks composited WCAG 2.1 contrast, mobile/table/RTL issues, opt-in interactive traps, and dropped facts after an edit, wrapping mellow-sh/domguard (v0.2.0). Disclosure — runs the separately installed domguard program on your computer, once per call, with Hermes's environment variables. That program is not covered by the pinned commit. Checking a page opens it in headless Chromium; other regular files in the same folder can be read by the page without a separate Hermes check. The agent can turn on external requests, which then bypass Hermes's navigation rules, and can turn on test clicks; both are off by default. Screenshots are saved only when a folder is given. No telemetry, automatic downloads or credential reads."
 maintainer: mellow-sh
 tier: community
 category: web

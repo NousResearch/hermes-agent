@@ -133,7 +133,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, authorization_ready
+from gateway.platforms.helpers import MessageDeduplicator, authorization_ready, failed_send, numbered_clarify_choices, send_chunks
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -1173,21 +1173,22 @@ class GoogleChatAdapter(BasePlatformAdapter):
             chunks = self._chunk_text(self.format_message(content))
             if not chunks:
                 return SendResult(success=False, error="empty message")
-            last_result: Optional[SendResult] = None
             card_key = _meta_card_key(chat_id, metadata)
             typing_msg_name = self._typing_messages.pop(card_key, None)
             if typing_msg_name == _TYPING_CONSUMED_SENTINEL:
                 typing_msg_name = None
             patched_typing = False
-            for idx, chunk in enumerate(chunks):
+
+            async def _send_part(idx: int, chunk: str) -> SendResult:
+                nonlocal typing_msg_name, patched_typing
                 # Only set thread on the create path; patch inherits.
                 body = _thread_body(chunk, thread_id if (idx > 0 or not typing_msg_name) else None)
                 try:
                     if idx == 0 and typing_msg_name:
-                        last_result = await self._patch_message(typing_msg_name, body)
+                        result = await self._patch_message(typing_msg_name, body)
                         patched_typing = True
-                    else:
-                        last_result = await self._create_message(chat_id, body)
+                        return result
+                    return await self._create_message(chat_id, body)
                 except HttpError as exc:
                     status = _http_status(exc)
                     if status == 403:
@@ -1201,8 +1202,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         if idx == 0 and typing_msg_name:
                             logger.info("[GoogleChat] Typing card disappeared; creating new message")
                             typing_msg_name = None
-                            last_result = await self._create_message(chat_id, body)
-                            continue
+                            return await self._create_message(chat_id, body)
                         logger.info("[GoogleChat] send target 404; skipping")
                         return SendResult(success=False, error="target not found")
                     if status == 429:
@@ -1210,13 +1210,22 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         if hits >= _RATE_LIMIT_WARN_THRESHOLD:
                             logger.warning("[GoogleChat] Rate limit hit %d times on chat; throttling", hits)
                     raise
-            if last_result is None:
-                return SendResult(success=False, error="empty message")
+
+            async def _send_one(numbered: tuple[int, str]) -> SendResult:
+                try:
+                    return await _send_part(*numbered)
+                except Exception as exc:
+                    if not numbered[0]:
+                        raise
+                    logger.warning("[GoogleChat] split send failed after %d/%d parts: %s", numbered[0], len(chunks), _exc_text(exc))
+                    return failed_send(exc, error=_exc_text(exc))
+
+            result = await send_chunks(list(enumerate(chunks)), _send_one)
             # Sentinel keeps a trailing _keep_typing tick from posting a fresh marker that
             # stop_typing would then delete and tombstone. Cleared in on_processing_complete.
             if patched_typing:
                 self._typing_messages[card_key] = _TYPING_CONSUMED_SENTINEL
-            return last_result
+            return result
         finally:
             self.resume_typing_for_chat(chat_id)
 

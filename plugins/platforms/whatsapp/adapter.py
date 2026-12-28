@@ -372,7 +372,7 @@ from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsap
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
 )
-from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
+from gateway.platforms.helpers import cancel_task, chat_ordered_work, failed_send, send_chunks, spoken_mention_clips, voice_mention_gate_enabled
 from gateway.platforms.helpers import bypasses_chat_order
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.helpers import caption_is_command
@@ -1243,9 +1243,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 if resp.status == 200:
                     data = await resp.json()
                     return SendResult(success=True, message_id=data.get("messageId"), raw_response=data)
-                return SendResult(success=False, error=await resp.text())
+                return failed_send(status=resp.status, error=await resp.text())
         except Exception as e:
-            return SendResult(success=False, error=str(e))
+            return failed_send(e)
 
     @_needs_bridge
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
@@ -1255,22 +1255,23 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         chat_id = to_whatsapp_jid(chat_id)
         try:
             chunks = self.truncate_message(self.format_message(content), self._outgoing_chunk_limit())
-            sent_message_ids: list[str] = []
-            last_message_id = None
-            for idx, chunk in enumerate(chunks):
+
+            async def _send_one(numbered: tuple[int, str]) -> SendResult:
+                idx, chunk = numbered
                 payload: dict[str, Any] = {"chatId": chat_id, "message": chunk}
                 if reply_to and idx == 0:
                     payload["replyTo"] = reply_to  # Reply-to on the first chunk only.
                 result = await self._post_bridge_message("send", payload, timeout=30)
-                if not result.success:
-                    return SendResult(success=False, error=result.error)
-                last_message_id = result.message_id
-                if last_message_id:
-                    sent_message_ids.append(str(last_message_id))
-                if len(chunks) > 1:
+                if result.success and len(chunks) > 1:
                     await asyncio.sleep(0.3)  # avoid rate limiting between chunks
-            return SendResult(success=True, message_id=last_message_id, continuation_message_ids=tuple(sent_message_ids[:-1]),
-                              raw_response={"message_ids": sent_message_ids})
+                return result
+
+            async def _finish(results: list[SendResult]) -> SendResult:
+                ids = [str(r.message_id) for r in results if r.message_id]
+                return SendResult(success=True, message_id=results[-1].message_id, continuation_message_ids=tuple(ids[:-1]),
+                                  raw_response={"message_ids": ids})
+
+            return await send_chunks(list(enumerate(chunks)), _send_one, finish=_finish)
         except Exception as e:
             return SendResult(success=False, error=str(e))
 

@@ -368,7 +368,11 @@ class DeliveryRouter:
             send_metadata["telegram_dm_topic_created_for_send"] = True
         if error is not None:
             from gateway.platforms.base import BasePlatformAdapter
+            from gateway.platforms.helpers import resume_chunks
             if BasePlatformAdapter._is_partial_delivery(result):
+                rest = result  # nothing sends a part whose answer was lost again here, but the parts after it follow
+                while getattr(rest, "resume", None) is not None and rest.raw_response.get("delivery_uncertain"):
+                    rest = await resume_chunks(rest)
                 raise PartialDeliveryError(error, result)
             raise DeliverySendError(
                 error or f"{target.platform.value} delivery failed",

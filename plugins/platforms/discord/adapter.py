@@ -306,7 +306,7 @@ from gateway.platforms.helpers import (
     MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
     numbered_clarify_choices, tag_safe_display_name,
 )
-from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
+from gateway.platforms.helpers import cancel_task, failed_send, inline_document_text, send_chunks, skipped_attachment_notice
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     build_auto_tts_output_path,
@@ -2558,9 +2558,20 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 return await self._record_response_async(reply_to, result, content, final_delivery, metadata)
             formatted = self.format_message(content)
             chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
-            message_ids = []
             reference = self._reply_reference_for_send(reply_to, channel)
-            for i, chunk in enumerate(chunks):
+
+            async def _send_one(numbered: tuple[int, str]) -> SendResult:
+                try:
+                    return await _send_part(*numbered)
+                except Exception as e:
+                    if not numbered[0]:
+                        raise
+                    logger.error("[%s] Split send failed after %d/%d parts: %s", self.name, numbered[0], len(chunks), e)
+                    # Only a dead connection waits for a reconnect; anything else is due on the ledger's timer.
+                    return self._failed_send(e) if request_never_left(e) else failed_send(e)
+
+            async def _send_part(i: int, chunk: str) -> SendResult:
+                nonlocal reference
                 if self._reply_to_mode == "all":
                     chunk_reference = reference
                 else:  # "first" (default) or "off"
@@ -2577,31 +2588,34 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         msg = await channel.send(content=chunk, reference=None)
                     else:
                         raise
-                message_ids.append(str(msg.id))
-            # Track the last sent message for history backfill (skips the full history scan).
-            if message_ids:
-                _target_id = thread_id or chat_id
+                # Track the last sent message for history backfill (skips the full history scan).
                 if nonconversational:
-                    await self._nonconversational_messages.mark_many(message_ids)
+                    await self._nonconversational_messages.mark_many([str(msg.id)])
                 elif not _looks_like_nonconversational_history_message(content):
-                    self._last_self_message_id[_target_id] = message_ids[-1]
-            # Connection-shaped failure (WS drop / closed session): use the ledger's runtime-retryable
-            # marker so the reconnect sweep can replay this final response instead of stranding it until a
-            # process restart (#95382 silent partial loss).
-            result = SendResult(
-                success=True,
-                message_id=message_ids[0] if message_ids else None,
-                raw_response={"message_ids": message_ids}
-            )
-            return await self._record_response_async(reply_to, result, content, final_delivery, metadata)
+                    self._last_self_message_id[thread_id or chat_id] = str(msg.id)
+                return SendResult(success=True, message_id=str(msg.id))
+
+            async def _finish(results: list[SendResult]) -> SendResult:
+                message_ids = [r.message_id for r in results]
+                result = SendResult(success=True, message_id=message_ids[0], raw_response={"message_ids": message_ids})
+                return await self._record_response_async(reply_to, result, content, final_delivery, metadata)
+
+            result = await send_chunks(list(enumerate(chunks)), _send_one, finish=_finish)
+            return result if result.success else await self._record_response_async(
+                reply_to, result, content, final_delivery, metadata)
         except Exception as e:  # pragma: no cover - defensive logging
             logger.error("[%s] Failed to send Discord message: %s", self.name, e, exc_info=True)
-            if _is_discord_transport_error(e):
-                # Connection-shaped failure: runtime-retryable marker so the reconnect sweep can replay it.
-                result = SendResult(success=False, error="send_path_degraded", retryable=True)
-            else:
-                result = SendResult(success=False, error=str(e))
+            result = self._failed_send(e)
             return await self._record_response_async(reply_to, result, content, bool(metadata and metadata.get("notify")), metadata)
+
+    @staticmethod
+    def _failed_send(e: BaseException) -> SendResult:
+        """A connection-shaped failure (WS drop / closed session) carries the ledger's runtime-retryable marker,
+        so the reconnect sweep replays it instead of stranding it (#95382)."""
+        failed = failed_send(e)
+        if _is_discord_transport_error(e):
+            failed.error, failed.retryable = "send_path_degraded", True
+        return failed
 
     @staticmethod
     def _forum_thread_parts(thread: Any) -> tuple:

@@ -48,7 +48,8 @@ SENSITIVE_AUTO_APPROVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa
 # Folders below the user's home whose files run at login or at the next shell or git command.
 # Home-relative and lower case; a dotfile directly in the home counts without being listed.
 SENSITIVE_AUTO_APPROVE_HOME_DIRS = (
-    (".config", "autostart"), (".config", "systemd"), (".config", "environment.d"), (".config", "fish"),
+    (".bashrc.d",), (".config", "autostart"), (".config", "systemd"), (".config", "environment.d"),
+    (".config", "plasma-workspace", "env"), (".config", "fish"), (".local", "share", "fish", "vendor_conf.d"),
     (".config", "nushell"), (".config", "powershell"), (".config", "git"), (".local", "share", "systemd"),
     ("library", "launchagents"), ("documents", "powershell"), ("documents", "windowspowershell"),
 )

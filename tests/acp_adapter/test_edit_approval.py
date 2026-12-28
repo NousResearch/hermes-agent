@@ -208,6 +208,7 @@ def home(tmp_path, monkeypatch):
     ".config/environment.d/x.conf", ".config/fish/config.fish", ".config/nushell/env.nu", ".config/git/config",
     ".config/powershell/profile.ps1", ".local/share/systemd/user/x.service", "Library/LaunchAgents/x.plist",
     "Documents/PowerShell/profile.ps1", "Documents/WindowsPowerShell/profile.ps1",
+    ".bashrc.d/x.sh", ".config/plasma-workspace/env/x.sh", ".local/share/fish/vendor_conf.d/x.fish",
 ])
 def test_home_startup_and_config_files_ask_under_every_auto_approve_policy(home, policy, name):
     """Auto-approval lets a session write project files, not files that run at the next login or shell."""

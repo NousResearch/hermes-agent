@@ -52,12 +52,15 @@ def test_live_fetch_reads_usage_from_exhausted_pool_row(monkeypatch):
     seen = []
     def fake_payload(token):
         seen.append(token)
-        return {"five_hour": {"utilization": 100.0}, "seven_day": {"utilization": 41.0}}
+        return {"five_hour": {"utilization": 100.0, "resets_at": "2026-12-28T21:10:00+00:00"},
+                "seven_day": {"utilization": 41.0, "resets_at": "2027-01-03T20:00:00+00:00"}}
     monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", fake_payload)
 
     snap = account_usage.fetch_account_usage("anthropic")
     assert snap is not None
     assert {w.label: w.used_percent for w in snap.windows} == {"Current session": 100.0, "Current week": 41.0}
+    assert {w.label: w.reset_at.isoformat() for w in snap.windows} == {
+        "Current session": "2026-12-28T21:10:00+00:00", "Current week": "2027-01-03T20:00:00+00:00"}
     assert seen == [TOKEN]
 
 

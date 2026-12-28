@@ -21,8 +21,16 @@ def test_encoded_lowercase_drive_uri_maps_to_the_opened_path() -> None:
     assert uri_to_path(file_uri(opened)) == opened
 
 
+@pytest.mark.platforms("windows")
+def test_file_opened_under_a_lowercase_drive_still_matches_its_own_uri() -> None:
+    opened = os.path.abspath(r"c:\project\Home.php")
+    assert opened.startswith("c:")
+    assert uri_to_path(file_uri(opened)) == opened
+
+
 def test_drive_rewrite_leaves_posix_paths_and_escapes_alone() -> None:
-    assert _windows_drive_path("/c:/CNews/Home.php") == "C:/CNews/Home.php"
+    assert _windows_drive_path("/c:/CNews/Home.php", upper=True) == "C:/CNews/Home.php"
+    assert _windows_drive_path("/c:/CNews/Home.php") == "c:/CNews/Home.php"
     for body in ("/home/user/project", "/c", ""):
         assert _windows_drive_path(body) == body
     for name in ("plain.py", "with space.py", "中文.py"):

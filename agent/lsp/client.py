@@ -90,16 +90,15 @@ def _folder(root: str) -> dict[str, str]:
     return {"name": os.path.basename(root.rstrip(os.sep)) or root, "uri": file_uri(root)}
 
 
-def _windows_drive_path(raw: str) -> str:
-    """``/c:/foo`` → ``C:/foo`` for a DECODED ``file://`` URI body; anything else unchanged.
+def _windows_drive_path(raw: str, *, upper: bool = False) -> str:
+    """``/c:/foo`` → ``c:/foo`` for a DECODED ``file://`` URI body; anything else unchanged.
 
-    Servers that normalize URIs through vscode-uri percent-encode the drive colon
-    (``/c%3A/...``), so decoding must happen before the drive-letter check, and they
-    lowercase the drive — upper-cased here because document keys come from
-    ``os.path.abspath``, which keeps the case the client opened with.
+    *upper* also upper-cases the drive. Servers that normalize URIs through vscode-uri send
+    ``/c%3A/...``: encoded colon, drive lowercased whatever the client opened. Document keys keep the
+    case the file was opened with, normally ``C:``.
     """
     if raw.startswith("/") and len(raw) > 2 and raw[2] == ":":
-        return raw[1:2].upper() + raw[2:]
+        return (raw[1].upper() if upper else raw[1]) + raw[2:]
     return raw
 
 
@@ -107,9 +106,11 @@ def uri_to_path(uri: str) -> str:
     """Inverse of :func:`file_uri`."""
     if not uri.startswith("file://"):
         return uri
-    raw = unquote(uri[len("file://"):])
+    body = uri[len("file://"):]
+    raw = unquote(body)
     if os.name == "nt":
-        raw = _windows_drive_path(raw)
+        # A literal colon is our own URI echoed back: keep its drive case, or a file opened as ``c:`` misses.
+        raw = _windows_drive_path(raw, upper=body[2:5].lower() == "%3a")
     return os.path.normpath(raw)
 
 

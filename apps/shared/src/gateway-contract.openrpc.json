@@ -9365,7 +9365,7 @@
       },
       "CanonicalClientIdentity": {
         "additionalProperties": false,
-        "description": "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and\n``mobile`` are known; another is kept off the label, not refused). Attribution only: on\n``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello\n(``client.capabilities`` ``client``).",
+        "description": "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui``,\n``cli`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on\n``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello\n(``client.capabilities`` ``client``).",
         "properties": {
           "name": {
             "title": "Name",
@@ -13717,6 +13717,11 @@
           "observe_computer": {
             "default": false,
             "title": "Observe Computer",
+            "type": "boolean"
+          },
+          "automatic": {
+            "default": false,
+            "title": "Automatic",
             "type": "boolean"
           }
         },
@@ -22299,6 +22304,18 @@
             ],
             "default": null,
             "title": "Observe Computer"
+          },
+          "automatic_turns": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automatic Turns"
           },
           "skin_etag": {
             "default": "",

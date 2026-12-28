@@ -337,7 +337,7 @@ auxiliary:
 | `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
-Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/compaction/attempt.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/compaction/prepared_compaction.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
+Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/compaction/attempt.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/compaction/modes/prepared.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
 
 ### In-place compaction (single stable session id)
 
@@ -752,7 +752,7 @@ guarantee a cache hit. The request must fit with room for output, and Hermes che
 assembled request again before sending.
 
 With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
-session or gateway agent rebuild), `agent/compaction/prepared_compaction.py` writes the next summary before
+session or gateway agent rebuild), `agent/compaction/modes/prepared.py` writes the next summary before
 the trigger fires. When the last provider-reported prompt count is within 12% of the trigger
 (`threshold_tokens`) below it, the turn loop starts one background pass, before a tool batch runs or
 at turn end. Turn-end passes are skipped for cron runs, delegated children and one-shot sessions
@@ -792,7 +792,7 @@ cancellation, or when a session boundary discards the pass, and compaction then 
 A plain manual `/compress` (no focus topic, no `here [N]`) takes the summary through the same checks and
 the same bounded wait: it was prepared for exactly this compaction. The messaging gateway compacts on a
 throwaway agent, so `_run_manual_compression_outcome` (messaging `/compress`, cache-expiry and idle
-compaction) first hands it the cached live agent's prepared state (`prepared_compaction.hand_over`), as
+compaction) first hands it the cached live agent's prepared state (`modes.prepared.hand_over`), as
 hygiene does.
 
 Everything else runs inline exactly as without the flag: no candidate, a candidate or running pass
@@ -807,7 +807,7 @@ A completed summary survives its chat closing. When the agent is released (gatew
 eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, the user
 switches to another chat (`/resume`, `/branch`), or the compressor is rebound to another session, the summary, its window and the message fingerprints the
 splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
-`prepared_compaction.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
+`modes.prepared.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
 profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it
 once, deleting the row, and its next automatic compaction splices it under the rules above; a
 transcript that no longer matches (rewound, branched, edited, shorter) refuses it, checked at the

@@ -637,7 +637,7 @@ def _run_preflight_passes(
 ) -> None:
     """Threshold-triggered preflight passes (honor ``compression.max_attempts`` like
     the loop's sites, default 3), after the recoverable projection when it alone fits."""
-    from agent.compaction.prepared_compaction import defer_for_running_prepared
+    from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.context_engine import automatic_compaction_status_message
     from agent.conversation_compression import (
         compression_skipped_due_to_lock, conversation_history_after_compression, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
@@ -950,7 +950,7 @@ def run_preflight_compression(
     from agent.compaction.persistence.locks import request_fits_with_output_reserve
     from agent.context_engine import automatic_compaction_status_message
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
-    from agent.compaction.prepared_compaction import defer_for_running_prepared
+    from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent.conversation_compression import (
         compression_blocked_transiently, compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression, PRE_API_COMPRESSION_STATUS_TEMPLATE,
@@ -1185,7 +1185,7 @@ def compress_after_tool_results(
     list (never rebuild ``conversation_history`` for it). Elective, so ``turn_compaction_guard``
     can pause it for the rest of the turn (#163542)."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
-    from agent.compaction.prepared_compaction import defer_for_running_prepared
+    from agent.compaction.modes.prepared import defer_for_running_prepared
     from agent.conversation_compression import compression_skipped_due_to_lock, conversation_history_after_compression
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,

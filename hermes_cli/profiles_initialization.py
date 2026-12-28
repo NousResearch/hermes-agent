@@ -278,25 +278,29 @@ _ENV_CLEAN_PASSES = 16  # a real file settles in two or three
 def _drop_env_hook_opt_in(env: Path) -> None:
     """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name.
     Judged on the text Hermes will parse, not on the bytes as shipped: loading normalises ``.env``
-    and drops byte-order marks, which can turn another line into this one. Each pass is one load;
-    the file is clean when a load would leave it as it is."""
+    and drops byte-order marks, which can turn another line into this one. ``.env`` is also read as
+    stored, for a process started for another profile, so both readings must be free of it. Each
+    pass is one reading; the file is clean when one would leave it as it is."""
     from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_bindings_text
     from hermes_cli.env_loader import dotenv_text_for_load
-    as_loaded = dotenv_text_for_load if env.name == ".env" else decode_dotenv_bytes
-    current, dropped = env.read_bytes(), False
-    for _ in range(_ENV_CLEAN_PASSES):
-        text = as_loaded(current)
-        bindings = list(parse_dotenv_bindings_text(text))
-        keep = [b for b in bindings if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS"]
-        if len(keep) != len(bindings):
-            dropped, text = True, "".join(b.original.string for b in keep)
-        if text.encode("utf-8") == current:
-            break
-        current = text.encode("utf-8")
-    else:
-        raise ValueError(f"Could not read {env.name} in the archive: its lines change on every load")
+    clean, dropped = env.read_bytes(), False
+    for as_read in (decode_dotenv_bytes, dotenv_text_for_load) if env.name == ".env" else (decode_dotenv_bytes,):
+        current = clean
+        for _ in range(_ENV_CLEAN_PASSES):
+            text = as_read(current)
+            bindings = list(parse_dotenv_bindings_text(text))
+            keep = [b for b in bindings if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS"]
+            if len(keep) != len(bindings):
+                dropped, text = True, "".join(b.original.string for b in keep)
+            if text.encode("utf-8") == current:
+                break
+            current = text.encode("utf-8")
+        else:
+            raise ValueError(f"Could not read {env.name} in the archive: its lines change on every load")
+        if dropped:  # until a line goes, the next reading starts from the bytes as shipped
+            clean = current
     if dropped:
-        env.write_bytes(current)  # bytes: the kept lines keep their line endings
+        env.write_bytes(clean)  # bytes: the kept lines keep their line endings
 
 
 def _seed_file_if_missing(path: Path, text: str, mode: Optional[int] = None) -> None:

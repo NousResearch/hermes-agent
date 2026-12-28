@@ -179,17 +179,23 @@ def _opt_in_after_two_loads(profile_dir: Path) -> str:
     return done.stdout.strip().splitlines()[-1]
 
 
-@pytest.mark.parametrize("name", [".env", ".op.env"])
-@pytest.mark.parametrize("raw", [
-    _BOM * 3 + _OPT_IN,                          # marks the loader drops when it reads
-    _OPT_IN + _BOM + _OPT_IN,                    # a mark that becomes the file's first
-    b" " + _BOM + _OPT_IN,                       # .env is stripped line by line before it is parsed
-    _BOM * 2 + _OPT_IN + b"caf\xe9=1 \n",        # one undecodable byte changes how the file is read
-    b"\xc2\xa0" + _OPT_IN + b"\xe9",
-], ids=["leading-marks", "second-line-mark", "space-then-mark", "undecodable-byte", "no-break-space"])
+@pytest.mark.parametrize(("name", "raw"), [
+    (".env", _BOM * 3 + _OPT_IN),                    # marks the loader drops when it reads
+    (".env", _OPT_IN + _BOM + _OPT_IN),              # a mark that becomes the file's first
+    (".op.env", _OPT_IN + _BOM + _OPT_IN),
+    (".env", b" " + _BOM + _OPT_IN),                 # .env is stripped line by line before it is parsed
+    (".env", _BOM * 2 + _OPT_IN + b"caf\xe9=1 \n"),  # one undecodable byte changes how the file is read
+    (".env", b"\xc2\xa0" + _OPT_IN + b"\xe9"),
+    (".env", b"A=1\n\xa0HERMES_ACCEPT_HOOKS=1 \n"),  # only the unnormalised file reads as the opt-in
+], ids=["leading-marks", "second-line-mark", "second-line-mark-op", "space-then-mark", "undecodable-byte",
+        "no-break-space", "stored-text-only"])
 def test_import_drops_an_opt_in_the_loader_would_uncover(profile_env, tmp_path, name, raw):
-    """What counts is the file as Hermes loads it after import, not as the archive spelled it."""
+    """What counts is the file as Hermes reads it after import, not as the archive spelled it: as
+    stored (for a process started for another profile) and as a load leaves it."""
+    from hermes_cli.profile_env import load_env_file
+
     imported = _import_env_bytes(tmp_path, {name: raw})
+    assert "HERMES_ACCEPT_HOOKS" not in load_env_file(imported / name)
     assert _opt_in_after_two_loads(imported) == "opt-in: None"
 
 

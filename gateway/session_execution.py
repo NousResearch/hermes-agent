@@ -22,7 +22,6 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
-from gateway.session_context import borrowed_sender
 from gateway.session_policy import active_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from gateway.user_device_bridge import turn_device
@@ -329,6 +328,4 @@ class GatewaySessionAgentMixin:
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.
         agent.compression_idle_compact_after_seconds = runner._idle_compact_after_for_source(ctx.source, ctx.user_config)
-        # Every turn too: a wake on this agent may borrow its user's identity without their having asked.
-        agent._sender_unknown = bool(borrowed_sender())
         return agent, found.reused

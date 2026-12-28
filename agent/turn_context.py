@@ -54,13 +54,16 @@ from agent.turn_surface_tools import bind_turn_tools, request_tools
 logger = logging.getLogger(__name__)
 
 
-def hook_sender_id(agent: Any) -> str:
-    """The messaging user hooks report for ``agent``'s turn, ``""`` for nobody. A delegated child has no gateway
-    identity of its own: it reports the sender it inherited at spawn. ``_sender_unknown``: a gateway wake in a
-    shared chat runs as its last speaker, who did not ask for it."""
-    if _str_attr(agent, "_sender_unknown") is True:
-        return ""
-    return _str_attr(agent, "_user_id") or _str_attr(agent, "_inherited_sender_id")
+def hook_sender_id(agent: Any, *, opener: bool = False) -> str:
+    """The messaging user hooks report for ``agent``'s turn, ``""`` for nobody. A delegated child reports the sender
+    pinned at spawn, never the live turn its context was copied from. A gateway turn reports its live requester: the
+    route's user may be empty (Telegram observe mode) or someone who did not ask. Else the agent's own user."""
+    pinned = getattr(agent, "_inherited_sender_id", None)
+    if pinned is not None:
+        return pinned
+    from gateway.session_context import turn_requester  # health: allow PLC0415 -- agent code loads without a gateway
+    asked = turn_requester(opener=opener)  # opener: ``pre_llm_call`` hands over that person's message
+    return _str_attr(agent, "_user_id") if asked is None else asked or ""
 
 
 def _str_attr(agent: Any, name: str) -> str:
@@ -1139,7 +1142,7 @@ def _collect_pre_llm_call_context(
             model=agent.model,
             platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
-            sender_id=hook_sender_id(agent),
+            sender_id=hook_sender_id(agent, opener=True),
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent

@@ -1341,7 +1341,7 @@ def my_callback(parent_session_id: str | None,
 | `child_subagent_id` | `str` | Stable subagent ID used by delegation observability and controls. |
 | `child_role` | `str` | Effective child role after delegation policy is applied, for example `"leaf"` or `"orchestrator"`. |
 | `child_goal` | `str` | Delegated goal/prompt that the child agent will execute. |
-| `sender_id` | `str` | Messaging user who asked for this child: the parent turn's `sender_id`, the sender the parent itself inherited when delegation is nested, or whoever sent `/review`. `""` when nobody is known to have asked (CLI, cron, API, an automatic turn in a shared chat). The child's own `pre_llm_call` reports the same value, except when the child is routed to another profile: this hook fires in the launching profile and keeps the real sender, while that child and every child it starts report `""` in `pre_llm_call`. |
+| `sender_id` | `str` | Messaging user who asked for this child: the parent turn's `sender_id`, the sender the parent itself inherited when delegation is nested, or whoever sent `/review`. `""` when nobody is known to have asked (CLI, cron, API, an automatic turn in a shared chat, a turn a second person steered or redirected). The child's own `pre_llm_call` reports the same value, except when the child is routed to another profile: this hook fires in the launching profile and keeps the real sender, while that child and every child it starts report `""` in `pre_llm_call`. |
 
 **Fires:** In `agent/subagents/spawn.py`, inside `_build_child_agent()`, after the child `AIAgent` has been constructed and annotated with subagent identity metadata, and before `_run_single_child()` runs the child.
 

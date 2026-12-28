@@ -235,8 +235,7 @@ class AIAgent(
     """AI Agent with tool calling capabilities."""
 
     _pre_agent_fallback: bool = False
-    _inherited_sender_id: str = ""  # a delegated child: the messaging user of the spawning turn, for hooks only
-    _sender_unknown: bool = False  # this turn runs as a person who did not ask for it: hooks name nobody
+    _inherited_sender_id: Optional[str] = None  # a delegated child: who asked for it ("" nobody), for hooks only
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "

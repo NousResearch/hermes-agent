@@ -128,6 +128,8 @@ def main() -> int:
             contents = source.get_contents()
             if contents is not None:
                 source[NameObject("/Contents")] = contents
+            else:
+                source.pop("/Contents", None)  # pages may share a null object too
         # pypdf 7 only merges into pages that belong to a writer.
         page = writer.add_page(source)
         if idx in pages:

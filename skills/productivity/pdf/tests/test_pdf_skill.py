@@ -432,6 +432,23 @@ def test_stamp_leaves_pages_sharing_content_alone(
     assert all(t.strip() == "SHAREDBODY" for t, n in zip(texts, expected, strict=True) if n == 0)
 
 
+def test_stamp_marks_blank_pages_sharing_null_content_once(workdir: Path):
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import NameObject, NullObject
+    writer = PdfWriter()
+    null = writer._add_object(NullObject())
+    for _ in range(2):
+        writer.add_blank_page(595, 842)[NameObject("/Contents")] = null
+    src, out = workdir / "shared_null.pdf", workdir / "stamp_shared_null.pdf"
+    with open(src, "wb") as fh:
+        writer.write(fh)
+    for pages, expected in (("1", [1, 0]), ("1-2", [1, 1])):
+        run("pdf_stamp.py", str(src), "-o", str(out), "--text", "ONLYMARK", "--x", "200", "--y", "400", "--pages", pages)
+        stamped = PdfReader(str(out)).pages
+        assert [p.extract_text().count("ONLYMARK") for p in stamped] == expected
+        assert [p.get_contents() is not None for p in stamped] == [bool(n) for n in expected]
+
+
 def test_stamp_image(report_pdf: Path, sample_image: Path, workdir: Path):
     out = workdir / "stamp_img.pdf"
     run("pdf_stamp.py", str(report_pdf), "-o", str(out),

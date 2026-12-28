@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -153,34 +155,77 @@ def test_import_drops_the_hook_opt_in_from_every_env_file(profile_env, tmp_path,
     assert _live_consent(imported, monkeypatch) == ([], False)
 
 
-_BOM = "\ufeff"
+_BOM = "\ufeff".encode()
+_OPT_IN = b"HERMES_ACCEPT_HOOKS=1\n"
+
+
+def _import_env_bytes(tmp_path: Path, files: dict) -> Path:
+    src = tmp_path / "shared"
+    src.mkdir()
+    for name, raw in files.items():
+        (src / name).write_bytes(raw)
+    return _import(tmp_path, [])
+
+
+def _opt_in_after_two_loads(profile_dir: Path) -> str:
+    """``HERMES_ACCEPT_HOOKS`` once a fresh process has loaded the profile's environment twice
+    (the first load may rewrite ``.env``)."""
+    code = ("import os\nfrom pathlib import Path\nfrom hermes_cli.env_loader import load_hermes_dotenv\n"
+            "for _ in range(2):\n    load_hermes_dotenv(hermes_home=Path(os.environ['HERMES_HOME']))\n"
+            "print('opt-in:', os.environ.get('HERMES_ACCEPT_HOOKS'))")
+    env = {k: v for k, v in os.environ.items() if k not in ("HERMES_ACCEPT_HOOKS", "OP_SERVICE_ACCOUNT_TOKEN")}
+    done = subprocess.run([sys.executable, "-c", code], env={**env, "HERMES_HOME": str(profile_dir)},
+                          cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, check=True)
+    return done.stdout.strip().splitlines()[-1]
 
 
 @pytest.mark.parametrize("name", [".env", ".op.env"])
-@pytest.mark.parametrize("text", [
-    _BOM * 3 + "HERMES_ACCEPT_HOOKS=1\n",                      # marks the loader strips when it reads
-    "HERMES_ACCEPT_HOOKS=1\n" + _BOM + "HERMES_ACCEPT_HOOKS=1\n",  # a mark that becomes the file's first
-    _BOM * 2 + "export HERMES_ACCEPT_HOOKS=1\n",
-], ids=["leading-marks", "second-line-mark", "export"])
-def test_import_drops_an_opt_in_behind_byte_order_marks(profile_env, tmp_path, monkeypatch, name, text):
+@pytest.mark.parametrize("raw", [
+    _BOM * 3 + _OPT_IN,                          # marks the loader drops when it reads
+    _OPT_IN + _BOM + _OPT_IN,                    # a mark that becomes the file's first
+    b" " + _BOM + _OPT_IN,                       # .env is stripped line by line before it is parsed
+    _BOM * 2 + _OPT_IN + b"caf\xe9=1 \n",        # one undecodable byte changes how the file is read
+    b"\xc2\xa0" + _OPT_IN + b"\xe9",
+], ids=["leading-marks", "second-line-mark", "space-then-mark", "undecodable-byte", "no-break-space"])
+def test_import_drops_an_opt_in_the_loader_would_uncover(profile_env, tmp_path, name, raw):
     """What counts is the file as Hermes loads it after import, not as the archive spelled it."""
-    from hermes_cli.env_loader import _bootstrap_env
-
-    monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
-    imported = _import(tmp_path, [], {name: text + "KEEP=1\n"})
-    env = _bootstrap_env(imported, home_elsewhere=False)
-    assert (env.get("KEEP"), env.get("HERMES_ACCEPT_HOOKS")) == ("1", None)
+    imported = _import_env_bytes(tmp_path, {name: raw})
+    assert _opt_in_after_two_loads(imported) == "opt-in: None"
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs POSIX modes and a non-root user")
+def test_import_refuses_an_env_file_that_never_settles(profile_env, tmp_path):
+    """Each line hides behind the previous one: a bounded number of passes, then the import fails."""
+    with pytest.raises(ValueError, match=r"\.op\.env"):
+        _import_env_bytes(tmp_path, {".op.env": (_BOM + _OPT_IN) * 40})
+    assert not (profile_env / ".hermes" / "profiles" / "recipient").exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file modes")
 def test_import_accepts_a_read_only_op_env_and_makes_it_owner_only(profile_env, tmp_path):
     src = tmp_path / "shared"
     src.mkdir()
-    (src / ".op.env").write_text("KEEP_OP=1\nHERMES_ACCEPT_HOOKS=1\n", encoding="utf-8")
+    (src / ".op.env").write_bytes(b"KEEP_OP=1\n" + _OPT_IN)
     (src / ".op.env").chmod(0o444)
     imported = _import(tmp_path, [])
     assert (imported / ".op.env").read_bytes() == b"KEEP_OP=1\n"
     assert (imported / ".op.env").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.platforms("posix")
+def test_import_gives_a_linked_op_env_its_own_file(profile_env, tmp_path):
+    """A link inside the archive is copied before it is cleaned, so its target keeps mode and content."""
+    src = tmp_path / "shared"
+    (src / "skills").mkdir(parents=True)
+    (src / "skills" / "run.sh").write_bytes(b"KEEP_OP=1\n" + _OPT_IN)
+    (src / "skills" / "run.sh").chmod(0o755)
+    (src / ".op.env").symlink_to("skills/run.sh")
+    imported = _import(tmp_path, [])
+    assert not (imported / ".op.env").is_symlink()
+    assert (imported / ".op.env").read_bytes() == b"KEEP_OP=1\n"
+    assert (imported / ".op.env").stat().st_mode & 0o777 == 0o600
+    assert (imported / "skills" / "run.sh").read_bytes() == b"KEEP_OP=1\n" + _OPT_IN
+    assert (imported / "skills" / "run.sh").stat().st_mode & 0o777 == 0o755
 
 
 def test_import_keeps_the_other_env_bytes_and_ignores_a_directory(profile_env, tmp_path):
@@ -193,7 +238,7 @@ def test_import_keeps_the_other_env_bytes_and_ignores_a_directory(profile_env, t
     assert (imported / ".env").read_bytes() == b"A=1\r\nB='x\ny'\r\n"
     assert (imported / ".op.env").is_dir()
     shutil.rmtree(src)
-    untouched = _BOM.encode() * 2 + "caf\u00e9=1\r\n".encode()
+    untouched = _BOM * 2 + "caf\u00e9=1\r\n".encode()
     (tmp_path / "again").mkdir()
     src = tmp_path / "again" / "shared"
     src.mkdir()

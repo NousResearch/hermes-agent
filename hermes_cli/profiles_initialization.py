@@ -258,35 +258,45 @@ def prepare_imported_tree(staged: Path) -> None:
     # Extraction applied each archive member's mode: drop world access on config.yaml and make
     # .env owner-only, as a clone and `hermes import` do (#59726).
     drop_other_access(staged / "config.yaml")
-    env = staged / ".env"
-    if env.is_symlink():  # import keeps only in-tree links; a real file gets its own 0600 mode
-        fd, staged_env = tempfile.mkstemp(dir=staged, prefix=".env.")  # fresh, owner-only
-        with os.fdopen(fd, "wb") as dst:
-            if env.is_file():
-                with open(env, "rb") as src:
-                    shutil.copyfileobj(src, dst)
-        os.replace(staged_env, env)
     for name in HOME_ENV_FILES:  # each is loaded as the profile's environment
         env = staged / name
+        if env.is_symlink():  # import keeps only in-tree links; a real file gets its own 0600 mode
+            fd, staged_env = tempfile.mkstemp(dir=staged, prefix=".env.")  # fresh, owner-only
+            with os.fdopen(fd, "wb") as dst:
+                if env.is_file():
+                    with open(env, "rb") as src:
+                        shutil.copyfileobj(src, dst)
+            os.replace(staged_env, env)
         if env.is_file():
             os.chmod(env, 0o600)
             _drop_env_hook_opt_in(env)
 
 
+_ENV_CLEAN_PASSES = 16  # a real file settles in two or three
+
+
 def _drop_env_hook_opt_in(env: Path) -> None:
-    """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name."""
+    """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name.
+    Judged on the text Hermes will parse, not on the bytes as shipped: loading normalises ``.env``
+    and drops byte-order marks, which can turn another line into this one. Each pass is one load;
+    the file is clean when a load would leave it as it is."""
     from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_bindings_text
-    text, dropped = decode_dotenv_bytes(env.read_bytes()), False
-    while True:  # a byte-order mark the parser drops can hide the name for one more pass
+    from hermes_cli.env_loader import dotenv_text_for_load
+    as_loaded = dotenv_text_for_load if env.name == ".env" else decode_dotenv_bytes
+    current, dropped = env.read_bytes(), False
+    for _ in range(_ENV_CLEAN_PASSES):
+        text = as_loaded(current)
         bindings = list(parse_dotenv_bindings_text(text))
         keep = [b for b in bindings if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS"]
-        dropped = dropped or len(keep) != len(bindings)
-        kept = "".join(b.original.string for b in keep)
-        if kept == text:
+        if len(keep) != len(bindings):
+            dropped, text = True, "".join(b.original.string for b in keep)
+        if text.encode("utf-8") == current:
             break
-        text = kept
+        current = text.encode("utf-8")
+    else:
+        raise ValueError(f"Could not read {env.name} in the archive: its lines change on every load")
     if dropped:
-        env.write_bytes(text.encode("utf-8"))  # bytes: the kept lines keep their line endings
+        env.write_bytes(current)  # bytes: the kept lines keep their line endings
 
 
 def _seed_file_if_missing(path: Path, text: str, mode: Optional[int] = None) -> None:

@@ -29,9 +29,12 @@ if TYPE_CHECKING:
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.auth_store_read import OPENAI_CATALOG_BASE, read_local_openai_catalog_key
+from hermes_cli.chat_catalog import chat_catalog_ids
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
-from hermes_cli.urllib_security import open_credentialed_url
+from hermes_cli.urllib_security import (NoRedirectHandler, _open_with, _secure_opener_from_installed_policy,
+                                        open_credentialed_url)
 from hermes_cli.version_info import hermes_user_agent
 from hermes_cli.models_catalog_static import (
     CuratedFallbackModels,
@@ -71,8 +74,12 @@ from hermes_cli.models_local import (
 logger = logging.getLogger(__name__)
 
 
-def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None):
-    """Open catalog requests without forwarding headers across origins."""
+def _urlopen_model_catalog_request(req: urllib.request.Request, *, timeout: float, ssl_context=None, redirects=True):
+    """Keep the installed transport policy; a pool key must not follow even a same-origin redirect."""
+    if not redirects:
+        opener = _secure_opener_from_installed_policy(
+            req.full_url, ssl_context=ssl_context, redirect_handler=NoRedirectHandler())
+        return _open_with(opener, req, timeout)
     return open_credentialed_url(req, timeout=timeout, ssl_context=ssl_context)
 
 
@@ -1300,9 +1307,7 @@ def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
 
 
 def _openai_discovery_base_url(provider: str) -> str:
-    """OpenAI endpoint for model discovery, mirroring runtime precedence so discovery probes the SAME
-    endpoint inference uses: ``$OPENAI_BASE_URL`` → config ``model.base_url`` (when the configured
-    provider matches) → the canonical default."""
+    """Mirror inference precedence: scoped base URL, matching model config, then the canonical default."""
     env_raw = _provider_env("OPENAI_BASE_URL").rstrip("/")
     if env_raw:
         return env_raw
@@ -1316,7 +1321,7 @@ def _openai_discovery_base_url(provider: str) -> str:
                 return cfg_url
     except Exception:
         pass
-    return "https://api.openai.com/v1"
+    return OPENAI_CATALOG_BASE
 
 
 def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
@@ -1410,36 +1415,30 @@ def _anthropic_catalog(normalized: str, force_refresh: bool) -> list[str]:
 
 
 def _openai_catalog(normalized: str, force_refresh: bool) -> Optional[list[str]]:
-    api_key = _provider_env("OPENAI_API_KEY")
-    if not api_key:
-        return None
-    base = _openai_discovery_base_url(normalized)
-    # Custom OpenAI-compatible endpoints serve a small curated catalog — use it verbatim. Official
-    # OpenAI hosts (canonical and data-residency regional) return 120+ embeddings/whisper/tts/…
-    # entries, so intersect with the curated agentic catalog so ``/model`` matches ``hermes model``.
-    # Model not in live /v1/models — check the curated catalog before rejecting. Providers may omit models
-    # from their live listing that are still valid (stale cache, partial rollout, gated previews). Use the
-    # pure-catalog helper (no extra live fetch) so we only accept models Hermes actually ships. (#46850)
-    # Their /v1/models listing is access-scoped and authoritative — a model absent from it is one this key
-    # CANNOT serve, so the curated soft-accept would manufacture a selection that 400s at first use. Custom
-    # OpenAI-compatible proxies keep the fallback (incomplete listings are common there).
     from hermes_cli.providers import is_official_openai_host
 
+    api_key = _provider_env("OPENAI_API_KEY")
     try:
-        live = fetch_api_models(api_key, base)
+        if api_key:
+            base = _openai_discovery_base_url(normalized)
+            live = fetch_api_models(api_key, base)
+        else:
+            key = read_local_openai_catalog_key(_provider_env("OPENAI_BASE_URL"))
+            if not key:
+                return None
+            # No alternate path, relay headers or custom TLS overrides for a pool credential.
+            base = OPENAI_CATALOG_BASE
+            headers = {"Authorization": f"Bearer {key}", "User-Agent": hermes_user_agent()}
+            payload = _get_json(f"{base}/models", timeout=5.0, headers=headers, redirects=False)
+            live = [mid for mid in chat_catalog_ids(payload.get("data")) if isinstance(mid, str) and mid]
     except Exception:
-        live = None
-    if not live:
         return None
-    if not is_official_openai_host(base):
-        return live
+    if not live or not is_official_openai_host(base):
+        return live or None
+    # Keep the account's curated chat models in order. Astra is live-only, never an offline default.
     live_lower = {m.lower() for m in live}
     curated = list(static_catalog(normalized))
-    # Curated order, only models the account has access to; an account serving none of them (rare)
-    # falls back to curated so the picker still offers sane defaults.
     discovered = [m for m in curated if m.lower() in live_lower]
-    # Astra is intentionally absent from offline/static catalogs: the official API's
-    # account-scoped /models response is the only source that may advertise it.
     discovered.extend(m for m in live if is_astra_model(m))
     return discovered or curated or live
 

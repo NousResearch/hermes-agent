@@ -1230,6 +1230,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "memory_enabled": True,
         "user_profile_enabled": True,
         "prefetch_spill_enabled": False,  # External recall opt-in to hooks.output_spill.
+        # Seconds to wait for an external provider's turn-start prefetch before the
+        # turn continues without memory. 8 matches the MemoryManager default; raise it
+        # for a slow recall backend. Restart to apply changes.
+        "external_prefetch_timeout_seconds": 8.0,
         # Approval gate for memory writes on BOTH foreground turns and the background review fork.
         # true = foreground writes prompt inline; background writes are staged (/memory
         # pending|approve <id>|reject <id>). To disable memory: memory_enabled.

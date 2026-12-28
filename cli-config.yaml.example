@@ -1049,6 +1049,11 @@ memory:
   # External prefetch only: opt in to head/tail previews using hooks.output_spill.
   # Defaults to keeping the full provider-ranked recall. Restart to apply changes.
   prefetch_spill_enabled: false
+
+  # Seconds to wait for an external provider's turn-start prefetch before the
+  # turn continues without it. 8 matches the built-in default; raise it for a
+  # slow recall backend. Restart to apply changes.
+  external_prefetch_timeout_seconds: 8.0
   
   # Character limits (~2.75 chars per token, model-independent)
   memory_char_limit: 2200   # ~800 tokens

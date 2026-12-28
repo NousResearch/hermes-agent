@@ -243,6 +243,20 @@ def _normalize_run_budget_seconds(value) -> Optional[float]:
     return seconds if seconds > 0 else None  # NaN compares False → None
 
 
+def _normalize_external_prefetch_timeout(value) -> Optional[float]:
+    """Positive seconds for one external memory prefetch, or None (use the default).
+
+    ``bool`` rejected: YAML ``true`` would become a 1s timeout. Zero, negative and
+    non-numeric values are ignored so the MemoryManager default applies.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None  # NaN compares False → None
+
 
 def _parse_config_int(raw: Any, default: int) -> int:
     """Strict int coercion: rejects bool (YAML ``true`` → 1) and fractional floats."""
@@ -1161,7 +1175,13 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             _mem_provider_name = mem_config.get("provider", "") if mem_config else ""
             if not is_core_memory_provider(_mem_provider_name):
                 from agent.memory_manager import MemoryManager as _MemoryManager
-                agent._memory_manager = _MemoryManager()
+                # Optional per-turn bound on an external provider's prefetch. Unset keeps
+                # the MemoryManager default so a slow backend cannot hold a turn indefinitely.
+                _prefetch_timeout = _normalize_external_prefetch_timeout(
+                    mem_config.get("external_prefetch_timeout_seconds")
+                    if isinstance(mem_config, dict) else None
+                )
+                agent._memory_manager = _MemoryManager(external_prefetch_timeout=_prefetch_timeout)
                 _mp = resolve_memory_provider(_mem_provider_name, say=agent._emit_startup_warning, agent=agent)
                 if _mp is not None:
                     agent._memory_manager.add_provider(_mp)

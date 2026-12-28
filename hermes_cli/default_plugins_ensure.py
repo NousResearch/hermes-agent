@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -225,18 +226,34 @@ def _dependency_inputs_signature(policies: dict[Path, str]) -> str:
 
 def _sync_desktop_dependencies(root: Path, say: Callable[[str], None]) -> list[str]:
     """Sync the environment; what is still owed. A failure backs off this sync only: default plugin
-    installs in the same pass go ahead."""
+    installs in the same pass go ahead.
+
+    One child syncs at a time: a relaunch during a rebuild waits here for it, then finds the environment
+    current. PM's own lock gives up on an unattended sync after seconds; finding it held is no failure."""
+    from hermes_cli import default_plugins as _dp
     from hermes_cli.memory_provider_migration import _note_failure, _note_success
     from pm.client import sync_venv
+    from pm.filesystem import lock_path
+    from pm.package import InstallBusy
 
     # Re-discover under PM's lock. Repair would only replay the old dependency graph.
     say("Preparing Python dependencies for enabled plugins")
+    lock: Optional[int] = None
     try:
+        lock = lock_path(_dp._state(root, "dependencies.lock"), timeout=_CHILD_LOCK_WAIT, create_dir=True)
+        if lock is None:
+            return ["plugin dependencies: another Hermes start is still installing them"]
         sync_venv()
+    except InstallBusy as exc:
+        logger.warning("Desktop plugin dependency sync put off: %s", exc)
+        return [f"plugin dependencies: {exc}"]
     except (OSError, ValueError, RuntimeError) as exc:
         logger.exception("Desktop plugin dependency sync failed")
         _note_failure(root, _DEPENDENCY_BACKOFF)
         return [f"plugin dependencies: {exc}"]
+    finally:
+        if lock is not None:
+            os.close(lock)
     _note_success(root, _DEPENDENCY_BACKOFF)
     return []
 

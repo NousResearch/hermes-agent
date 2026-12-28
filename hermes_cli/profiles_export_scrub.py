@@ -63,9 +63,10 @@ def _is_small_text_file(path: Path) -> bool:
     """A file outside the suffix list still holds text when it is a hand-named dotenv copy
     (``.env.old``), a key file or an extensionless script. A NUL byte in the first block marks the
     databases, images and archives that stay untouched; the size bound keeps rotated logs (already
-    redacted when written) from being re-read whole on every export."""
+    redacted when written) from being re-read whole on every export. A link stays a link: scrubbing
+    would replace it with a copy of its target, which may lie outside the profile."""
     try:
-        if path.stat().st_size > _UNLISTED_TEXT_MAX_BYTES:
+        if path.is_symlink() or path.stat().st_size > _UNLISTED_TEXT_MAX_BYTES:
             return False
         with path.open("rb") as handle:
             return b"\0" not in handle.read(8192)

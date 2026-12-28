@@ -470,6 +470,25 @@ def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, mon
     assert files["config.yaml"].decode("utf-8") == config
 
 
+@pytest.mark.require_symlinks
+def test_export_keeps_a_link_with_an_unlisted_name_a_link(tmp_path, monkeypatch):
+    """Scrubbing a link would pack a copy of its target, here a file outside the profile. A file
+    inside the profile is scrubbed itself, whatever links to it."""
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    outside = tmp_path / "shared-netrc"
+    outside.write_text(f"PROVIDER_API_KEY={_OPAQUE}\nopaque words\n", encoding="utf-8")
+    (profile_dir / "netrc-link").symlink_to(outside)
+    (profile_dir / "prod.env").write_text(f"PROVIDER_API_KEY={_OPAQUE}\n", encoding="utf-8")
+    (profile_dir / "current").symlink_to("prod.env")
+
+    with tarfile.open(export_profile("scrubme", str(tmp_path / "out.tar.gz")), "r:gz") as tf:
+        members = {name: tf.getmember(f"scrubme/{name}") for name in ("netrc-link", "prod.env", "current")}
+        scrubbed = tf.extractfile(members["prod.env"]).read()
+
+    assert members["netrc-link"].issym() and members["current"].issym()
+    assert _OPAQUE.encode() not in scrubbed
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

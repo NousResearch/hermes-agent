@@ -85,7 +85,7 @@ def test_files_that_do_not_arrive_are_named_once_without_replaying_the_ping(
     adapter.extract_local_files = BasePlatformAdapter.extract_local_files
     results = {"ok": SendResult(success=True), "refused": SendResult(success=False, error="too large"),
                "lost": SendResult(success=True, raw_response={"ambiguous": True}),
-               "uncertain": SendResult(success=False, raw_response={"ambiguous": True}),
+               "uncertain": SendResult(success=False, raw_response={"delivery_uncertain": True}),
                "raised": OSError("reset"), "told": SendResult(success=False, raw_response={"failure_notice_sent": True})}
     adapter.send_document = AsyncMock(side_effect=[results[o] for o in outcomes])
     runner = _make_runner(adapter)

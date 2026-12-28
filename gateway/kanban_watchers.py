@@ -211,7 +211,7 @@ class GatewayKanbanWatchersMixin:
             told = getattr(result, "link_fallback", False) or (
                 isinstance(raw, dict) and any(raw.get(k) for k in ("failure_notice_sent", "linked", "deferred")))
             # Telegram marks a lost reply successful to prevent retries. Plugins may mark it failed.
-            if isinstance(raw, dict) and raw.get("ambiguous"):
+            if isinstance(raw, dict) and (raw.get("ambiguous") or raw.get("delivery_uncertain")):
                 if not told:
                     unconfirmed.extend(names)
             elif getattr(result, "success", True) is False:

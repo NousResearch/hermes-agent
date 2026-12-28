@@ -461,7 +461,8 @@ def slack_native_slashes() -> list[tuple[str, str, str]]:
 
 def _slack_registrable_names() -> list[str]:
     """Every slash name a Hermes app may ever have had declared, uncapped: canonicals,
-    plugins, then aliases; Slack built-ins skipped, nothing else. The manifest generator
+    plugins, aliases, then retired names (the gateway answers those with their rename notice);
+    Slack built-ins skipped, nothing else. The manifest generator
     clamps this universe to the per-app cap and demotes the rest behind ``/hermes``, but an
     app created under an older, higher cap keeps its extra commands declared and Slack keeps
     delivering them — so the runtime matcher must answer the whole universe, not the capped
@@ -470,6 +471,7 @@ def _slack_registrable_names() -> list[str]:
     wanted = [cmd.name for cmd in available]
     wanted += [name for name, _desc, _hint in _iter_plugin_command_entries()]
     wanted += [alias for cmd in available for alias in cmd.aliases]
+    wanted += RETIRED_COMMANDS
     names = ["hermes"]
     seen = {"hermes"}
     for name in wanted:

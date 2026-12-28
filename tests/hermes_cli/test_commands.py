@@ -3,7 +3,7 @@
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
-from hermes_cli.commands import COMMAND_REGISTRY, COMMANDS_BY_CATEGORY, CommandDef, GATEWAY_KNOWN_COMMANDS, command_desktop_meta, gateway_help_lines, infer_argument_mode, resolve_command
+from hermes_cli.commands import COMMAND_REGISTRY, COMMANDS_BY_CATEGORY, CommandDef, GATEWAY_KNOWN_COMMANDS, RETIRED_COMMANDS, command_desktop_meta, gateway_help_lines, infer_argument_mode, resolve_command
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, SlashCommandCompleter
 from hermes_cli.commands_platforms import (_clamp_command_names, _CMD_NAME_LIMIT, discord_skill_commands_by_category, _sanitize_telegram_name, slack_app_manifest, _SLACK_MAX_SLASH_COMMANDS, slack_native_slashes, _slack_registrable_names, _SLACK_RESERVED_COMMANDS, slack_slash_command_pattern, slack_subcommand_map, _SLACK_VIA_HERMES_ONLY, telegram_bot_commands, telegram_menu_commands)
 
@@ -309,6 +309,9 @@ class TestSlackNativeSlashes:
         pattern = slack_slash_command_pattern()
         assert pattern.match("/hermes")
         assert pattern.match("/version")  # demoted for the manifest, still answerable at runtime
+        # Renamed since the app was created: the gateway answers with the rename notice.
+        unanswered = {n for n in RETIRED_COMMANDS if not pattern.match(f"/{n}")}
+        assert not unanswered, f"retired names an older app still declares: {sorted(unanswered)}"
         assert not pattern.match("/topic")  # Slack built-in, never ours
         assert not pattern.match("/hermes-evil")  # alternation must anchor at the name boundary
 

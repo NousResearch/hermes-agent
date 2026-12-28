@@ -502,7 +502,7 @@ hermes slack manifest --slashes-only  # just the features.slash_commands array
 Generates a Slack app manifest that registers gateway commands
 (`/btw`, `/stop`, `/model`, …) as first-class Slack slash commands. Slack
 caps an app at 25 slash commands, so the manifest declares `/hermes` plus
-the 24 most-used commands; every other command is reached as
+up to 24 of the most-used commands; every other command is reached as
 `/hermes <command>`. Paste the
 output into your Slack app config at
 [https://api.slack.com/apps](https://api.slack.com/apps) → your app →

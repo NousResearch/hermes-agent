@@ -195,6 +195,7 @@ def test_file_write_gate_stop_result_carries_no_try_variations_hint(monkeypatch,
 
     monkeypatch.setenv(*_CONTEXTS["cron_mode"])
     calls, targets = _file_tool_calls()
+    contents = [open(t, "rb").read() if os.path.exists(t) else None for t in targets]  # a CI home has a ~/.bashrc
     controller = ToolCallGuardrailController()
     raw = [(args, call()) for args, call in calls[tool]]
     seen = [_guarded(controller, tool, args, result) for args, result in raw]
@@ -202,7 +203,7 @@ def test_file_write_gate_stop_result_carries_no_try_variations_hint(monkeypatch,
     assert [json.loads(r).get(POLICY_STOP_KEY) is True for _, r in raw] == [False, False, True]
     assert [_RETRY_HINT in s for s in seen] == [False, False, False]
     assert all("BLOCKED" in json.loads(r)["error"] for _, r in raw)  # the refusal itself is unchanged
-    assert not any(os.path.exists(t) for t in targets)
+    assert [open(t, "rb").read() if os.path.exists(t) else None for t in targets] == contents
 
 
 @pytest.mark.parametrize("tool", ["write_file", "patch"])

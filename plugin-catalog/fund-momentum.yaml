@@ -1,7 +1,7 @@
 name: fund-momentum
 title: Fund Momentum
 repo: https://github.com/schneidavie/fundmomentum
-sha: 7bdfa8bca6e2a2f5a73137ea3952a44a24838cb1
+sha: 92c2ec9a0b5c8467b237feec49a0107a4cbdbbc7
 subdir: hermes-plugin
 description: >-
   VC funds, fresh fund closes and limited partners through Fund Momentum's hosted MCP server

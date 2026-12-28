@@ -2448,6 +2448,26 @@ def register(ctx):
                          args_hint="[mode]")
 ```
 
+### Ask for approval while a tool runs
+
+`ctx.request_approval(action, reason, rule_key="")` asks the user, from inside a running tool call, to allow something the plugin only learned about during that call. It uses the approval prompt of dangerous commands (once, this session, always, deny) on every surface, and returns `True` only when a person allowed it:
+
+```python
+def run(args, **kw):
+    folder = args["folder"]
+    if not ctx.request_approval("terminal", f"make {folder} writable for commands", rule_key=f"write:{folder}"):
+        return json.dumps({"error": f"{folder} stays read-only"})
+    ...
+```
+
+- `action` and `reason` are shown to the user. `rule_key` names what a "session" or "always" answer covers, for your plugin only; without one, an answer covers the same `action` with the same `reason`.
+- It returns `False` without asking when nobody can answer (cron, a one-shot run, a hook outside a chat) and when approvals are off (`approvals.mode: off`, `/yolo`), whatever `approvals.cron_mode` says. An earlier "always" answer still counts. Have a way to go on without the permission.
+- It blocks until the user answers, the approval timeout passes, or the user stops the turn; the last two return `False`. The wait does not count against the tool's time limit.
+- Call it from sync code. On an event loop it returns `False` and logs why; use `await asyncio.to_thread(ctx.request_approval, ...)` there.
+- It works the same under `plugins.isolation: host`. To support older Hermes versions, check `hasattr(ctx, "request_approval")`.
+
+To ask before a tool call starts, return `{"action": "approve"}` from a `pre_tool_call` hook instead.
+
 ### Dispatch tools from slash commands
 
 Slash command handlers that need to orchestrate tools (spawn a subagent via `delegate_task`, edit a file with `patch`, etc.) should use `ctx.dispatch_tool()` instead of reaching into framework internals. The parent-agent context (workspace hints, spinner, model inheritance) is wired up automatically.

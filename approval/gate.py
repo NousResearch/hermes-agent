@@ -1744,7 +1744,7 @@ def check_dangerous_command(command: str, env_type: str,
 
 
 def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", approval_callback=None,
-                          effect=None) -> dict:
+                          effect=None, person_only: bool = False) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
     Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
@@ -1785,6 +1785,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
         no_human_block_message=(f"BLOCKED: {subject} but no interactive user or gateway is present "
                                 "to approve it. A plugin flagged this action for human confirmation."),
         effect=effect, once_only=effect is not None and not effect.reusable, fail_closed_when_no_human=True,
+        require_human=person_only,  # plugin_choices.request_approval: no approvals.*_mode answers for a person
     )
 
 

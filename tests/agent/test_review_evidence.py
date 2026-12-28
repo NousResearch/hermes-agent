@@ -21,6 +21,8 @@ def _call(tool, result='{"output": "ok", "exit_code": 0}', **args):
 
 WRITE = _call("write_file", '{"success": true}', path="updates/van.md", content="x")
 FAILED = _call("terminal", '{"output": "E21", "exit_code": 2}', command="push a")
+CODEX_WRITE = _call("apply_patch", "apply_patch status=completed, 1 change(s)", changes=[{"kind": "update", "path": "/w/notes.md"}])
+CODEX_FAILED = _call("exec_command", '{"exit_code": 1, "output": "E21"}', command="push a")
 
 
 @pytest.mark.parametrize("messages, signs", [
@@ -29,6 +31,10 @@ FAILED = _call("terminal", '{"output": "E21", "exit_code": 2}', command="push a"
       *_call("terminal", command="python fix.py > out/oct.json")], ("redo",)),
     ([_user(), *FAILED, *FAILED, *_call("terminal", command="push b")], ("recovery",)),
     ([_user(), *_call("skill_view", '{"success": true}', name="push"), *FAILED], ("skill_trouble",)),
+    # The Codex app-server reports the same three under its own names.
+    ([_user(), *CODEX_WRITE, _user(), *CODEX_WRITE], ("redo",)),
+    ([_user(), *CODEX_FAILED, *CODEX_FAILED, *_call("exec_command", command="push b")], ("recovery",)),
+    ([_user(), *_call("mcp.hermes-tools.skill_view", '{"success": true}', name="push"), *CODEX_FAILED], ("skill_trouble",)),
     # Ordinary follow-ups: another file, reading the same one, a single slip, a redo in an EARLIER turn.
     ([_user(), *WRITE, _user(), *_call("write_file", '{"success": true}', path="updates/door.md", content="x")], ()),
     ([_user(), *WRITE, _user(), *_call("terminal", command="wc -w updates/van.md")], ()),

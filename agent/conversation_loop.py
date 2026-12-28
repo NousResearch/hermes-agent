@@ -146,7 +146,7 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
         (time.time() - started) < 0.8 * float(budget)
     ):
         return False
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             # Only the current tool-result tail is mutable; an older turn may already be

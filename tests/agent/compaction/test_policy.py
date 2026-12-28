@@ -87,7 +87,7 @@ def test_lazy_package_import_does_not_load_heavy_engines():
     code = (
         "import sys; "
         "from agent.compaction import CompactionPolicy, GuardDecision, CutWindow, RowKind; "
-        "assert 'agent.context_compressor' not in sys.modules; "
+        "assert 'agent.compaction.context_compressor' not in sys.modules; "
         "assert 'agent.compaction.conversation_compression' not in sys.modules; "
         "assert CompactionPolicy.from_config(None).context_length == 256000"
     )

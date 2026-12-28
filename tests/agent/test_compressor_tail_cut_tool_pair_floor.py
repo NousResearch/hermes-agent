@@ -28,7 +28,7 @@ import pytest
 
 @pytest.fixture()
 def compressor():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     return ContextCompressor(model="main-model", quiet_mode=True)
 

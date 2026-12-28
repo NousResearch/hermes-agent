@@ -20,7 +20,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Set
 
 from hermes_constants import hermes_home_key, normalize_scope
 from home_retirement import per_home
-from tools.context import ToolNotStarted, hosted_tool_refusal, run_async
+from tools.context import ToolNotStarted, bound_dispatched_call, hosted_tool_refusal, run_async
 
 logger = logging.getLogger(__name__)
 
@@ -1058,7 +1058,8 @@ class ToolRegistry:
             async def invoke_async():
                 return await invoke()
 
-            result = run_async(invoke_async()) if entry.is_async else invoke()
+            with bound_dispatched_call():
+                result = run_async(invoke_async()) if entry.is_async else invoke()
             return flag_unknown_args(self._normalize_handler_result(name, result), name, unknown, valid)
         except ToolNotStarted as e:
             logger.info("Tool %s not started: %s", name, e)

@@ -47,6 +47,13 @@
   background-color: transparent;
 }
 
+/* The header's reserved window-drag square (HeaderDragReserve, HADESK-1367) keeps the window
+   grabbable when tabs fill the strip. A browser host has no titlebar to drag, so there it would only
+   open a 48px hole in the bar. */
+html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-header-drag-handle {
+  display: none;
+}
+
 /* 1px tab-bar bottom divider (Figma 2366:20737). */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header]::after {
   content: '';

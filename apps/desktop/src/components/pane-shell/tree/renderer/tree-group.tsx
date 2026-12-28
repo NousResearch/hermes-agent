@@ -560,15 +560,21 @@ function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolea
   return portal && (Boolean(headerStripless) || Boolean(page))
 }
 
-function ClassicTitlebarTrailing({
+function TitlebarTrailing({
   headerVisible,
+  portal,
   tabsInTitlebar,
   titlebarHeight
 }: {
   headerVisible: boolean
+  portal: boolean
   tabsInTitlebar: boolean
   titlebarHeight: number
 }) {
+  if (portal) {
+    return <HeaderDragReserve />
+  }
+
   return (
     <>
       <div
@@ -587,6 +593,24 @@ function ClassicTitlebarTrailing({
     </>
   )
 }
+
+/** The redesign's reserved window drag target in a zone header (the 48px Classic keeps outside its
+ *  scrolling tabs, HADESK-280). A Portal bar is the window's main drag surface, but its tab strip is
+ *  `flex-1` and its chat tabs grow/shrink to fill it, so with tabs open the draggable pixels were
+ *  only the header's padding and the inter-tab gaps. This square sits after the strip and before the
+ *  header's trailing controls: full bar height, never inside the scroller, so an overflowing tab
+ *  cannot cover it, while tabs and controls keep their own `no-drag` (HADESK-1367). */
+function HeaderDragReserve() {
+  return (
+    <div
+      aria-hidden="true"
+      className="portal-header-drag-handle shrink-0 self-stretch [-webkit-app-region:drag]"
+      data-window-drag-handle="portal"
+      style={{ minWidth: TITLEBAR_DRAG_HANDLE_WIDTH }}
+    />
+  )
+}
+
 function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
   return pinFirstPaneId && shown.includes(pinFirstPaneId)
     ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
@@ -1168,17 +1192,17 @@ export function TreeGroup({
                 </PaneTabStrip>
               </ZoneMenu>
             ) : null}
-            {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
-            {conversationBar && conversationHeader}
-            {/* Keep a fixed drag handle outside scrolling Classic tabs (#112964);
-                Portal drags on the bar and reserves WCO via portal-shell.css padding. */}
-            {topEdge && !portal && (
-              <ClassicTitlebarTrailing
+            {/* Fixed drag target outside scrolling tabs (#112964, HADESK-280/1367). */}
+            {topEdge && (
+              <TitlebarTrailing
                 headerVisible={headerVisible}
+                portal={portal}
                 tabsInTitlebar={tabsInTitlebar}
                 titlebarHeight={titlebarHeight}
               />
             )}
+            {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
+            {conversationBar && conversationHeader}
           </div>
         </HeaderContextMenu>
       )}

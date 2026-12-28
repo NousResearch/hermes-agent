@@ -5,6 +5,7 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
+import { TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
@@ -121,6 +122,40 @@ it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, a
   }
 })
 
+it('reserves a fixed window-drag handle between the tab strip and the bar tools', () => {
+  const dispose = panes()
+  $shellChoice.set(true)
+  setInterfaceMode('advanced')
+
+  try {
+    const { container } = renderZone()
+    const bar = header(container)!
+    const handle = bar.querySelector<HTMLElement>('[data-window-drag-handle="portal"]')
+    const strip = container.querySelector<HTMLElement>('[data-zone-tabstrip]')!
+    const tools = container.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]')!
+
+    // Classic's HADESK-280 handle lives outside the scrolling tablist; Portal gets the same
+    // fixed square so a bar full of tabs can never leave only padding and tab gaps to grab.
+    expect(handle).not.toBeNull()
+    expect(handle!.closest('[role="tablist"]')).toBeNull()
+    expect(handle!.style.minWidth).toBe(`${TITLEBAR_DRAG_HANDLE_WIDTH}px`)
+    expect(handle!.className).toContain('[-webkit-app-region:drag]')
+
+    // The bar is the drag band and the handle sits between its tabs and its controls; both keep
+    // their own carve-out, so the pointer still gets the tab and button on click and drag.
+    expect(bar.getAttribute('data-window-drag')).toBe('')
+    expect(bar.className).toContain('[-webkit-app-region:drag]')
+    expect(strip.getAttribute('data-window-drag')).toBe('')
+    expect(strip.className).toContain('[-webkit-app-region:drag]')
+    expect(tools).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ }).className).toContain('[-webkit-app-region:no-drag]')
+    expect(strip.compareDocumentPosition(handle!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(handle!.compareDocumentPosition(tools!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    dispose()
+  }
+})
+
 it('Simple mode: hides the 48px chat bar and keeps only the floating right-sidebar toggle', () => {
   const dispose = panes()
   $shellChoice.set(true)
@@ -131,6 +166,7 @@ it('Simple mode: hides the 48px chat bar and keeps only the floating right-sideb
 
     expect(header(container)).toBeNull()
     expect(screen.queryByRole('tab', { name: /My chat/ })).toBeNull()
+    expect(container.querySelector('[data-window-drag-handle="portal"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).toBeNull()
 
     // The floating band is the window's drag strip; its chip and toggles stay interactive.
@@ -755,7 +791,8 @@ it('does not append a duplicate WCO flex spacer beside Engineer controls on Wind
     expect(zone.dataset.windowTop).toBe('true')
     expect(zone.dataset.windowEnd).toBe('true')
     expect(bar.lastElementChild).toBe(tools)
-    expect(bar.querySelector('div[aria-hidden="true"]')).toBeNull()
+    // Only the fixed drag handle is aria-hidden in the bar: no WCO reservation spacer (HADESK-401).
+    expect(bar.querySelector('div[aria-hidden="true"]:not([data-window-drag-handle])')).toBeNull()
 
     // Right panel open: workspace drops data-window-end; tools remain last child of header.
     rerender(
@@ -777,7 +814,7 @@ it('does not append a duplicate WCO flex spacer beside Engineer controls on Wind
 
     expect(sideZone.dataset.windowTop).toBe('true')
     expect(sideZone.dataset.windowEnd).toBe('true')
-    expect(sideBar.querySelector(':scope > div[aria-hidden="true"]')).toBeNull()
+    expect(sideBar.querySelector(':scope > div[aria-hidden="true"]:not([data-window-drag-handle])')).toBeNull()
   } finally {
     act(() => disposeOverview())
     dispose()

@@ -129,7 +129,7 @@ _SKILL_VIEW_CALL = re.compile(
     r"(?:\s*,\s*(?:file_path\s*=\s*)?[\"']([^\"']+)[\"'])?")
 _SKILL_INSTRUCTION = re.compile(
     r"\b(?:[Ll]oad|[Ss]ee|[Uu]se|[Pp]air with|[Rr]oute to|[Pp]refer|[Ff]rom|[Pp]aired with|[Cc]reated by)"
-    r"(?: the)? `([a-z0-9][\w-]*)` (?:skill|workflow)\b")
+    r"(?:\s+the)?\s+`([a-z0-9][\w-]*)`\s+(?:skill|workflow)\b")
 
 
 def _shipped_skill_dirs():
@@ -140,7 +140,7 @@ def _resolve_skill(name, dirs):
     # skill_view accepts a bare name, ``plugin:name`` and a ``category/name`` path; every dir sharing the
     # final name is a candidate, so a plugin skill reusing a bundled name never hides either.
     leaf = name.rsplit(":", 1)[-1]
-    return [d for d in dirs if d.name == leaf.rsplit("/", 1)[-1] and str(d).endswith(leaf)]
+    return [d for d in dirs if d.name == leaf.rsplit("/", 1)[-1] and d.as_posix().endswith(leaf)]
 
 
 def _dangling_skill_refs(text, where, dirs):
@@ -150,7 +150,7 @@ def _dangling_skill_refs(text, where, dirs):
         if not targets:
             found.append(f"{where}: skill_view({name!r}) names no shipped skill")
         elif (file_path and not any(c in file_path for c in "<*…") and "..." not in file_path
-              and not any((d / file_path).exists() for d in targets)):
+              and not any((d / file_path).is_file() for d in targets)):
             found.append(f"{where}: skill_view({name!r}, {file_path!r}) has no such file")
     names = {d.name for d in dirs}
     return found + [f"{where}: `{n}` skill does not ship" for n in _SKILL_INSTRUCTION.findall(text) if n not in names]
@@ -168,10 +168,12 @@ def test_skill_instruction_check_catches_positional_and_category_refs(tmp_path):
     (skill / "templates").mkdir(parents=True)
     (skill / "templates" / "ok.html").write_text("x")
     body = ('skill_view("demo", "templates/ok.html") skill_view("creative/demo", "templates/typo.html") '
-            'skill_view("other/demo")')
+            'skill_view("other/demo") skill_view("demo", "templates") see the `gone`\n  skill')
     assert _dangling_skill_refs(body, "probe.md", [skill]) == [
         "probe.md: skill_view('creative/demo', 'templates/typo.html') has no such file",
-        "probe.md: skill_view('other/demo') names no shipped skill"]
+        "probe.md: skill_view('other/demo') names no shipped skill",
+        "probe.md: skill_view('demo', 'templates') has no such file",
+        "probe.md: `gone` skill does not ship"]
 
 
 @pytest.mark.parametrize("p", _params())

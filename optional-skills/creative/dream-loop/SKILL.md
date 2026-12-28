@@ -42,8 +42,8 @@ non-visual quality — only the visual-fidelity loop.
   `wait_for_load()`, `capture_screenshot()`.
 - **Judging**: `vision_analyze` (see Judge section for the one-image-per-call
   workaround).
-- **Optional**: Blender for asset modeling — see the `blender-3d-automation`
-  skill. `delegate_task` for parallel asset work and fresh-context judging.
+- **Optional**: Blender for asset modeling — see the `blender` plugin
+  in the plugin catalog. `delegate_task` for parallel asset work and fresh-context judging.
 
 If you don't have the tools needed for the full loop, flag that to the user
 early and stop.

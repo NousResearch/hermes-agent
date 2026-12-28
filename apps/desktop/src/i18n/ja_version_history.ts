@@ -14,7 +14,7 @@ export const jaVersionHistory: VersionHistoryTranslations = {
   unsupportedTitle: 'ここではバージョン履歴を利用できません',
   unsupportedBody: 'この会話は古い Hermes で動作しています。更新すると、ファイルのバージョンを表示して復元できます。',
   noSessionTitle: '先に会話を開いてください',
-  noSessionBody: 'バージョンは、ファイルを変更した会話に属します。その会話を開いてから、もう一度お試しください。',
+  noSessionBody: '保存されたバージョンを見るには、同じプロジェクトフォルダーで会話を開いてください。',
   sandboxTitle: 'このフォルダーのバージョンはありません',
   sandboxBody: 'この会話はコンテナーまたは SSH 経由で作業しています。Hermes がバージョンを保存するのは、Hermes が動作しているコンピューターのフォルダーだけです。',
   current: '現在',

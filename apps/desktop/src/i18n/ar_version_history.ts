@@ -14,7 +14,7 @@ export const arVersionHistory: VersionHistoryTranslations = {
   unsupportedTitle: 'سجل الإصدارات غير متاح هنا',
   unsupportedBody: 'تعمل هذه المحادثة على إصدار أقدم من Hermes. حدّثه لعرض إصدارات الملفات واستعادتها.',
   noSessionTitle: 'افتح المحادثة أولًا',
-  noSessionBody: 'تنتمي الإصدارات إلى المحادثة التي غيّرت الملف. افتحها ثم أعد المحاولة.',
+  noSessionBody: 'افتح محادثة في مجلد المشروع نفسه لعرض الإصدارات المحفوظة.',
   sandboxTitle: 'لا توجد إصدارات لهذا المجلد',
   sandboxBody: 'تعمل هذه المحادثة داخل حاوية أو عبر SSH. يحتفظ Hermes بالإصدارات لمجلدات الحاسوب الذي يعمل عليه فقط.',
   current: 'الحالي',

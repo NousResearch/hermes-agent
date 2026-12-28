@@ -14,7 +14,7 @@ export const enVersionHistory: VersionHistoryTranslations = {
   unsupportedTitle: 'Version history is not available here',
   unsupportedBody: 'This conversation runs on an older Hermes. Update it to see and restore file versions.',
   noSessionTitle: 'Open the conversation first',
-  noSessionBody: 'Versions belong to the conversation that changed the file. Open it, then try again.',
+  noSessionBody: 'Open a conversation in the same project folder to see its saved versions.',
   sandboxTitle: 'No versions for this folder',
   sandboxBody: 'This conversation works in a container or over SSH. Hermes keeps versions only for folders on the computer it runs on.',
   current: 'Current',

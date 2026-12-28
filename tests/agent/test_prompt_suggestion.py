@@ -91,11 +91,34 @@ def test_the_setting_turns_it_off(provider, monkeypatch):
 
 
 def test_the_setting_defaults_on_and_reads_the_real_file():
-    from hermes_cli.config import get_config_path
+    from hermes_cli.config import _coerce_config_set_value, get_config_path
 
     assert prompt_suggestion.enabled() is True
     get_config_path().write_text("display:\n  prompt_suggestions: false\n", encoding="utf-8")
     assert prompt_suggestion.enabled() is False
+    get_config_path().write_text("display:\n  prompt_suggestions: always\n", encoding="utf-8")
+    assert prompt_suggestion.enabled() is True
+    assert _coerce_config_set_value("display.prompt_suggestions", "always") == "always"
+
+
+def test_web_config_schema_and_round_trip_for_prompt_suggestions():
+    from hermes_cli.web_server_config import (
+        CONFIG_SCHEMA, _denormalize_config_from_web, _normalize_config_for_web,
+    )
+
+    field = CONFIG_SCHEMA["display.prompt_suggestions"]
+    assert field["type"] == "select"
+    assert field["options"] == ["true", "false", "always"]
+
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": True}})["display"]["prompt_suggestions"] == "true"
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": False}})["display"]["prompt_suggestions"] == "false"
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": " ALWAYS "}})["display"]["prompt_suggestions"] == "always"
+    assert _normalize_config_for_web({"display": {"prompt_suggestions": None}})["display"]["prompt_suggestions"] == "true"
+
+    assert _denormalize_config_from_web({"display": {"prompt_suggestions": "true"}})["display"]["prompt_suggestions"] is True
+    assert _denormalize_config_from_web({"display": {"prompt_suggestions": "false"}})["display"]["prompt_suggestions"] is False
+    assert _denormalize_config_from_web({"display": {"prompt_suggestions": "always"}})["display"]["prompt_suggestions"] == "always"
+    assert _denormalize_config_from_web({"display": {"compact": True}}) == {"display": {"compact": True}}
 
 
 def test_a_first_turn_without_tool_rounds_is_not_worth_a_request(provider):
@@ -134,6 +157,37 @@ def test_a_provider_that_declares_its_cache_keeps_the_request_on_a_local_address
     parent.base_url = "http://127.0.0.1:18434/v1"
     _run_parent_turn(parent, provider)
     assert take_capture(parent) is not None
+
+
+@pytest.mark.parametrize("setting, base_url", [
+    ("always", "http://127.0.0.1:3425/v1"),
+    (" ALWAYS ", "http://192.168.1.20:8000/v1"),
+])
+def test_always_setting_allows_local_gateway_endpoints(provider, setting, base_url):
+    """A loopback/LAN API gateway proxying hosted models can opt in via ``display.prompt_suggestions: always``."""
+    from hermes_cli.config import get_config_path
+
+    get_config_path().write_text(f"display:\n  prompt_suggestions: {json.dumps(setting)}\n", encoding="utf-8")
+    parent = _local_parent()
+    parent.base_url = base_url
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is not None
+
+
+def test_always_setting_still_skips_uncached_local_endpoints(provider):
+    """Opting into local endpoints still requires warm cache reads from the previous turn."""
+    from hermes_cli.config import get_config_path
+
+    get_config_path().write_text("display:\n  prompt_suggestions: always\n", encoding="utf-8")
+    parent = _local_parent()
+    parent.base_url = "http://127.0.0.1:3425/v1"
+    provider.replies += [
+        _response(tool_calls=[_tool_call()], finish_reason="tool_calls", usage=_usage(cached=0)),
+        _response("Found it: the answer is 42.", usage=_usage(cached=0)),
+    ]
+    with patch("tools.calls.handle_function_call", return_value=json.dumps({"result": "42"})):
+        parent.run_conversation("look this up")
+    assert take_capture(parent) is None
 
 
 def test_a_later_turn_voids_the_earlier_capture(provider):

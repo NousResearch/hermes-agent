@@ -23,7 +23,7 @@ from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
 from speech.voice.live_engines import VOICE_CHAT_MODES
 from speech.voice.live_auth import AUTH_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
-from utils import same_base_url_origin
+from utils import is_truthy_value, same_base_url_origin
 
 if TYPE_CHECKING:
     from hermes_cli.model_switch import ModelSwitchResult
@@ -216,6 +216,11 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     ),
     "display.resume_display": _select("How resumed sessions display history", "minimal", "full", "off"),
     "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
+    "display.prompt_suggestions": _select(
+        "Next-prompt ghost-text suggestions: true (skip local endpoints), false (off), "
+        "always (also predict on local/LAN gateways)",
+        "true", "false", "always",
+    ),
     "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
     "context.engine": _select("Context management engine", "compressor"),
     "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
@@ -518,6 +523,27 @@ def _validated_main_model_selection(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _normalize_prompt_suggestions_for_web(value: Any) -> str:
+    """Map ``display.prompt_suggestions`` (bool or string) to its canonical web select option."""
+    if isinstance(value, str) and value.strip().lower() == "always":
+        return "always"
+    return "true" if is_truthy_value(value, default=True) else "false"
+
+
+def _denormalize_prompt_suggestions_from_web(value: Any) -> Any:
+    """Map web select strings back to YAML booleans for true/false while preserving ``"always"``."""
+    if not isinstance(value, str):
+        return value
+    lowered = value.strip().lower()
+    if lowered == "true":
+        return True
+    if lowered == "false":
+        return False
+    if lowered == "always":
+        return "always"
+    return value
+
+
 def _normalize_config_for_web(config: dict[str, Any]) -> dict[str, Any]:
     """Flatten a dict-form ``model`` to its string form (the schema is built from
     DEFAULT_CONFIG where ``model`` is a string) and surface ``model_context_length``
@@ -530,6 +556,11 @@ def _normalize_config_for_web(config: dict[str, Any]) -> dict[str, Any]:
         config["model_context_length"] = ctx_len if isinstance(ctx_len, int) else 0
     else:
         config["model_context_length"] = 0
+    display_val = config.get("display")
+    if isinstance(display_val, dict) and "prompt_suggestions" in display_val:
+        display_copy = dict(display_val)
+        display_copy["prompt_suggestions"] = _normalize_prompt_suggestions_for_web(display_copy["prompt_suggestions"])
+        config["display"] = display_copy
     return config
 
 
@@ -1025,6 +1056,13 @@ def _denormalize_config_from_web(config: dict[str, Any]) -> dict[str, Any]:
     from hermes_cli.config import load_config
     config = dict(config)
     config.pop("_model_meta", None)
+    display_val = config.get("display")
+    if isinstance(display_val, dict) and "prompt_suggestions" in display_val:
+        display_copy = dict(display_val)
+        display_copy["prompt_suggestions"] = _denormalize_prompt_suggestions_from_web(
+            display_copy["prompt_suggestions"]
+        )
+        config["display"] = display_copy
 
     ctx_sent = "model_context_length" in config
     ctx_override = config.pop("model_context_length", 0)

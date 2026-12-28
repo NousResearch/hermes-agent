@@ -10,8 +10,10 @@ transcript, the system prompt or the tool list, and tools in the reply are dropp
 The owner publishes the answer as a ``prompt.suggestion`` event that composers show as ghost text
 (``apps/shared/src/prompt-suggestion.ts``); accepting it only fills the draft.
 
-``display.prompt_suggestions`` (default on) turns the feature off. A model on a local server gets
-no prediction: the request would hold the conversation's slot there.
+``display.prompt_suggestions`` (default ``true``) controls the feature: ``false`` turns it off,
+``true`` skips models on a local server (where the request would hold the conversation's slot),
+and ``"always"`` keeps predicting on loopback/LAN addresses (for local gateways or proxies
+forwarding hosted APIs).
 """
 
 from __future__ import annotations
@@ -62,15 +64,27 @@ _ASSISTANT_VOICE = re.compile(r"^(?:i'll|i will|let me|here's|here is|you can|yo
 _NO_ANSWER = frozenset({"none", "no suggestion", "nothing", "n/a"})
 
 
-def enabled() -> bool:
+def _setting() -> str:
+    """Return ``"off"``, ``"auto"`` (default), or ``"always"`` from ``display.prompt_suggestions``."""
     from hermes_cli.config import cfg_get, load_config_readonly
     from utils import is_truthy_value
 
     try:
-        return is_truthy_value(cfg_get(load_config_readonly(), "display", "prompt_suggestions", default=True))
+        raw = cfg_get(load_config_readonly(), "display", "prompt_suggestions", default=True)
     except Exception:
         logger.debug("prompt suggestions: config unreadable, off for this turn", exc_info=True)
-        return False
+        return "off"
+    if isinstance(raw, str) and raw.strip().lower() == "always":
+        return "always"
+    return "auto" if is_truthy_value(raw) else "off"
+
+
+def enabled() -> bool:
+    return _setting() != "off"
+
+
+def _allow_local() -> bool:
+    return _setting() == "always"
 
 
 def _message_text(message: dict[str, Any]) -> str:
@@ -94,8 +108,8 @@ def _on_local_server(agent: Any) -> bool:
 def _worth_predicting(agent: Any, messages: list[dict[str, Any]]) -> bool:
     """The turn ended on a text reply, the conversation has some history, and the provider
     caches prompts (the request replays the whole transcript) without tying the conversation to
-    one slot of a local server."""
-    if not messages or _on_local_server(agent):
+    one slot of a local server (unless ``display.prompt_suggestions: always`` opts in)."""
+    if not messages or (_on_local_server(agent) and not _allow_local()):
         return False
     last = messages[-1]
     if not isinstance(last, dict) or last.get("role") != "assistant" or last.get("tool_calls"):

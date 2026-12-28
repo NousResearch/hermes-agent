@@ -36,6 +36,49 @@ async function probeChild(nativeDeps) {
     platform: process.platform, arch: process.arch, marker, exitCode: 0 }) + '\n')
 }
 
+const DEFAULT_ADMISSION_TIMEOUT_MS = 15_000
+// Freshly extracted Electron.app bundles carry new inodes on every preparation
+// run, triggering a cold per-inode macOS syspolicyd/Gatekeeper assessment before
+// Electron enters JS (~52-56s wall time on Intel macOS; inner PTY probe keeps 10s).
+const DARWIN_COLD_ADMISSION_TIMEOUT_MS = 90_000
+
+/**
+ * Execute the extracted Electron binary in Node mode to verify the staged node-pty ABI.
+ * On darwin, retries once against the same extracted inode if cold first-exec policy
+ * assessment exhausts the outer spawnSync timeout right as syspolicyd caches the verdict.
+ *
+ * @param {string} executablePath
+ * @param {string} admitted
+ * @param {{cwd: string, env?: NodeJS.ProcessEnv, platform?: NodeJS.Platform, spawn?: typeof spawnSync}} options
+ * @returns {import('node:child_process').SpawnSyncReturns<string>}
+ */
+export function spawnAdmissionChild(executablePath, admitted, {
+  cwd,
+  env = process.env,
+  platform = process.platform,
+  spawn = spawnSync,
+}) {
+  const timeout = platform === 'darwin' ? DARWIN_COLD_ADMISSION_TIMEOUT_MS : DEFAULT_ADMISSION_TIMEOUT_MS
+  const maxAttempts = platform === 'darwin' ? 2 : 1
+  const args = [fileURLToPath(import.meta.url), '--child', admitted]
+  const spawnOptions = {
+    cwd,
+    encoding: /** @type {'utf8'} */ ('utf8'),
+    timeout,
+    killSignal: /** @type {'SIGKILL'} */ ('SIGKILL'),
+    env: { ...env, ELECTRON_RUN_AS_NODE: '1' },
+    stdio: /** @type {['ignore', 'pipe', 'pipe']} */ (['ignore', 'pipe', 'pipe']),
+  }
+  /** @type {import('node:child_process').SpawnSyncReturns<string> | undefined} */
+  let child
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    child = spawn(executablePath, args, spawnOptions)
+    const timedOut = /** @type {NodeJS.ErrnoException | undefined} */ (child.error)?.code === 'ETIMEDOUT'
+    if (!timedOut || attempt + 1 >= maxAttempts) break
+  }
+  return /** @type {import('node:child_process').SpawnSyncReturns<string>} */ (child)
+}
+
 /**
  * Run every preparation: this execution receipt is job-local, never a cache hit.
  * @param {{source: string, nativeDeps: string, packaging: string, out: string, nativeToolchain?: string}} options
@@ -55,10 +98,7 @@ export function probePreparedNative({ source, nativeDeps, packaging, out, native
   if (extract.error || extract.status !== 0) throw new Error(`Electron extraction failed: ${extract.error?.message || extract.stderr}`)
   const executable = new Map([['win32', 'electron.exe'], ['darwin', 'Electron.app/Contents/MacOS/Electron'], ['linux', 'electron']]).get(process.platform)
   if (!executable) throw new Error(`Unsupported native probe platform: ${process.platform}`)
-  const child = spawnSync(path.join(work, executable), [fileURLToPath(import.meta.url), '--child', admitted], {
-    cwd: work, encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL',
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
-  })
+  const child = spawnAdmissionChild(path.join(work, executable), admitted, { cwd: work })
   if (child.error || child.status !== 0) throw new Error(`Prepared Electron PTY admission failed: ${child.error?.message || child.stderr}`)
   const result = JSON.parse(child.stdout.trim())
   if (!result.electron || result.platform !== process.platform || result.arch !== process.arch || result.exitCode !== 0) {

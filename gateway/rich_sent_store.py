@@ -37,32 +37,42 @@ def _store_path() -> str:
     return os.path.join(str(get_hermes_home()), "state", INDEX_FILENAME)
 
 
-def index_mode(directory: str | Path) -> int:
-    """Owner-only, because the index holds message text; ``0640`` in a setgid, group-writable *directory*,
-    where several accounts merge into one index (the NixOS module's shared HERMES_HOME). There ``0600``
-    would read as empty to every other account, whose next write would then drop all earlier entries."""
-    shared = stat.S_ISGID | stat.S_IWGRP | stat.S_IXGRP
+def _directory_index_mode(directory: str) -> int:
+    """Owner-only, because the index holds message text; ``0640`` in a group-writable *directory*, where several
+    accounts merge into one index (a shared HERMES_HOME, such as the NixOS module's). There ``0600`` would read
+    as empty to every other account, whose next write would then drop all earlier entries."""
+    shared = stat.S_IWGRP | stat.S_IXGRP
     return 0o640 if os.stat(directory).st_mode & shared == shared else 0o600
 
 
-def hand_index_to_gateway_account(path: str) -> None:
-    """When root writes (``docker exec``, a root crontab), give the index to the account that owns the state
-    directory, or HERMES_HOME when root made that directory too (a group-shared one keeps its group, which
-    can read the index): the gateway cannot read a root-owned ``0600`` file and would start over from an
-    empty index. ``atomic_json_write`` keeps this owner."""
+def claim_index_mode(path: str) -> int | None:
+    """The mode the index at *path* gets. When root writes (``docker exec``, a root crontab), a new or root-owned
+    index first goes to the gateway's account: the owner of the state directory, or of HERMES_HOME when root made
+    that directory too. ``None`` keeps the mode as it is: the file stays root's (a link, no CAP_CHOWN), and the
+    gateway would read a narrowed one as empty and drop its entries."""
+    mode = _directory_index_mode(os.path.dirname(os.path.realpath(path)))
     if getattr(os, "geteuid", lambda: 1)() != 0:
-        return
+        return mode
     state_dir = os.path.dirname(path)
-    owner = os.stat(state_dir)
-    if owner.st_uid == 0 and index_mode(state_dir) == 0o600:
-        owner = os.stat(os.path.dirname(state_dir))
-    with suppress(OSError):  # no CAP_CHOWN, or the index is a symlink: still record the message
-        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    gateway = os.stat(state_dir)
+    if gateway.st_uid == 0 and (gateway.st_gid == 0 or _directory_index_mode(state_dir) == 0o600):
+        gateway = os.stat(os.path.dirname(state_dir))
+    with suppress(OSError):
+        # 0666: what is left at the process umask if the handover fails. The file is still empty here.
+        fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o666)
         try:
-            if os.fstat(fd).st_nlink == 1:  # never re-own a file that also lives elsewhere
-                os.fchown(fd, owner.st_uid, owner.st_gid)
+            index = os.fstat(fd)
+            if index.st_uid == 0 and index.st_nlink == 1:  # never re-own a file that also lives elsewhere
+                os.fchown(fd, gateway.st_uid, gateway.st_gid)
         finally:
             os.close(fd)
+    try:
+        index = os.stat(path)
+    except FileNotFoundError:  # a link to a file that is not there yet
+        return None
+    if index.st_uid != 0 or (gateway.st_uid == 0 and (mode == 0o600 or index.st_gid == gateway.st_gid)):
+        return mode
+    return None
 
 
 def _update(chat_id, message_id, fields: dict) -> bool:
@@ -79,9 +89,8 @@ def _update(chat_id, message_id, fields: dict) -> bool:
             if len(data) > _MAX_ENTRIES:  # trim oldest by timestamp
                 for k, _ in sorted(data.items(), key=lambda kv: kv[1].get("ts", 0))[: len(data) - _MAX_ENTRIES]:
                     data.pop(k, None)
-            hand_index_to_gateway_account(path)
             # An explicit mode also narrows a file an older release wrote at umask.
-            atomic_json_write(path, data, indent=None, mode=index_mode(os.path.dirname(path)))  # see _LOCK
+            atomic_json_write(path, data, indent=None, mode=claim_index_mode(path))  # see _LOCK
         except Exception:
             return False
     return True

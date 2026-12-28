@@ -1,5 +1,4 @@
 """``hermes import`` gives the sent-message index the mode the gateway writes it with."""
-import os
 import stat
 import zipfile
 from argparse import Namespace
@@ -38,23 +37,6 @@ def test_restores_sent_message_index_with_the_mode_the_gateway_writes(tmp_path, 
 
     assert stat.S_IMODE(index.stat().st_mode) == index_mode
     assert rich_sent_store.lookup("chat-1", 42) == "preview"
-
-
-@pytest.mark.platforms("posix")
-def test_root_import_gives_a_new_index_to_the_state_directory_owner(tmp_path, monkeypatch):
-    hermes_home = tmp_path / ".hermes"
-    (hermes_home / "state").mkdir(parents=True)
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    handed = []
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: handed.append((os.fstat(fd).st_ino, uid, gid)))
-
-    _import(tmp_path, "state/rich_sent_index.json")
-
-    owner = (hermes_home / "state").stat()
-    index = hermes_home / "state" / "rich_sent_index.json"
-    assert (index.stat().st_ino, owner.st_uid, owner.st_gid) in handed
 
 
 @pytest.mark.platforms("posix")

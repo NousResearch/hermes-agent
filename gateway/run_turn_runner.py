@@ -836,7 +836,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         platform = getattr(getattr(self._ctx, "source", None), "platform", None)
         hint = "" if platform == Platform.LOCAL else f"\n{t('gateway.clarify.skip_hint')}"
         for index, entry in enumerate(questions):
-            question = f"{entry['question']}{hint}"
+            question = f"{entry['question']}{hint if entry.get('skippable', True) else ''}"
             raw, answered = self._ask_clarify_question(
                 question, entry["choices"], bool(entry["multi_select"]), rearm=index == last)
             if raw == CANCELLED:

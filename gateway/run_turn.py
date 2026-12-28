@@ -722,13 +722,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     if not saw_done and buffer:
                         saw_done = _consume_sse_line(buffer)
                     if not saw_done:
-                        # Clean EOF without [DONE] — the upstream dropped the response
-                        # mid-stream. Keep any partial text but say so instead of
-                        # presenting the truncation as a complete answer.
-                        logger.warning(
-                            "Proxy SSE stream from %s ended without [DONE] — response may be truncated "
-                            "(%d chars received)", safe_proxy_url_for_log(proxy_url), len(full_response),
-                        )
+                        # Clean EOF without [DONE]: the upstream dropped the response mid-stream. Keep any
+                        # partial text but say so instead of presenting it as a complete answer.
+                        logger.warning("Proxy SSE stream from %s ended without [DONE] — response may be truncated "
+                                       "(%d chars received)", safe_proxy_url_for_log(proxy_url), len(full_response))
                         if not full_response:
                             return self._proxy_error_result(t("gateway.proxy.closed_early"))
         except asyncio.CancelledError:

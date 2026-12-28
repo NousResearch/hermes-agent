@@ -109,6 +109,19 @@ def restart_externally_supervised_gateway(supervised_pid: int) -> None:
     sys.exit(1)
 
 
+# First release whose gateway answers SIGUSR1 by waiting until idle. Older ones interrupt background
+# delegations at once and running turns after 30 minutes.
+_IDLE_RESTART_SINCE = (0, 23, 2)
+
+
+def _waits_until_idle(identity: dict) -> bool:
+    """Whether the running gateway's own release is known to finish its live work before a SIGUSR1 restart."""
+    from hermes_cli.plugins_manifest import _version_tuple
+
+    version = _version_tuple(identity.get("code_version") or "")
+    return version is not None and version >= _IDLE_RESTART_SINCE
+
+
 def _relaunch_is_armed(pid: int, home: Path) -> bool:
     """Whether something starts the gateway of ``home`` again once ``pid`` exits: the supervisor it declares,
     else the updater's detached watcher, armed here (or by the earlier request the gateway still holds)."""
@@ -130,17 +143,18 @@ def _relaunch_is_armed(pid: int, home: Path) -> bool:
 def request_restart_once_idle(home: Path) -> bool:
     """Ask the busy gateway of ``home`` to finish its work, then restart. True once it holds the request.
 
-    SIGUSR1 is that request (``gateway/restart_when_idle.py``). Gateways already in the field understand
-    it, so one that outlived an update can be asked too. It keeps serving and exits at its first idle
-    moment. The relaunch is armed before the signal, because a gateway that just went idle exits at once.
-    False leaves the gateway as it was: Windows has no such signal, a wedged loop never handles it, and
-    under s6 the slot's own restart applies."""
+    SIGUSR1 is that request (``gateway/restart_when_idle.py``). Gateways since v0.23.2 understand it, so
+    one that outlived an update can be asked too. It keeps serving and exits at its first idle moment.
+    The relaunch is armed before the signal, because a gateway that just went idle exits at once.
+    False leaves the gateway as it was: an older or unknown release would cut its work off, Windows has
+    no such signal, a wedged loop never handles it, and under s6 the slot's own restart applies."""
     from gateway.control_socket import identify_gateway
     from hermes_cli.gateway import GATEWAY_LOOP_WEDGED, probe_gateway_loop_liveness
     from hermes_cli.service_manager import detect_service_manager
 
-    pid = (identify_gateway(home) or {}).get("pid")
-    if not hasattr(signal, "SIGUSR1") or not isinstance(pid, int) or pid <= 1:
+    identity = identify_gateway(home) or {}
+    pid = identity.get("pid")
+    if not hasattr(signal, "SIGUSR1") or not isinstance(pid, int) or pid <= 1 or not _waits_until_idle(identity):
         return False
     if (detect_service_manager() == "s6" or probe_gateway_loop_liveness(pid, home=home) == GATEWAY_LOOP_WEDGED
             or not _relaunch_is_armed(pid, home)):

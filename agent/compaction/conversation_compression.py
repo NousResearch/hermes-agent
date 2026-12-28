@@ -61,7 +61,6 @@ from agent.compaction.transcript_anchors import (
     _is_real_user_message, _replace_message_content, _pruned_skill_reload_notice, _ensure_compressed_has_user_turn,
     _ensure_compressed_keeps_last_assistant_reply,
 )
-from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction._scaffolding import (
     _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
     close_todo_snapshot, strip_stale_todo_snapshot_from_merge_prefix,
@@ -83,6 +82,7 @@ from process_identity import holder_namespace_token
 from agent.compaction.persistence.store import (
     UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _checkpoint_blocked,
     _checkpoint_incapable, _cover_unseen_rows, held_history_predates_commit, held_watermark,
+    release_to_committed_history,
 )
 # Rolling-update shims: the previous release's modules import these from this hub at call time (e.g. its
 # ``runtime_bridge._sync_persisted_markers``), and a process updated in place may hold those modules while
@@ -1058,12 +1058,7 @@ def _finish_compaction_boundary(
         compressed, system_prompt=new_system_prompt or "", tools=request_tools(agent, agent.tools) or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
-    compressor.last_prompt_tokens = -1
-    compressor.last_completion_tokens = 0
-    compressor.awaiting_real_usage_after_compression = True
-    # Transcript rewritten: invalidate the usage anchor's base snapshot explicitly
-    # (its structural check would fail closed anyway); estimate until re-anchored.
-    set_usage_anchor(agent, None)
+    forget_replaced_usage(agent)
     # Arm the effectiveness verdict only after a completed rewrite crosses the
     # boundary so later usage isn't charged to an attempt that changed nothing.
     if compression_made_progress:
@@ -1628,7 +1623,7 @@ def compress_context(
     if not (current and _rows_known) or held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
-        lease.release()
+        messages = release_to_committed_history(agent, lease, messages)
         return messages, _existing_system_prompt(agent, system_message)
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True

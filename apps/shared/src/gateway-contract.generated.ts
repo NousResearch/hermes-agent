@@ -2338,12 +2338,14 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
-/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
+/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder. */
 export interface CompletePathParams {
   profile?: string | null
   word?: string | null
   cwd?: string | null
   session_id?: string | null
+  draft?: boolean | null
+  cwd_explicit?: boolean | null
 }
 export interface CompletionItemsResult {
   items?: CompletionItem[]
@@ -6906,6 +6908,7 @@ export interface StreamDeltaPayload {
   rendered?: string | null
   verbose?: boolean | null
 }
+export type EmptyPayload = Record<string, never>
 /** ``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback. */
 export interface MessageInterimPayload {
   text: string
@@ -8525,6 +8528,8 @@ export interface BackendGatewayEventMap {
   'reasoning.available': StreamDeltaPayload
   /** One streamed chunk of the model's reasoning. */
   'reasoning.delta': StreamDeltaPayload
+  /** The model opened a thinking block; its text may come much later, in one piece, or never. */
+  'reasoning.started': EmptyPayload
   /** The backend withdrew an open server→client request; clear the matching card only. */
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
@@ -8644,6 +8649,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reaction',
   'reasoning.available',
   'reasoning.delta',
+  'reasoning.started',
   'request.cancel',
   'review.summary',
   'session.control.update',

@@ -21,7 +21,7 @@ import logging
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard
 
 if TYPE_CHECKING:
     from agent.compaction.policy import CompactionPolicy
@@ -154,6 +154,24 @@ def _count(value: Any, default: int = 0) -> int:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         return default
     return int(value)
+
+
+def _finite(value: Any) -> TypeGuard[float]:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def summary_floor_tokens(engine: Any) -> int:
+    """``threshold_tokens x summary_target_ratio``: the post-compaction size below which a chat is not
+    summarised again (the idle gate, the cache-edge growth guard). The single reader of that ratio.
+
+    ``summary_target_ratio`` is a knob of the built-in compressor, not part of the ``ContextEngine``
+    contract, so an engine that does not publish a finite numeric ratio (a plugin engine, a hosted proxy
+    whose plugin lacks it) has no theoretical floor: 0, never an error that aborts the turn (#161578)."""
+    ratio = getattr(engine, "summary_target_ratio", None)
+    threshold = getattr(engine, "threshold_tokens", 0)
+    if not (_finite(ratio) and _finite(threshold)):
+        return 0
+    return max(0, int(threshold * ratio))
 
 
 def engine_policy(engine: Any) -> CompactionPolicy:

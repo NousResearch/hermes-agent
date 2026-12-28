@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from session_rules.turns import MESSAGE_UID, repair_message_sequence
 from tests.agent.test_session_row_under_live_agent_persist import _drop_row

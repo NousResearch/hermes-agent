@@ -4152,7 +4152,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             "type": "message",
             "subtype": "file_share",
             "text": "",
-            "user": event.get("user_id") or file_obj.get("user", ""),
+            "user": event.get("user_id") or "",  # the file's owner is not who shared it here
             "channel": channel_id,
             "channel_type": "im" if channel_id.startswith("D") else "channel",
             "team": team_id,
@@ -5212,6 +5212,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 "elements": [
                     {
                         "type": "static_select",
+                        "show_search_input": True,  # off by default from 2027-01-13
                         "placeholder": {"type": "plain_text", "text": t("platform.slack.picker.choose_provider")[:150], "emoji": True},
                         "action_id": _MODEL_PICKER_PROVIDER_ACTION,
                         "options": options,
@@ -5261,6 +5262,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         elements = [
             {
                 "type": "static_select",
+                "show_search_input": True,  # off by default from 2027-01-13
                 "placeholder": {"type": "plain_text", "text": t("platform.slack.picker.choose_model", provider=pname)[:150], "emoji": True},
                 "action_id": _MODEL_PICKER_MODEL_ACTION,
                 "options": options,

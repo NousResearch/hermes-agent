@@ -309,6 +309,20 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
     return out
 
 
+def chat_wire_messages(agent, api_messages):
+    """Resolve the same carrier profile for projection and dispatch."""
+    import contextlib
+
+    _profile = None
+    with contextlib.suppress(Exception):
+        from providers import get_provider_profile
+        _profile = get_provider_profile(agent.provider)
+
+    api_messages = shape_wire_carriers(api_messages, model=agent.model, base_url=agent.base_url,
+        provider=getattr(_profile, "name", None) or agent.provider, scope=agent)
+    return _profile, api_messages
+
+
 def shape_wire_carriers(messages: list, *, model: Any, base_url: Any, provider: Any = None, scope: Any = None) -> list:
     """Wire copy of ``messages`` with each carrier on the route that reads it and nowhere else.
     Never mutates the input; unchanged messages are returned by identity. *scope* is the agent (failed

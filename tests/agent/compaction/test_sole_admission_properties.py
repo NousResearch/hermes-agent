@@ -231,7 +231,7 @@ def test_preflight_defer_without_a_running_pass_starts_nothing(real_agent: Any) 
 
 
 def _real_compressor(window: int) -> Any:
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     return ContextCompressor(
         model="test-model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1, quiet_mode=True,
@@ -595,7 +595,7 @@ class _SteppingClock:
 
 @contextlib.contextmanager
 def _clock(lapse_after: int) -> Iterator[_SteppingClock]:
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     clock, real = _SteppingClock(lapse_after), module.time
     module.time = clock  # type: ignore[assignment]

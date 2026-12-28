@@ -25,6 +25,7 @@ import httpx
 
 from agent.errors import EmptyStreamError
 from agent.tool_history_as_text import tool_history_for_request
+from session_rules.replay_blocks import without_closed_summary_reasoning
 
 logger = logging.getLogger(__name__)
 
@@ -1110,6 +1111,8 @@ def convert_messages_to_converse(
     same-role neighbours merge, placeholder user turns pad the ends. ``model`` selects the reasoning
     replay policy for turns before the in-flight tool loop (None replays every carrier verbatim)."""
     policy = _converse_replay_policy(model)
+    if policy == "signed":  # a closed summary carrier's thinking reads as reasoning extraction to Claude (#152513)
+        messages = without_closed_summary_reasoning(messages)
     # Tool results are role "tool" here, so the last role "user" message opens the in-flight tool loop.
     loop_start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), -1)
     system_blocks: list[dict] = []

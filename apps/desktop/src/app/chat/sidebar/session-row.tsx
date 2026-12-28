@@ -37,6 +37,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $openStoredSessionIds } from '@/store/session-states'
 import { sessionCostUsd } from '@/store/sidebar-archive'
+import { sidebarChatTabsEnabled } from '@/store/sidebar-chat-tabs'
 import { $todoProgressBySession } from '@/store/todos'
 
 import { SessionStatusDot } from '../session-status-dot'
@@ -468,15 +469,18 @@ function SidebarSessionRowImpl({
           onClick={event => {
             // Modifier-click gestures on a row (see `resolveSessionRowClick`):
             //   ⇧          → pin / unpin
-            //   ⌘/⌃        → open in a new tab (stack into main)
+            //   ⌘/⌃        → invert the plain-click tab preference
             //   ⌘/⌃ + ⇧    → pop into its own window (needs standalone windows)
             //   ⌥ + ⇧      → archive
-            // A plain click resumes. Archive also lives in the row's ⋯ and
+            // Archive also lives in the row's ⋯ and
             // right-click menus and as a rebindable hotkey (`session.archive`).
             // `openSession`'s 'window' intent already falls back to 'tab' when
             // the bridge lacks standalone windows, so the resolver can always
             // offer the window action here.
-            const action = resolveSessionRowClick(event, { canOpenWindow: true })
+            const action = resolveSessionRowClick(event, {
+              canOpenWindow: true,
+              newTabByDefault: sidebarChatTabsEnabled()
+            })
 
             if (action === 'resume') {
               if (canOpenSessionOwner(session.id, sessionOwnerRouteFromRow(session))) {

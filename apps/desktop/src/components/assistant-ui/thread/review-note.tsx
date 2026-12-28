@@ -180,13 +180,7 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
         </span>
       )}
       {memoryReview && (
-        <Button
-          className="shrink-0 self-center"
-          onClick={openMemoryReview}
-          size="inline"
-          type="button"
-          variant="link"
-        >
+        <Button className="shrink-0 self-center" onClick={openMemoryReview} size="inline" type="button" variant="link">
           {t.settings.memoryLayers.pendingMemory.reviewChanges}
         </Button>
       )}

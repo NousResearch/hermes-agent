@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -460,6 +461,60 @@ def test_conflicted_credential_store_is_refused_when_git_reports_paths_relative_
     _assert_refused(result, ".hermes/auth.json")
 
 
+@pytest.mark.parametrize("folder", [".", "sub"])
+def test_file_that_takes_the_place_of_a_conflicted_one_is_not_attached_unjudged(
+    sample_repo: Path, monkeypatch, folder: str,
+):
+    """The patch of a conflicted file is a second git run: by then a directory may have its name."""
+    from agent import context_references
+
+    _conflict_in(sample_repo, "conf[1]", ours="ours\n", theirs="theirs\n")
+    cwd = sample_repo / folder
+    cwd.mkdir(exist_ok=True)
+    real_run, replaced = context_references._run_quiet, []
+
+    def _directory_before_the_second_run(cmd, *args, **kwargs):
+        if "--" in cmd and not replaced:
+            replaced.append(True)
+            _git(sample_repo, "rm", "-qf", "conf[1]")
+            (sample_repo / "conf[1]").mkdir()
+            (sample_repo / "conf[1]" / ".env").write_text(f"API_KEY={_FAKE_VALUE}\n", encoding="utf-8")
+            _git(sample_repo, "add", "-N", "conf[1]/.env")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _directory_before_the_second_run)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=cwd, context_length=100_000)
+
+    assert replaced
+    assert _FAKE_VALUE not in result.message
+
+
+@pytest.mark.parametrize("line", [":" * 60_000, ":000000" + " 000000" * 12_000], ids=["colons", "octal"])
+def test_long_line_that_resembles_a_path_record_does_not_stall_the_turn(sample_repo: Path, line: str):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / "notes.txt").write_text(line + "\n", encoding="utf-8")
+    _git(sample_repo, "add", "notes.txt")
+
+    started = time.monotonic()
+    result = preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=1_000_000)
+
+    assert line in _attached_patch(result)
+    assert time.monotonic() - started < 3  # unbounded repeats take longer
+
+
+def test_file_content_that_imitates_a_path_record_stays_in_a_diff(sample_repo: Path):
+    from agent.context_references import preprocess_context_references
+
+    (sample_repo / ".gitattributes").write_text("notes.txt diff\n", encoding="utf-8")
+    (sample_repo / "notes.txt").write_bytes(b"x\n:100644 100644 1111111 2222222 M\0q\0tail\n")
+    _git(sample_repo, "add", ".")
+
+    result = preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "diff", "--staged")
+
+
 def test_patch_is_not_attached_when_its_paths_cannot_be_read(sample_repo: Path, monkeypatch):
     from agent import context_references
 
@@ -479,9 +534,11 @@ def test_patch_too_large_to_attach_fails_as_before_without_judging_its_paths(sam
     """Judging every path of a patch that is never attached would only delay the same answer."""
     from agent import context_references
 
+    (sample_repo / "large.txt").write_text("line\n" * 100_000, encoding="utf-8")
+    _git(sample_repo, "add", "large.txt")
     judged = []
     monkeypatch.setattr(context_references, "_ensure_reference_path_allowed", judged.append)
-    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 16)
+    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 1 << 17)  # keeps the start, with the records
     result = context_references.preprocess_context_references("Inspect @staged", cwd=sample_repo, context_length=100_000)
 
     assert result.warnings == ["@staged: git command failed"]

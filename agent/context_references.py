@@ -593,8 +593,9 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
 
 
 # A record of git's ``--raw -z`` listing: modes, blobs and status, then the path (old and new for a
-# rename or copy). A file with merge conflicts has one more colon, mode and blob.
-_GIT_RAW_RECORD = r":+[0-7]{6}(?: [0-7]{6})+(?: [0-9a-f]+\.*)+ (?:[RC]\d+\0([^\0]+)|[A-Z]+\d*)\0([^\0]+)\0"
+# rename or copy). A file with merge conflicts has one more colon, mode and blob. The repeats are bounded:
+# open ones take quadratic time on a long line of colons or digits, and git's timeout does not cover the match.
+_GIT_RAW_RECORD = r"::?[0-7]{6}(?: [0-7]{6}){1,2}(?: [0-9a-f]+\.*){2,3} (?:[RC]\d+\0([^\0]+)|[A-Z]+\d*)\0([^\0]+)\0"
 
 
 def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[str]) -> str:
@@ -610,7 +611,7 @@ def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[s
 
     # The lookahead tries every position: file content that imitates a record cannot swallow a real one.
     records = list(re.finditer(f"(?={_GIT_RAW_RECORD})", output))
-    if not records and re.search(r"^(?:\x1b\[[\d;]*m)*diff --", output, re.MULTILINE):
+    if not records and re.search(r"^diff --", output, re.MULTILINE):
         raise ValueError("the paths of the git patch could not be read")
     # Names are relative to the work tree root, or to *cwd* under ``diff.relative``, which git ignores
     # for a conflicted file. A repository without a work tree has no root: its names are judged below *cwd*.
@@ -629,12 +630,17 @@ def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[s
         if refused:
             raise ValueError(f"git patch touches a sensitive credential path ({_printable(name)}) and cannot be attached")
 
-    patch = re.sub(f"(?:{_GIT_RAW_RECORD})+\0?", "", output)
-    if args[0] == "log":
+    # A diff has its records in front, a log has them in every commit.
+    is_log = args[0] == "log"
+    patch = re.sub(f"(?:{_GIT_RAW_RECORD})+\0?", "", output, count=0 if is_log else 1)
+    if is_log:
         patch = patch.replace("\0", "\n")  # ``-z`` also ends each commit with a NUL
     # Next to ``--raw`` git leaves out the patch of a conflicted file: ask for those files alone, all judged above.
+    # A pathspec also matches what is below a directory of that name, should one have taken the file's place.
     if conflicted:
-        conflicts = run(*args, "--", *(f":(top,literal){name}" for name in conflicted))
+        below = (re.sub(r"([*?\[\\])", r"\\\1", name) + "/**" for name in conflicted)
+        conflicts = run(*args, "--", *(f":(top,literal){name}" for name in conflicted),
+                        *(f":(top,exclude,glob){pattern}" for pattern in below))
         if conflicts.returncode != 0:
             raise ValueError(conflicts.stderr.strip() or "git command failed")
         patch = conflicts.stdout + patch

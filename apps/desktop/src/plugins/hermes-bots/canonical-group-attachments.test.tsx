@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ComponentProps } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -17,7 +17,8 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 vi.mock('./canonical-group-labels', () => ({
   useCanonicalGroupLabels: () => ({ attachFiles: 'Attach files', download: 'Download',
-    removeAttachment: 'Remove', uploadFailed: 'Attachment failed' })
+    removeAttachment: 'Remove', uploadFailed: 'Attachment failed',
+    playAttachment: 'Play', close: 'Close', mediaPreviewFailed: 'Cannot play this attachment' })
 }))
 
 import { CanonicalGroupAttachments } from './canonical-group-attachments'
@@ -110,4 +111,126 @@ it('lets the room attach several files from one picker without dropping the firs
   expect(request).toHaveBeenCalledTimes(2)
   expect(changed).toHaveBeenCalledWith([uploaded[0]])
   expect(submit).not.toHaveBeenCalled()
+})
+
+it.each([['audio/mpeg', 'AUDIO'], ['audio/wav', 'AUDIO'], ['video/mp4', 'VIDEO'], ['video/webm', 'VIDEO']])('plays a committed %s only after clicking its Play button', async (mime, tag) => {
+  const attachment = { attachment_id: 'file-one', event_id: 'event-one', kind: 'file', name: 'sample', mime }
+  const makeUrl = vi.fn(() => 'blob:https://hermes.example/media')
+  const revokeUrl = vi.fn()
+  vi.stubGlobal('URL', { createObjectURL: makeUrl, revokeObjectURL: revokeUrl })
+  request.mockResolvedValue({ ...attachment, data_base64: 'AAEC/w==' })
+  const view = render(<CanonicalGroupAttachments attachments={[attachment]} binding={binding} disabled={false} readOnly />)
+  expect(view.container.querySelector('audio,video')).toBeNull()
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample' }))
+  await waitFor(() => expect(view.container.querySelector('audio,video')?.tagName).toBe(tag))
+  expect(request.mock.calls[0][1]).toBe('groups.attachment.download')
+  expect(request.mock.calls[0][2]).toMatchObject({ room_id: 'room', event_id: 'event-one', attachment_id: 'file-one' })
+  expect(makeUrl.mock.calls).toHaveLength(1)
+  const player = view.container.querySelector('audio,video')!
+  expect(player.hasAttribute('controls')).toBe(true)
+  expect(player.hasAttribute('autoplay')).toBe(false)
+  expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy()
+  view.unmount()
+  expect(revokeUrl).toHaveBeenCalledWith('blob:https://hermes.example/media')
+})
+
+it('surfaces a rejected fetch without mounting a player or disabling Download', async () => {
+  const a = { attachment_id: 'file-one', event_id: 'event-one', kind: 'file', name: 'sample', mime: 'audio/mpeg' }
+  const makeUrl = vi.fn(() => 'blob:https://hermes.example/media')
+  vi.stubGlobal('URL', { createObjectURL: makeUrl, revokeObjectURL: vi.fn() })
+  request.mockRejectedValue(new Error('Request rejected'))
+  const view = render(<CanonicalGroupAttachments attachments={[a]} binding={binding} disabled={false} readOnly />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample' }))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Cannot play this attachment'))
+  expect(makeUrl).not.toHaveBeenCalled()
+  expect(view.container.querySelector('audio,video')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Download' }).hasAttribute('disabled')).toBe(false)
+  expect(screen.getByRole('button', { name: 'Play: sample' }).getAttribute('aria-busy')).toBe('false')
+})
+
+it('dismisses an active preview when disabled and revokes its Blob URL', async () => {
+  const a = { attachment_id: 'file-one', event_id: 'event-one', kind: 'file', name: 'sample', mime: 'video/webm' }
+  const revokeUrl = vi.fn()
+  vi.stubGlobal('URL', { createObjectURL: () => 'blob:https://hermes.example/media', revokeObjectURL: revokeUrl })
+  request.mockResolvedValue({ ...a, data_base64: 'AAEC/w==' })
+  const view = render(<CanonicalGroupAttachments attachments={[a]} binding={binding} disabled={false} readOnly />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample' }))
+  await waitFor(() => expect(view.container.querySelector('video')).toBeTruthy())
+  view.rerender(<CanonicalGroupAttachments attachments={[a]} binding={binding} disabled readOnly />)
+  expect(view.container.querySelector('audio,video')).toBeNull()
+  expect(revokeUrl).toHaveBeenCalledWith('blob:https://hermes.example/media')
+  expect(screen.getByRole('button', { name: 'Play: sample' }).hasAttribute('disabled')).toBe(true)
+  expect(screen.getByRole('button', { name: 'Download' }).hasAttribute('disabled')).toBe(true)
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it('keeps Download available when the decoder rejects the attachment', async () => {
+  const a = { attachment_id: 'file-one', event_id: 'event-one', kind: 'file', name: 'sample', mime: 'video/mp4' }
+  const revokeUrl = vi.fn()
+  vi.stubGlobal('URL', { createObjectURL: () => 'blob:https://hermes.example/media', revokeObjectURL: revokeUrl })
+  request.mockResolvedValue({ ...a, data_base64: 'AAEC/w==' })
+  const view = render(<CanonicalGroupAttachments attachments={[a]} binding={binding} disabled={false} readOnly />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample' }))
+  await waitFor(() => expect(view.container.querySelector('video')).toBeTruthy())
+  fireEvent.error(view.container.querySelector('video')!)
+  expect(screen.getByRole('alert').textContent).toContain('Cannot play this attachment')
+  expect(view.container.querySelector('video')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Download' }).hasAttribute('disabled')).toBe(false)
+  expect(revokeUrl).toHaveBeenCalledOnce()
+})
+
+it('does not expose a preview for HTML or an uncommitted upload', () => {
+  const a = { attachment_id: 'file-one', kind: 'file', name: 'sample', mime: 'audio/mpeg' }
+  const b = { ...a, attachment_id: 'file-two', name: 'markup', event_id: 'event-two', mime: 'text/html' }
+  const view = render(<CanonicalGroupAttachments attachments={[a, b]} binding={binding} disabled={false} readOnly />)
+  expect(screen.queryByRole('button', { name: /^Play/ })).toBeNull()
+  expect(view.container.querySelector('audio,video')).toBeNull()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('discards an attachment fetch that finishes after its room is left', async () => {
+  const a = { attachment_id: 'file-one', event_id: 'event-one', kind: 'file', name: 'sample', mime: 'audio/mpeg' }
+  const createObjectURL = vi.fn(() => 'blob:https://hermes.example/media')
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() })
+  let finish!: (value: unknown) => void
+  request.mockReturnValue(new Promise(resolve => { finish = resolve }))
+  const view = render(<CanonicalGroupAttachments attachments={[a]} binding={binding} disabled={false} readOnly />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample' }))
+  view.rerender(<CanonicalGroupAttachments attachments={[]} binding={{ ...binding, roomId: 'other' }} disabled={false} readOnly />)
+  await act(async () => { finish({ ...a, data_base64: 'AAEC/w==' }) })
+  expect(createObjectURL).not.toHaveBeenCalled()
+  expect(view.container.querySelector('audio')).toBeNull()
+})
+
+it('never shows the previous room response in a newly switched room even while its own media load is pending', async () => {
+  const a = { attachment_id: 'file-a', event_id: 'event-a', kind: 'file', name: 'sample-a', mime: 'audio/mpeg' }
+  const b = { attachment_id: 'file-b', event_id: 'event-b', kind: 'file', name: 'sample-b', mime: 'audio/mpeg' }
+  const createObjectURL = vi.fn(() => 'blob:https://hermes.example/media')
+  vi.stubGlobal('URL', { createObjectURL, revokeObjectURL: vi.fn() })
+  let finishA!: (value: unknown) => void
+  let finishB!: (value: unknown) => void
+  request.mockImplementation((_route: unknown, method: string, params: Record<string, string>) => {
+    expect(method).toBe('groups.attachment.download')
+    return new Promise(resolve => {
+      if (params.attachment_id === 'file-a') { finishA = resolve }
+      else if (params.attachment_id === 'file-b') { finishB = resolve }
+      else { throw new Error(`Unexpected attachment ${params.attachment_id}`) }
+    })
+  })
+  const view = render(<CanonicalGroupAttachments attachments={[a]} binding={binding} disabled={false} readOnly />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample-a' }))
+  expect(request.mock.calls[0][2]).toMatchObject({ room_id: 'room', event_id: 'event-a', attachment_id: 'file-a' })
+  const other = { ...binding, roomId: 'room-two' }
+  view.rerender(<CanonicalGroupAttachments attachments={[b]} binding={other} disabled={false} readOnly />)
+  fireEvent.click(screen.getByRole('button', { name: 'Play: sample-b' }))
+  expect(request.mock.calls[1][2]).toMatchObject({ room_id: 'room-two', event_id: 'event-b', attachment_id: 'file-b' })
+  await act(async () => { finishA({ ...a, data_base64: 'AAEC/w==' }) })
+  expect(createObjectURL).not.toHaveBeenCalled()
+  expect(view.container.querySelector('audio,video')).toBeNull()
+  expect(view.container.textContent).not.toContain('sample-a')
+  await act(async () => { finishB({ ...b, data_base64: 'AAEC/w==' }) })
+  await waitFor(() => expect(view.container.querySelector('audio')).toBeTruthy())
+  expect(view.container.querySelector('audio')?.getAttribute('aria-label')).toBe('sample-b')
+  expect(createObjectURL).toHaveBeenCalledTimes(1)
 })

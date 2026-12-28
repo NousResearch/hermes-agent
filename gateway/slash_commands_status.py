@@ -10,14 +10,15 @@ import hashlib
 import os
 import re
 import time
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from agent.account_usage import fetch_account_usage, render_account_usage_lines
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
+from gateway.session_info_reads import (
+    current_pinned_session_entry, read_session_entry, transcript_estimate as _transcript_estimate,
+)
 from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import STATUS_STAMP, build_status_fields
@@ -30,21 +31,6 @@ if TYPE_CHECKING:
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
-
-# The route's existing entry, pinned by a nonlocal viewer's read (``slash.exec`` /status, /context,
-# /usage on a messaging-owned session): inspecting must not reset a suspended session or bump its
-# activity clock, which ``get_or_create_session`` does for the owning chat's own commands.
-_PINNED_SESSION_ENTRY: ContextVar = ContextVar('pinned_session_entry', default=None)
-
-
-@contextmanager
-def pinned_session_entry(entry):
-    """Serve *entry* (an existing ``SessionEntry``; None = no pin) to the read handlers below."""
-    token = _PINNED_SESSION_ENTRY.set(entry)
-    try:
-        yield
-    finally:
-        _PINNED_SESSION_ENTRY.reset(token)
 
 _LIST_CAP = 12  # /agents shows at most this many rows per section
 
@@ -86,13 +72,6 @@ def _pct(used, total) -> float:  # clamped occupancy percentage; 0 for an unknow
 
 def _clip(text: str, limit: int) -> str:
     return text[: limit - 3] + "..." if len(text) > limit else text
-
-
-def _transcript_estimate(history) -> tuple[int, int]:
-    """``(approx_tokens, message_count)`` over the user/assistant messages of a transcript."""
-    from agent.model_metadata import estimate_messages_tokens_rough
-    msgs = [m for m in history if m.get("role") in {"user", "assistant"} and m.get("content")]
-    return estimate_messages_tokens_rough(msgs), len(msgs)
 
 
 def _lookup_failure_reply(result) -> str | None:
@@ -342,14 +321,8 @@ class GatewayStatusCommandsMixin:
     if TYPE_CHECKING:
         async_session_store: Any
         def _adapters_for_profile(self, profile: str | None) -> dict: ...
+        def _delivery_adapter_for(self, source: SessionSource | None) -> Any: ...
         def _profile_scope_for_source(self, source: SessionSource) -> AbstractContextManager: ...
-
-    async def _read_session_entry(self, source):
-        """The session a read reports on: the viewer's pinned route entry, else the chat's own."""
-        pinned = _PINNED_SESSION_ENTRY.get()
-        if pinned is not None:
-            return pinned
-        return await self.async_session_store.get_or_create_session(source)
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -358,15 +331,14 @@ class GatewayStatusCommandsMixin:
         source = event.source
         if self._check_slash_access(source, "status") and not self._check_slash_access(source, "status-egress"):
             return await asyncio.to_thread(self._egress_status_text, source)
-        session_entry = await self._read_session_entry(source)
+        session_entry = await read_session_entry(self.async_session_store, source)
         session_key = session_entry.session_key
         # Keep the sentinel distinct: a starting/pending run is not a usable agent for
         # model/context display, but it still occupies the session slot.
         agent = self._running_agents.get(session_key)
         is_running = agent is not None and agent is not _AGENT_PENDING_SENTINEL
-        # Pending /queue follow-ups (slot + overflow).
-        # A secondary profile's chat queues on its own adapter, never the primary's.
-        adapter = self._adapters_for_profile(source.profile).get(source.platform) if source else None
+        # Pending /queue follow-ups (slot + overflow) live on the adapter answering this source.
+        adapter = self._delivery_adapter_for(source) if source else None
         queue_depth = self._queue_depth(session_key, adapter=adapter)
         title, session_row, db_total_tokens, persisted_route = await self._status_session_db_facts(
             session_entry.session_id
@@ -428,7 +400,7 @@ class GatewayStatusCommandsMixin:
         if source.platform == Platform.TELEGRAM:  # the only platform whose turns record a network wait
             lines += await asyncio.to_thread(self._status_wait_lines, session_entry.session_id)
         if source.platform == Platform.MATRIX:
-            scope = getattr(self._adapters_for_profile(source.profile).get(Platform.MATRIX), "_matrix_session_scope",
+            scope = getattr(self._delivery_adapter_for(source), "_matrix_session_scope",
                             os.getenv("MATRIX_SESSION_SCOPE", "auto"))
             lines += [
                 "",
@@ -566,7 +538,7 @@ class GatewayStatusCommandsMixin:
         agent -> SessionStore/SessionDB metadata -> transcript estimate. ``all`` adds listings.
         """
         source = event.source
-        session_entry = await self._read_session_entry(source)
+        session_entry = await read_session_entry(self.async_session_store, source)
         expanded = event.get_command_args().strip().lower() in {"all", "full", "details"}
         # Running agent first (mid-turn), then cached agent (between turns).
         agent = self._resident_agent_for(self._session_key_for_source(source)) or None
@@ -773,7 +745,7 @@ class GatewayStatusCommandsMixin:
         from agent.compaction.ui.display import compute_session_context_breakdown
         store = self.session_store
         try:
-            entry = _PINNED_SESSION_ENTRY.get() or store.get_or_create_session(source)
+            entry = current_pinned_session_entry() or store.get_or_create_session(source)
             history = store.load_transcript(entry.session_id) or []
         except TranscriptReadError:
             raise
@@ -854,7 +826,7 @@ class GatewayStatusCommandsMixin:
             return _with_account_blocks(lines)
 
         # No agent at all -- rough count from session history
-        session_entry = await self._read_session_entry(source)
+        session_entry = await read_session_entry(self.async_session_store, source)
         try:
             history = await self.async_session_store.load_transcript(session_entry.session_id)
         except TranscriptReadError:
@@ -978,7 +950,7 @@ class GatewayStatusCommandsMixin:
     async def _persisted_billing_route(self, source):
         """``(provider, base_url)`` from the SessionDB row / most recent route when no agent is resident."""
         async def _rows():
-            entry = await self._read_session_entry(source)
+            entry = await read_session_entry(self.async_session_store, source)
             store = self.persistence
             return await store.aio.sessions.get(entry.session_id), await store.aio.usage.recent_route(entry.session_id)
         persisted, recent = await _quiet(_rows, (None, None))

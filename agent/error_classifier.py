@@ -21,6 +21,7 @@ from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
     _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
 )
+from agent.web_page_response import web_page_context
 
 logger = logging.getLogger(__name__)
 
@@ -1050,6 +1051,8 @@ def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
 def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     """Highest-priority provider-specific shapes that a status code would misroute."""
     msg, status = c.msg, c.status_code
+    if page := web_page_context(c.error, status, c.base_url):  # a site, not a model API, or a server still starting
+        return _v(_R.unknown, retryable=status != 405, should_fallback=True, error_context=page)
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
@@ -1165,8 +1168,6 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
         return ssl
     # Disconnect + large session → probable overflow rejection, not a hiccup.
     if any(p in msg for p in _SERVER_DISCONNECT_PATTERNS) and not c.status_code:
-        # Reasoning models: far more likely the gateway idle-killed a long
-        # thinking stream — never compress on a phantom overflow (#52310).
         # Reasoning-model override: a transport disconnect on a reasoning model is much more likely the
         # upstream proxy idle-killing a long thinking stream than a true context overflow — even on large
         # sessions. The default disconnect+large-session routing below would otherwise send the user into
@@ -1175,8 +1176,7 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
         # exceed the cloud gateway's idle window (NVIDIA NIM ~120s — first-party repro at
         # NVIDIA/NemoClaw#4846; OpenAI worker / Anthropic stream-idle similar). The per-reasoning-model
         # stale-timeout floor in agent/reasoning_timeouts.py raises the stale-detector threshold to tolerate
-        # long thinking, so a true transport-layer failure here is recoverable via the retry path — not via
-        # context compression. Reclassify as timeout. (Part 1 of Fixes #52310.)
+        # long thinking, so a true transport-layer failure here is recoverable via the retry path. (#52310)
         from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
         if get_reasoning_stale_timeout_floor(c.model) is not None:
             return _V_TIMEOUT

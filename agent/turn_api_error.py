@@ -363,11 +363,15 @@ def settle_unrecovered_error(
         classified.reason == FailoverReason.reasoning_mandatory
         and getattr(_retry, "reasoning_mandatory_retry_visit", None) == route_visit(agent)
     )
-    _hook_declines_fallback = bool((getattr(classified, "error_context", None) or {}).get("hook_declines_fallback"))
+    # A web page may be a server still starting or a sign-in page: a few tries, then the copy naming the address.
+    _verdict_context = getattr(classified, "error_context", None) or {}
+    page_spent = retry_count >= min(max_retries, 3) and bool(_verdict_context.get("web_page"))
+    _hook_declines_fallback = bool(_verdict_context.get("hook_declines_fallback"))
     is_client_error = (
         is_local_validation_error
         or shrink_spent
         or reasoning_spent
+        or page_spent
         or (
             not classified.retryable
             and not classified.should_compress

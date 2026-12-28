@@ -434,6 +434,7 @@ class ContextCompressor(
         # Wall-clock probe deadline; 0.0 = unarmed (durable copy re-read via _load_anti_thrash_recovery_deadline).
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = 0.0
         self._structural_no_op_len = 0
+        self._structural_no_op_tokens = 0
         # Observability only; never feeds the strike latch or the fallback streak.
         self._prellm_skip_count = 0
         # Only a healthy completed summary resets this; ordinary fitting responses do not.
@@ -472,6 +473,7 @@ class ContextCompressor(
         self._consecutive_timeout_failures = self._persisted_timeout_streak()
         self._ineffective_compression_count = self._prellm_skip_count = 0
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = self._fallback_probe_at = 0.0
+        self._structural_no_op_tokens = 0
         self._reset_proactive_prune_rearm()
         self.get_active_compression_failure_cooldown()
         self._load_fallback_compression_streak()
@@ -594,18 +596,13 @@ class ContextCompressor(
         self._persist_ineffective_compression_count()
 
     def _record_structural_no_op(self, reason: str, n_messages: int = 0) -> None:
-        """Defer retries after a structural no-op WITHOUT striking the anti-thrash breaker.
-        Nothing eligible existed, so nothing was "ineffective"; striking would permanently disarm
-        auto-compaction on short sessions. The backoff still stops per-turn re-scans. It is a
-        verdict about THIS transcript shape: a serving process that keeps the compressor across
-        turns (the gateway daemon) lifts it as soon as the transcript has grown (``compress``)."""
-        self._structural_no_op_backoff_until = time.monotonic() + self._STRUCTURAL_NO_OP_BACKOFF_SECONDS
+        """Defer until time, message growth or token growth makes another structural probe useful.
+
+        Nothing eligible existed, so nothing was "ineffective": no anti-thrash strike.
+        """
+        from agent.compression_backoff import record_structural_no_op
+        record_structural_no_op(self, reason)
         self._structural_no_op_len = int(n_messages or 0)
-        if not self.quiet_mode:
-            logger.warning(
-                "Compression skipped (%s): retrying in %.0fs (structural no-op backoff)", reason,
-                self._STRUCTURAL_NO_OP_BACKOFF_SECONDS,
-            )
 
     def record_rejected_compaction(self) -> None:
         """One ineffective strike for a pre-commit rejection; no real-usage arming or streak change (nothing committed)."""
@@ -1075,6 +1072,8 @@ class ContextCompressor(
         if tokens < self.threshold_tokens:
             return False, None
         self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        from agent.compression_backoff import rearm_after_growth
+        rearm_after_growth(self, tokens)
         if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
             return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
         return True, None

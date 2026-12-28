@@ -128,8 +128,9 @@ def _coerce_ref_text(text: str, default: Any) -> Any:
         value = parse_setting_text(text, default)
     except YAMLError:
         return text
-    kind = next((k for k in (dict, list) if isinstance(default, k)), None)
-    return value if kind is None or isinstance(value, kind) else text
+    if isinstance(default, bool) and value in (0, 1):  # ``X=1`` is on: some readers take a bool or a word, not 1
+        return bool(value)
+    return value if not isinstance(default, list) or isinstance(value, list) else text
 
 
 def _type_whole_refs(raw: dict, expanded: dict, defaults: dict) -> None:
@@ -141,7 +142,7 @@ def _type_whole_refs(raw: dict, expanded: dict, defaults: dict) -> None:
             if isinstance(default, dict):
                 _type_whole_refs(value, expanded[key], default)
         elif (isinstance(value, str) and expanded[key] != value and _ENV_REF_RE.fullmatch(value)
-                and not isinstance(default, str) and not (isinstance(default, dict) and default)):
+                and not isinstance(default, (str, dict))):  # a mapping may hold keys: refs go inside it, per entry
             expanded[key] = _coerce_ref_text(expanded[key], default)
 
 
@@ -149,7 +150,7 @@ def expand_config_refs(config: Any) -> Any:
     """:func:`_expand_env_vars` for a WHOLE config mapping (dotted paths line up with
     ``DEFAULT_CONFIG``): a setting whose entire value is one resolved ref also takes the setting's
     type, so ``checkpoints.enabled: ${X}`` with ``X=false`` is off, not the truthy string "false".
-    String settings, paths without a default, sections, mixed text and unresolved refs stay text."""
+    String settings, paths without a default, mappings, mixed text and unresolved refs stay text."""
     expanded = _expand_env_vars(config)
     if isinstance(config, dict) and _has_whole_ref(config):  # a malformed root is the caller's to refuse
         from hermes_cli.config_defaults import DEFAULT_CONFIG

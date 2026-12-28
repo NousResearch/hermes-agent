@@ -45,8 +45,8 @@ FLAGS: dict[str, str] = {
     "--native": "display.tui_native",
 }
 
-# (setting, variable, the variable beats config.yaml, file that reads it)
-SINGLE_ENV: tuple[tuple[str, str, bool, str], ...] = (
+# (setting, variable, the variable beats config.yaml or a note when neither side always wins, file that reads it)
+SINGLE_ENV: tuple[tuple[str, str, bool | str, str], ...] = (
     ("agent.max_turns", "HERMES_MAX_ITERATIONS", False, "gateway/run.py"),
     ("auxiliary.vision.model", "AUXILIARY_VISION_MODEL", False, "tools/vision_tools.py"),
     ("cron.max_parallel_jobs", "HERMES_CRON_MAX_PARALLEL", True, "cron/scheduler.py"),
@@ -59,10 +59,10 @@ SINGLE_ENV: tuple[tuple[str, str, bool, str], ...] = (
     ("gateway.respawn_storm.max_starts", "HERMES_GATEWAY_MAX_STARTS", True, "hermes_cli/gateway.py"),
     ("gateway.respawn_storm.window_seconds", "HERMES_GATEWAY_START_WINDOW_S", True, "hermes_cli/gateway.py"),
     ("gateway.startup_watchdog", "HERMES_STARTUP_WATCHDOG", True, "hermes_startup_watchdog.py"),
-    ("hooks_auto_accept", "HERMES_ACCEPT_HOOKS", True, "agent/shell_hooks/consent.py"),
+    ("hooks_auto_accept", "HERMES_ACCEPT_HOOKS", "can only turn it on", "agent/shell_hooks/consent.py"),
     ("openrouter.response_cache", "HERMES_OPENROUTER_CACHE", True, "agent/auxiliary_client.py"),
     ("openrouter.response_cache_ttl", "HERMES_OPENROUTER_CACHE_TTL", True, "agent/auxiliary_client.py"),
-    ("security.redact_secrets", "HERMES_REDACT_SECRETS", False, "gateway/run.py"),
+    ("security.redact_secrets", "HERMES_REDACT_SECRETS", "wins in terminal commands", "gateway/run.py"),
     ("vertex.project_id", "VERTEX_PROJECT_ID", True, "agent/vertex_adapter.py"),
     ("vertex.region", "VERTEX_REGION", True, "agent/vertex_adapter.py"),
 )
@@ -104,7 +104,7 @@ checkpoints:
 - **See the value in use:** `hermes config get checkpoints.enabled`
 - **Go back to the default:** `hermes config unset checkpoints.enabled`
 
-**Which one wins:** a flag on the command you launch, then a value [managed by your administrator](../user-guide/managed-scope.md), then `config.yaml`, then the default. A variable in the Environment column fills in when `config.yaml` does not have the setting; one marked **(wins)** beats `config.yaml`.
+**Which one wins:** a flag on the command you launch, then a value [managed by your administrator](../user-guide/managed-scope.md), then `config.yaml`, then the default. A variable in the Environment column fills in when `config.yaml` does not have the setting; one marked **(wins)** beats `config.yaml`, so remove the variable before you change the setting here. Other marks say what the variable does.
 
 A flag lasts for one launch. API keys and other secrets are variables, not settings: see [Environment Variables](./environment-variables.md).
 """
@@ -151,18 +151,18 @@ def _source_dict(source: str, name: str) -> dict[str, str]:
     raise SystemExit(f"gateway/run.py no longer defines {name}: update {Path(__file__).name}")
 
 
-def environment() -> dict[str, list[tuple[str, bool]]]:
-    """setting -> ``(variable, it beats config.yaml)``."""
+def environment() -> dict[str, list[tuple[str, bool | str]]]:
+    """setting -> ``(variable, it beats config.yaml)``, or a note in place of the bool."""
     from gateway.media_policy import _ALLOW_DIRS_ENV, _FLAG_ENVS
     from hermes_cli.terminal_env import TERMINAL_CONFIG_ENV_MAP
 
-    rows = [(f"terminal.{key}", env, False) for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
+    rows: list[tuple[str, str, bool | str]] = [(f"terminal.{key}", env, False) for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
     source = (ROOT / current_path("gateway/run.py")).read_text(encoding="utf-8")
     rows += [(f"{section}.{key}", env, False) for name, section in _GATEWAY_BRIDGES.items()
              for key, env in _source_dict(source, name).items() if env not in _INTERNAL_ENV]
     rows += [(f"gateway.{key}", env, True) for key, env in (*_FLAG_ENVS, ("media_delivery_allow_dirs", _ALLOW_DIRS_ENV))]
     rows += [(key, env, wins) for key, env, wins, _reader in SINGLE_ENV]
-    found: dict[str, list[tuple[str, bool]]] = {}
+    found: dict[str, list[tuple[str, bool | str]]] = {}
     for key, env, wins in rows:
         found.setdefault(key, []).append((env, wins))
     return found
@@ -225,7 +225,7 @@ def build() -> str:
     titles = {rel: _title(rel) for rel in set(pages.values())}
 
     def row(key: str, shown: str, default: str) -> str:
-        names = ", ".join(_code(name) + (" **(wins)**" if wins else "") for name, wins in env.get(key, ()))
+        names = ", ".join(_code(name) + (f" **({wins if isinstance(wins, str) else 'wins'})**" if wins else "") for name, wins in env.get(key, ()))
         link = f"[{titles[pages[key]]}]({_relative(pages[key])})" if key in pages else ""
         return f"| {_code(shown)} | {default} | {names} | {', '.join(map(_code, flags.get(key, ())))} | {link} |"
 

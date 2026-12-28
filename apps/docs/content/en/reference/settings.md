@@ -29,7 +29,7 @@ checkpoints:
 - **See the value in use:** `hermes config get checkpoints.enabled`
 - **Go back to the default:** `hermes config unset checkpoints.enabled`
 
-**Which one wins:** a flag on the command you launch, then a value [managed by your administrator](../user-guide/managed-scope.md), then `config.yaml`, then the default. A variable in the Environment column fills in when `config.yaml` does not have the setting; one marked **(wins)** beats `config.yaml`.
+**Which one wins:** a flag on the command you launch, then a value [managed by your administrator](../user-guide/managed-scope.md), then `config.yaml`, then the default. A variable in the Environment column fills in when `config.yaml` does not have the setting; one marked **(wins)** beats `config.yaml`, so remove the variable before you change the setting here. Other marks say what the variable does.
 
 A flag lasts for one launch. API keys and other secrets are variables, not settings: see [Environment Variables](./environment-variables.md).
 
@@ -770,7 +770,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 
 | Setting | Default | Environment | Flag | Explained in |
 |---|---|---|---|---|
-| `hooks_auto_accept` | `false` | `HERMES_ACCEPT_HOOKS` **(wins)** | `--accept-hooks` | [Event Hooks](../user-guide/features/hooks.md) |
+| `hooks_auto_accept` | `false` | `HERMES_ACCEPT_HOOKS` **(can only turn it on)** | `--accept-hooks` | [Event Hooks](../user-guide/features/hooks.md) |
 
 ## hosted_rooms [#hosted_rooms]
 
@@ -1135,7 +1135,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `security.protected_instruction_extra_patterns` | empty |  |  | [Advanced settings](./advanced-settings.md) |
 | `security.protected_instruction_files` | `true` |  |  | [Advanced settings](./advanced-settings.md) |
 | `security.redact_phone_numbers` | `true` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
-| `security.redact_secrets` | `true` | `HERMES_REDACT_SECRETS` |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `security.redact_secrets` | `true` | `HERMES_REDACT_SECRETS` **(wins in terminal commands)** |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 | `security.require_https_downloads` | `false` |  |  | [Package Management](./package-management.md) |
 | `security.website_blocklist.domains` | empty |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |
 | `security.website_blocklist.enabled` | `false` |  |  | [Hermes Agent Configuration](../user-guide/configuration.mdx) |

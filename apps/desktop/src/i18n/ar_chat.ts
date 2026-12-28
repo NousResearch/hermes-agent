@@ -9,6 +9,7 @@ export const arChat = {
     switchProfileFailed: profile => `تعذّر التبديل إلى ${profile}`,
     willSendTo: profile => `سيُرسل إلى ${profile}`,
     placeholderStarting: 'جار بدء Hermes...',
+    placeholderPreparingPlugins: 'جارٍ تجهيز الإضافات بعد التحديث (بضع دقائق)…',
     placeholderReconnecting: 'جار إعادة الاتصال...',
     placeholderFollowUp: 'اكتب متابعة...',
     useSuggestion: 'استخدام الاقتراح',

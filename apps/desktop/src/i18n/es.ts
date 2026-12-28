@@ -4146,6 +4146,7 @@ export const esOverrides = {
     switchProfileFailed: profile => `No se pudo cambiar a ${profile}`,
     willSendTo: profile => `Se enviará a ${profile}`,
     placeholderStarting: 'Iniciando Hermes...',
+    placeholderPreparingPlugins: 'Preparando plugins tras actualizar (unos minutos)…',
     placeholderReconnecting: 'Reconectando con Hermes…',
     placeholderFollowUp: 'Enviar seguimiento',
     useSuggestion: 'Usar sugerencia',

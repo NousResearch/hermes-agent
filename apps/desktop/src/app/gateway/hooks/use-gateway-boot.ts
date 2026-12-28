@@ -37,6 +37,7 @@ import {
   applyDesktopUpdateHold,
   completeDesktopBoot,
   failDesktopBoot,
+  isPluginPreflightPhase,
   markDesktopBootSessionsLoaded,
   registerBootRetry,
   resumeDesktopBootForRetry,
@@ -1676,7 +1677,7 @@ export function useGatewayBoot({
           'Timed out connecting to Hermes backend',
           onChange => $desktopBoot.subscribe(onChange),
           () =>
-            $desktopBoot.get().phase === 'bootstrap.choice' || $desktopBoot.get().phase === 'backend.default-plugins',
+            $desktopBoot.get().phase === 'bootstrap.choice' || isPluginPreflightPhase($desktopBoot.get().phase),
           undefined,
           bootAbort.signal
         )

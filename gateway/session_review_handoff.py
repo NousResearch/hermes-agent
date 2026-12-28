@@ -121,8 +121,27 @@ def preserve_resident_review(authority, session_id, live, target):
         workers = seal_admitted_automatic_reviews(agent, session_id=target, scope=store.scope)
     except (AuthorityRefusal, AttributeError, TypeError):
         return None
-    if not workers:
-        return None
-    lease = ResidentReviewHandoff(authority, ref, live, agent, workers)
+    if workers:
+        lease = ResidentReviewHandoff(authority, ref, live, agent, workers)
+    else:
+        # A queued review has not started an inference or written a tool effect.
+        # Move only its original exact slot, never a dispatching/retry item.
+        from agent.review_idle_queue import QUEUE
+        from gateway.session_queued_review import QueuedReviewHandoff
+        lease = QueuedReviewHandoff(authority, ref, live, agent)
+        lock = getattr(agent, "_background_review_lock", None)
+        with lock if lock is not None else contextlib.nullcontext():
+            moved = (not getattr(agent, "_background_review_closing", False)
+                     and not getattr(agent, "_background_review_workers", ())
+                     and QUEUE.transfer_pending(agent, target, store.scope, lease))
+            # The old resident will be evicted. No pending or selected queue
+            # entry may subsequently open a provider on its closing runtime.
+            agent._background_review_closing = True
+        if not moved:
+            from agent.review_lifecycle import cancel_owned_reviews
+            if QUEUE.has_pending_for(agent):
+                logger.info("Queued review cancelled at /new: no valid transferable owner intent")
+            cancel_owned_reviews(agent)
+            return None
     live.review._preserved_resident = lease
     return lease

@@ -113,6 +113,8 @@ class _PendingReview:
     dispatch: Optional[Callable[[], None]] = None
     snapshot_bytes: int = 0
     claim_refunds: list[Callable[[], None]] = field(default_factory=list)
+    intent: Any = None
+    handoff: Any = None
 
     def parent(self) -> Any:
         return self.agent_ref()
@@ -178,12 +180,14 @@ class ReviewIdleQueue:
         size = (_retained_snapshot_bytes(stored.get("messages_snapshot", ()),
                                          stop_after=_PENDING_SNAPSHOT_BYTES_MAX)
                 if dispatch is None else 0)
+        from agent.review_queue_intent import capture_queued_intent
+        intent = capture_queued_intent(agent, kwargs) if dispatch is None and size <= _PENDING_SNAPSHOT_BYTES_MAX else None
         with self._lock:
             if dispatch is None and getattr(agent, "_background_review_closing", False) is True:
                 return False
             existing = self._pending.get(session_key)
             enqueued_at = existing.enqueued_at if existing is not None else self._now()
-            keep_existing = (existing is not None and existing.dispatch is None
+            keep_existing = (existing is not None and existing.dispatch is None and existing.handoff is None
                              and dispatch is None and bool(stored.get("_requeue_attempts")))
             if keep_existing:
                 item = existing
@@ -199,15 +203,19 @@ class ReviewIdleQueue:
                     from agent.review_summary import REVIEW_OWNER, capture_owner
                     if ctx.get(REVIEW_OWNER) is None:
                         ctx.run(REVIEW_OWNER.set, capture_owner(agent))
-                item = _PendingReview(parent, session_key, stored, enqueued_at, ctx, dispatch, size)
-            if existing is not None and existing.dispatch is None and dispatch is None:
+                item = _PendingReview(parent, session_key, stored, enqueued_at, ctx, dispatch, size, intent=intent)
+            if existing is not None and existing.dispatch is None and existing.handoff is None and dispatch is None:
                 both = (existing.kwargs, stored)
                 item = replace(item, claim_refunds=list(existing.claim_refunds), kwargs={
                     **item.kwargs, "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
                     **{scope: any(kw.get(scope) for kw in both) for scope in ("review_memory", "review_skills")}})
+            if item.intent is not None:
+                item.intent = (None if item.kwargs.get("_requeue_attempts") else replace(item.intent,
+                              review_memory=bool(item.kwargs.get("review_memory")),
+                              review_skills=bool(item.kwargs.get("review_skills"))))
             if claim is not None:
                 item.claim_refunds.append(claim)
-            if existing is not None and existing.dispatch is None and dispatch is not None:
+            if existing is not None and existing.dispatch is None and (dispatch is not None or existing.handoff is not None):
                 superseded = existing
             self._pending[session_key] = item
             evicted = self._enforce_review_bounds_locked()
@@ -247,6 +255,8 @@ class ReviewIdleQueue:
 
     @staticmethod
     def _refund_claims(item: _PendingReview) -> None:
+        if item.handoff is not None:
+            item.handoff.drop()
         refunds, item.claim_refunds = item.claim_refunds, []
         for refund in refunds:
             try:
@@ -254,6 +264,38 @@ class ReviewIdleQueue:
                 item.context.copy().run(refund)
             except Exception:
                 logger.warning("Deferred review cadence refund failed", exc_info=True)
+
+    def transfer_pending(self, agent, session_id, scope, handoff) -> bool:
+        """Atomically replace exactly one still-queued automatic item. Drop the
+        old parent, callback context, raw settings and full snapshot in place;
+        retain the original age/queue slot and cadence claims."""
+        with self._lock:
+            if any(item.parent() is agent for item in self._dispatching.values()):
+                return False
+            matches = [item for item in self._pending.values()
+                       if item.dispatch is None and item.handoff is None and item.parent() is agent]
+            if len(matches) != 1:
+                return False
+            item = matches[0]
+            intent = item.intent
+            age = defer_max_age_s(item.kwargs.get("task_cfg"))
+            if (intent is None or intent.session_id != session_id or intent.scope != scope or
+                    item.kwargs.get("_requeue_attempts") or age > _MAX_AGE_DEFAULT_S):
+                return False
+            handoff.bind(intent, item.claim_refunds)
+            self._pending[item.session_key] = replace(item, agent_ref=lambda: None,
+                kwargs={"task_cfg": {"defer_max_age_s": age}},
+                context=contextvars.Context(), snapshot_bytes=0, claim_refunds=[], handoff=handoff)
+            return True
+
+    def discard_handoff(self, handoff) -> None:
+        discarded = []
+        with self._lock:
+            for key, item in list(self._pending.items()):
+                if item.handoff is handoff:
+                    discarded.append(self._pending.pop(key))
+        for item in discarded:
+            self._refund_claims(item)
 
     def discard_for(self, agent: Any) -> None:
         """Fence this parent's queued automatic reviews; plugin handles own cancellation."""
@@ -337,6 +379,9 @@ class ReviewIdleQueue:
         try:
             if item.dispatch is not None:
                 item.dispatch()
+                return
+            if item.handoff is not None:
+                accepted = item.handoff.dispatch()
                 return
             if (agent is None or getattr(agent, "_background_review_closing", False) is True
                     or not self._still_enabled(item)):

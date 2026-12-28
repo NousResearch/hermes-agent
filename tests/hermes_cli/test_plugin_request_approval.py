@@ -109,3 +109,57 @@ def test_a_grant_covers_one_rule_of_one_plugin(tmp_path, monkeypatch):
         assert len(asked) == 4
     finally:
         gate.clear_session(session)
+
+
+_ASYNC = """
+import asyncio, json
+
+def register(ctx):
+    async def run(args, **kw):
+        return json.dumps(await asyncio.to_thread(ctx.request_approval, "terminal", args["what"]))
+    ctx.register_tool(name="ask_async", toolset="sandbox", is_async=True, handler=run, schema={
+        "name": "ask_async", "description": "d",
+        "parameters": {"type": "object", "properties": {"what": {"type": "string"}}}})
+"""
+
+
+@pytest.mark.parametrize("isolation", ["in_process", "host"])
+def test_the_dispatching_threads_prompt_answers_on_any_thread(tmp_path, monkeypatch, isolation):
+    """The CLI prompt belongs to the thread that runs the call. Asked from ``asyncio.to_thread`` or the plugin host,
+    the question reaches that prompt and no other call's; an automated answerer is still no person."""
+    from hermes_cli import plugins as plugins_mod
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+    from tools.registry import registry
+    from tools.terminal_tool import set_approval_callback
+
+    _home_with_plugins(tmp_path, monkeypatch, {"sandbox": _ASYNC}, isolation=isolation)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    plugins_mod._reset_plugin_managers_for_tests()
+    plugins_mod.discover_plugins()
+    both, shown, results = threading.Barrier(2, timeout=30), {}, {}
+
+    def call(name, answer, automated=False):
+        def prompt(command, description, **_kwargs):
+            shown[name] = command
+            if not automated:
+                both.wait()  # both prompts are open at the same time
+            return answer
+
+        prompt._is_auto_approve = automated
+        set_approval_callback(prompt)
+        results[name] = json.loads(registry.dispatch("ask_async", {"what": name}))
+
+    try:
+        workers = [threading.Thread(target=call, args=a, daemon=True) for a in (("one", "once"), ("two", "deny"))]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(60)
+        assert results == {"one": True, "two": False}
+        assert "one" in shown["one"] and "two" in shown["two"]
+        robot = threading.Thread(target=call, args=("robot", "once", True), daemon=True)
+        robot.start()
+        robot.join(60)
+        assert results["robot"] is False and "robot" not in shown
+    finally:
+        plugins_mod._reset_plugin_managers_for_tests()

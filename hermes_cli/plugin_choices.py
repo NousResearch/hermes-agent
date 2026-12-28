@@ -17,11 +17,14 @@ returns None and the handler falls back to its own text usage.
 from __future__ import annotations
 
 import asyncio
+import functools
 import hashlib
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Callable, Iterator, Optional
+
+from tools.context import asking_for_dispatched_call, is_interrupted
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +95,11 @@ def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "
     """``PluginContext.request_approval``: a plugin asks mid-call through the gate dangerous commands use, for
     something it learns only then and can go on without (a sandbox about to make a folder writable). *rule_key*
     names what a session or always answer covers, for this plugin only (default: *action* with *reason*). False,
-    without asking, when approvals are off or nobody is there to answer."""
+    without asking, when approvals are off or nobody is there to answer, and once the call that asks has ended."""
     # Loading the gate reads the profile's config and allowlist, which importing this module must not do.
     from approval.context import get_current_session_key
     from approval.gate import _run_approval_gate, is_approval_bypass_active, is_approved
+    from approval.prompt import callback_accepts
     if refuses_event_loop("request_approval"):
         return False
     rule = rule_key or hashlib.sha256(f"{action}\0{reason}".encode("utf-8", "surrogatepass")).hexdigest()[:12]
@@ -104,13 +108,19 @@ def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "
     grant = f"plugin_approval:{len(plugin_id)}:{plugin_id}:{rule}"
     if is_approval_bypass_active() and not is_approved(get_current_session_key(), grant):
         return False
-    result = _run_approval_gate(
-        pattern_key=grant, description=f"plugin {plugin_id} asks while its tool runs",
-        # The line every surface always shows, so it names who asks and for what.
-        display_target=f"{plugin_id}: {reason} [{action}]", require_human=True,
-        fail_closed_when_no_human=True, autoapprove_log_prefix=f"plugin {plugin_id} request_approval",
-        no_human_block_message=f"BLOCKED: plugin {plugin_id} asked for approval ({reason}) and nobody is present.")
-    return result.get("approved") is True
+    with asking_for_dispatched_call() as callback:
+        if is_interrupted():
+            return False
+        if callback is not None and callback_accepts(callback, "settled"):
+            # The panel closes with the call. update_wrapper keeps the mark an automated answerer carries.
+            callback = functools.update_wrapper(functools.partial(callback, settled=is_interrupted), callback)
+        result = _run_approval_gate(
+            pattern_key=grant, description=f"plugin {plugin_id} asks while its tool runs",
+            # The line every surface always shows, so it names who asks and for what.
+            display_target=f"{plugin_id}: {reason} [{action}]", approval_callback=callback, require_human=True,
+            fail_closed_when_no_human=True, autoapprove_log_prefix=f"plugin {plugin_id} request_approval",
+            no_human_block_message=f"BLOCKED: plugin {plugin_id} asked for approval ({reason}) and nobody is present.")
+        return result.get("approved") is True and not is_interrupted()
 
 
 def ask_choice(question: str, choices: list[Choice]) -> Optional[str]:

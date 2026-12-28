@@ -59,6 +59,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable, Generator
@@ -120,6 +121,55 @@ def bound_call_abandoned(event: threading.Event) -> Generator[None]:
         call_abandoned.reset(token)
 
 
+class _DispatchedCall:
+    """The tool call a plugin's question belongs to. Contexts copied from the call (``asyncio.to_thread``, a deadline
+    worker, the plugin host's request thread) share this object, so a question asked there still knows its call."""
+
+    def __init__(self) -> None:
+        outer, terminal_tool = _dispatched_call.get(), sys.modules.get("tools.terminal_tool")
+        self.thread_id = threading.get_ident()
+        self.over = threading.Event()  # the dispatch returned
+        # The callback of the thread that dispatches; a nested dispatch on a thread without one keeps its caller's.
+        self.approval_callback = terminal_tool._get_approval_callback() if terminal_tool else None
+        if self.approval_callback is None and outer is not None and not outer.over.is_set():
+            self.approval_callback = outer.approval_callback
+
+    def ended(self) -> bool:
+        gone = call_abandoned.get()
+        return self.over.is_set() or (gone is not None and gone.is_set()) or is_thread_interrupted(self.thread_id)
+
+
+_dispatched_call: contextvars.ContextVar[_DispatchedCall | None] = contextvars.ContextVar(
+    "hermes_dispatched_call", default=None,
+)
+# Bound only while a plugin's question is open: ``is_interrupted`` then also answers for the call that asks.
+_asking_for: contextvars.ContextVar[_DispatchedCall | None] = contextvars.ContextVar("hermes_asking_for", default=None)
+
+
+@contextlib.contextmanager
+def bound_dispatched_call() -> Generator[None]:
+    """Mark the block as one tool call's dispatch."""
+    call = _DispatchedCall()
+    token = _dispatched_call.set(call)
+    try:
+        yield
+    finally:
+        call.over.set()
+        _dispatched_call.reset(token)
+
+
+@contextlib.contextmanager
+def asking_for_dispatched_call() -> Generator[Callable | None]:
+    """While a plugin asks the user something for the running tool call: every wait in the block ends with that call.
+    Yields the approval callback of the thread the call was dispatched on (``None`` outside a call)."""
+    call = _dispatched_call.get()
+    token = _asking_for.set(call)
+    try:
+        yield None if call is None or call.over.is_set() else call.approval_callback
+    finally:
+        _asking_for.reset(token)
+
+
 def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | None = None,
                   hard: bool = False) -> None:
     """Set or clear the interrupt for *thread_id* (default: current thread); ``reason`` is
@@ -153,6 +203,8 @@ def is_interrupted() -> bool:
     # A nested terminal wait runs on the script's RPC thread, not the stopped worker.
     latch = _script_stopped.get()
     if latch is not None and latch.is_set():
+        return True
+    if (asking := _asking_for.get()) is not None and asking.ended():
         return True
     return is_thread_interrupted(threading.current_thread().ident) or is_thread_interrupted(acting_for_tid.get())
 

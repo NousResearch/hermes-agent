@@ -5,7 +5,7 @@ import { translateNow, useI18n } from '@/i18n'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { draftTabFolder, noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { notify, notifyError } from '@/store/notifications'
-import { openPortalProjectForFolderMove } from '@/store/portal-projects'
+import { openPortalProjectForFolderMove, releasePendingPortalProjectForFolder } from '@/store/portal-projects'
 import {
   $currentCwd,
   $newChatWorkspaceTargetGeneration,
@@ -111,6 +111,10 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         setCurrentCwdExplicit(true)
         const workspaceGeneration = setNewChatWorkspaceTarget(trimmed)
         openMovedChatProject(draftOwner, previousCwd, trimmed)
+
+        if (draftOwner) {
+          releasePendingPortalProjectForFolder(draftOwner, trimmed)
+        }
 
         try {
           const info = await requestGateway<{ branch?: string; cwd?: string }>('config.get', {

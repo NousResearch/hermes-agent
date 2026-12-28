@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { setInterfaceMode } from '@/store/interface-mode'
+import {
+  $pendingPortalProjectForNewChat,
+  $portalAgentProjects,
+  $portalCreateProjectDialog,
+  clearPendingPortalProjectNewChat,
+  deletePortalProject,
+  type PortalProject,
+  releasePendingPortalProjectForFolder
+} from '@/store/portal-projects'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $messages, setCurrentCwd, setNewChatWorkspaceTarget } from '@/store/session'
+
+import { PortalProjectTab } from './portal-project-tab'
+
+const gateway = vi.hoisted(() => ({ request: vi.fn(), pick: vi.fn() }))
+
+vi.mock('@/store/gateway', async original => ({
+  ...(await original<object>()),
+  requestGatewayForAgent: gateway.request
+}))
+vi.mock('@/store/projects', async original => ({
+  ...(await original<object>()),
+  pickProjectFolder: gateway.pick
+}))
+
+const OWNER = { connectionId: null, profile: 'default' }
+const KEY = JSON.stringify([null, 'default'])
+const project = (id: string, name: string, path: null | string): PortalProject => ({
+  backend: true,
+  createdAt: 1,
+  folders: path ? [path] : [],
+  id,
+  name,
+  path
+})
+
+const ROWS = [project('p_shop', 'Shop', '/work/shop'), project('p_docs', 'Docs', '/work/docs')]
+
+const tab = () => screen.queryByRole('button', { name: /^Project for this chat/ })
+const mount = () =>
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <PortalProjectTab busy={false} disabled={false} loading={false} />
+    </I18nProvider>
+  )
+
+const openMenu = () => {
+  fireEvent.click(tab()!)
+
+  return screen.getByPlaceholderText('Search projects')
+}
+
+// cmdk scrolls its highlighted row into view; jsdom has no layout.
+Element.prototype.scrollIntoView ??= () => undefined
+
+beforeEach(() => {
+  setInterfaceMode('advanced')
+  $activeGatewayProfile.set('default')
+  $messages.set([])
+  setCurrentCwd('')
+  setNewChatWorkspaceTarget(null)
+  clearPendingPortalProjectNewChat()
+  $portalAgentProjects.set({
+    [KEY]: { projects: ROWS, sessionProject: {} }
+  })
+  gateway.request.mockReset().mockImplementation((_c, _p, method: string, params: { cwd?: string; name?: string; primary_path?: string }) =>
+    Promise.resolve(
+      method === 'config.get'
+        ? { cwd: params.cwd, branch: 'main' }
+        : method === 'projects.create'
+          ? { project: { id: 'p_new', name: params.name, primary_path: params.primary_path, folders: [{ path: params.primary_path }], created_at: 1 } }
+          : method === 'projects.list'
+            ? { projects: ROWS.map(row => ({ id: row.id, name: row.name, primary_path: row.path, folders: [{ path: row.path }], created_at: 1 })) }
+            : {}
+    )
+  )
+  gateway.pick.mockReset()
+})
+
+afterEach(() => {
+  cleanup()
+  setInterfaceMode('advanced')
+})
+
+it('is not in Simple mode, and leaves once the chat has a message', () => {
+  setInterfaceMode('simple')
+  const { unmount } = mount()
+  expect(tab()).toBeNull()
+  unmount()
+
+  setInterfaceMode('advanced')
+  mount()
+  expect(tab()).not.toBeNull()
+  act(() => $messages.set([{ id: 'm', parts: [], role: 'user' }] as never))
+  expect(tab()).toBeNull()
+})
+
+it('files the next chat in the project a search and Enter picked, in its folder', async () => {
+  mount()
+  const search = openMenu()
+  fireEvent.change(search, { target: { value: 'doc' } })
+  fireEvent.keyDown(search, { key: 'Enter' })
+
+  await waitFor(() => expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_docs'))
+  expect(resolveFreshDraftCwd()).toBe('/work/docs')
+  expect(tab()!.textContent).toContain('Docs')
+})
+
+it('keeps the current project under Enter when the menu opens', () => {
+  setNewChatWorkspaceTarget('/work/docs')
+  mount()
+  openMenu()
+
+  expect(screen.getByRole('option', { selected: true }).textContent).toContain('Docs')
+})
+
+it('changes nothing when Enter follows an erased search', () => {
+  setNewChatWorkspaceTarget('/work/docs')
+  mount()
+  const search = openMenu()
+  fireEvent.change(search, { target: { value: 'sho' } })
+  fireEvent.change(search, { target: { value: '' } })
+  fireEvent.keyDown(search, { key: 'Enter' })
+
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  expect(resolveFreshDraftCwd()).toBe('/work/docs')
+})
+
+it('changes nothing when the folder picker is cancelled', async () => {
+  gateway.pick.mockResolvedValue(null)
+  mount()
+  openMenu()
+  fireEvent.click(screen.getByText('Open a folder…'))
+  await waitFor(() => expect(gateway.pick).toHaveBeenCalledWith(OWNER))
+
+  expect(gateway.request.mock.calls.some(call => call[2] === 'projects.create')).toBe(false)
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  expect(resolveFreshDraftCwd()).toBe('')
+})
+
+it('opens a folder as its existing project, and makes one only when none holds it', async () => {
+  gateway.pick.mockResolvedValue('/work/shop/api')
+  mount()
+  openMenu()
+  fireEvent.click(screen.getByText('Open a folder…'))
+  await waitFor(() => expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_shop'))
+  expect(resolveFreshDraftCwd()).toBe('/work/shop/api')
+  expect(gateway.request.mock.calls.some(call => call[2] === 'projects.create')).toBe(false)
+
+  gateway.pick.mockResolvedValue('/else/docs')
+  openMenu()
+  fireEvent.click(screen.getByText('Open a folder…'))
+  await waitFor(() => expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_new'))
+  // A second "docs" says which one it is.
+  expect(gateway.request).toHaveBeenCalledWith(
+    null, 'default', 'projects.create', expect.objectContaining({ name: 'docs (else)', primary_path: '/else/docs' }),
+    expect.anything(), undefined, expect.anything()
+  )
+})
+
+it('drops a folder that was picked after its chat was sent', async () => {
+  let answer: (path: string) => void = () => undefined
+  gateway.pick.mockReturnValue(new Promise(resolve => (answer = resolve)))
+  mount()
+  openMenu()
+  fireEvent.click(screen.getByText('Open a folder…'))
+  act(() => $messages.set([{ id: 'm', parts: [], role: 'user' }] as never))
+  await act(async () => answer('/work/shop'))
+
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+})
+
+it('hands the typed name to the new-project dialog and files the chat in what it creates', async () => {
+  mount()
+  const search = openMenu()
+  fireEvent.change(search, { target: { value: 'Launch' } })
+  fireEvent.keyDown(search, { key: 'Enter' })
+
+  const request = $portalCreateProjectDialog.get()!
+  expect(request).toMatchObject({ name: 'Launch', owner: OWNER })
+  const made = project('p_launch', 'Launch', '/work/launch')
+  await act(async () => request.onCreated!(made))
+  expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_launch')
+  expect(resolveFreshDraftCwd()).toBe('/work/launch')
+})
+
+it('forgets the chosen project when it is deleted, or another project’s folder is chosen elsewhere', async () => {
+  mount()
+  const pick = async (name: string) => {
+    openMenu()
+    fireEvent.click(screen.getByText(name))
+    await waitFor(() => expect($pendingPortalProjectForNewChat.get()).not.toBeNull())
+  }
+
+  await pick('Shop')
+  act(() => releasePendingPortalProjectForFolder(OWNER, '/work/docs'))
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+  await pick('Docs')
+  act(() => deletePortalProject(OWNER, 'p_docs'))
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+})

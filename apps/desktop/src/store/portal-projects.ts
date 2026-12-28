@@ -75,6 +75,10 @@ export interface PortalCreateProjectRequest {
   /** Opened from a session menu without an owner route (chat header, tabs): `owner` names no
    *  connection, so the chat's row is looked up by id alone. */
   unrouted?: boolean
+  /** Prefills the name field. */
+  name?: string
+  /** Runs once the project exists (the composer files its unsent chat in it). */
+  onCreated?: (project: PortalProject) => void
 }
 
 const EMPTY_AGENT_PROJECTS: AgentPortalProjects = {
@@ -231,6 +235,25 @@ export function clearPendingPortalProjectNewChat(id?: number): void {
   const pending = $pendingPortalProjectForNewChat.get()
 
   if (pending !== null && (id === undefined || pending.id === id)) {
+    $pendingPortalProjectForNewChat.set(null)
+  }
+}
+
+/** The unsent chat was pointed at `folder` outside the project controls: a folder another project owns
+ *  ends the armed filing, so the chat is never filed in one project while working in another's folder. */
+export function releasePendingPortalProjectForFolder(owner: AgentSidebarOwner, folder: string): void {
+  const pending = $pendingPortalProjectForNewChat.get()
+
+  if (!pending || agentSidebarKey(pending.owner) !== agentSidebarKey(owner)) {
+    return
+  }
+
+  const match = matchActiveFolderPortalProject(
+    agentPortalProjectsFor($portalAgentProjects.get(), owner).projects,
+    [folder]
+  )
+
+  if (match && match !== pending.projectId) {
     $pendingPortalProjectForNewChat.set(null)
   }
 }
@@ -1755,6 +1778,13 @@ export function deletePortalProject(
 ): void {
   const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
   const projects = entry.projects.filter(project => project.id !== projectId)
+  const pending = $pendingPortalProjectForNewChat.get()
+
+  // An unsent chat must not be sent into the project that is going away.
+  if (pending?.projectId === projectId && agentSidebarKey(pending.owner) === agentSidebarKey(owner)) {
+    clearPendingPortalProjectNewChat(pending.id)
+  }
+
   const sessionProject: Record<string, string> = {}
 
   for (const [sessionId, assignedId] of Object.entries(entry.sessionProject)) {

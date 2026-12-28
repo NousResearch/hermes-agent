@@ -14,6 +14,7 @@ import asyncio
 import importlib
 import inspect as _inspect
 import sys
+import threading
 import time
 import types
 from types import SimpleNamespace
@@ -276,6 +277,59 @@ async def test_cleanup_chains_with_existing_callback(monkeypatch, tmp_path):
     # deletes at least one progress bubble.
     assert pre_existing_fired == [True]
     assert len(adapter.deleted) >= 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("result", "restart", "expected"), [
+    ({"completed": True}, False, "Finished"),
+    ({"completed": True}, True, "Finished"),
+    ({"failed": True}, False, "Stopped"),
+    ({"interrupted": True}, False, "Interrupted"),
+    ({}, True, "restart"),
+    ({}, False, "Finished"),
+    ({"partial": True}, False, "Stopped"),
+    ({"completed": False}, False, "Stopped"),
+    ({"completed": True}, False, "Task ended."),
+    ({"completed": True}, False, "replacement"),
+])
+async def test_turn_edits_the_original_heartbeat(monkeypatch, result, restart, expected):
+    generic = expected == "Task ended."
+    replace = expected == "replacement"
+    sent = threading.Event()
+
+    class Agent(ProgressAgent):
+        def run_conversation(self, message, conversation_history=None, task_id=None):
+            assert sent.wait(5)
+            return {"final_response": "reply", "messages": [], "api_calls": 1, **result}
+
+    class Adapter(CleanupCaptureAdapter):
+        async def edit_message(self, *args, finalize=False):
+            if not finalize:
+                return SimpleNamespace(success=not replace or len(self.sent) > 1)
+            return await super().edit_message(*args)
+
+        async def send(self, *args, **kwargs):
+            receipt = await super().send(*args, **kwargs)
+            if len(self.sent) == (2 if replace else 1):
+                runner._restart_requested = restart
+                sent.set()
+            return receipt
+
+    adapter = Adapter()
+    runner = _make_runner(adapter)
+    gateway = _install_fakes(monkeypatch, Agent, cleanup_on=False)
+    if generic:
+        config = {"display": {"platforms": {"telegram": {"long_running_notifications": "generic"}}}}
+        monkeypatch.setattr(gateway, "_load_gateway_config", lambda: config)
+    monkeypatch.setenv("HERMES_AGENT_NOTIFY_INTERVAL", "0.02")
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-1001")
+    await runner._run_agent("hello", "", [], source, "sess")
+    assert len(adapter.sent) == (2 if replace else 1)
+    assert sorted(e["message_id"] for e in adapter.edits) == sorted(m["message_id"] for m in adapter.sent)
+    for edit in adapter.edits:
+        assert ("Finished" if replace else expected) in edit["content"]
+        if generic:
+            assert edit["content"] == expected
 
 
 class QueuedFollowupAgent:

@@ -54,6 +54,7 @@ class TurnContext:
     # Turn-scoped so the poll loop and stale-agent eviction both discount host sleep from idle.
     awake_idle: AwakeIdleMeter = field(default_factory=AwakeIdleMeter)
     _LONG_TOOL_THRESHOLD_S: float = 30.0
+    _heartbeat_receipts: list[tuple[str, float, bool]] = field(default_factory=list)
     _cleanup_progress: bool = False
     _cleanup_adapter: Any = None
     _cleanup_msg_ids: list[str] = field(default_factory=list)

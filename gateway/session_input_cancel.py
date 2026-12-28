@@ -85,6 +85,10 @@ async def resolve_or_tombstone_input(
 async def _resolve_batch_targets(
     authority, actor: SessionActor, ref: SessionRef, input_ids: list[str], admission_ids: list[str],
 ) -> tuple[list[str], dict[str, str], list[str], list[str]]:
+    if not input_ids:
+        # An acknowledged Stop already carries admission IDs: it must not wait behind an
+        # admission-start editor MCP discovery holding mutation_lock. No tombstones to serialize.
+        return list(dict.fromkeys(admission_ids)), {}, [], []
     live = authority.sessions[ref.session_id]
     cancelled_input_ids: list[str] = []
     terminal_input_ids: list[str] = []

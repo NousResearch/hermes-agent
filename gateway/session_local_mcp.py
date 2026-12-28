@@ -164,6 +164,10 @@ class _Held:
         failures = self.left_out[1] + 1 if self.left_out[0] == selection else 1
         self.left_out = (selection, failures, time.monotonic() + min(30 * 2 ** (failures - 1), 600))
 
+    def reset_left_out(self):
+        """A fresh selection starts its own retry schedule; caller holds ``self.lock``."""
+        self.left_out = (None, 0, 0.0)
+
 
 def _held(authority, scope):
     with _HELD_LOCK:
@@ -191,14 +195,14 @@ def _disconnect(held, scope):
 
 
 @contextmanager
-def _borrowed(authority, scope, servers, names, cwd, *, partial=False, retry=False):
+def _borrowed(authority, scope, servers, names, cwd, *, partial=False, retry=False, connect_timeout=None):
     """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
     selection being frozen) may leave a server out; an execution needs every server its manifest
     was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains.
 
     Turns get a 15s cold-start budget; choosing a new selection gets 10s so a wedged server is still
-    dropped quickly. ``retry`` (a turn start) tries a server that failed a moment ago again instead of
-    waiting out its cooldown."""
+    dropped quickly (``connect_timeout`` overrides it for a drift refresh). ``retry`` (a turn start)
+    tries a server that failed a moment ago again instead of waiting out its cooldown."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers, retry_mcp_connections_now
     from tools.mcp.models import session_owned_registration
@@ -213,14 +217,15 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False, retry=Fal
                 if held.users:
                     raise AuthorityRefusal('session_busy')
                 _disconnect(held, scope)
+                held.reset_left_out()
             connected = _connected(scope, names)
             if len(connected) != len(names):
                 # The session's own editor servers: the one registration kept under its scope.
                 with session_owned_registration():
                     if retry:
                         retry_mcp_connections_now(names.values())
-                    register_mcp_servers(
-                        _configs(servers, names, cwd, connect_timeout=10 if partial and not retry else 15))
+                    timeout = connect_timeout if connect_timeout is not None else (10 if partial and not retry else 15)
+                    register_mcp_servers(_configs(servers, names, cwd, connect_timeout=timeout))
                 connected = _connected(scope, names)
             held.fingerprint = wanted
             held.users += 1
@@ -251,14 +256,16 @@ def release_editor_mcp(authority, session_ids):
                 _disconnect(held, scope)
 
 
-def _discover(authority, sid, scope, servers, names, cwd):
+def _discover(authority, sid, scope, servers, names, cwd, *, connect_timeout=None, retry=False):
     held = _held(authority, scope)
     with held.lock:
         if held.users:
             raise AuthorityRefusal('session_busy')
         # Fresh discovery: a held connection keeps the schemas it was first frozen with.
         _disconnect(held, scope)
-    with _borrowed(authority, scope, servers, names, cwd, partial=True) as (schemas, connected):
+        held.reset_left_out()
+    with _borrowed(authority, scope, servers, names, cwd, partial=True, retry=retry,
+                   connect_timeout=connect_timeout) as (schemas, connected):
         for i in sorted(set(names) - set(connected)):
             logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
                            servers[i].get('name'), sid)
@@ -459,12 +466,34 @@ async def _refreeze(authority, ref):
             complete = set(frozen) <= set(connected)
             # A held connection keeps the registry schemas it was discovered with: ask the server.
             grown = set(connected) != set(frozen)
+            if complete and set(connected) == set(_server_names(data['scope'], servers)):
+                with held.lock:
+                    held.reset_left_out()
             return schemas, connected, complete, grown, complete and _live_tools_changed(data['scope'], frozen)
     schemas, connected, complete, grown, drifted = await asyncio.to_thread(probe)
     # A server that is down right now is the execution's discovery failure, never a narrowed manifest.
     if not complete or (schemas == data['schemas'] and not grown and not drifted):
         return
-    await _commit_refreeze(authority, ref, servers, None if drifted else (schemas, connected))
+    found = (schemas, connected)
+    if drifted:
+        # The held connection's registry schemas are stale. Re-discover on the 15s turn budget and
+        # require every server the probe connected, including newly joined ones; keep the existing
+        # manifest if any of them drops. An ordinary selection change keeps the 10s partial budget.
+        scope = data['scope']
+        all_names = _server_names(scope, servers)
+        required = {i: all_names[i] for i in connected}
+        try:
+            refreshed, reconnect = await asyncio.to_thread(
+                _discover, authority, ref.session_id, scope, servers, required, policy.cwd,
+                connect_timeout=15, retry=True)
+        except Exception:  # health: the probe spawns arbitrary editor servers
+            logger.warning('Editor MCP drift refresh of session %s failed; keeping frozen manifest',
+                           ref.session_id, exc_info=True)
+            return
+        if set(reconnect) != set(connected):
+            return
+        found = (refreshed, reconnect)
+    await _commit_refreeze(authority, ref, servers, found)
 
 
 async def _commit_refreeze(authority, ref, servers, found):

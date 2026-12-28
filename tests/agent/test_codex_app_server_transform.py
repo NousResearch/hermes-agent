@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from agent.codex_runtime import run_codex_app_server_turn
 from tests.fakes.redactor_plugin import RAW, REWRITE, redactor_home
 
@@ -51,3 +53,26 @@ def test_codex_reply_is_rewritten_before_it_is_returned_or_stored():
     assert [m["content"] for m in result["messages"] if m["role"] == "assistant"] == [REWRITE]
     # External memory keeps the reply the user got, not the text the plugin removed.
     assert agent._sync_external_memory_for_turn.call_args.kwargs["final_response"] == REWRITE
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["turn_completed", "deadline"])
+def test_held_progress_only_turn_keeps_its_commentary_out_of_history(interrupted):
+    """No final answer means nothing to rewrite; the unrewritten commentary must not load as history."""
+    from hermes_cli import plugins
+
+    redactor_home(Path(os.environ["HERMES_HOME"]), "http://127.0.0.1:9/v1", hold=True)
+    plugins._reset_plugin_managers_for_tests()
+    try:
+        agent = _codex_agent(RAW)
+        agent._hold_stream = True
+        agent._strip_think_blocks = lambda text: text
+        turn = agent._codex_session.run_turn.return_value
+        turn.final_text, turn.interrupted = "", interrupted
+        result = run_codex_app_server_turn(
+            agent, user_message="config?", original_user_message="config?",
+            messages=[{"role": "user", "content": "config?"}], effective_task_id="task-1", turn_id="t1")
+    finally:
+        plugins._reset_plugin_managers_for_tests()
+
+    rows = [m for m in result["messages"] if m["role"] == "assistant"]
+    assert [m.get("display_kind") for m in rows] == ["hidden"]

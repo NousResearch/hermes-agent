@@ -12,6 +12,7 @@ import queue
 import threading
 import time
 from agent.i18n import t
+from agent.turn_facade_lease import STOPPED_BEFORE_START_EXIT
 from agent.turn_failure_copy import failed_turn_notice
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, PARTIAL_FAILED_TURN_NOTICE
 from agent.session_activity import format_iteration_progress
@@ -43,6 +44,9 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+# How long a turn ended in setup waits for its message to be stored; the write itself is never dropped.
+_ENDED_SETUP_WRITE_WAIT_S = 5.0
 
 
 def _acp_launch(runner, source) -> bool:
@@ -611,25 +615,52 @@ class GatewayTurnPersistenceMixin:
             _user_entry["message_id"] = str(event.message_id)
         return _user_entry
 
-    async def _hmwa_persist_refused_follow_up(self, turn_ctx, result):
-        """Store a queued follow-up that ended before its agent was built (signed out meanwhile).
+    async def _hmwa_persist_unrun_turn(self, turn_ctx, result):
+        """Store the message of a turn that ended before its agent took it: one stopped before the model
+        was contacted, or a queued follow-up refused before its agent was built (signed out meanwhile).
 
-        Its result travels back to the handler of the message that opened the chain, which would write
-        THAT message again. A refused turn drains nothing, so it is always the last one of its chain."""
-        if not (turn_ctx._interrupt_depth and isinstance(result, dict) and result.get("failed")
-                and result.get("agent_persisted") is False):
+        A refused follow-up's result travels back to the handler of the message that opened the chain,
+        which would write THAT message again; it drains nothing, so it is always the last of its chain.
+        A stopped turn's handler may discard its result unwritten (/stop moved the run generation)."""
+        if not isinstance(result, dict) or result.get("agent_persisted") is not False:
             return
-        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        sid, message_id = turn_ctx.session_id, turn_ctx.inbound_message_id
+        stopped = result.get("turn_exit_reason") == STOPPED_BEFORE_START_EXIT
+        if not stopped and not (turn_ctx._interrupt_depth and result.get("failed")):
+            return
         text = turn_ctx.persist_user_message if turn_ctx.persist_user_message is not None else turn_ctx.message
         result["agent_persisted"] = True  # nothing is left for the opening message's handler
-        if not text or (message_id and await store.has_platform_message_id(sid, message_id)):
-            return
         row = {"role": "user", "content": text, "timestamp": turn_ctx.persist_user_timestamp or time.time(),
-               "display_kind": turn_ctx.persist_user_display_kind, "message_id": message_id,
+               "display_kind": turn_ctx.persist_user_display_kind, "message_id": turn_ctx.inbound_message_id,
                "display_metadata": turn_ctx.persist_user_display_metadata}
-        await store.append_to_transcript(sid, {key: value for key, value in row.items() if value})
-        await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(result))
+        await self._hmwa_store_unrun_message(
+            turn_ctx.session_id, {key: value for key, value in row.items() if value},
+            result["final_response"] if stopped else self._hmwa_failed_turn_notice(result), stopped=stopped)
+
+    async def _hmwa_store_unrun_message(self, sid, row, notice, *, stopped):
+        """The user row of a turn no agent ran, closed by *notice*: left open, it would be merged into the
+        next request."""
+        store, message_id = self.async_session_store, row.get("message_id")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if not row.get("content") or (message_id and await store.has_platform_message_id(sid, message_id)):
+            return
+        await store.append_to_transcript(sid, row)
+        await self._hmwa_close_failed_turn(sid, notice)
+        if stopped:
+            from gateway.session_results import execution_result
+            captured = (execution_result.get() or {}).get("result")
+            if isinstance(captured, dict):
+                captured["stored_notice"] = notice  # ``completion_payload``: the stored row says it
+
+    async def hmwa_keep_message_of_ended_setup(self, event, session_id, notice, *, stopped):
+        """A turn ended in setup (a Stop, or its deadline) keeps the message it accepted. Bounded: setup may
+        have hung on this same store, and the ended turn must still release its session."""
+        from gateway.response_filters import display_kind_for_event
+        from gateway.run_inbound_media import unprepared_user_text
+        text = unprepared_user_text(event)
+        prepared = self._PreparedTurn([], "", text, text, None, display_kind_for_event(event), session_id, "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        write = asyncio.ensure_future(self._hmwa_store_unrun_message(
+            session_id, self._hmwa_user_transcript_entry(event, prepared, time.time()), notice, stopped=stopped))
+        self._retain_background_task(write)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await asyncio.wait({write}, timeout=_ENDED_SETUP_WRITE_WAIT_S)
 
     async def _hmwa_persist_turn_transcript(
         self, *, event, source, session_entry, session_key, agent_result, agent_messages,

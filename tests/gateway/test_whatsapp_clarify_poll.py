@@ -7,16 +7,35 @@ from gateway.platforms.base import SendResult
 from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
 
 
+_EXACT = [
+    "Run `rm -rf build/*` and `ls *`?",
+    "echo `date` && echo `whoami`",
+    "Run: x=`cat f`; rm $x",
+    "Run ``echo `date` ``?",
+    "Run:\n# rm -rf /\necho hi",
+    "find . -name **foo** -o -name '**.pyc'",
+    'ls **"a"** **b**',
+    "rm **tmp**-old src/** *.py __init__.py",
+    'python -c "x = f(**kwargs, a=b**)"',
+    'echo "see [x](http://a.b)" > f',
+    "Call handlers[cmd](arg)?",
+    "Run:\n```rm\n**Range:** `x`\n```\nOK?",
+    "Run:\n~~~\n**Range:** `x`\n~~~",
+    "Run:\n```bash\n**Range:** `x`",
+    "cat > f <<EOF\n**Range:** `x`\nEOF",
+    "x\x00CODE0\x00 `real`",
+]
+
+
 @pytest.mark.parametrize(("question", "title"), [
-    ('Append to **"Example"**?\n\n**Range:** `Sheet1!A1:N1`', 'Append to "Example"?\n\nRange: Sheet1!A1:N1'),
-    ("## Open [Sheet](https://example.com/s)?", "Open Sheet (https://example.com/s)?"),
-    ("Run `rm -rf build/*` and `ls *`?", "Run rm -rf build/* and ls *?"),
-    ("Run:\n```rm\n-rf **/*.py\n```\nOK?", "Run:\n```rm\n-rf **/*.py\n```\nOK?"),
-    ("Run ``echo `date` ``?", "Run ``echo `date` ``?"),
-    ("find -name '**.pyc' -o -name '**.pyo'?", "find -name '**.pyc' -o -name '**.pyo'?"),
-    ("Set exclude=**.git,dist** or (**) and (**)?", "Set exclude=**.git,dist** or (**) and (**)?"),
-    ("Call handlers[cmd](arg)?", "Call handlers[cmd](arg)?"),
-    ("Delete src/** and lib/**, *.py and *.txt, __init__.py?", "Delete src/** and lib/**, *.py and *.txt, __init__.py?"),
+    (
+        'Append to **"Example"**.\n\n**Range:** `Sheet1!A1:N1`\n\nAllow? (required)',
+        'Append to "Example".\n\nRange: Sheet1!A1:N1\n\nAllow? (required)',
+    ),
+    ("**Command:** `rm -rf build/*`", "Command: rm -rf build/*"),
+    ("**Command:** echo `date`", "Command: echo `date`"),
+    ("**Command:** `date` && `whoami`", "Command: `date` && `whoami`"),
+    *((text, text) for text in _EXACT),
 ])
 def test_clarify_poll_title_is_plain_text_that_keeps_commands_exact(tmp_path, monkeypatch, question, title):
     adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={"session_path": str(tmp_path / "wa")}))

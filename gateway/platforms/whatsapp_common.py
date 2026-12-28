@@ -296,16 +296,12 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         return result
 
     def format_poll_question(self, content: str) -> str:
-        result, blocks = _stash(r"(`{2,})[\s\S]*?(?<!`)\1(?!`)", self._sanitize_outbound_text(content), "BLOCK")
-        result, codes = _stash(r"`[^`\n]+`", result, "CODE")
-        result = re.sub(r"(?<![^\s(])\*\*(?=[\w\"'\x00])([^*\n]*[^\s*/])\*\*(?![\w/*.][\w*])", r"\1", result)
-        result = re.sub(r"^#{1,6}\s+", "", result, flags=re.MULTILINE)
-        result = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"\1 (\2)", result)
-        for i, original in enumerate(codes):
-            result = result.replace(f"\x00CODE{i}\x00", original[1:-1])
-        for i, original in enumerate(blocks):
-            result = result.replace(f"\x00BLOCK{i}\x00", original)
-        return result.strip()
+        text = self._sanitize_outbound_text(content).strip()
+        if any(marker in text for marker in ("```", "~~~", "<<")):
+            return text
+        text = re.sub(r"^\*\*([^*`\n]+:)\*\* `([^`\n]+)`$", r"\1 \2", text, flags=re.MULTILINE)
+        text = re.sub(r"^\*\*([^*`\n]+:)\*\*(?=\s|$)", r"\1", text, flags=re.MULTILINE)
+        return re.sub(r"(?<= )\*\*(\"[^\"*`\n]+\")\*\*(?=[.,](?:\s|$))", r"\1", text)
 
 
 def locate_whatsapp_bridge_dir(project_root: Optional[Path] = None) -> Path:

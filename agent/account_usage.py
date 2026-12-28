@@ -390,10 +390,11 @@ def _resolve_codex_usage_credentials(
         # setup this returns a usable ``source="credential_pool"`` token. A refresh/network error must
         # propagate — the outer ``fetch_account_usage`` guard fails open (shows nothing this turn) rather
         # than reporting the wrong account.
-        resolve_kwargs = {"refresh_if_expiring": True}
-        if force_refresh:
-            resolve_kwargs["force_refresh"] = True
-        creds = resolve_codex_runtime_credentials(**resolve_kwargs)
+        creds = (
+            resolve_codex_runtime_credentials(refresh_if_expiring=True, force_refresh=True)
+            if force_refresh
+            else resolve_codex_runtime_credentials(refresh_if_expiring=True)
+        )
         account_id: Optional[str] = None
         try:
             tokens = _read_codex_tokens().get("tokens") or {}
@@ -857,7 +858,9 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey
     (``TimeoutError``), re-raise in the caller so ``fetch_account_usage`` fails open, names the
     cause, and prints no worker-thread traceback on ``/usage``."""
     from agent.deadline import run_bounded_sync
+    from hermes_sdk.models import AccountUsage
     from providers.base import ProviderProfile
+    from providers.model import usage_snapshot
 
     if api_key is not None and not isinstance(api_key, str):
         if not callable(api_key) or getattr(type(profile), "supports_callable_usage_key", False) is not True:
@@ -869,7 +872,8 @@ def _call_plugin_usage_hook(profile, base_url: Optional[str], api_key: _UsageKey
         PLUGIN_USAGE_HOOK_DEADLINE_S, label="plugin-account-usage")
     if bounded.timed_out:
         raise TimeoutError(f"provider usage hook exceeded {PLUGIN_USAGE_HOOK_DEADLINE_S:g}s")
-    return bounded.value
+    usage = bounded.value
+    return usage_snapshot(profile.name, usage) if isinstance(usage, AccountUsage) else usage
 
 
 def describe_fetch_error(exc: BaseException) -> str:

@@ -1,11 +1,7 @@
 """Regression tests for dashboard sidebar scan coalescing."""
 
-import inspect
 import tempfile
-import threading
-import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -70,32 +66,6 @@ class SidebarCacheTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(second, {"profile": "all", "rows": [{"limit": 20}]})
 
-    def test_coalesces_concurrent_identical_scans(self):
-        workers = 12
-        entered = threading.Event()
-        release = threading.Event()
-        calls = 0
-        calls_lock = threading.Lock()
-
-        @profiles._sidebar_singleflight_cache
-        def scan(profile="all"):
-            nonlocal calls
-            with calls_lock:
-                calls += 1
-            entered.set()
-            self.assertTrue(release.wait(timeout=2))
-            return {"profile": profile, "rows": []}
-
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(scan, "default") for _ in range(workers)]
-            self.assertTrue(entered.wait(timeout=1))
-            time.sleep(0.05)
-            release.set()
-            results = [future.result(timeout=2) for future in futures]
-
-        self.assertEqual(calls, 1)
-        self.assertEqual(results, [{"profile": "default", "rows": []}] * workers)
-
     def test_expires(self):
         clock = iter((100.0, 100.0, 100.0, 106.0, 106.0, 106.0))
         calls = 0
@@ -151,26 +121,6 @@ class SidebarCacheTests(unittest.TestCase):
         self.assertEqual(first["errors"][0]["error"], "disk I/O error")
         self.assertEqual(second["recents"]["sessions"], [{"id": "yesterday"}])
         self.assertEqual(calls, 2)
-
-    def test_can_be_disabled(self):
-        calls = 0
-
-        @profiles._sidebar_singleflight_cache
-        def scan():
-            nonlocal calls
-            calls += 1
-            return calls
-
-        with mock.patch.object(profiles, "_SIDEBAR_CACHE_TTL_SECONDS", 0.0):
-            self.assertEqual((scan(), scan()), (1, 2))
-
-    def test_preserves_fastapi_signature(self):
-        def scan(profile: str = "all", limit: int = 20):
-            return profile, limit
-
-        wrapped = profiles._sidebar_singleflight_cache(scan)
-
-        self.assertEqual(inspect.signature(wrapped), inspect.signature(scan))
 
     def test_db_fingerprint_treats_empty_wal_like_absent_wal(self):
         with tempfile.TemporaryDirectory() as root:

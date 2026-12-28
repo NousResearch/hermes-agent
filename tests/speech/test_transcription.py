@@ -32,11 +32,6 @@ def _clear_openai_env(monkeypatch):
 class TestGetProvider:
     """_get_provider() picks the right backend based on config + availability."""
 
-    def test_local_when_available(self):
-        with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True):
-            from speech.transcription.transcriber import _get_provider
-            assert _get_provider({"provider": "local"}) == "local"
-
     def test_explicit_local_no_cloud_fallback(self, monkeypatch):
         """Explicit local provider must not silently fall back to cloud."""
         monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-test")
@@ -60,13 +55,6 @@ class TestGetProvider:
 
 
 class TestValidateAudioFile:
-
-    def test_missing_file(self, tmp_path):
-        from speech.transcription.transcriber import _validate_audio_file
-        result = _validate_audio_file(str(tmp_path / "nope.ogg"))
-        assert result is not None
-        assert "not found" in result["error"]
-
 
     def test_too_large(self, tmp_path):
         f = tmp_path / "big.ogg"

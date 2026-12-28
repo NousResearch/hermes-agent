@@ -171,6 +171,8 @@ hermes curator ledger --skill my-skill --limit 50
 hermes curator rollback <entry-id>     # restore that one mutation's before-state
 ```
 
+After a successful single-entry rollback, use the printed `hermes curator rollback <entry-id>` command to undo it while that entry is retained. It points to the rollback itself, not the earlier safety snapshot: only the rollback records which files were brought back and need to be removed again. This reverses file changes, not folder creation. Empty subfolders may still prevent reusing the skill name. Check for newer edits first. Rolling back an entry replaces or removes affected files, including any later edits to them.
+
 Single-entry rollback restores exactly the files that mutation touched (and removes files it created) from the blob store — nothing else in the skills tree moves. Like whole-tree rollback, it takes a safety ledger entry of the current state first and **fails closed**: if the safety capture can't be written, nothing is changed. Because foreground deletes are ledgered too, `hermes curator rollback <entry-id>` can resurrect a hard-deleted skill.
 
 The ledger is telemetry, never a gate — if writing an entry fails, the mutation still goes through. Disable it with:
@@ -189,7 +191,7 @@ skills:
 
 ## Archive TTL purge
 
-Archived skills are kept forever by default. If you want `~/.hermes/skills/.archive/` bounded, set a TTL and purge explicitly — purging never runs automatically, and every purged skill is captured into the ledger (with blobs) first, so even a purge leaves an auditable, recoverable trail:
+Archived skills are kept forever by default. If you want `~/.hermes/skills/.archive/` bounded, set a TTL and purge explicitly — purging never runs automatically, and every purged skill is captured into the ledger (with blobs) first. If that undo entry cannot be saved or kept, the archive stays in place and the command exits nonzero. `hermes curator rollback <entry-id>` puts back the files the archive held. With `skills.ledger: false`, purge deletes without undo:
 
 ```yaml
 curator:

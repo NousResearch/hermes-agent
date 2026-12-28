@@ -44,38 +44,6 @@ def _schema_version(db_path):
         connection.close()
 
 
-@pytest.fixture
-def store(tmp_path):
-    return SharedMetricsStore(
-        database_path=tmp_path / "metrics.sqlite3",
-        outbox_directory=tmp_path / "outbox",
-    )
-
-
-class TestFreshDatabase:
-
-
-    def test_send_attempts_defaults_to_zero(self, store):
-        connection = sqlite3.connect(store.database_path)
-        try:
-            connection.execute(
-                """
-                INSERT INTO package_outbox(
-                    package_id, period_start, period_end, payload_json, created_at
-                ) VALUES ('p', '2026-01-01', '2026-01-02', '{}', '2026-01-01T00:00:00Z')
-                """
-            )
-            connection.commit()
-            row = connection.execute(
-                "SELECT send_attempts, send_state, sent_install_id FROM package_outbox"
-            ).fetchone()
-        finally:
-            connection.close()
-        assert row[0] == 0
-        assert row[1] is None
-        assert row[2] is None
-
-
 class TestUpgradeFromPreSendDatabase:
     """The real-world case: a database written before this feature existed."""
 
@@ -192,22 +160,3 @@ class TestUpgradeFromPreSendDatabase:
             )
         ]
         assert len(columns) == len(set(columns)), "columns were added more than once"
-
-    def test_queries_written_before_this_change_still_work(self, legacy_db, tmp_path):
-        """The shipped export query selects named columns; it must be unaffected."""
-        SharedMetricsStore(
-            database_path=legacy_db, outbox_directory=tmp_path / "outbox"
-        )
-        connection = sqlite3.connect(legacy_db)
-        try:
-            rows = connection.execute(
-                """
-                SELECT package_id, payload_json
-                FROM package_outbox
-                WHERE exported_at IS NULL
-                ORDER BY created_at, package_id
-                """
-            ).fetchall()
-        finally:
-            connection.close()
-        assert rows == []

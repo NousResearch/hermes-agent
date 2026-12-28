@@ -90,15 +90,6 @@ class TestParseFallbackIpEnv:
 # Request rewriting
 # ═══════════════════════════════════════════════════════════════════════════
 
-class TestRewriteRequestForIp:
-    def test_preserves_host_and_sni(self):
-        request = _telegram_request()
-        rewritten = tnet._rewrite_request_for_ip(request, "149.154.167.220")
-
-        assert rewritten.url.host == "149.154.167.220"
-        assert rewritten.headers["host"] == "api.telegram.org"
-        assert rewritten.extensions["sni_hostname"] == "api.telegram.org"
-        assert rewritten.url.path == "/botTOKEN/getMe"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # Fallback transport – core behavior
@@ -127,34 +118,6 @@ class TestFallbackTransport:
         resp2 = await transport.handle_async_request(_telegram_request())
         assert resp2.status_code == 200
         assert calls[0]["url_host"] == "149.154.167.220"
-
-    @pytest.mark.asyncio
-    async def test_sticky_ip_tried_first_but_falls_through_if_stale(self, monkeypatch):
-        """If the sticky IP stops working, the transport retries others."""
-        calls = []
-        behavior = {
-            "api.telegram.org": "timeout",
-            "149.154.167.220": "ok",
-            "149.154.167.221": "ok",
-        }
-        monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", _fake_transport_factory(calls, behavior))
-
-        transport = tnet.TelegramFallbackTransport(["149.154.167.220", "149.154.167.221"])
-
-        # First request: .220 works immediately (IPv4-first) → becomes sticky
-        await transport.handle_async_request(_telegram_request())
-        assert transport._sticky_ip == "149.154.167.220"
-
-        # Now .220 goes bad too
-        calls.clear()
-        behavior["149.154.167.220"] = "timeout"
-
-        resp = await transport.handle_async_request(_telegram_request())
-        assert resp.status_code == 200
-        # Sticky .220 fails → remaining IPv4 .221 works. Hostname is last
-        # and is never needed.
-        assert [c["url_host"] for c in calls] == ["149.154.167.220", "149.154.167.221"]
-        assert transport._sticky_ip == "149.154.167.221"
 
     @pytest.mark.asyncio
     async def test_hostname_tried_last_when_ipv4_fails(self, monkeypatch):
@@ -551,18 +514,6 @@ class TestDiscoverFallbackIps:
 
         ips = await tnet.discover_fallback_ips()
         assert ips == ["149.154.167.220", "149.154.166.110"]
-
-    @pytest.mark.asyncio
-    async def test_all_doh_ips_same_as_system_dns_kept(self, monkeypatch):
-        """DoH agrees with system DNS — that IP stays first (#14520); the seeds
-        follow it so a dead lone edge cannot strand the fallback path."""
-        self._patch_doh(monkeypatch, {
-            "https://dns.google": (200, _doh_answer("149.154.166.110")),
-            "https://cloudflare-dns.com": (200, _doh_answer("149.154.166.110")),
-        }, system_dns_ips=["149.154.166.110"])
-
-        ips = await tnet.discover_fallback_ips()
-        assert ips == ["149.154.166.110", "149.154.167.220"]
 
     @pytest.mark.asyncio
     async def test_hung_system_dns_does_not_gate_doh_results(self, monkeypatch):

@@ -369,8 +369,16 @@ Semantics are honest at-least-once:
 - Redelivery is bounded: 3 attempts, 24-hour freshness, then the row is
   abandoned. Delivered rows are pruned after 7 days.
 
-Disable with `gateway.delivery_ledger: false` in `config.yaml` (restores the
-old behavior: in-flight responses are lost on crash).
+Disable with `gateway.delivery_ledger: false` in `config.yaml`. Without the
+ledger the gateway cannot tell whether a response sent just before a crash
+reached the platform, and it never resends the stored text. Instead, if the
+interrupted turn started recently enough (1 hour by default, or twice
+`HERMES_AGENT_TIMEOUT` if that is longer) and the chat can be resumed (its
+platform is connected, the sender is still allowed, and the gateway is not
+caught in a restart loop), the next start makes at most one attempt to have
+the agent continue it. This is best effort, not a guaranteed answer: the chat
+may get a second answer without the "Recovered reply" label, or may never get
+the original answer.
 
 ### Session continuity
 
@@ -920,6 +928,12 @@ Once the gateway is running, use the `/platforms` slash command from any connect
 `/platforms list` shows whether each adapter is `running`, `paused` (manually), or `paused-by-breaker` (see below). Pausing keeps the adapter loaded and its background loops alive — incoming messages are dropped on the floor, but the connection itself stays open so resume is instant.
 
 See also the broader status summary command [`/platforms`](../../reference/slash-commands.md#info).
+
+### A platform still installing its dependencies at startup
+
+When an enabled platform's dependencies are missing at gateway start, its install runs in the background and the other platforms connect without waiting for it. Until the install finishes, `/platforms list` and `hermes status` show that platform as `retrying` (0 attempts). When the install succeeds, the platform connects by itself; when it fails, the platform is flagged as needing attention (the gateway log names the missing requirement), and the install is retried when that profile is rescanned or the gateway restarts. Installs run one at a time. A platform you `/platforms pause` while it installs stays paused after the install; `/platforms resume <name>` starts it.
+
+On a multiplexing gateway, a served profile's platform installs in the background the same way, and its runtime status is recorded under `<profile>:<platform>`. `/platforms list`, `pause` and `resume` act on the gateway's own profile only. To keep a served profile's platform from connecting once its install finishes, set `platforms.<name>.enabled: false` in that profile's `config.yaml`.
 
 ### Disabling a platform whose credentials are still in `.env`
 

@@ -798,6 +798,12 @@ export const ko: Translations = {
     logTruncated: "(마지막 100 KB 표시 중 — 전체 로그 위치: ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `${name}에 대한 이전 로그인을 계속 사용 중입니다.`,
+    keep: "유지",
+    signOut: "로그아웃",
+    signedOut: (name: string) => `${name}에서 로그아웃했습니다.`,
+  },
   channelsCatalog: {
     title: "설치 가능",
     hint: "Hermes 플러그인 카탈로그의 메시징 플랫폼입니다. 설치하면 플러그인이 추가되고 활성화된 뒤 설정이 열립니다.",

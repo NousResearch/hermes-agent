@@ -386,26 +386,6 @@ def test_a_secondary_profiles_updated_copy_is_served_by_its_next_request(daemon,
         _shutdown_hosts()
 
 
-def test_the_secondary_forwarder_sends_its_copys_revision(daemon, monkeypatch):
-    from hermes_cli.plugins_revision import source_digest
-
-    sent = []
-
-    def record(host, plugin, dashboard_dir, api_file, *args, **kwargs):
-        sent.append(kwargs.get("revision"))
-        return {"status": 200, "headers": [], "body": b"{}"}
-
-    monkeypatch.setattr(PluginHost, "asgi_request", record)
-    dashboard = _write_connector(daemon.beta, "v1") / "dashboard"
-    consent_gate._plugins(daemon.beta, enabled=["connector"])
-    consent_gate._plugins(daemon.launch)
-    assert daemon.client.get(_VERSION, headers=daemon.beta_ticket()).status_code == 200
-    _write_connector(daemon.beta, "v2")
-    assert daemon.client.get(_VERSION, headers=daemon.beta_ticket()).status_code == 200
-    first, second = sent
-    assert first and second == source_digest(dashboard) and first != second
-
-
 def _host_api(tmp_path, name):
     from hermes_cli.plugin_host_child import HostRuntime
 

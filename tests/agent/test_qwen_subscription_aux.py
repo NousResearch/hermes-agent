@@ -121,12 +121,22 @@ def test_fallback_forwards_refused_bearer(sub_env, monkeypatch):
         provider="qwen-subscription", base_url=QWEN_SUBSCRIPTION_BASE_URL,
         model="qwen4-max", api_mode="chat_completions",
     )
+    from agent.auxiliary_fallback_recovery import candidate_ladder
+    client = SimpleNamespace(api_key=refused)
+    ladder = candidate_ladder(
+        client, {}, destination, lambda p, c, m, base_url=None: (destination, {}),
+        task="compression", fb_label="qwen-subscription", async_mode=False,
+        provider="qwen-subscription", pins=(QWEN_SUBSCRIPTION_BASE_URL, True),
+    )
+    step = next(ladder)
+    assert step.kind == "attempt"
+    failure = aux.aux_errors.Failure(
+        _auth_error(), aux.aux_errors.classify_attempt(_auth_error(), "qwen-subscription"))
     with patch.object(aux, "_get_cached_client", lambda *a, **k: (None, None)):
-        _fb_provider, _retry = aux._plan_fallback_auth_retry(
-            destination, lambda p, c, m: (destination, {}), async_mode=False,
-            failed_api_key=refused,
-        )
-    assert seen["rejected"] == refused
+        with pytest.raises(StopIteration) as stop:
+            ladder.send((None, failure, ()))
+    assert stop.value.value is None
+    assert seen == {"reason": "auxiliary_unauthorized", "rejected": refused}
 
 
 def test_rebuilt_retry_carries_refreshed_token(sub_env):

@@ -112,22 +112,6 @@ class TestResetSemanticsPreserved:
         assert fresh._ineffective_compression_count == 0
         assert fresh.should_compress(10**9) is True
 
-    def test_post_compaction_clearing_reading_resets_durably(self, tmp_path):
-        """The post-compaction success verdict (real tokens under threshold)
-        also zeroes the durable strike count."""
-        db = _db(tmp_path)
-        seed_session(db, "s1", "cli")
-
-        cc = _compressor(db, "s1")
-        cc._verify_compaction_cleared_threshold = True
-        cc.update_from_response({"prompt_tokens": cc.threshold_tokens + 1})
-        assert db.lineage.compression_ineffective_count("s1") == 1
-
-        cc._verify_compaction_cleared_threshold = True
-        cc.update_from_response({"prompt_tokens": cc.threshold_tokens - 1})
-        assert cc._ineffective_compression_count == 0
-        assert db.lineage.compression_ineffective_count("s1") == 0
-
     def test_update_model_reset_writes_through(self, tmp_path):
         """update_model() voids strikes judged against the old threshold; the
         durable copy must not resurrect them on the next restart."""

@@ -61,6 +61,7 @@ export interface MintGatewayWsTicketDeps {
   ensureNativeAccessToken: OauthRestRequestDeps<unknown>['ensureNativeAccessToken']
   fetchJson: (url: string, token: string | null, options: any) => Promise<any>
   fetchJsonViaOauthSession: (url: string, options: any) => Promise<any>
+  onCookieTicket?: () => void
   /** Whether *baseUrl* is a Hermes Cloud machine (main: a Cloud host, a portal binding, a saved or
    *  gateway-synced Cloud row). Only those take a user open's single cold-start mint; `wake` alone
    *  marks any user open, so other gateways keep their transient retries. */
@@ -187,7 +188,11 @@ export async function mintGatewayWsTicket(
   }
 
   const mintWithBearer = (bearer: string) => ticketFrom(deps.fetchJson(url, null, { ...options, bearer }))
-  const requestWithCookie = () => ticketFrom(deps.fetchJsonViaOauthSession(url, options))
+  const requestWithCookie = async () => {
+    const ticket = await ticketFrom(deps.fetchJsonViaOauthSession(url, options))
+    deps.onCookieTicket?.()
+    return ticket
+  }
 
   return requestWithOauthFallback(baseUrl, {
     ensureNativeAccessToken: deps.ensureNativeAccessToken,

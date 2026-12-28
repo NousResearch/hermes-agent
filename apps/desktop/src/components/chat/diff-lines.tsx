@@ -7,6 +7,7 @@ import { chunkLines, type LineChunk, useFixedRowWindow } from '@/components/chat
 import { exceedsHighlightBudget, SHIKI_THEME } from '@/components/chat/shiki-highlighter'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useSeenOnce } from '@/hooks/use-seen-once'
+import { stripDiffFileHeaders } from '@/lib/diff-headers'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { cn } from '@/lib/utils'
 
@@ -89,57 +90,20 @@ function stripDiffMarker(line: string): string {
   return line
 }
 
-// Git-style unified diffs arrive with a file-header preamble — `diff --git`,
-// `index …`, `--- a/path`, `+++ b/path`, and Hermes' own `a/path → b/path`
-// arrow line. That preamble just repeats the path (which the tool row already
-// shows) and reads especially badly for absolute paths (`a//Users/…`). Strip
-// the leading header zone up to the first hunk.
-const DIFF_HEADER_PREFIXES = [
-  'diff --git',
-  'index ',
-  '--- ',
-  '+++ ',
-  'similarity ',
-  'rename ',
-  'new file',
-  'deleted file'
-]
-
-function isArrowHeaderLine(line: string): boolean {
-  const trimmed = line.trim()
-
-  return trimmed.includes('→') && /^\S.*→\s*\S+$/.test(trimmed) && !/^[+\-@]/.test(trimmed)
-}
-
-/** Exported for tests. */
-export function stripDiffFileHeaders(diff: string): string {
-  const lines = diff.split('\n')
-  let start = 0
-
-  for (; start < lines.length; start += 1) {
-    const line = lines[start]
-
-    if (line.startsWith('@@')) {
-      break
-    }
-
-    if (line.trim() === '' || isArrowHeaderLine(line) || DIFF_HEADER_PREFIXES.some(prefix => line.startsWith(prefix))) {
-      continue
-    }
-
-    break
-  }
-
-  return lines.slice(start).join('\n')
-}
+/** Re-exported so existing importers keep working; the logic lives in the pure helper. */
+export { stripDiffFileHeaders }
 
 function parseHunks(diff: string): ParsedHunk[] {
   const hunks: ParsedHunk[] = []
   let active: null | ParsedHunk = null
+  // Lines the hunk header still promises on each side. Within them the first character is the marker, so a
+  // removed `---` rule is a removal, not a file header.
+  let oldLeft = 0
+  let newLeft = 0
 
   for (const line of stripDiffFileHeaders(diff).split('\n')) {
     if (line.startsWith('@@')) {
-      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
+      const match = /@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
 
       if (!match) {
         active = null
@@ -147,7 +111,9 @@ function parseHunks(diff: string): ParsedHunk[] {
         continue
       }
 
-      active = { oldStart: Number(match[1]), newStart: Number(match[2]), lines: [] }
+      active = { oldStart: Number(match[1]), newStart: Number(match[3]), lines: [] }
+      oldLeft = Number(match[2] ?? 1)
+      newLeft = Number(match[4] ?? 1)
       hunks.push(active)
 
       continue
@@ -157,7 +123,17 @@ function parseHunks(diff: string): ParsedHunk[] {
       continue
     }
 
-    active.lines.push({ kind: diffKind(line), text: stripDiffMarker(line) })
+    if (line.startsWith('-') && oldLeft > 0) {
+      active.lines.push({ kind: 'remove', text: line.slice(1) })
+      oldLeft -= 1
+    } else if (line.startsWith('+') && newLeft > 0) {
+      active.lines.push({ kind: 'add', text: line.slice(1) })
+      newLeft -= 1
+    } else {
+      active.lines.push({ kind: diffKind(line), text: stripDiffMarker(line) })
+      oldLeft -= 1
+      newLeft -= 1
+    }
   }
 
   return hunks
@@ -283,6 +259,7 @@ export function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolea
       {lines.map((line, index) => (
         <span
           className={cn(DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind], !syntax && DIFF_KIND_TEXT[line.kind])}
+          data-find-row={index}
           key={`${index}-${line.text}`}
         >
           {line.text || ' '}
@@ -343,7 +320,11 @@ function PreviewDiffRows({
             const rowTokens = tokens?.[index] ?? []
 
             return (
-              <span className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])} key={`${index}-${line.text}`}>
+              <span
+                className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])}
+                data-find-row={index}
+                key={`${index}-${line.text}`}
+              >
                 {rowTokens.length > 0
                   ? rowTokens.map((token, tokenIndex) => (
                       <span key={`${tokenIndex}-${token.offset}`} style={tokenStyle(token)}>
@@ -440,7 +421,11 @@ function TokenizedDiffBody({
         const rowTokens = tokens[index] ?? []
 
         return (
-          <span className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])} key={`${index}-${line.text}`}>
+          <span
+            className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])}
+            data-find-row={index}
+            key={`${index}-${line.text}`}
+          >
             {rowTokens.length > 0
               ? rowTokens.map((token, tokenIndex) => (
                   <span key={`${tokenIndex}-${token.offset}`} style={tokenStyle(token)}>
@@ -590,8 +575,15 @@ export function FileDiffPanel({
   )
 
   const lineChunks = React.useMemo(() => chunkLines(lines, PREVIEW_CHUNK_LINES), [lines])
+  // Find-in-page searches every row of the full-file preview diff, not just the
+  // mounted window. Same text each row renders (an empty row shows a space).
+  const findRows = React.useMemo(
+    () => (showLineNumbers ? lines.map(line => line.text || ' ') : undefined),
+    [lines, showLineNumbers]
+  )
 
   const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
+    findRows,
     overscanRows: PREVIEW_OVERSCAN_LINES,
     rowPx: PREVIEW_LINE_PX,
     rowsPerChunk: PREVIEW_CHUNK_LINES,

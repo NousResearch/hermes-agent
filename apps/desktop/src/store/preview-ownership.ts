@@ -10,8 +10,11 @@
 
 import { atom, computed } from 'nanostores'
 
+import { desktopFsRequestRouteKey } from '@/lib/desktop-fs'
+
 import type { PreviewTab } from './preview'
 import { normalizeProfileKey } from './profile'
+import { roomPageOwner } from './room-views'
 import { $activeSessionId, $sessions, sessionMatchesStoredId } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 
@@ -75,22 +78,31 @@ function tabVisibleTo(
  *  (no profile) is a request from the chat on screen: the viewed bucket's
  *  pins. */
 export type PreviewOwner =
-  null | string | { profile?: null | string; runtimeId: null | string; sessionId: null | string }
+  | null
+  | string
+  | { ownOnly?: boolean; profile?: null | string; runtimeId: null | string; sessionId: null | string }
 
 export interface OwnerIdentity {
+  /** Leave out the pins of other chats: a chat tab working in the background
+   *  must not reach a pinned page the user may be using in another chat. */
+  ownOnly?: boolean
   /** Normalized profile whose pins the owner shares; null = the view's. */
   profile: null | string
+  /** Set when a group-chat bot asks (`roomPageOwner`). */
+  room?: string
   runtimeId: null | string
   sessionId: null | string
 }
 
 export function ownerIdentity(owner: PreviewOwner): OwnerIdentity {
   if (owner === null || typeof owner !== 'object') {
-    return { profile: null, runtimeId: null, sessionId: owner }
+    return { profile: null, room: roomPageOwner(owner), runtimeId: null, sessionId: owner }
   }
 
   return {
+    ownOnly: owner.ownOnly,
     profile: owner.profile ? normalizeProfileKey(owner.profile) || 'default' : null,
+    room: roomPageOwner(owner.runtimeId, owner.sessionId),
     runtimeId: owner.runtimeId,
     sessionId: owner.sessionId
   }
@@ -124,16 +136,33 @@ function ownsTab(tab: PreviewTab, who: OwnerIdentity, inView: boolean): boolean 
 }
 
 /** `who`'s tabs in bucket `key`: its own, plus the bucket's pins when it is
- *  `who`'s profile. `viewKey` is the bucket on screen. */
+ *  `who`'s profile (never under `ownOnly`). `viewKey` is the bucket on screen.
+ *  A group chat's page is pinned only to be seen: that group chat's bot reaches
+ *  it and no other page, and no other chat reaches it. */
 export function bucketTabsFor(
   tabs: readonly PreviewTab[],
   who: OwnerIdentity,
   key: string,
   viewKey: string
 ): PreviewTab[] {
-  const sharesPins = key === (who.profile ?? viewKey)
+  const sharesPins = !who.ownOnly && key === (who.profile ?? viewKey)
 
-  return tabs.filter(tab => (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
+  return tabs.filter(tab =>
+    tab.room || who.room ? tab.room === who.room : (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey)
+  )
+}
+
+/** The machine and profile a file opened for `sessionId` is read from and saved to. */
+export function previewFileMachine(sessionId: null | string | undefined): string {
+  return desktopFsRequestRouteKey({ sessionScope: { sessionId: currentSessionId(sessionId) } })
+}
+
+/** The tabs a file opened for `sessionId` may reuse. A pin is shared by every
+ *  chat, but the same path on another machine is another file. */
+export function tabsOnSameMachine(tabs: readonly PreviewTab[], sessionId: null | string | undefined): PreviewTab[] {
+  const machine = previewFileMachine(sessionId)
+
+  return tabs.filter(tab => !tab.pinned || previewFileMachine(tab.sessionId) === machine)
 }
 
 /** The primary's selection names a session the list already holds — one being

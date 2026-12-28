@@ -47,9 +47,15 @@ class AuthRefresh:
 
 def key_was_judged(classified: Any) -> bool:
     """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
-    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), so no
-    refresh is due for it."""
-    return classified.reason is not FailoverReason.timeout
+    connect failure (``timeout``, #154682) or an auth edge's wrapped upstream 429/5xx (``rate_limit``,
+    ``overloaded``, ``server_error``) never tested the key, so no refresh is due for it; a forced one
+    would redeem a single-use refresh token for a failure the credential never had."""
+    return classified.reason not in _NOT_A_CREDENTIAL_VERDICT
+
+
+_NOT_A_CREDENTIAL_VERDICT = frozenset({
+    FailoverReason.timeout, FailoverReason.rate_limit, FailoverReason.overloaded, FailoverReason.server_error,
+})
 
 
 def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:

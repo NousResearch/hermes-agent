@@ -421,12 +421,17 @@ _SSH_BATCH_CHOICE_RE = re.compile(r"(?:^|\s)-batch(?:\s|$)|batchmode", re.IGNORE
 
 
 def _with_batch_flag(command: str) -> str:
-    """*command* with its client's no-prompt flag inserted right after the executable."""
+    """*command* with its client's no-prompt flag inserted right after the executable. A command that
+    starts the client through another program (``env X=1 ssh``, ``SSH_AUTH_SOCK=... ssh``) is left
+    alone: that program would take the flag as its own option and every fetch would fail."""
     match = _SSH_EXECUTABLE_RE.match(command)
     if not match or _SSH_BATCH_CHOICE_RE.search(command):
         return command
     name = re.split(r"[/\\]", next(g for g in match.groups() if g))[-1]
-    flag = "-batch" if _PLINK_NAME_RE.match(name) else "-o BatchMode=yes"
+    plink = _PLINK_NAME_RE.match(name)
+    if not plink and name.lower() not in {"ssh", "ssh.exe"} and command[match.end():].strip():
+        return command
+    flag = "-batch" if plink else "-o BatchMode=yes"
     return f"{command[:match.end()]} {flag}{command[match.end():]}"
 
 

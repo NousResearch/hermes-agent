@@ -234,6 +234,10 @@ class TestNoninteractiveGitEnv:
             r'"C:\Program Files\PuTTY\plink.exe" -batch')
         assert pin(noninteractive_git_env({"GIT_SSH": "/usr/bin/ssh"})) == "/usr/bin/ssh -o BatchMode=yes"
 
+    @pytest.mark.parametrize("command", ["SSH_AUTH_SOCK=/run/agent ssh -i k", "env X=1 ssh -i k", "nice ssh"])
+    def test_ssh_started_through_another_program_is_left_alone(self, command):
+        assert noninteractive_git_env({"GIT_SSH_COMMAND": command})["GIT_SSH_COMMAND"] == command
+
 
 # ---------------------------------------------------------------------------
 # 2. Real-git E2E: 401 remote fails fast instead of prompting

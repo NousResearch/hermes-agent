@@ -1028,6 +1028,8 @@ def test_missing_id_write_surfaces_report_failure(backend, scope_a):
 def test_resolve_session_id_prefixes(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("abc-one"))
+    # CONTRACT: an empty reference names no session, even when the store holds exactly one.
+    assert store_a.sessions.resolve_id("") is None
     store_a.sessions.create(_new("abd-two"))
     # CONTRACT: exact ids resolve; a unique prefix resolves; an ambiguous prefix returns None.
     assert store_a.sessions.resolve_id("abc-one") == "abc-one"

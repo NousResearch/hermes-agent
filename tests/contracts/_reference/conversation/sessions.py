@@ -671,6 +671,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
     def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
         scope = self._backend.scope
         table = self._table(scope)
+        if not id_or_prefix:
+            return None
         if id_or_prefix in table:
             return SessionId(id_or_prefix)
         # The store's prefix LIKE folds ASCII case.

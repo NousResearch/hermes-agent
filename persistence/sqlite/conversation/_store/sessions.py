@@ -874,7 +874,10 @@ def get_recent_session_model_route(holder: StoreHolder, session_id: str) -> Opti
 
 
 def resolve_session_id(holder: StoreHolder, session_id_or_prefix: str) -> Optional[str]:
-    """Exact id, else the single unambiguous prefix match, else None."""
+    """Exact id, else the single unambiguous prefix match, else None. An empty string names nothing:
+    as a prefix it matches every row, so a store holding one session would resolve to it."""
+    if not session_id_or_prefix:
+        return None
     exact = get_session(holder, session_id_or_prefix)
     if exact:
         return exact["id"]

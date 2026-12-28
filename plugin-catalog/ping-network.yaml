@@ -1,0 +1,17 @@
+name: ping-network
+title: Ping Network
+repo: https://github.com/ping-network/web-scraping-skills
+sha: "9984deea14d17e8dca1296dfafcc602f70d16353"
+description: "Read public web pages as Markdown or HTML through Ping Network's hosted MCP server, with JavaScript rendering and a choice of country. Adds four skills: scrape-web-page, web-pages-to-csv, compare-page-by-country and residential-proxy-setup. MCP server URL: https://scraper.pingnetwork.io/mcp. Works without an account for up to 25 pages a day per IP address; more pages need an API key that the user adds in config.yaml. Disclosure: connects to Ping Network's hosted MCP server at `scraper.pingnetwork.io` and sends it the page addresses and options the agent asks it to read. Ping Network stores the full page address, country, result, size and time of each request, plus the caller's IP address when no key is used or the account and key ID when one is, for 30 days without a key and 90 days with one. Installing the plugin runs no code. For long page lists web-pages-to-csv includes a Python script that the agent shows before running it. The plugin stores no credentials and sends no telemetry."
+maintainer: ping-network
+tier: community
+category: web
+requires_hermes: ">=1.0.4"
+docs_url: "https://docs.pingnetwork.io/scraping/mcp"
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

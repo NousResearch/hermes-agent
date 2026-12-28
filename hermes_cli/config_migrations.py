@@ -1104,6 +1104,21 @@ def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "Set voice.gpt_live.model: gpt-live-1.1 to pin the older model everywhere.")
 
 
+def _migrate_to_63(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 62 → 63: a paste stays ordinary text up to 50 lines / 10,000 characters. Full-config saves wrote the
+    # old defaults out, so each saved value still equal to its old default moves; any other (0 = never) is the user's.
+    moved = []
+    for key, old, new in (("paste_collapse_threshold", 5, 50), ("paste_collapse_threshold_fallback", 5, 50),
+                          ("paste_collapse_char_threshold", 2000, 10_000)):
+        if config.get(key) == old:
+            config[key] = new
+            moved.append(f"{key}={new} (was: {old})")
+    if moved:
+        _record(results, quiet, ", ".join(moved),
+                "  ✓ Longer pastes now stay as text in the input (up to 50 lines or 10,000 characters). To choose your "
+                "own limits: hermes config set paste_collapse_threshold / paste_collapse_char_threshold")
+
+
 _LSP_DEFAULTS = (
     ("enabled", True, False, "disabled automatic language servers",
      "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
@@ -1304,6 +1319,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (61, _migrate_to_61),
     # 61 → 62: the seeded Gemini TTS model retires 2027-01-30; follow the 3.8 default (see _migrate_to_62).
     (62, _migrate_to_62),
+    # 62 → 63: saved old paste-collapse limits follow the larger defaults (see _migrate_to_63).
+    (63, _migrate_to_63),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

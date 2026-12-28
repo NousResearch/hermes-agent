@@ -93,9 +93,9 @@ hermes config set cron.output_retention 100
 | `display.turn_completion_explainer` | `true` | 说明回合为何没有正常的文本回复。 |
 | `display.user_message_preview.first_lines` | `2` | 缩略用户消息时保留的开头行数。 |
 | `display.user_message_preview.last_lines` | `2` | 缩略用户消息时保留的末尾行数。 |
-| `paste_collapse_char_threshold` | `2000` | 输入框折叠长粘贴内容的字符阈值。 |
-| `paste_collapse_threshold` | `5` | 折叠多行粘贴内容的行数阈值。 |
-| `paste_collapse_threshold_fallback` | `5` | 备用粘贴检测器的行数阈值。 |
+| `paste_collapse_char_threshold` | `10000` | 终端中粘贴内容达到此字符数时，会变为文件引用，而不是以文本形式保留在输入框中。`0` 表示关闭此检查。 |
+| `paste_collapse_threshold` | `50` | 按行数进行的同一检查。`0` 表示关闭。 |
+| `paste_collapse_threshold_fallback` | `50` | 用于不支持括号粘贴（bracketed paste）的终端的行数检查。`0` 表示关闭。 |
 
 ## 消息与网关行为
 

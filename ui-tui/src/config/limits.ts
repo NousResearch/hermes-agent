@@ -1,5 +1,10 @@
 export const LARGE_PASTE = { lines: 5 }
 
+// A paste reaching either limit becomes a chip; below both it stays as text. Mirrors the
+// paste_collapse_* defaults in hermes_cli/config_defaults.py; keep them equal.
+export const DEFAULT_PASTE_COLLAPSE_LINES = 50
+export const DEFAULT_PASTE_COLLAPSE_CHARS = 10_000
+
 export const LIVE_RENDER_MAX_CHARS = 16_000
 export const LIVE_RENDER_MAX_LINES = 240
 

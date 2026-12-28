@@ -93,9 +93,9 @@ The second command changes the number of saved output files per job. Use `hermes
 | `display.turn_completion_explainer` | `true` | Explain why a turn ended without a normal text reply. |
 | `display.user_message_preview.first_lines` | `2` | Lines retained at the beginning of a shortened user message. |
 | `display.user_message_preview.last_lines` | `2` | Lines retained at the end of a shortened user message. |
-| `paste_collapse_char_threshold` | `2000` | Character threshold for collapsing a long paste in the composer. |
-| `paste_collapse_threshold` | `5` | Line threshold for collapsing a multi-line paste. |
-| `paste_collapse_threshold_fallback` | `5` | Line threshold for the fallback paste detector. |
+| `paste_collapse_char_threshold` | `10000` | A terminal paste with this many characters becomes a file reference instead of staying as text in the input. `0` turns this check off. |
+| `paste_collapse_threshold` | `50` | The same check by number of lines. `0` turns it off. |
+| `paste_collapse_threshold_fallback` | `50` | The line check for terminals without bracketed paste. `0` turns it off. |
 
 ## Messaging and gateway behavior
 

@@ -8,6 +8,41 @@ this session's toolsets: the same text on the classic CLI, Ink and every other l
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+# The route's existing entry, pinned by a nonlocal viewer's read (``slash.exec`` /status, /context,
+# /usage on a messaging-owned session): inspecting must not reset a suspended session or bump its
+# activity clock, which ``get_or_create_session`` does for the owning chat's own commands.
+_PINNED_SESSION_ENTRY: ContextVar = ContextVar('pinned_session_entry', default=None)
+
+
+@contextmanager
+def pinned_session_entry(entry):
+    """Serve *entry* (an existing ``SessionEntry``; None = no pin) to read handlers."""
+    token = _PINNED_SESSION_ENTRY.set(entry)
+    try:
+        yield
+    finally:
+        _PINNED_SESSION_ENTRY.reset(token)
+
+
+def current_pinned_session_entry():
+    """Return the active pinned ``SessionEntry``, or None outside a viewer read."""
+    return _PINNED_SESSION_ENTRY.get()
+
+
+async def read_session_entry(async_store, source):
+    """The session a read reports on: the viewer's pinned route entry, else the chat's own."""
+    pinned = _PINNED_SESSION_ENTRY.get()
+    return pinned if pinned is not None else await async_store.get_or_create_session(source)
+
+
+def transcript_estimate(history) -> tuple[int, int]:
+    """``(approx_tokens, message_count)`` over the user/assistant messages of a transcript."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+    msgs = [m for m in history if m.get("role") in {"user", "assistant"} and m.get("content")]
+    return estimate_messages_tokens_rough(msgs), len(msgs)
 
 
 def _enabled_toolsets(authority, policy, source):

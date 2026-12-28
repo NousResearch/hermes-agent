@@ -671,7 +671,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     runner = authority.runner
     prompt = None
     # Use the registry's existing busy contract, not a local approximation.
-    from gateway.slash_commands_status import pinned_session_entry
+    from gateway.session_info_reads import pinned_session_entry
     with (_profile_runtime_scope(home), _session_workspace(runner, live.source), capture() as sink,
           _accepting(before), pinned_session_entry(pinned)):
         if authority._handle(ref).execution_state != 'idle':

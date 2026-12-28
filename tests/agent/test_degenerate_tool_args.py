@@ -2,6 +2,8 @@
 error (both wires retry it) instead of streaming until the output cap."""
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
@@ -77,3 +79,63 @@ def test_responses_retry_marks_and_forgets_the_text_streamed_before_the_cut():
     assert (first, second) == ("Checking.", "Checking.") and "reconnecting" in notice
     assert agent._current_streamed_assistant_text == "Checking."
     assert "".join(agent._codex_streamed_text_parts) == "Checking."
+
+
+class _RunawayWire:
+    """OpenAI-wire SSE server whose every reply is a tool call degenerating into whitespace."""
+
+    def __init__(self):
+        wire = self
+        self.requests = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("content-length", 0)))
+                if not self.path.endswith("/chat/completions"):
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                wire.requests += 1
+                self.send_response(200)
+                self.send_header("content-type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for args in RUNAWAY:
+                        call = {"index": 0, "id": "call_1", "type": "function",
+                                "function": {"name": "terminal", "arguments": args}}
+                        chunk = {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                                 "choices": [{"index": 0, "delta": {"tool_calls": [call]}, "finish_reason": None}]}
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                except OSError:
+                    pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+
+@pytest.fixture
+def runaway_wire():
+    wire = _RunawayWire()
+    yield wire
+    wire.server.shutdown()
+    wire.server.server_close()
+
+
+def test_a_turn_that_always_degenerates_reconnects_once_per_attempt_and_names_the_cause(runaway_wire, monkeypatch):
+    monkeypatch.setattr("agent.chat_completion_helpers._wait_stream_retry_backoff", lambda *_a, **_k: True)
+    agent = AIAgent(
+        api_key="test-key", base_url=runaway_wire.base_url, model="m", provider="custom",
+        platform="cli", quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=1,
+    )
+    agent._api_max_retries = 2
+    result = agent.run_conversation("hi")
+    assert result["failed"] is True
+    # Two turn-level attempts, each with one reconnect.
+    assert runaway_wire.requests == 4
+    reply = result["final_response"]
+    assert "whitespace" in reply.split("\n")[0]
+    assert "didn't answer" not in reply and "hermes fallback add" not in reply

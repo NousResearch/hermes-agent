@@ -14,6 +14,7 @@ import time
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
+from agent.repetition_guard import DegenerateToolArgumentsError
 from agent.stream_max_lifetime import StreamLifetimeExceeded
 from hermes_constants import display_hermes_home
 from persistence.conversation.messages import (
@@ -463,7 +464,11 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
     """Chat copy once retries + fallback are exhausted (``max_retries_exhausted_result``). A rate
     limit whose reset window is known names it: an 8.6h plan quota is not "wait a minute" (#89401).
     A stream cut by ``agent.stream_max_lifetime`` names the setting: the provider was responding,
-    so neither waiting nor a backup provider helps."""
+    so neither waiting nor a backup provider helps. Tool arguments that degenerated into whitespace
+    are model output, so the copy names that instead of an outage."""
+    if isinstance(error, DegenerateToolArgumentsError):
+        return ("The model kept sending a tool call whose arguments turned into endless whitespace, so that call "
+                "was not run. Send /retry, or switch models with /model if it keeps happening.")
     if isinstance(error, StreamLifetimeExceeded):
         return (f"The response was still streaming when agent.stream_max_lifetime ({error.cap:g}s) cut it, "
                 f"on all {attempts} attempts. Raise agent.stream_max_lifetime, or set it to 0 to turn the "

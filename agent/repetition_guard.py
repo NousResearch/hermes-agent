@@ -243,3 +243,9 @@ class ToolArgsWhitespaceWatch:
                     self._in_string = False
             elif ch == '"':
                 self._in_string = True
+
+
+def stream_retry_budget(error: BaseException, max_retries: int) -> int:
+    """Reconnects a failed stream may spend. A degenerate tool call gets one: the connection was
+    fine, a resend is only a fresh sample, and the turn-level retry multiplies whatever is spent here."""
+    return min(max_retries, 1) if isinstance(error, DegenerateToolArgumentsError) else max_retries

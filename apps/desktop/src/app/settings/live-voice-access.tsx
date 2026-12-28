@@ -266,6 +266,16 @@ function readinessLabel(kinds: ReturnType<typeof useVoiceKindsCopy>, ready: bool
   return onNous ? kinds.readyNous : kinds.ready
 }
 
+/** Inside an engine's own card the card already draws the frame and the name. */
+function rowFrame(compact: boolean, mode: LiveEngineMode, name: string) {
+  return compact
+    ? { frame: { className: 'grid gap-1 text-sm' }, title: null }
+    : {
+        frame: { className: 'grid gap-1 rounded-md border px-3 py-2 text-sm', 'data-engine': mode },
+        title: <span className="shrink-0 font-medium whitespace-nowrap">{name}</span>
+      }
+}
+
 function EngineAccessRow({
   authFor,
   compact,
@@ -290,15 +300,13 @@ function EngineAccessRow({
   const authModes = LIVE_AUTH_MODES.filter(value => value !== 'nous' || nousRoute)
   const authLabels = authModeLabels(c, vendor, nousRoute)
   const badge = readinessLabel(kinds, ready, nousRoute && nextLiveCredential(auth, held) === 'nous')
+  const { frame, title } = rowFrame(compact, mode, engineShortName(c, mode))
 
   return (
-    <div
-      className={compact ? 'grid gap-1 text-sm' : 'grid gap-1 rounded-md border px-3 py-2 text-sm'}
-      data-engine={compact ? undefined : mode}
-    >
+    <div {...frame}>
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-2">
-          {compact ? null : <span className="shrink-0 font-medium whitespace-nowrap">{engineShortName(c, mode)}</span>}
+          {title}
           <StatusLabel tone={ready ? 'ok' : 'neutral'}>{badge}</StatusLabel>
         </span>
         {signIn ? (

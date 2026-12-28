@@ -393,7 +393,10 @@ def _provider_status(provider_id: str, status_fn) -> dict[str, Any]:
                 card["auth_verified"] = bool(raw["auth_verified"])
             return card
     except Exception as e:
-        return {"logged_in": False, "error": str(e)}
+        # Not a sign-out: the login could not be read. ``logged_in`` stays False for older apps;
+        # ``check_failed`` lets the app say so instead of offering a fresh sign-in over a good login.
+        _log.warning("sign-in status check for %s failed: %s", provider_id, e)
+        return {"logged_in": False, "check_failed": True, "error": str(e)}
     return {"logged_in": False}
 
 

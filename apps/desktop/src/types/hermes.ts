@@ -87,6 +87,8 @@ export interface OAuthProviderStatus {
   account_email?: null | string
   /** External CLI providers: whether a login is actually there (`logged_in` only says the CLI is installed). */
   auth_verified?: boolean
+  /** The gateway could not read this login's state: neither signed in nor signed out. Absent on older gateways. */
+  check_failed?: boolean
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string

@@ -854,6 +854,21 @@ def _oauth_cards(profile=None):
     return {card["id"]: card for card in response.json()["providers"]}
 
 
+def test_unreadable_login_is_reported_as_a_failed_check_not_a_sign_out(tmp_path, monkeypatch):
+    """#172611: the saved login may be fine, so only a status that was read says signed out."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    signed_out = _oauth_cards()["openai-codex"]["status"]
+    assert signed_out["logged_in"] is False and "check_failed" not in signed_out
+
+    def unreadable():
+        raise PermissionError("auth.json: Permission denied")
+
+    monkeypatch.setattr("hermes_cli.auth.get_codex_auth_status", unreadable)
+    status = _oauth_cards()["openai-codex"]["status"]
+    assert status["check_failed"] is True and "Permission denied" in status["error"]
+    assert status["logged_in"] is False  # what an app that predates check_failed reads
+
+
 def test_sign_in_command_names_the_profile_whose_login_it_renews(tmp_path, monkeypatch):
     """#177252: a bare ``hermes auth add`` signs in the sticky profile, not the agent that expired."""
     _make_profile_home(tmp_path, monkeypatch, "coder")

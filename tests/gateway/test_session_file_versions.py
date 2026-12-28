@@ -22,7 +22,8 @@ async def _session(ws, work, name, **params):
 
 
 @pytest.mark.platforms("linux", "macos")
-def test_one_file_is_listed_compared_and_restored_without_losing_current_work(tmp_path):
+@pytest.mark.parametrize('nested', [False, True])
+def test_one_file_is_listed_compared_and_restored_without_losing_current_work(tmp_path, nested):
     with owner(tmp_path) as (home, _peer, desc):
         work = tmp_path / 'work'
         (work / 'src').mkdir(parents=True)
@@ -32,8 +33,10 @@ def test_one_file_is_listed_compared_and_restored_without_losing_current_work(tm
 
         async def probe():
             async with websocket(home, desc) as ws:
-                off = await _session(ws, work, 'off')
-                sid = await _session(ws, work, 'on', checkpoints=True)
+                # A nested package can own the first file-tool checkpoint in a monorepo.
+                cwd = tmp_path if nested else work
+                off = await _session(ws, cwd, 'off')
+                sid = await _session(ws, cwd, 'on', checkpoints=True)
                 doc.write_bytes(b'one\r\ntail\n')
                 doc.chmod(0o755)
                 other.write_text('other 1\n')
@@ -53,7 +56,7 @@ def test_one_file_is_listed_compared_and_restored_without_losing_current_work(tm
                     return (await _git_rpc(ws, 'rollback.file_restore', **{
                         'session_id': sid, 'path': str(doc), **params}))['result']
 
-                assert (await _git_rpc(ws, 'rollback.file_history', session_id=off, path=name))['result'] == {
+                assert (await _git_rpc(ws, 'rollback.file_history', session_id=off, path=doc.relative_to(cwd).as_posix()))['result'] == {
                     'enabled': False, 'versions': [], 'current_hash': ''}
                 seen = await history()
                 assert [v['reason'] for v in seen['versions']] == ['before terminal', 'before write_file'], seen

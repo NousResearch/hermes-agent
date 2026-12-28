@@ -39,7 +39,7 @@ async def file_history(connection, ref, params):
         if refusal:
             raise AuthorityRefusal('unsupported_terminal_backend')
         try:
-            file = CheckpointedFile(cwd, params['path'])
+            file = CheckpointedFile(mgr, cwd, params['path'])
             versions, digest = file.versions(), file.digest()
             result = {'enabled': True, 'current_hash': digest, 'versions': [
                 {'hash': v.hash, 'timestamp': v.timestamp, 'reason': v.reason} for v in versions]}
@@ -111,7 +111,7 @@ async def file_restore(connection, ref, params):
         if refusal := refusal or host_feature_refusal('checkpoints', 'Checkpoint restore'):
             return {'ok': False, 'error': refusal}
         try:
-            CheckpointedFile(cwd, params['path']).restore(mgr, params['hash'], params['current_hash'])
+            CheckpointedFile(mgr, cwd, params['path']).restore(mgr, params['hash'], params['current_hash'])
         except (FileVersionError, OSError) as exc:
             return {'ok': False, 'error': str(exc)}
         return {'ok': True}

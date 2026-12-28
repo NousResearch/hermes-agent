@@ -77,11 +77,15 @@ class CheckpointedFile:
     """One regular file under a checkpointed working directory. Raises ``FileVersionError`` for a
     file this cannot serve and ``OSError`` when the disk or the store fails."""
 
-    def __init__(self, working_dir: str, path: str):
-        self.root = _normalize_path(working_dir)
-        self.rel = _relative_name(self.root, working_dir, path)
-        self.path = self.root / self.rel
+    def __init__(self, manager: CheckpointManager, working_dir: str, path: str):
+        session_root = _normalize_path(working_dir)
+        self.path = session_root / _relative_name(session_root, working_dir, path)
         self.size()
+        # File edits may have established a nested checkpoint store before the first
+        # session-root snapshot. Never let a parent store widen the restore scope.
+        owner = _normalize_path(manager.get_working_dir_for_path(str(self.path)))
+        self.root = owner if owner.is_relative_to(session_root) else session_root
+        self.rel = self.path.relative_to(self.root).as_posix()
         self._store = _store_path()
         self._ref = _ref_name(_project_hash(str(self.root)))
         self._env = _git_env(self._store, str(self.root)) | {"GIT_LITERAL_PATHSPECS": "1"}

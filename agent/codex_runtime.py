@@ -1100,6 +1100,7 @@ class _CodexResponseAssembler:
         self.output_indexes, self.output_sequences = [], []
         self.text_deltas, self.commentary_text_deltas = [], []
         self.active_text_item_started = True
+        self.answer_text_done = False
         # pending_function_calls: announced-but-unconfirmed function calls keyed by item id. announced_output_order:
         # first-observed (sequence, output_index) per announced item id so a later .done keeps its announced position.
         self.pending_function_calls: dict[str, dict[str, Any]] = {}
@@ -1166,6 +1167,10 @@ class _CodexResponseAssembler:
                 self.first_delta_fired = True
                 self._safe(self.on_first_delta, "on_first_delta")
             self._safe(self.on_text_delta, "on_text_delta", delta_text)
+
+    def _on_text_done(self, event: Any, event_type: str) -> None:
+        phase = self.message_phases.get(str(_event_field(event, "item_id", "") or ""), self.active_message_phase)
+        self.answer_text_done = self.answer_text_done or phase not in ("commentary", "analysis")
 
     def _on_refusal_delta(self, event: Any, event_type: str) -> None:
         # ``response.refusal.delta``: the model declined and streams its explanation on the refusal
@@ -1300,7 +1305,7 @@ class _CodexResponseAssembler:
         "error": lambda self, event, event_type: _raise_stream_error(event),
         "response.output_item.added": _on_item_added, "response.output_item.done": _on_item_done,
         "response.completed": _on_terminal, "response.incomplete": _on_terminal, "response.failed": _on_terminal,
-        "response.refusal.delta": _on_refusal_delta,
+        "response.refusal.delta": _on_refusal_delta, "response.output_text.done": _on_text_done,
     }
     _FUZZY_HANDLERS = (
         (lambda t: "output_text.delta" in t, _on_text_delta), (lambda t: "function_call" in t, _on_function_call),
@@ -1338,12 +1343,16 @@ class _CodexResponseAssembler:
         # Successful completion orders all output, even when no calls remain pending.
         # Done items stay authoritative; only successful streams settle missing done events.
         output: list[Any] = self._settled_output() if self.saw_response_completed else list(self.output_items)
-        # Bare deltas can stand alone. Once an answer is announced, require a terminal frame to
-        # recover its missing done item, or a cut-off sentence can look like a finished turn.
-        # Beside tools or commentary, only recover announced answers (#143893). Bare text there
-        # is narration, and an unfinished call must still reach the retry guard below.
+        # An announced answer that neither finished nor reached a terminal frame stopped mid-sentence (#177437).
+        cut_answer = (not self.saw_terminal and self.saw_answer_item_added and not self.answer_text_done
+                      and bool(self.text_deltas) and all(_event_field(item, "type", "") == "reasoning" for item in output))
+        # Plain text deltas with no output at all: synthesize one message item. Beside tool calls and commentary
+        # items, only an ANNOUNCED answer message whose done event never came is recovered, or the text said around
+        # a call is dropped from the turn (#143893); bare output_text beside commentary stays narration (length).
+        # The recovery needs a terminal frame: a stream cut mid-turn (no terminal, a call still pending) must raise
+        # below and retry, never end the turn on the cut-off sentence with the call silently lost.
         if self.text_deltas and (
-                (not output and not self.has_tool_calls and not self.saw_answer_item_added)
+                (not output and not self.has_tool_calls)
                 or (self.saw_terminal and self.saw_answer_item_added and not any(
                     _event_field(item, "type", "") == "message"
                     and _message_phase(item) not in ("commentary", "analysis") for item in output))):
@@ -1352,16 +1361,14 @@ class _CodexResponseAssembler:
             first_call = next((i for i, item in enumerate(output)
                                if "function_call" in str(_event_field(item, "type", ""))), len(output))
             output.insert(first_call, message)
-        if not self.saw_terminal:
-            # A reasoning item can finish before the answer starts. Without an answer
-            # item, the normalizer would use the partial output_text as the final reply.
-            reasoning_only = all(_event_field(item, "type", "") == "reasoning" for item in output)
-            if not output or (self.saw_answer_item_added and reasoning_only):
-                raise RuntimeError("Codex Responses stream did not emit a terminal response")
+        # No terminal frame AND no usable content = truncated / rejected stream.
+        if not self.saw_terminal and not output:
+            raise RuntimeError("Codex Responses stream did not emit a terminal response")
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
             id=self.terminal_response_id, model=self.model, incomplete_details=self.terminal_incomplete_details,
-            error=self.terminal_error, service_tier=self.terminal_service_tier)
+            error=self.terminal_error, service_tier=self.terminal_service_tier,
+            cut_answer=cut_answer, saw_terminal=self.saw_terminal)
 
 
 def _consume_codex_event_stream(
@@ -1369,7 +1376,7 @@ def _consume_codex_event_stream(
     on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
-    :class:`_CodexResponseAssembler`; ``status`` is ``completed`` for done items or bare deltas even without a
+    :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
     terminal frame; ``model`` comes from kwargs).
 
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
@@ -1626,6 +1633,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     wants_commentary = getattr(agent, "interim_assistant_callback", None) is not None and show_commentary
     on_commentary_message = _live(agent._fire_streamed_codex_commentary) if wants_commentary else None
     call_role = relay_llm.model_call_role(agent)
+    endpoint = str(getattr(active_client, "base_url", "") or "")
+    final_events: dict[str, bool] = agent.__dict__.setdefault("_responses_final_events", {})
     for attempt in range(max_stream_retries + 1):
         if not _request_is_current():
             raise TimeoutError("Codex Responses stream request retired before retry")
@@ -1665,6 +1674,15 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
                     abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
                 )
+                if final.saw_terminal:
+                    final_events[endpoint] = True
+                elif final.cut_answer and not agent._interrupt_requested and final_events.get(endpoint) is not False:
+                    # Cut off mid-answer: the same retry as a dropped connection. An endpoint that has never sent
+                    # a final event and stops like this twice in a row just ends its answers that way.
+                    if attempt >= max_stream_retries and endpoint not in final_events:
+                        final_events[endpoint] = False
+                    else:
+                        raise ConnectionError("Codex Responses stream ended before the answer was finished")
             except transport_errors as exc:
                 if attempt >= max_stream_retries:
                     _log_failure(exc)

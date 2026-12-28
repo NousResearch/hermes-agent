@@ -9,8 +9,8 @@ import type { BundledLocale } from '@/i18n/types'
  */
 const en = {
   autoOrder: 'Auto tries GPT-Live, Grok Voice, then Gemini Live. If none is ready, Voice Chat transcribes your speech and reads replies aloud. Live voices hand tasks to Hermes.',
-  billingOrder: 'Each engine tries your sign-in, then your API key, then Nous credits if the previous option can’t take the call.',
-  gptTerms: 'Paid Nous credits (per second), ChatGPT sign-in or OpenAI API key ($0.05/min for voice)',
+  billingOrder: 'By default, if your sign-in can’t take the call, Hermes tries your API key, then Nous credits (GPT-Live only).',
+  gptTerms: (nous: boolean) => `${nous ? 'Paid Nous sign-in (credits billed per second), ' : ''}ChatGPT sign-in or OpenAI API key ($0.05/min for voice)`,
   elevenTerms: 'ElevenLabs API key and plan credits ($0.08/min plus model tokens). Never used by Auto.',
   autoOption: 'Auto: live when ready',
   chatOption: 'Voice Chat (not live)',
@@ -36,8 +36,8 @@ const copy = {
   en,
   fr: {
     autoOrder: 'Auto essaie GPT-Live, Grok Voice puis Gemini Live. Sinon, Voice Chat transcrit vos paroles et lit les réponses. Les voix en direct confient les tâches à Hermes.',
-    billingOrder: 'Chaque moteur essaie votre compte, puis votre clé API, puis vos crédits Nous si l’option précédente ne peut pas prendre l’appel.',
-    gptTerms: 'Crédits Nous payants (à la seconde), connexion ChatGPT ou clé API OpenAI (0,05 $/min pour la voix)',
+    billingOrder: 'Par défaut, si votre compte ne peut pas prendre l’appel, Hermes essaie votre clé API puis vos crédits Nous (GPT-Live uniquement).',
+    gptTerms: (nous) => `${nous ? 'Connexion Nous payante (crédits à la seconde), ' : ''}connexion ChatGPT ou clé API OpenAI (0,05 $/min pour la voix)`,
     elevenTerms: 'Clé API ElevenLabs et crédits du forfait (0,08 $/min plus les jetons du modèle). Jamais choisi en mode Auto.',
     autoOption: 'Auto : direct si prêt',
     chatOption: 'Voice Chat (pas en direct)',
@@ -58,8 +58,8 @@ const copy = {
   },
   de: {
     autoOrder: 'Auto versucht GPT-Live, Grok Voice und dann Gemini Live. Sonst transkribiert Voice Chat das Gesprochene und liest Antworten vor. Live-Stimmen übergeben Aufgaben an Hermes.',
-    billingOrder: 'Kann eine Option den Anruf nicht übernehmen, folgt nach der Anmeldung der API-Schlüssel, dann das Nous-Guthaben.',
-    gptTerms: 'Bezahltes Nous-Guthaben (sekundengenau), ChatGPT-Anmeldung oder OpenAI-API-Schlüssel (0,05 $/Min. für Sprache)',
+    billingOrder: 'Wenn die Anmeldung nicht ausreicht, versucht Hermes standardmäßig den API-Schlüssel, dann Nous-Guthaben (nur GPT-Live).',
+    gptTerms: (nous) => `${nous ? 'Bezahlter Nous-Zugang (Guthaben pro Sekunde), ' : ''}ChatGPT-Anmeldung oder OpenAI-API-Schlüssel (0,05 $/Min. für Sprache)`,
     elevenTerms: 'ElevenLabs-API-Schlüssel und Tarifguthaben (0,08 $/Min. plus Modell-Tokens). Nie automatisch ausgewählt.',
     autoOption: 'Auto: live, wenn bereit',
     chatOption: 'Voice Chat (nicht live)',
@@ -80,8 +80,8 @@ const copy = {
   },
   es: {
     autoOrder: 'Auto prueba GPT-Live, Grok Voice y Gemini Live en ese orden. Si ninguno está listo, Voice Chat transcribe tu voz y lee las respuestas. Las voces en directo pasan las tareas a Hermes.',
-    billingOrder: 'Si una opción no puede atender la llamada, cada motor pasa de tu sesión a tu clave API y después a tus créditos de Nous.',
-    gptTerms: 'Créditos de pago de Nous (por segundo), sesión de ChatGPT o clave API de OpenAI (0,05 $/min de voz)',
+    billingOrder: 'Si tu sesión no admite la llamada, Hermes prueba por defecto tu clave API y después tus créditos de Nous (solo GPT-Live).',
+    gptTerms: (nous) => `${nous ? 'Cuenta de pago de Nous (créditos por segundo), ' : ''}sesión de ChatGPT o clave API de OpenAI (0,05 $/min de voz)`,
     elevenTerms: 'Clave API de ElevenLabs y créditos del plan (0,08 $/min más los tokens del modelo). Auto nunca lo elige.',
     autoOption: 'Auto: en vivo si está lista',
     chatOption: 'Voice Chat (no en vivo)',
@@ -102,8 +102,8 @@ const copy = {
   },
   ja: {
     autoOrder: '自動では GPT-Live、Grok Voice、Gemini Live の順に試し、使えない場合は Voice Chat が音声を文字に変換して返答を読み上げます。ライブ音声は作業を Hermes に引き継ぎます。',
-    billingOrder: '各エンジンはサインイン済みのアカウント、API キー、Nous クレジットの順に、通話できなければ次を試します。',
-    gptTerms: 'Nous の有料クレジット（秒単位）、ChatGPT へのサインイン、または OpenAI API キー（音声は毎分 $0.05）',
+    billingOrder: '通常、ログイン中のアカウントで通話できないときは API キー、次に Nous クレジット（GPT-Live のみ）を試します。',
+    gptTerms: (nous) => `${nous ? '有料 Nous アカウントへのログイン（クレジットは秒単位）、' : ''}ChatGPT へのログイン、または OpenAI API キー（音声は毎分 $0.05）`,
     elevenTerms: 'ElevenLabs API キーとプランのクレジット（毎分 $0.08 とモデルトークン料金）。自動では選択されません。',
     autoOption: '自動：準備できたらライブ',
     chatOption: 'Voice Chat（ライブではない）',
@@ -124,8 +124,8 @@ const copy = {
   },
   zh: {
     autoOrder: '自动模式依次尝试 GPT-Live、Grok Voice 和 Gemini Live。若都不可用，Voice Chat 会转录语音并朗读回复。实时语音会把任务交给 Hermes。',
-    billingOrder: '每个引擎先使用已登录的账号，无法接听时依次尝试你的 API 密钥和 Nous 额度。',
-    gptTerms: 'Nous 付费额度（按秒计费）、登录 ChatGPT 或使用 OpenAI API 密钥（语音每分钟 $0.05）',
+    billingOrder: '默认先用已登录的账号，无法通话时依次尝试你的 API 密钥和 Nous 额度（仅限 GPT-Live）。',
+    gptTerms: (nous) => `${nous ? '登录 Nous 付费账号（额度按秒扣除）、' : ''}登录 ChatGPT 或使用 OpenAI API 密钥（语音每分钟 $0.05）`,
     elevenTerms: 'ElevenLabs API 密钥和套餐额度（每分钟 $0.08，另加模型令牌费用）。自动模式不会选择它。',
     autoOption: '自动：就绪时实时',
     chatOption: 'Voice Chat（非实时）',
@@ -146,8 +146,8 @@ const copy = {
   },
   'zh-hant': {
     autoOrder: '自動模式會依序嘗試 GPT-Live、Grok Voice 和 Gemini Live。若都無法使用，Voice Chat 會轉錄語音並朗讀回覆。即時語音會將任務交給 Hermes。',
-    billingOrder: '每個引擎先使用已登入的帳號，無法接聽時依序嘗試你的 API 金鑰和 Nous 額度。',
-    gptTerms: 'Nous 付費額度（按秒計費）、登入 ChatGPT 或使用 OpenAI API 金鑰（語音每分鐘 $0.05）',
+    billingOrder: '預設先用已登入的帳號，無法通話時依序嘗試你的 API 金鑰和 Nous 額度（僅限 GPT-Live）。',
+    gptTerms: (nous) => `${nous ? '登入 Nous 付費帳號（額度按秒扣除）、' : ''}登入 ChatGPT 或使用 OpenAI API 金鑰（語音每分鐘 $0.05）`,
     elevenTerms: 'ElevenLabs API 金鑰和方案額度（每分鐘 $0.08，另加模型權杖費用）。自動模式不會選用。',
     autoOption: '自動：就緒時即時',
     chatOption: 'Voice Chat（非即時）',
@@ -168,8 +168,8 @@ const copy = {
   },
   ru: {
     autoOrder: 'Автовыбор проверяет GPT-Live, Grok Voice и Gemini Live по очереди. Если они недоступны, Voice Chat распознаёт речь и читает ответы вслух. Голосовые модели передают задачи Hermes.',
-    billingOrder: 'Если звонок не проходит, каждый движок после входа в аккаунт пробует ваш ключ API, затем кредиты Nous.',
-    gptTerms: 'Платные кредиты Nous (посекундно), вход через ChatGPT или ключ API OpenAI (0,05 $/мин за голос)',
+    billingOrder: 'По умолчанию, если звонок через аккаунт не проходит, Hermes пробует ваш ключ API, затем кредиты Nous (только GPT-Live).',
+    gptTerms: (nous) => `${nous ? 'Вход в платный аккаунт Nous (кредиты посекундно), ' : ''}вход через ChatGPT или ключ API OpenAI (0,05 $/мин за голос)`,
     elevenTerms: 'Ключ API ElevenLabs и кредиты тарифа (0,08 $/мин плюс токены модели). Не выбирается автоматически.',
     autoOption: 'Авто: живой, когда готов',
     chatOption: 'Voice Chat (не в реальном времени)',
@@ -190,8 +190,8 @@ const copy = {
   },
   ar: {
     autoOrder: 'يجرّب الوضع التلقائي GPT-Live ثم Grok Voice ثم Gemini Live. إن لم يتوفر أي منها، يحوّل Voice Chat كلامك إلى نص ويقرأ الردود. تحيل الأصوات المباشرة المهام إلى Hermes.',
-    billingOrder: 'يجرّب كل محرّك حسابك المسجّل أولاً ثم مفتاح API ثم رصيد Nous إذا تعذّرت المكالمة بالخيار السابق.',
-    gptTerms: 'رصيد Nous مدفوع (بالثانية) أو تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI API ‏($0.05 للدقيقة للصوت)',
+    billingOrder: 'افتراضيًا، إذا تعذّرت المكالمة بحسابك المسجّل، يجرّب Hermes مفتاح API ثم رصيد Nous (لـ GPT-Live فقط).',
+    gptTerms: (nous) => `${nous ? 'حساب Nous مدفوع (الرصيد بالثانية) أو ' : ''}تسجيل الدخول إلى ChatGPT أو مفتاح OpenAI API ‏($0.05 للدقيقة للصوت)`,
     elevenTerms: 'مفتاح ElevenLabs API ورصيد الخطة ($0.08 للدقيقة إضافة إلى رموز النموذج). لا يختاره الوضع التلقائي.',
     autoOption: 'تلقائي: مباشر عند الجاهزية',
     chatOption: 'Voice Chat (غير مباشر)',

@@ -8,6 +8,7 @@ on loopback that answers every request itself, so nothing leaves the machine.
 from __future__ import annotations
 
 import http.server
+import ipaddress
 import socket
 import threading
 
@@ -209,6 +210,33 @@ def test_a_name_or_public_address_that_only_looks_internal_is_still_left_to_the_
     with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
         assert client.get(START).content == b"final-body"
     assert proxy.seen == [START, target]
+
+
+@pytest.fixture
+def fake_ip_lookup(monkeypatch, proxy):
+    """A fake-ip proxy answers every local lookup from its declared block, whatever the name means."""
+    monkeypatch.setattr(url_safety, "_global_fake_ip_ranges", lambda: (ipaddress.ip_network("198.18.0.0/15"),))
+    monkeypatch.setattr(url_safety, "_getaddrinfo", lambda hostname, port=None: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.18.0.7", port or 0))])
+
+
+@pytest.mark.parametrize("host, allow_private, followed", [
+    ("app.localhost", False, False), ("0x7f.1", False, False), ("ip6-localhost", False, False),
+    ("instance-data.ec2.internal", False, False), ("instance-data.ec2.internal", True, False),
+    ("app.localhost", True, True), ("cdn.example", False, True), ("metadata", False, True), ("198.18.0.9", False, True),
+])
+def test_a_local_answer_does_not_excuse_another_spelling_of_an_internal_address(
+        proxy, fake_ip_lookup, monkeypatch, host, allow_private, followed):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: allow_private)
+    target = f"http://{host}/internal"
+    proxy.redirects = {START: (302, target)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        if followed:
+            assert client.get(START).content == b"final-body"
+        else:
+            with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+                client.get(START)
+    assert proxy.seen == ([START, target] if followed else [START])
 
 
 def test_an_unresolvable_redirect_is_refused_at_connect_on_a_direct_connection(proxy, unresolvable, monkeypatch):

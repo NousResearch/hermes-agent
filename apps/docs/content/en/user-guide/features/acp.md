@@ -71,6 +71,10 @@ schemas remain frozen for the conversation; server tool-list changes require a
 new session. MCP transports are released after each execution, without stopping
 sibling sessions or the shared MCP loop.
 
+Hermes accepts stdio, HTTP and SSE servers from the editor. If one is unreachable
+when a turn starts, that turn runs without its tools. A later turn tries it again
+after a short cooldown.
+
 The gateway keeps the editor transport specification (including command arguments,
 environment values and HTTP headers) only in memory. Durable session policy holds
 a fingerprint and the selected schemas, not a copy of those credentials. After a

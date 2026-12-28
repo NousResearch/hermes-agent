@@ -1,8 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
-import { useLocation } from 'react-router'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useSurfaceLocation } from '@/app/chat/use-surface-location'
 import { isNewChatRoute, routeSessionId, sessionRouteOwner } from '@/app/routes'
 import { useSessionSlice, useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { $backgroundSettledAtByRuntime, $statusItemsBySession, type StatusGroup } from '@/store/composer-status'
@@ -145,7 +145,7 @@ function useStatusRuntime(boundId: null | string, routedId: null | string, searc
  * it must never become the target of a control action or a refresh. */
 export function useStatusBinding(sessionId: null | string): StatusBinding {
   const view = useSessionView()
-  const { pathname, search } = useLocation()
+  const { pathname, search } = useSurfaceLocation(view.kind === 'primary')
   const storedSessionId = useStore(view.$storedId)
   const { durableId, runtimeBelongsToRoute } = durableStatusTarget(view.kind, pathname, storedSessionId, sessionId)
   const boundStoredId = useStoreSelector($storedIdByRuntime, map => (sessionId ? (map[sessionId] ?? null) : null))

@@ -20,7 +20,7 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (

@@ -64,6 +64,8 @@ interface CodeEditorProps {
   /** Fires with the primary cursor offset whenever the selection moves. */
   onCursorChange?: (pos: number) => void
   onSave?: () => void
+  /** Soft-wrap long lines in a pane editor. `framed` editors always wrap. */
+  wrap?: boolean
 }
 
 // Focus treatment for the active range: a subtle wash on its lines, and
@@ -108,7 +110,7 @@ function baseName(filePath: string): string {
 const MONO_FONT = 'var(--font-mono)'
 const ROW_HEIGHT = '1.25rem'
 const CODE_SIZE = '0.7rem'
-const GUTTER_COLOR = 'color-mix(in oklab, var(--muted-foreground) 55%, transparent)'
+const GUTTER_COLOR = 'color-mix(in oklab, var(--dt-muted-foreground) 55%, transparent)'
 
 const LAYOUT_THEME = EditorView.theme({
   '&': {
@@ -127,8 +129,9 @@ const LAYOUT_THEME = EditorView.theme({
     paddingBottom: '0',
     paddingTop: '0'
   },
+  // Pinned while the code scrolls sideways beneath it, so it has to mask it.
   '.cm-gutters': {
-    backgroundColor: 'transparent',
+    backgroundColor: 'var(--ui-editor-surface-background)',
     border: 'none',
     color: GUTTER_COLOR,
     fontFamily: MONO_FONT,
@@ -189,13 +192,15 @@ export function CodeEditor({
   onChange,
   onCursorChange,
   onFormatJsonError,
-  onSave
+  onSave,
+  wrap = false
 }: CodeEditorProps) {
   const { resolvedMode } = useTheme()
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
   const languageConf = useRef(new Compartment())
   const themeConf = useRef(new Compartment())
+  const wrapConf = useRef(new Compartment())
   const highlightConf = useRef(new Compartment())
   const editableConf = useRef(new Compartment())
   const onCancelRef = useRef(onCancel)
@@ -285,12 +290,15 @@ export function CodeEditor({
         LAYOUT_THEME,
         // Standalone edits (SOUL.md, skills, memories) are prose, not code —
         // wrap long lines instead of scrolling horizontally, and drop the gutter
-        // inset. Pane previews stay flush/scrolling to mirror their SourceView.
-        ...(framed ? [EditorView.lineWrapping, FRAMED_THEME] : [])
+        // inset. Pane editors wrap only when their SourceView does (`wrap`).
+        wrapConf.current.of(framed || wrap ? EditorView.lineWrapping : []),
+        ...(framed ? [FRAMED_THEME] : [])
       ]
     })
 
     const view = new EditorView({ parent: host, state })
+    // Keeps that mask filled under window glass (`[data-glass-opaque]` in styles.css).
+    view.dom.querySelector('.cm-gutters')?.setAttribute('data-glass-opaque', '')
     viewRef.current = view
 
     if (apiRef) {
@@ -357,6 +365,13 @@ export function CodeEditor({
       effects: themeConf.current.reconfigure(githubEditorTheme(resolvedMode === 'dark'))
     })
   }, [resolvedMode])
+
+  // A rename in place (notes.txt → notes.ts) changes `wrap` under a mounted editor.
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: wrapConf.current.reconfigure(framed || wrap ? EditorView.lineWrapping : [])
+    })
+  }, [framed, wrap])
 
   const highlightFrom = highlight?.from
   const highlightTo = highlight?.to

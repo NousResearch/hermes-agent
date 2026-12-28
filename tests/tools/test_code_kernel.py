@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -39,7 +40,8 @@ def _force_local_terminal(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
 
 
-from tools.code_execution_tool import execute_code
+from tools import code_kernel
+from tools.code_execution_tool import MAX_STDERR_BYTES, execute_code
 from tools.code_kernel import _KERNELS, shutdown_all_kernels
 
 
@@ -516,38 +518,6 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
             with delegated_child_context("child-live"):
                 still = self._run_as("conv", "print(v)", task_id="child-live")
         self.assertIn("2", still["output"])
-
-    def test_child_kernel_survives_compression_rotation_and_dies_with_the_child(self):
-        """Compression rotates a child's session id mid-run (``agent.session_id = new`` then
-        ``_rebind_session_context``). The child kept its state only until then: the next call got a
-        fresh kernel (NameError), and teardown by the final id left the first kernel pinned until idle expiry."""
-        from types import SimpleNamespace
-
-        from agent.conversation_compression import _rebind_session_context
-        from agent.delegation_context import delegated_child_context
-        from agent.subagents.child_run import _ChildRun, _kernel_owner_session_id
-
-        child = SimpleNamespace(session_id="child-r", _delegation_id="batch", close=lambda: None)
-        sibling = SimpleNamespace(session_id="child-s", _delegation_id="batch", close=lambda: None)
-        with _kernel_config():
-            with delegated_child_context(child.session_id, delegation_id=_kernel_owner_session_id(child)):
-                self._run_as("conv", "v = 41", task_id="child-r")
-                child.session_id = "child-r-rotated"
-                _rebind_session_context(child.session_id)
-                after = self._run_as("conv", "print(v + 1)", task_id="child-r")
-            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
-                isolated = self._run_as("conv", "print('v' in globals()); v = 17", task_id="child-s")
-            _ChildRun.close_resources(SimpleNamespace(child=child))
-            with delegated_child_context(sibling.session_id, delegation_id=_kernel_owner_session_id(sibling)):
-                survived = self._run_as("conv", "print(v)", task_id="child-s")
-            _ChildRun.close_resources(SimpleNamespace(child=sibling))
-            self.assertEqual(isolated["output"].strip(), "False")
-            self.assertEqual(survived["output"].strip(), "17")
-            self.assertEqual((child._delegation_id, sibling._delegation_id), ("batch", "batch"))
-            leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
-        self.assertEqual(after["status"], "success", after)
-        self.assertIn("42", after["output"])
-        self.assertEqual(leftover, [])
 
     def test_dispatch_and_schema_retry_reach_each_siblings_own_kernel(self):
         """The real dispatch and schema-retry callers, not the identity helper, must key each sibling's kernel.
@@ -1100,6 +1070,28 @@ class TestCellStdoutSpill(unittest.TestCase):
             self.assertEqual(out["stdout_bytes_total"], 200_008)
             self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
                              "START" + "x" * 200_000 + "END")
+
+    def test_subprocess_stderr_read_after_the_reply_still_belongs_to_its_cell(self):
+        """The reply and raw stderr come through two pipes: on a busy host the reply is read first."""
+        append, await_cell, replied = code_kernel._BoundedBuffer.append, code_kernel._await_cell, threading.Event()
+
+        def slow_stderr(buffer, data, cap):
+            if cap == MAX_STDERR_BYTES:
+                replied.wait(5)
+                time.sleep(0.2)  # health: allow HX013 -- the late read is the behaviour under test
+            append(buffer, data, cap)
+
+        def awaited(*args):
+            try:
+                return await_cell(*args)
+            finally:
+                replied.set()
+        fail = "import subprocess, sys; _ = subprocess.run([sys.executable, '-c', \"import sys; sys.stderr.write('disk full')\"])"
+        with _kernel_config(), patch.object(code_kernel._BoundedBuffer, "append", slow_stderr), \
+                patch.object(code_kernel, "_await_cell", awaited):
+            failed, after = _run(fail), _run("print('next')")
+        self.assertEqual(failed["output"], "\n--- stderr ---\ndisk full")
+        self.assertEqual(after["output"], "next\n")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

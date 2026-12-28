@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantReviewContext } from './zh-hant_review_context'
 
 export const zhHantChat = {
   composer: {
@@ -211,6 +212,8 @@ export const zhHantChat = {
     queueResumeTip: '已被停止操作暫停 — 繼續傳送排隊的回合',
     queueStuckTitle: '佇列訊息未送出',
     queueStuckBody: '佇列中的對話多次傳送失敗。它仍在佇列中，請重試傳送。',
+    queueUnsavedTitle: '佇列訊息未儲存',
+    queueUnsavedBody: 'Hermes 無法在此裝置上儲存佇列中的訊息。訊息仍會送出，但在送出前請保持 Hermes 開啟，否則訊息會遺失。',
     queueDroppedTitle: '已捨棄佇列內容',
     queueDroppedBody: '該背景佇列項目因工作階段多次嘗試後仍無法恢復而遭捨棄。佇列中的其他內容不受影響。',
     terminalSelectionMissingTitle: '無法使用終端選區',
@@ -409,6 +412,7 @@ export const zhHantChat = {
       pinnedTo: title => `已固定到 ${title}`,
       pinnedToOtherChat: '已固定到另一個對話',
       readOnlyScope: '唯讀檢視 — 暫存、還原和提交操作僅適用於「未提交」',
+      ...zhHantReviewContext,
       commit: '提交',
       commitAndPush: '提交並推送',
       commitPlaceholder: shortcut => `訊息（${shortcut} 提交）`,

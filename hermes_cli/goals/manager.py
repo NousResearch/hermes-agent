@@ -25,6 +25,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from home_retirement import per_home
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
@@ -631,8 +632,8 @@ def _meta_key(session_id: str) -> str:
     return f"goal:{session_id}"
 
 
-_DB_CACHE: dict[str, Any] = {}
 _DB_BOOTSTRAP_LOCK = threading.Lock()
+_DB_CACHE: dict[str, Any] = per_home({}, _DB_BOOTSTRAP_LOCK, lambda db: _release_session_db(db))
 _DB_BOOTSTRAP_INFLIGHT: dict[str, threading.Event] = {}
 
 # How long a loop-thread caller waits for an ALREADY-RUNNING bootstrap before degrading to None.

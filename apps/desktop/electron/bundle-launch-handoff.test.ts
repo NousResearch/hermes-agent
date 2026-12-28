@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -22,6 +23,7 @@ import {
   rewriteSystemdBundlePayloadPaths
 } from './bundle-process-handoff'
 import type { InstallStamp } from './install-stamp'
+import { readLinuxProcessInstallStamp } from './linux-appimage-guard'
 import { bundledPayload } from './payload-backend'
 
 const tempDirs: string[] = []
@@ -111,7 +113,7 @@ describe('shouldAttemptSecondaryBundleHandoff', () => {
     ).toBe(false)
   })
 
-  it('triggers on Linux Stable AppImage only when launched from a different AppImage than the lock owner', () => {
+  it('triggers on Linux Stable AppImage only when the running copy is a different build', () => {
     const base = {
       isPackaged: true,
       installStamp: makeStableStamp(),
@@ -124,19 +126,38 @@ describe('shouldAttemptSecondaryBundleHandoff', () => {
       readLockPid: () => 4242
     }
 
-    expect(
-      shouldAttemptSecondaryBundleHandoff({
-        ...base,
-        readProcessAppImage: () => '/home/u/Apps/Hermes.AppImage'
-      })
-    ).toBe(true)
+    const facing = (owner: InstallStamp | null) =>
+      shouldAttemptSecondaryBundleHandoff({ ...base, readProcessInstallStamp: () => owner })
 
-    expect(
-      shouldAttemptSecondaryBundleHandoff({
-        ...base,
-        readProcessAppImage: () => '/home/u/Downloads/Hermes-0.25.0.AppImage'
-      })
-    ).toBe(false)
+    expect(facing(makeStableStamp({ tag: 'v0.24.0', commit: 'fedcba0987654', baseVersion: '0.24.0' }))).toBe(true)
+    expect(facing(makeStableStamp({ tag: 'v0.26.0', commit: '0123456789abc', baseVersion: '0.26.0' }))).toBe(true)
+    expect(facing(makeStableStamp())).toBe(false)
+    expect(facing(makeStableStamp({ tag: null, commit: 'fedcba0987654', payload: 'bootstrap' }))).toBe(false)
+    expect(facing(makeStableStamp({ tag: 'v0.24.0', builtAt: null }))).toBe(false)
+    expect(facing(null)).toBe(false)
+  })
+})
+
+describe.skipIf(process.platform !== 'linux')('readLinuxProcessInstallStamp', () => {
+  it('names the build a live process runs even when its environment is blank', async () => {
+    const mount = makeTempDir()
+    const stamp = makeStableStamp({ tag: 'v0.24.0' })
+    fs.mkdirSync(path.join(mount, 'resources'))
+    fs.writeFileSync(path.join(mount, 'resources', 'install-stamp.json'), JSON.stringify(stamp))
+    fs.copyFileSync(process.execPath, path.join(mount, 'Hermes Agent'))
+    fs.chmodSync(path.join(mount, 'Hermes Agent'), 0o755)
+    const owner = spawn(path.join(mount, 'Hermes Agent'), ['-e', 'setInterval(() => {}, 1000)'], { env: {}, stdio: 'ignore' })
+    await once(owner, 'spawn')
+
+    try {
+      expect(readLinuxProcessInstallStamp(owner.pid!)).toEqual(stamp)
+    } finally {
+      owner.kill('SIGKILL')
+      await once(owner, 'exit')
+    }
+
+    expect(readLinuxProcessInstallStamp(process.pid)).toBeNull()
+    expect(readLinuxProcessInstallStamp(0)).toBeNull()
   })
 })
 

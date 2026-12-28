@@ -147,7 +147,7 @@ def test_due_sessions_past_the_workers_wait_in_the_queue_not_on_threads(server, 
 
 def test_a_chat_past_its_window_is_offloaded_by_the_ticker(server, monkeypatch):
     """Ruling F: no compaction due, the cache is over: the owner offloads old tool output right then."""
-    import agent.compaction.turn_proactive_prune as prune
+    import agent.compaction.stubs as prune
 
     monkeypatch.setattr(prune, "offload_cold_history",
                         lambda agent, history, task_id=None: [*history[:-1], {"role": "assistant", "content": "stub"}])
@@ -253,7 +253,7 @@ def test_finalized_chat_refuses_the_compression_claim(server):
 
 
 def test_offload_preserves_a_history_edit_during_the_prune(server, monkeypatch):
-    import agent.compaction.turn_proactive_prune as prune
+    import agent.compaction.stubs as prune
 
     session = _session(_Agent())
     edited = [{"role": "user", "content": "new edit"}]

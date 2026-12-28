@@ -1250,7 +1250,7 @@ interface PreviewOverlayOptions {
   ownerKey?: SessionOwnerKey
   removed?: ReadonlySet<string>
   /** The active sort key as an id order; recency when empty. */
-  rankIds?: string[]
+  rankIds?: readonly string[]
 }
 
 /** Merge live sessions into per-project overview previews, keyed by project id. */
@@ -1457,12 +1457,15 @@ export function mergePagedProjectHead(
   const keptOlderTail = mergedLoadedCount > freshIds.size
   const sessionIds = Array.from(new Set([...(freshHead.sessionIds ?? []), ...(existing.sessionIds ?? [])]))
 
-  const hasMore = keptOlderTail ? (existing.hasMore ?? false) : freshHead.hasMore
+  // An unpaged list has no cursor: where it ends short of the total, only the fresh page can load the rest.
+  const endsShort = existing.hasMore === undefined && mergedLoadedCount < freshHead.sessionCount
+  const paging = keptOlderTail && !endsShort ? existing : freshHead
+  const hasMore = paging.hasMore ?? false
 
   return {
     ...freshHead,
     hasMore,
-    nextCursor: keptOlderTail ? (existing.nextCursor ?? null) : (freshHead.nextCursor ?? null),
+    nextCursor: paging.nextCursor ?? null,
     pageTail: hasMore ? computeProjectPageTail({ repos }) : null,
     repos,
     sessionIds

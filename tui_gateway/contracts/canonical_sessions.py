@@ -109,8 +109,9 @@ class CanonicalPendingAdmission(AdmissionStatus):
     input_id: str
     text: str
     # The queued-row verbs the owner serves for this row: ``steer`` (``prompt.steer_queued``) and
-    # ``replace`` (``prompt.replace_queued``). Absent from an owner that predates them.
-    controls: list[Literal['steer', 'replace']] | None = None
+    # ``replace`` (``prompt.replace_queued``) and ``send_next`` (``prompt.send_queued_next``). Absent
+    # from an owner that predates them.
+    controls: list[Literal['steer', 'replace', 'send_next']] | None = None
     # A queued admission in transfer to the running turn (``prompt.steer_queued``): listed ``started``
     # until that turn settles it, but it returns to ``queued`` if its text never reached the turn, so a
     # client keeps it at its queued rank. Absent from an owner that predates it.
@@ -183,6 +184,8 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None
@@ -203,6 +206,8 @@ class CanonicalSnapshot(Result):
     display_messages: list[TranscriptMessage] | None = None
     message_count: int
     running: bool
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     authority_epoch: int
     replay_epoch: str
     last_sequence: int
@@ -311,6 +316,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     interrupted: bool = False
     voice_turn: bool = False
     voice_aside: VoiceAside | None = None
+    # With ``surface: voice-live``: the request was spoken in the HUD. Sent only where ``gateway.ready`` says ``hud_origin``.
+    hud_origin: bool = False
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
@@ -412,6 +419,12 @@ class CanonicalEventsParams(CanonicalSessionParams):
     last_sequence: int = 0
     last_seen: int = 0
     replay_epoch: str | None = None
+    #: Answer at most about this many bytes of events and say ``more`` when some are left, so a large
+    #: replay does not hold every other frame of the socket behind it. Only for a connection whose
+    #: ``gateway.ready`` advertised ``replay_paging``; an older owner refuses the key. Only when
+    #: ``max_bytes`` is set can a window over 256 KiB trigger ``snapshot_required`` by size alone,
+    #: and only if it contains neither open text deltas nor terminal output.
+    max_bytes: int | None = Field(default=None, ge=0)
 
 
 class CanonicalReplayEvent(Result):
@@ -434,6 +447,9 @@ class CanonicalEventsResult(Result):
     truncated: bool
     snapshot_required: bool
     count: int
+    #: ``max_bytes`` left newer events out: ask again from the last ``seq`` in ``events``. Absent
+    #: when the call set no limit.
+    more: bool | None = None
     open_requests: list[OpenRequestEntry] | None = None
 
 
@@ -464,6 +480,11 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
                  doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "
                      "FIFO run. A no-op when nothing is held.")
+canonical_method('prompt.send_queued_next', params=CanonicalSteerQueuedParams, result=AdmissionStatus,
+                 doc="Run a still-queued admission next, alone, ahead of the rest of the FIFO, and "
+                     "interrupt the turn running now. It also resumes a queue a Stop held. An admission "
+                     "that already started answers its receipt and interrupts nothing. "
+                     "Refusals: admission_started (it already settled), unsupported_control, not_found.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "

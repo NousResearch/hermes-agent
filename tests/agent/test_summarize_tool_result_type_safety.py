@@ -6,7 +6,7 @@ AttributeError. This caused an infinite TUI crash loop in production.
 """
 import json
 from agent.context_compressor import _summarize_tool_result
-from agent.compaction.context_compressor_tool_summaries import _is_summary_stub as is_summary_stub
+from agent.compaction.stubs import _is_summary_stub as is_summary_stub
 
 
 
@@ -67,7 +67,7 @@ class TestEdgeCases:
 
 
 def test_attached_skill_safety_rule_keeps_summaries_recognizable():
-    from agent.compaction.context_compressor_tail import SKILL_SAFETY_RULE
+    from agent.compaction.attempt import SKILL_SAFETY_RULE
 
     summaries = [
         _summarize_tool_result("skill_view", '{"name":"pdf"}', "instructions " * 800),
@@ -91,7 +91,7 @@ class TestMcpResultSummary:
 
 
     def test_failed_mcp_results_keep_outcome_and_bounded_evidence(self):
-        from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX
+        from agent.compaction.stubs import _COMPRESSION_MARKER_PREFIX
 
         content = json.dumps({"data": "evidence " + "x" * 5_000, "error": "search unavailable"})
         result = _summarize_tool_result("mcp__docs__search", "{}", content)
@@ -104,7 +104,7 @@ class TestMcpResultSummary:
         assert is_summary_stub(result)
 
     def test_preserves_bounded_content_without_changing_unknown_tool_fallback(self):
-        from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX, _elision_marker
+        from agent.compaction.stubs import _COMPRESSION_MARKER_PREFIX, _elision_marker
 
         content = "unique MCP evidence " + "x" * 1_200
         result = _summarize_tool_result(
@@ -186,7 +186,7 @@ class TestBackstopWrapper:
         """When a branch does fail, the fallback names the tool and size."""
         from unittest.mock import patch as _patch
         with _patch(
-            "agent.compaction.context_compressor_tool_summaries._summarize_tool_result_unguarded",
+            "agent.compaction.stubs._summarize_tool_result_unguarded",
             side_effect=TypeError("boom"),
         ):
             result = _summarize_tool_result("terminal", "{}", "y" * 300)
@@ -195,7 +195,7 @@ class TestBackstopWrapper:
     def test_backstop_handles_non_string_content(self):
         from unittest.mock import patch as _patch
         with _patch(
-            "agent.compaction.context_compressor_tool_summaries._summarize_tool_result_unguarded",
+            "agent.compaction.stubs._summarize_tool_result_unguarded",
             side_effect=TypeError("boom"),
         ):
             result = _summarize_tool_result("terminal", "{}", None)

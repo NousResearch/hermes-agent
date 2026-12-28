@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
-from agent.wire_projection import project_tool_calls
+from agent.request_tool_rows import tool_call_projection
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
 from session_rules.turns import (
@@ -45,10 +45,10 @@ from agent.model_metadata import (
     estimate_native_anthropic_request_tokens_rough,
     estimate_request_tokens_rough,
 )
-from agent.image_token_cost import bind_image_token_cost
+from agent.compaction.context_accounting import anchored_context_tokens, bind_image_token_cost, restore_usage_anchor
 from tools.connectors.data_use import record_data_use
-from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
+from agent.turn_surface_tools import bind_turn_tools, request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +69,7 @@ def _preflight_request_tokens(
         agent._request_pressure_anchored = reading is not None
         if reading is not None:
             return reading
-    tools = getattr(agent, "tools", None) or None
+    tools = request_tools(agent, getattr(agent, "tools", None)) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
 
@@ -283,6 +283,7 @@ def _maybe_title_session_at_turn_start(
     agent: Any, messages: list[Any], title_user_message: Optional[str] = None,
 ) -> None:
     """Kick off auto-titling for the session's first user message; never fatal."""
+    agent._title_followup = None
     session_db = _turn_session_db(agent)
     session_id = getattr(agent, "session_id", None)
     if not session_db or not session_id:
@@ -295,22 +296,27 @@ def _maybe_title_session_at_turn_start(
         return
     try:
         from agent.agent_init_session import agent_interface
+        from agent.audio_eviction_policy import has_audio_or_video
+        from agent.compaction.media import _content_has_images
         from session_rules.turns import flatten_message_text
-        from agent.title_generator import apply_subagent_title, maybe_auto_title
+        from agent.title_generator import TitleFollowup, apply_subagent_title, maybe_auto_title, title_runtime
 
-        # Turn's user message as text; image-only turns yield "" and are skipped.
+        # Turn's user message as text; turns with only an image or a clip yield "" and are named from the reply.
         user_text = ""
         title_preview = None
+        shows_media = False
         for msg in reversed(messages or []):
             if isinstance(msg, dict) and msg.get("role") == "user":
                 user_text = flatten_message_text(msg.get("content")).strip()
+                shows_media = _content_has_images(msg.get("content")) or has_audio_or_video([msg])
                 metadata = msg.get("display_metadata")
                 if isinstance(metadata, dict) and isinstance(metadata.get("title_preview"), str):
                     title_preview = metadata["title_preview"]
                 break
         if title_user_message is not None:
             user_text = title_user_message.strip()
-        if not user_text:
+        media_only = shows_media and not user_text and title_user_message is None and platform != "subagent"
+        if not user_text and not media_only:
             return
         # The session row is created lazily; force it now or the title write matches
         # zero rows.
@@ -324,32 +330,24 @@ def _maybe_title_session_at_turn_start(
         if platform == "subagent":
             apply_subagent_title(session_db, session_id, user_text, persistence=persistence)
             return
-        # Snapshot runtime identity so the background titler can skip if the user
-        # switches models before it fires.
-        # ``session_id`` rides along so the background titler's OpenCode request carries the
-        # same ``x-opencode-session`` affinity as the turn it belongs to (#112717).
-        main_runtime = {
-            k: getattr(agent, k, None)
-            for k in ("model", "provider", "base_url", "api_key", "api_mode", "session_id")
-        }
-        # See #19027.
-        upgrade = maybe_auto_title(
-            session_db,
-            session_id,
-            user_text,
-            conversation_history=messages,
+        request_kwargs: dict[str, Any] = dict(
             failure_callback=(
                 getattr(agent, "_title_failure_callback", None)
                 or getattr(agent, "_emit_auxiliary_failure", None)
             ),
-            main_runtime=main_runtime,
             title_callback=getattr(agent, "_on_session_title", None),
-            runtime_validator=lambda: (
-                getattr(agent, "model", None) == main_runtime["model"]
-                and getattr(agent, "provider", None) == main_runtime["provider"]
-            ),
             title_preview=title_preview,
             persistence=persistence,
+            **title_runtime(agent),
+        )
+        agent._title_followup = TitleFollowup(
+            session_db, session_id, user_text, content_attached=shows_media, **request_kwargs)
+        if media_only:
+            agent._title_followup.expect_answer()
+            return
+        upgrade = maybe_auto_title(
+            session_db, session_id, user_text, conversation_history=messages,
+            followup=agent._title_followup, **request_kwargs,
         )
         # Unstarted = the title call would share a self-hosted endpoint with this turn's request
         # (#117296); ``finalize_turn`` starts it once the model has answered.
@@ -365,6 +363,9 @@ def start_deferred_title_upgrade(agent: Any) -> None:
     if upgrade is None:
         return
     agent._deferred_title_upgrade = None
+    followup = getattr(agent, "_title_followup", None)
+    if followup is not None:
+        followup.follow(agent)  # the turn may have failed over to another model since
     from agent.title_generator import start_title_upgrade
     start_title_upgrade(upgrade)
 
@@ -477,7 +478,7 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
 
     Hosts that settle their own transcript by index (hermes-webui) must never guess which
     row is the current user turn after this loop rewrote history (alternation repair,
-    compaction, post-turn micro-compaction): a guessed index or a text match can relabel an
+    compaction): a guessed index or a text match can relabel an
     identical historical prompt and claim its old answer as this turn's. So the producer
     exports the coordinate, computed on the final list, only when the addressed row is this
     turn's user message verbatim, or the row holding the turn's ``message_uid`` (identity proves a merged row
@@ -966,7 +967,7 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
     # optional hook.
     if agent._user_turn_count == 0:
         # A fresh process has no in-memory anchor; the persisted one is honored only while the
-        # restored transcript still carries the priced prefix (see agent/usage_anchor.py).
+        # restored transcript still carries the priced prefix (see agent/compaction/context_accounting.py).
         restore_usage_anchor(agent, conversation_history)
         note_checkpoint = getattr(
             getattr(agent, "context_compressor", None),
@@ -985,7 +986,7 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
                     note_checkpoint()
                     # Restored usage can describe the input that produced this
                     # checkpoint rather than its compacted replay.
-                    from agent.usage_anchor import set_usage_anchor
+                    from agent.compaction.context_accounting import set_usage_anchor
 
                     set_usage_anchor(agent, None)
             except Exception:
@@ -1238,7 +1239,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     the search with ``""``. A multimodal turn's injected context sits in its parts, so its ask is read from
     the ``TYPED_ASK`` stamp; an older row without one has only the memory fence stripped."""
     from agent.context_compressor import user_originated_turn_view
-    from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
+    from agent.compaction._scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
     from agent.prompt_builder import STEER_MARKER_OPEN
     from gateway.message_timestamps import strip_leading_message_timestamps
 
@@ -1569,7 +1570,7 @@ def build_turn_context(
     compression."""
     # The updater imports transcript helpers here without the full prompt builder.
     from agent.surface_switch import stage_turn_reply_surface
-    from agent.compaction.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
+    from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
 
     turn_trace_mark("prompt_start")
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
@@ -1579,8 +1580,8 @@ def build_turn_context(
     turn_author = parse_turn_author(turn_author)
     agent._turn_author = turn_author
 
-    # Recover a rotated session before binding log/turn ids or copying client history so
-    # everything in this turn belongs to the canonical child.
+    # A session an older build rotated: adopt its live continuation (or reopen an orphan) before binding log/turn
+    # ids or copying client history, so everything in this turn belongs to the canonical tip.
     recovered_history = recover_rotated_compression_session(agent)
     if recovered_history is not None:
         conversation_history = recovered_history
@@ -1692,6 +1693,7 @@ def build_turn_context(
     # `/delegation <backend> --now`: after the pin restore, so a fresh agent rebuilds too.
     from agent.delegation_backends import apply_requested_tool_rebuild
     apply_requested_tool_rebuild(agent)
+    bind_turn_tools(agent)
 
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session (same
     # gate as the protocol section); gate is session-stable, so cache-safe.
@@ -1858,7 +1860,7 @@ def build_api_messages(
     replayed verbatim."""
     from agent.agent_runtime_helpers import fill_empty_non_final_wire_payload
     from agent.conversation_loop import _clone_message_for_send
-    from agent.compaction.replay_cleanup import canonicalize_replay_history
+    from agent.compaction.assembly import canonicalize_replay_history
 
     if getattr(agent, "_memory_note_superseded", False) and isinstance(plugin_user_context, str):
         plugin_user_context = without_memory_note(plugin_user_context)
@@ -1883,7 +1885,7 @@ def build_api_messages(
     from session_rules.recovery import alias_duplicate_occurrence_wire_ids
     canonical_messages = alias_duplicate_occurrence_wire_ids(canonical_messages)
 
-    api_messages = []
+    api_messages, project_tool_calls = [], tool_call_projection(agent)
     # Only the Responses converter needs the root boundary. Mark its wire copy, not durable
     # history or unrelated transports: later user-role nudges must not renew a task deadline.
     root = len(canonical_messages) - (len(messages) - split) if has_current else len(canonical_messages)
@@ -1947,7 +1949,7 @@ def build_api_messages(
             api_msg["_turn_continuation"] = True
         # Strip Codex Responses fields (call_id, response_item_id): strict providers
         # reject unknown fields. New dicts keep the internal list intact for Codex.
-        project_tool_calls(agent, api_msg)
+        project_tool_calls(api_msg)
         api_messages.append(api_msg)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
@@ -1958,7 +1960,7 @@ def build_api_messages(
 
     # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
     # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.
-    from agent.compaction.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.media import apply_cached_image_shrinks
     apply_cached_image_shrinks(agent, api_messages)
 
     # A provider-rejected Anthropic signature is suppressed outside canonical history and

@@ -456,6 +456,9 @@ class GatewayAuthorizationMixin:
             return adapter
         # ``getattr``: test fixtures build bare SimpleNamespace sources without ``profile``.
         platform, profile = getattr(source, "platform", None), getattr(source, "profile", None)
+        # A lent room turn on a gateway with no api_server platform (gateway/room_link_listener.py).
+        if platform is Platform.API_SERVER and (room_link := getattr(self, "room_link_adapter", None)) is not None:
+            return room_link
         # A pinned identity NAMES the receiving bot (live or restored from ``transport_profile``).
         # If that bot has no adapter right now it is offline: fail closed rather than fall through to
         # the runtime profile's bot — that fallthrough is the "restored lane answers from the wrong

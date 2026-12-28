@@ -17,6 +17,7 @@ async def test_reserved_worker_persists_while_runtime_drains(tmp_path):
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.test_worker_admission_reservation import hello
     from persistence.core.errors import AuthorityRefusal
+    from tui_gateway.contracts.canonical import WorkerAdoption
     store = storage_handle(tmp_path)
     process = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE,  # noqa: ASYNC220 -- Popen returns immediately; the test drives the child through its handle
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -33,7 +34,8 @@ async def test_reserved_worker_persists_while_runtime_drains(tmp_path):
         connection = SimpleNamespace(authority=authority, actor=actor)
         identity = {k: v for k, v in scope.items() if k != 'epoch'}
         adopted = await worker_request(connection, None, identity, operation='adopt')
-        assert adopted['dispatch_receipts'] is True and adopted['compaction_prompt'] is True
+        assert adopted['dispatch_receipts'] is True and adopted['compaction_prompt'] is adopted['turn_clock'] is True
+        assert set(adopted) == set(WorkerAdoption.model_fields)  # the contract declares all it advertises
         def draining():
             raise AuthorityRefusal('runtime_draining')
         authority._require_admission_open = draining

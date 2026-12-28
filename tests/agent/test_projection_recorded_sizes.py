@@ -22,11 +22,11 @@ from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.conversation_loop import _pressure_with_real_floor
 from agent.interrupt_control import _STEER_STAGE_KEY
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
-from agent.compaction.turn_context_compaction import run_turn_start_compaction
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import run_turn_start_compaction
 from agent.turn_finalizer import _rollback_interrupted_preflight_display
-from agent.compaction.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
-from agent.usage_anchor import anchored_context_tokens, capture_usage_anchor, set_usage_anchor
+from agent.compaction.turn.preflight_flow import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
+from agent.compaction.context_accounting import anchored_context_tokens, capture_usage_anchor, set_usage_anchor
 from gateway.session_usage import _context as gateway_context
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession

@@ -47,21 +47,22 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
 from agent.turn_loop_errors import handle_outer_loop_error
-from agent.compaction.turn_preflight_gate import run_preflight_gate
+from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
-from agent.compaction.turn_proactive_prune import route_change_offload
+from agent.compaction.stubs import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
+from agent.turn_surface_tools import request_tools
 from utils import base_url_host_matches
 from session_rules.turns import (
     FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES,
@@ -110,7 +111,7 @@ def _midturn_request_pressure_tokens(
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
         native = estimate_native_responses_preflight_tokens(
             agent, api_messages, system_prompt=effective_system or "",
-            tools=getattr(agent, "tools", None) or None,
+            tools=request_tools(agent, getattr(agent, "tools", None)) or None,
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
@@ -119,7 +120,7 @@ def _midturn_request_pressure_tokens(
             "native Responses mid-turn estimate unavailable; using generic transcript estimate",
             exc_info=True,
         )
-    return approx_tokens + (_estimate_tools_tokens_rough(agent.tools) if agent.tools else 0)
+    return approx_tokens + (_estimate_tools_tokens_rough(tools) if (tools := request_tools(agent, agent.tools)) else 0)
 
 
 def _review_input_budget_exhausted(agent: Any) -> bool:
@@ -191,7 +192,7 @@ def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
-    from agent.compaction.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+    from agent.compaction.assembly import reference_handoff_would_drive_next_model_call
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
@@ -1295,9 +1296,7 @@ def _redecorate_prompt_cache_for_provider(
         messages = _peel_moa_guidance(messages, guidance)
 
     strip_anthropic_cache_control(messages)
-    planned_tools = strip_anthropic_tool_cache_control(
-        tools_for_api if tools_for_api is not None else getattr(agent, "tools", [])
-    )
+    tools = tools_for_api if tools_for_api is not None else request_tools(agent, getattr(agent, "tools", []))
     if prepared is not None and getattr(agent, "provider", None) == "moa":
         # Prepared MoA state is canonical: the synchronous acting-aggregator
         # sender owns its destination-local cache plan after it resolves the slot.
@@ -1306,15 +1305,16 @@ def _redecorate_prompt_cache_for_provider(
         if callable(rebase):
             prepared = rebase(prepared, messages)
             messages = prepared["messages"]
+        planned_tools = strip_anthropic_tool_cache_control(tools)
     # Direct attribute access, not getattr: the flags are always initialized on
     # AIAgent, and a default would mask a real init bug as silent cache-off.
     elif agent._use_prompt_caching:
         _ensure_cached_system_prompt_static(agent, system_message=system_message)
         static = getattr(agent, "_cached_system_prompt_static", None)
         from agent.prompt_caching import envelope_tool_part_cache_markers_supported
-        plan = build_prompt_cache_plan(
+        plan = build_prompt_cache_plan(  # strips its own copy of the tools
             messages,
-            planned_tools,
+            tools,
             # Clamp per-destination: a configured 1h regresses to 5m on
             # Qwen/Alibaba routes, whose context cache is 5m-only (#84733).
             cache_ttl=effective_cache_ttl(agent._cache_ttl, provider=agent.provider, model=agent.model,
@@ -1333,6 +1333,8 @@ def _redecorate_prompt_cache_for_provider(
             ),
         )
         messages, planned_tools = plan.messages, plan.tools
+    else:
+        planned_tools = strip_anthropic_tool_cache_control(tools)
 
     return messages, prepared, planned_tools
 
@@ -1825,7 +1827,7 @@ def run_conversation(
     Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
     tool-limit, preflight timeout, codex runtime — passes through here, so the
     ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite including post-turn micro-compaction.
+    addresses, after every history rewrite.
     """
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
@@ -1870,6 +1872,7 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            agent._image_replay_files = None
         observation.result = result
     fence_result_reply(result)
     # Joined before settle_held_final so a held transform sees the lead, unless a collapsed partial already ran it.

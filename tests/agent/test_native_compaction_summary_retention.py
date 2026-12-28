@@ -232,6 +232,47 @@ class TestPrunePreCheckpointItemsSummaryBudget:
             row = {"role": "user", "content": front + invalid + tail}
             assert prune_pre_checkpoint_items([row, checkpoint]) == [checkpoint]
 
+    @pytest.mark.parametrize("codex", [False, True])
+    @pytest.mark.parametrize("count", [220, 780, 1020, 1380])
+    def test_elide_prose_before_considering_archive_fallback(self, count, codex):
+        from agent.compaction.skills import _build_recovery_footer, _LEAN_RECOVERY_HEADING
+        from agent.transports.codex import ResponsesApiTransport
+        from tools.results import bounded_archive_list
+
+        paths = [f"/sandbox/profile/cache/pruned/20260101T010101Z_terminal_{i:06d}_abcdefghijklmnopqrstuvwx012345.json"
+                 for i in range(count)]
+        archive = bounded_archive_list(paths, max_chars=999999)
+        recovery = _build_recovery_footer("session_example", 35)
+        end = f"\n\n{_SUMMARY_END_MARKER}\n\nLIVE ASK  \n"
+        front = f"{SUMMARY_PREFIX}\n## Completed Actions\n" + "status " * 20000
+        fake = f"\n\n{_LEAN_RECOVERY_HEADING}\nDocumentation example: session_search("
+        cases = [
+            recovery + archive,
+            recovery + archive.replace(paths[1], "/test/cache/pruned/a.json NEVER_DEPLOY /cache/pruned/b.json"),
+            fake + archive,
+            recovery + "\n\n> quoted sample" + recovery + archive,
+            recovery + archive.replace(paths[1], paths[0]),
+            recovery + archive.replace(paths[1], "/other/cache/pruned/other.txt"),
+        ]
+        for suffix in cases:
+            transport = ResponsesApiTransport()
+            kwargs = transport.build_kwargs(
+                model="gpt-5.5", tools=[], is_codex_backend=codex,
+                messages=[{"role": "user", "content": front + suffix + end}, _checkpoint_message(),
+                          {"role": "user", "content": "NEW ASK"}],
+                context_management=[{"type": "compaction", "compact_threshold": 100000}],
+            )
+            wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)["input"]
+            assert wire[0]["type"] == "compaction" and _extract_item_text(wire[-1]) == "NEW ASK"
+            if count == 1380 and suffix != recovery + archive:
+                assert len(wire) == 3  # cannot fit, and not safe to rewrite
+                continue
+            assert len(wire) == 4
+            kept = wire[1]["content"][0]["text"] if codex else wire[1]["content"]
+            expected = recovery + bounded_archive_list(paths) if count == 1380 else suffix
+            assert kept.endswith(expected + end)
+            assert "chars omitted here" in kept and _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
     def test_nested_handoff_exact_fit_and_unsafe_boundaries(self, caplog):
         from session_rules.turns import LEGACY_SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES
 

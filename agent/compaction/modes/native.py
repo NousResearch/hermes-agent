@@ -377,7 +377,7 @@ def _standalone_handoff(text: str) -> Optional[str]:
 def _bound_handoff_archive(handoff: str) -> str:
     """Bound only an intact historical archive list in its generated position."""
     from agent.compaction.attempt import SKILL_SAFETY_RULE
-    from agent.compaction.skills import _LEAN_RECOVERY_HEADING
+    from agent.compaction.skills import _LEAN_RECOVERY_HEADING, _build_recovery_footer
     from session_rules.turns import _SUMMARY_END_MARKER
     from tools.results import ARCHIVE_LIST_HEADING, bounded_archive_list
 
@@ -386,13 +386,23 @@ def _bound_handoff_archive(handoff: str) -> str:
     before, heading, listing = body.partition("\n\n" + ARCHIVE_LIST_HEADING + "\n")
     if not end or not heading or "\n" + ARCHIVE_LIST_HEADING + "\n" in before:
         return handoff
-    # The generated list follows the single-line recovery footer. A quote,
-    # mixed block or existing overflow count must never be rewritten.
-    _, recovery, footer = before.rpartition("\n\n" + _LEAN_RECOVERY_HEADING + "\n")
-    if not recovery or "\n" in footer or "session_search(" not in footer:
+    # Validate against the generator, not a mention of session_search in a quote.
+    recovery = "\n" + _LEAN_RECOVERY_HEADING + "\n"
+    if before.count(recovery) != 1:
         return handoff
+    _, sep, footer = before.partition("\n" + recovery)
+    fields = re.fullmatch(r"The ([0-9]{1,12}) .*session_id='([^'\r\n]+)'.*", footer)
+    if not fields or sep + footer != _build_recovery_footer(fields[2], int(fields[1])):
+        return handoff
+    # Every generated entry names one distinct file in the same archive
+    # directory. Never consume an annotation or a second path as part of it.
     rows = listing.split("\n")
-    path = re.compile(r"- (?:~/|/|[A-Za-z]:/)(?:[^\r\n]*/)?cache/pruned/[A-Za-z0-9_.-]+\.(?:json|txt)")
+    root = rows[0].partition("/cache/pruned/")[0]
+    if len(set(rows)) != len(rows) or {".", ".."}.intersection(root.split("/")):
+        return handoff
+    if not re.fullmatch(r"- (?:~|[A-Za-z]:)?(?:/[\w.-]+)*", root):
+        return handoff
+    path = re.compile(re.escape(root) + r"/cache/pruned/[A-Za-z0-9_.-]+\.(?:json|txt)")
     if not all(path.fullmatch(row) for row in rows):
         return handoff
     bounded = bounded_archive_list([row[2:] for row in rows])
@@ -400,8 +410,8 @@ def _bound_handoff_archive(handoff: str) -> str:
 
 
 def _fit_handoff(text: str, budget: int) -> Optional[str]:
-    """Elide prose only. The entire suffix from the first protected
-    appendix through the end marker and any live request is indivisible.
+    """Elide prose first. Only a verified archive list may shrink in the
+    protected suffix; never slice the end marker or a live request.
     """
     from agent.compaction.attempt import SKILL_SAFETY_HEADING
     from agent.compaction.skills import (
@@ -414,10 +424,6 @@ def _fit_handoff(text: str, budget: int) -> Optional[str]:
     handoff = _standalone_handoff(text)
     if handoff is None or _approx_tokens(handoff) <= budget:
         return handoff
-    if ARCHIVE_LIST_HEADING in handoff:
-        handoff = _bound_handoff_archive(handoff)
-        if _approx_tokens(handoff) <= budget:
-            return handoff
     prefixes = (turns.SUMMARY_PREFIX, turns.LEGACY_SUMMARY_PREFIX, *turns._HISTORICAL_SUMMARY_PREFIXES)
     prefix = next(p for p in prefixes if handoff.startswith(p))
     # A snapshot can mention a heading inline. Only skill placeholders
@@ -448,7 +454,17 @@ def _fit_handoff(text: str, budget: int) -> Optional[str]:
     low, high = 0, max(map(len, sections))
     best = render(low)
     if _approx_tokens(best) > budget:
-        return None
+        # Even the minimum prose left too little room for the full appendix.
+        # The archive follows recovery, so the cut and prose stay unchanged.
+        bounded = _bound_handoff_archive(handoff)
+        if bounded == handoff:
+            return None
+        if _approx_tokens(bounded) <= budget:
+            return bounded
+        handoff = bounded
+        best = render(low)
+        if _approx_tokens(best) > budget:
+            return None
     while low + 1 < high:
         mid = (low + high) // 2
         candidate = render(mid)

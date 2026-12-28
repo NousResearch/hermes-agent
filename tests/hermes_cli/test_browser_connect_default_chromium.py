@@ -13,6 +13,64 @@ import posixpath
 import hermes_cli.browser_connect as bc
 
 
+def test_linux_real_browser_install_wins_over_chrome_for_testing_on_path(tmp_path, monkeypatch):
+    real = tmp_path / "google-chrome"
+    real.write_text("#!/bin/sh\n")
+    real.chmod(0o755)
+    browser = type("Browser", (), {
+        "mac_app": None,
+        "win_install": (),
+        "linux_bins": ("google-chrome", "chrome"),
+        "linux_paths": (str(real),),
+        "linux_exec": None,
+    })()
+    monkeypatch.setitem(bc._BROWSER_BY_KEY, "chrome", browser)
+    monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/chrome-for-testing")
+
+    assert bc.chromium_executable("chrome", system="Linux") == str(real)
+
+
+def test_linux_unexecutable_absolute_candidate_falls_back_to_path(tmp_path, monkeypatch):
+    unusable = tmp_path / "google-chrome"
+    unusable.write_text("#!/bin/sh\n")
+    unusable.chmod(0o644)
+    browser = type("Browser", (), {
+        "mac_app": None,
+        "win_install": (),
+        "linux_bins": ("google-chrome",),
+        "linux_paths": (str(unusable),),
+        "linux_exec": None,
+    })()
+    monkeypatch.setitem(bc._BROWSER_BY_KEY, "chrome", browser)
+    monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/google-chrome")
+
+    assert bc.chromium_executable("chrome", system="Linux") == "/usr/bin/google-chrome"
+
+
+def test_brave_origin_real_profile_excludes_nightly():
+    browser = bc._BROWSER_BY_KEY["brave-origin"]
+
+    assert "brave-origin-nightly" not in browser.linux_bins
+    assert all("brave-origin-nightly" not in path for path in browser.linux_paths)
+
+
+def test_brave_origin_stable_install_wins_over_path_alias(tmp_path, monkeypatch):
+    stable = tmp_path / "brave-origin"
+    stable.write_text("#!/bin/sh\n")
+    stable.chmod(0o755)
+    browser = type("Browser", (), {
+        "mac_app": None,
+        "win_install": (),
+        "linux_bins": ("brave-origin",),
+        "linux_paths": (str(stable),),
+        "linux_exec": ("brave-origin",),
+    })()
+    monkeypatch.setitem(bc._BROWSER_BY_KEY, "brave-origin", browser)
+    monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/brave-origin")
+
+    assert bc.chromium_executable("brave-origin", system="Linux") == str(stable)
+
+
 def _ls_dump(*entries: str) -> str:
     return "(\n" + ",\n".join(entries) + "\n)\n"
 

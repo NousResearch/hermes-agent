@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import os
 import sys
+from types import SimpleNamespace
 
+from agent.agent_runtime_helpers import dump_api_request_debug
 from persistence import SessionArtifacts
 from session_retention import remove_session_files
 
@@ -37,6 +39,19 @@ def test_remove_session_files_removes_legacy_session_prefix_snapshot(tmp_path):
     remove_session_files(tmp_path, [sid])
 
     assert not (tmp_path / f"session_{sid}.json").exists()
+
+
+def test_removal_finds_the_request_dump_of_an_id_with_other_characters(tmp_path):
+    agent = SimpleNamespace(
+        api_mode="chat_completions", base_url="https://provider.invalid/v1", client=SimpleNamespace(),
+        session_id="agent:main:team.chat", logs_dir=tmp_path, log_prefix="", verbose_logging=False,
+        _mask_api_key_for_logs=lambda _key: "masked", _vprint=lambda _message: None)
+    dump = dump_api_request_debug(agent, {"model": "test", "messages": []}, reason="test")
+    assert dump is not None and dump.exists()
+    remove_session_files(tmp_path, ["agent:main:team"])
+    assert dump.exists()
+    remove_session_files(tmp_path, ["agent:main:team.chat"])
+    assert not dump.exists()
 
 
 def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):

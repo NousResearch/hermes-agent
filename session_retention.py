@@ -17,6 +17,7 @@ from persistence.core.admin import AdminUnsupported, StoreAdmin
 from persistence.core.artifacts import SessionArtifacts
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import AUTO_PRUNE_STALE_OPEN_SOURCES, PruneCriteria
+from session_rules.session_files import safe_session_filename_component
 
 # caplog tests pin the "hermes_state" logger name.
 logger = logging.getLogger("hermes_state")
@@ -61,7 +62,9 @@ def emit_session_deleted(store_home, deleted_ids, *, reason, primary=None, sessi
 def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str]) -> None:
     """Remove each id's ``<id>.json``/``.jsonl``, the legacy ``session_<id>.json`` snapshot, and gateway ``request_dump_<id>_*.json``, listing the directory once for the whole batch; OSError is swallowed so a filesystem hiccup never blocks a store operation. Every historical writer name is swept because a deleted session's snapshot can carry plaintext secrets."""
     if sessions_dir is not None:
-        SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(sid) for sid in session_ids)
+        # Request dumps, and the rescue of a path-shaped id, are written under the id's safe component.
+        names = {name for sid in session_ids for name in (sid, safe_session_filename_component(sid))}
+        SessionArtifacts(Path(sessions_dir)).remove_for(SessionId(name) for name in names)
 
 
 def collect_retired_spillover(store, store_home) -> None:

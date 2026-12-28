@@ -43,3 +43,9 @@ it.each([120, 123])('releases only the stopped channel on CC%d', controller => {
   const bytes = score([0, 144, 60, 90, 0, 145, 60, 90, 96, 176, controller, 0, 96, 129, 60, 0])
   expect(parseMidiBytes(bytes).notes.map(note => note.endSec)).toEqual([0.5, 1])
 })
+
+it('isolates same-channel releases and stops on different MIDI ports', () => {
+  const melody = [0, 144, 60, 90, 96, 128, 60, 0]
+  const otherPort = [0, 255, 33, 1, 1, 24, 128, 60, 0, 24, 176, 123, 0]
+  expect(parseMidiBytes(score(melody, otherPort)).notes[0].endSec).toBe(0.5)
+})

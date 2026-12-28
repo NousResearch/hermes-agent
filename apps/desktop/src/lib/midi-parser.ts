@@ -66,6 +66,19 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
     throw new Error('Invalid MIDI delta or length')
   }
 
+  function readChannelEvent(tick: number, status: number, port: number) {
+    const kind = status >> 4
+    const destination = port * 16 + (status & 15)
+    const pitch = byte()
+    const velocity = kind === 12 || kind === 13 ? 0 : byte()
+    requireMidi(pitch < 128 && velocity < 128)
+    if (kind === 11 && (pitch === 120 || pitch >= 123)) {
+      events.push({ tick, stopChannel: destination })
+    } else if (kind === 8 || kind === 9) {
+      events.push({ tick, key: destination * 128 + pitch, velocity: kind === 8 ? 0 : velocity })
+    }
+  }
+
   function readTrack() {
     // SMF readers skip unknown chunks by their declared length.
     while (view.getUint32(pos) !== 0x4d54726b) {
@@ -76,6 +89,7 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
     pos += 8
     let tick = 0
     let status = 0
+    let port = 0
     while (pos < end) {
       requireMidi(--budget >= 0)
       tick += variableLength()
@@ -88,7 +102,9 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
         const type = status === 255 ? byte() : -1
         const size = variableLength()
         requireMidi(pos + size <= end)
-        if (type === 0x51 && size === 3) {
+        if (type === 0x21 && size === 1 && data[pos] < 128) {
+          port = data[pos]
+        } else if (type === 0x51 && size === 3) {
           const tempo = data[pos] * 65536 + view.getUint16(pos + 1)
           requireMidi(tempo > 0)
           events.push({ tick, tempo })
@@ -100,15 +116,7 @@ export function parseMidiBytes(data: Uint8Array): ParsedMidiFile {
         }
         continue
       }
-      const kind = status >> 4
-      const pitch = byte()
-      const velocity = kind === 12 || kind === 13 ? 0 : byte()
-      requireMidi(pitch < 128 && velocity < 128)
-      if (kind === 11 && (pitch === 120 || pitch >= 123)) {
-        events.push({ tick, stopChannel: status & 15 })
-      } else if (kind === 8 || kind === 9) {
-        events.push({ tick, key: (status & 15) * 128 + pitch, velocity: kind === 8 ? 0 : velocity })
-      }
+      readChannelEvent(tick, status, port)
     }
     events.push({ tick, end: true })
   }

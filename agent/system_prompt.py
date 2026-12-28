@@ -674,6 +674,18 @@ def _follow_through_block(agent: Any) -> Optional[str]:
     return UNATTENDED_FOLLOW_THROUGH_GUIDANCE if unattended else FOLLOW_THROUGH_GUIDANCE
 
 
+# A program sent the request (curator, batch, Home Assistant, Raft, another agent), or a program reads the reply: chat
+# completions streams send text written before a tool call as part of the answer.
+_NO_PROGRESS_NOTES_PLATFORMS = frozenset({"api_server", "curator", "batch", "homeassistant", "raft", "a2a"})
+
+
+def _gets_gpt_reply_guidance(agent: Any) -> bool:
+    """A GPT model whose progress notes reach a person apart from the answer. A one-shot prints one reply and exits."""
+    from agent.oneshot_footprint import agent_is_oneshot
+    return (any(name in (agent.model or "").lower() for name in ("gpt", "codex"))
+            and getattr(agent, "platform", None) not in _NO_PROGRESS_NOTES_PLATFORMS and not agent_is_oneshot(agent))
+
+
 def _guidance_parts(agent: Any) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
@@ -696,8 +708,8 @@ def _guidance_parts(agent: Any) -> list[str]:
     follow_through = _follow_through_block(agent)
     if follow_through:
         parts.append(follow_through)
-        if follow_through is FOLLOW_THROUGH_GUIDANCE and any(g in (agent.model or "").lower() for g in ("gpt", "codex")):
-            parts.append(GPT_REPLY_GUIDANCE)  # never where nobody asked: there is no one to update
+        if follow_through is FOLLOW_THROUGH_GUIDANCE and _gets_gpt_reply_guidance(agent):
+            parts.append(GPT_REPLY_GUIDANCE)
         if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
     return parts

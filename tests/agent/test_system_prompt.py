@@ -385,7 +385,8 @@ class TestFollowThroughBlock:
         gpt = "openai/gpt-6.3-astra"
         assert told(gpt) and told(gpt, platform="telegram")
         assert not any(told(gpt, **off) for off in (
-            {"platform": "cron"}, {"platform": "subagent"}, {"valid_tool_names": []}, {"_tool_use_enforcement": False}))
+            {"platform": "cron"}, {"platform": "subagent"}, {"valid_tool_names": []}, {"_tool_use_enforcement": False},
+            {"platform": "api_server"}, {"platform": "curator"}, {"platform": "homeassistant"}, {"_oneshot_session": True}))
         assert not told("anthropic/claude-opus-5.6") and not told("google/gemini-4-hydrogen")
 
     def test_scripted_runs_count_as_unattended_and_stay_so(self, monkeypatch):

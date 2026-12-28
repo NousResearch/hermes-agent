@@ -1,6 +1,6 @@
 name: gmail-platform
 repo: https://github.com/aiordanescu/hermes-gmail
-sha: 0a7177dc5c42332e02fd639a2e13443f3cffcb8f
+sha: ce7033713227ef03f2806bb6a4db851697976cb5
 subdir: gmail
 title: "Gmail Channel"
 description: >-
@@ -9,20 +9,21 @@ description: >-
   with a valid DKIM signature of the sender's domain, unless you relax that. Of any other mail only the headers are
   fetched: no model runs and nothing is sent.
   A reply can also go to listed people in To or Cc (off by default). By default mail can use web search, its own
-  pictures and installed skills; other tools, scripts and commands have to be named. Approval requests in these turns
-  are refused. New mail is found by polling, or announced through your own Pub/Sub subscription.
+  pictures and installed skills, and write to memory, which can be switched off per sender. Other tools, scripts and
+  commands have to be named, also the one that edits skills. Scripts in a skill folder are refused, and so are approval
+  requests in these turns. New mail is found by polling, or announced through your own Pub/Sub subscription.
   Hermes keeps the Google sign-ins: gmail.readonly and gmail.send, and Pub/Sub only if you use push. The plugin sees no
   token and uses no Google login of the host. It connects to gmail.googleapis.com and pubsub.googleapis.com. The
   machine's proxy, CA and TLS key logging settings still apply. Approved mail goes to the model you configured, and Hermes
   keeps these conversations in its session database. A SQLite file in the plugin data folder keeps handled mail ids, the
-  position in the mailbox and answers until they are sent. To see which profile runs a mail, it also reads
-  config.yaml in the gateway's profiles. No inbound listener or telemetry.
+  position in the mailbox and answers until they are sent. To see which profile runs a mail and where its skills are, it
+  also reads config.yaml in the gateway's profiles. No inbound listener or telemetry.
 maintainer: aiordanescu
 tier: community
 category: platform
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/aiordanescu/hermes-gmail#readme
-version: "2.0.0"
+version: "2.1.0"
 readme: true
 platforms: [linux, macos]
 known_issues:

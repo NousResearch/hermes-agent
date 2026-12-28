@@ -1,8 +1,15 @@
 import type { HermesGateway } from '@/hermes'
-import type { FocusedAgentOwner } from '@/store/focused-agent'
+import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { normalizeProfileKey, resolveNewChatOwnerRoute } from '@/store/profile'
+import { createFolderParams } from '@/store/session'
 import { ambientRequestFor } from '@/store/session-gone-latch'
 import { sessionOwnerIsKnown } from '@/store/session-owner-resolution'
-import { isSessionOwnerRoute, requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
+import {
+  isSessionOwnerRoute,
+  requestForSessionProfile,
+  type SessionOwnerRoute,
+  type SessionOwnerScope
+} from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
 /**
@@ -17,18 +24,9 @@ import { knownOwnerForSession } from '@/store/session-states'
  * Completions are advisory: an owner nothing can name yet (a runtime whose
  * row/hint has not landed) rides the ambient socket instead of failing
  * closed — the worst case is the same empty list the user would see anyway.
- *
- * An unsent chat has no session: `draft`, the agent its Send goes to, answers instead.
  */
-export function completionOwner(
-  sessionId: null | string | undefined,
-  draft?: FocusedAgentOwner | null
-): SessionOwnerScope {
-  if (!sessionId) {
-    return draft?.connectionId ? draft : undefined
-  }
-
-  const owner = knownOwnerForSession(sessionId)
+export function completionOwner(sessionId: null | string | undefined): SessionOwnerScope {
+  const owner = sessionId ? knownOwnerForSession(sessionId) : undefined
 
   return sessionOwnerIsKnown(owner) ? owner : undefined
 }
@@ -60,4 +58,50 @@ export function requestCompletion<T>(
   return onServed
     ? requestForSessionProfile<T>(owner, reportAmbient, method, params, undefined, undefined, { onServed })
     : requestForSessionProfile<T>(owner, ambient, method, params)
+}
+
+export interface DraftPathTarget {
+  owner: SessionOwnerRoute
+  params: { cwd?: string; cwd_explicit?: boolean; draft: true; profile: string }
+}
+
+/** Where an unsent chat's file suggestions come from: the machine, agent and folder its Send creates
+ *  the session with (`createBackendSessionForSend`), because a picked `@file:` name is read there.
+ *  Null when Send has no exact route: the lookup then stays unmarked, and the gateway lists nothing. */
+export function draftPathTarget(): DraftPathTarget | null {
+  const owner = resolveNewChatOwnerRoute()
+
+  return owner?.connectionId.trim()
+    ? {
+        owner,
+        params: {
+          draft: true,
+          profile: owner.targetProfile || owner.profile,
+          ...createFolderParams(resolveFreshDraftCwd())
+        }
+      }
+    : null
+}
+
+/** Cache-key fragment for everything that decides an unsent chat's listing. */
+export const draftPathKey = ({ owner, params }: DraftPathTarget): string =>
+  `${completionOwnerKey(owner)}|${params.profile}|${params.cwd ?? ''}|draft:${params.cwd_explicit ?? ''}`
+
+/** `complete.path` for an unsent chat. A backend predating `draft` refuses the new fields and is asked
+ *  again without them, except for a folder picked for a named agent: lacking `cwd_explicit`, that
+ *  backend may list the agent's own folder, and Send would read a different file of the same name. */
+export async function requestDraftPaths<T>(gateway: HermesGateway, draft: DraftPathTarget, word: string): Promise<T> {
+  const { cwd, cwd_explicit: picked, profile } = draft.params
+
+  try {
+    return await requestCompletion<T>(gateway, draft.owner, 'complete.path', { word, ...draft.params })
+  } catch (error) {
+    const refused = /invalid[ _]params/i.test(error instanceof Error ? error.message : String(error))
+
+    if (!refused || (picked && normalizeProfileKey(profile) !== 'default')) {
+      throw error
+    }
+
+    return requestCompletion<T>(gateway, draft.owner, 'complete.path', { word, profile, ...(cwd && { cwd }) })
+  }
 }

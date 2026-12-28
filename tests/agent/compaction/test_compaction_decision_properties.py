@@ -385,12 +385,16 @@ def test_refill_strikes_survive_immediately_refilling_passes(threshold: int, pas
 
 
 def _overflow_agent(window: int, compressor: Any = None) -> Any:
-    """A host whose pass no-ops on the signal named in ``agent.next_signal`` (or commits when it is ``"commit"``)."""
+    """A host whose pass no-ops on the signal named in ``agent.next_signal`` (or commits when it is ``"commit"``,
+    with the bookkeeping the real ``_compress_context`` does at a commit)."""
 
     def _pass(messages: Any, _system: Any, **_kw: Any) -> tuple[Any, str]:
         agent.passes += 1
         signal = agent.next_signal
         if signal == "commit":
+            from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+            note_overflow_progress(agent)
             return [messages[-1]], "sys"
         if signal == "lock":
             agent._compression_skipped_due_to_lock = "pid=1:tid=1:agent=1:nonce=holder"

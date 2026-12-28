@@ -25,7 +25,8 @@ interface AppImageRecord {
   id: string | null
   /** The build that set the `replaced` files aside, and may delete them once it connects. */
   replacedBy: string | null
-  replaced: Array<{ file: string; id: string | null }>
+  /** `by` is the build that set that one aside; `replacedBy` can be a later one. */
+  replaced: Array<{ file: string; id: string | null; by?: string | null }>
   /** Whether each file that started since has connected. */
   connected: Record<string, boolean>
 }
@@ -58,11 +59,17 @@ function readRecord(userDataDir: string): AppImageRecord {
   }
 }
 
-function writeRecord(userDataDir: string, { wayBack, ...record }: AppImageRecord): void {
+/** False when it could not be written: the old record stays then. Without any, nothing is deleted. */
+function writeRecord(userDataDir: string, { wayBack, ...record }: AppImageRecord): boolean {
   try {
-    fs.writeFileSync(recordPath(userDataDir), JSON.stringify({ file: wayBack, ...record }))
+    // Not in place: a full disk would take the record of the way back with it.
+    const written = `${recordPath(userDataDir)}.tmp`
+    fs.writeFileSync(written, JSON.stringify({ file: wayBack, ...record }))
+    fs.renameSync(written, recordPath(userDataDir))
+
+    return true
   } catch {
-    // Without a record nothing is deleted.
+    return false
   }
 }
 
@@ -120,7 +127,7 @@ export function setAsideAppImage(file: string, { original = file, leave = false 
   return target
 }
 
-interface RunningAppImage {
+export interface RunningAppImage {
   userDataDir: string
   build: string | null
   running: string
@@ -137,8 +144,12 @@ export function copyAppImageStatus(userDataDir: string, from: string, to: string
 }
 
 /** Whether `build` has to leave the version it replaces to go back to. */
-function mustKeep({ wayBack, id, replacedBy, connected }: AppImageRecord, oldId: string, build: string | null): boolean {
-  if (!wayBack || id === oldId) {
+function mustKeep(
+  { wayBack, id, replacedBy, replaced, connected }: AppImageRecord,
+  oldId: string,
+  build: string | null
+): boolean {
+  if (!wayBack || !id || id === oldId) {
     return true
   }
 
@@ -149,7 +160,9 @@ function mustKeep({ wayBack, id, replacedBy, connected }: AppImageRecord, oldId:
 
   // So can one that may work, when this update set aside another that did connect: the in-app updater replaces
   // its own file first, then the installed one.
-  return !(connected[id ?? ''] === true && replacedBy !== null && replacedBy === build)
+  const setAsideByThisUpdate = replacedBy === build && replaced.some(kept => kept.id === id && kept.by === build)
+
+  return !(connected[id] && build && setAsideByThisUpdate)
 }
 
 /** Let `swap` put the running version in place of `old`, telling it whether to keep `old`. */
@@ -178,7 +191,7 @@ export function replaceAppImage(
     // There was nothing to replace, so whoever set the earlier ones aside still cleans them up.
     writeRecord(userDataDir, { ...record, connected: next })
   } else if (result.previous) {
-    const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId }]
+    const replaced = [...(replacedBy === build ? record.replaced : []), { file: result.previous, id: previousId, by: build }]
     writeRecord(userDataDir, { wayBack: result.previous, id: previousId, replacedBy: build, replaced, connected: next })
   } else if (wayBack && id === runningId) {
     // The way back is the running file itself, installed again: follow it to where it is now.
@@ -217,9 +230,21 @@ function connects({ userDataDir, build, running }: RunningAppImage, runningId: s
 
   const connected = { ...record.connected, [runningId]: true }
 
+  const recordConnected = (next: Partial<AppImageRecord>): void => {
+    // A record that still says this version never connected would let the next update delete it. Any other is
+    // worth keeping: it names the way back.
+    if (!writeRecord(userDataDir, { ...record, ...next, connected }) && record.connected[runningId] === false) {
+      try {
+        fs.rmSync(recordPath(userDataDir), { force: true })
+      } catch (error) {
+        log(`[install] could not record that this version works: ${String(error)}`)
+      }
+    }
+  }
+
   if (record.wayBack && record.id === runningId) {
     // Going back to a kept version leaves it kept, for the version that replaced it.
-    writeRecord(userDataDir, { ...record, connected })
+    recordConnected({})
 
     return
   }
@@ -232,7 +257,7 @@ function connects({ userDataDir, build, running }: RunningAppImage, runningId: s
     }
   }
 
-  writeRecord(userDataDir, { wayBack: running, id: runningId, replacedBy: null, replaced: [], connected })
+  recordConnected({ wayBack: running, id: runningId, replacedBy: null, replaced: [] })
 }
 
 function removeReplaced(file: string, log: (message: string) => void): void {

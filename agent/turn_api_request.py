@@ -285,6 +285,7 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
     Context selection, attachments and middleware can still change the final payload at dispatch.
     """
     from copy import deepcopy
+    from agent.codex_persistent_turn import project_codex_persistent_turn, request_reasoning
     from agent.reasoning_carriers import chat_wire_messages
     from agent.codex_responses_adapter import responses_wire_route
     from agent.transports import get_transport
@@ -312,13 +313,20 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
             body = {"messages": converted, "tools": tools, **overrides}
         else:
             params: dict[str, Any] = {}
+            set_aside = True  # only a Responses request of the chat's own turn carries Codex Persistent context
             if mode == "codex_responses":
                 _, route = responses_wire_route(agent)
-                params.update(route, base_url=agent.base_url, provider=agent.provider, request_overrides=overrides)
+                reasoning, set_aside = request_reasoning(agent)
+                params.update(route, base_url=agent.base_url, provider=agent.provider, request_overrides=overrides,
+                              reasoning_config=reasoning)
             elif mode == "anthropic_messages":
                 from agent.chat_completion_helpers import anthropic_wire_route
                 params.update(anthropic_wire_route(agent))
             body = transport.build_kwargs(model=agent.model, messages=rows, tools=deepcopy(tools), **params)
+            if not set_aside:
+                body = project_codex_persistent_turn(body, agent)
+                if body is None:
+                    return False
         return deferred_input_fits(agent, sent_body(body), pressure, reserve)
     except Exception:
         logging.getLogger(__name__).debug("Cannot project request; compact inline", exc_info=True)

@@ -369,7 +369,10 @@ class MattermostAdapter(BasePlatformAdapter):
             sent.link_fallback = True
             return sent
 
-        if not is_safe_url(url):
+        safe = await asyncio.to_thread(is_safe_url, url)
+        if self._closing:  # a disconnect landed during the check: the session is closed
+            return SendResult(success=False, error="Not connected")
+        if not safe:
             logger.warning("Mattermost: blocked unsafe URL (SSRF protection)")
             return await fallback()
         import aiohttp
@@ -428,7 +431,7 @@ class MattermostAdapter(BasePlatformAdapter):
         from gateway.platforms.base import read_httpx_body_with_limit
         from gateway.platforms.helpers import ssrf_checked_aiohttp_get
         from utils.url_safety import is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("Mattermost: blocked unsafe image URL in batch")
             return None
         try:

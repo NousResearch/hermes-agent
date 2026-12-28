@@ -29,6 +29,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.compaction.summary import accepts_keyword_argument
+from agent.context_compressor_recovery import recover_after_overflow
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
@@ -1409,8 +1410,8 @@ def compress_context(
     callers use the default ``False``. bypass_cooldown: If True, the automatic breaker gates ignore ONLY the
     summary-failure cooldown for this attempt (#100661). Set by the provider-proven overflow recovery path:
     the provider already rejected the request, so deferring until the cooldown lapses wedges the session.
-    Unlike ``force`` it does not clear the cooldown, and the ineffective/structural breakers still apply; a
-    failed attempt records its cooldown normally. defer_context_engine_notification: Delay the existing
+    Unlike ``force`` it does not clear the cooldown. Structural backoff still applies; overflow earns one
+    ineffective-breaker probe. A failed attempt records its cooldown normally. defer_context_engine_notification: Delay the existing
     context-engine hook until a manual host commits its outer history transaction. commit_fence: Optional
     cooperative fence for executor callers that may time out. It prevents a late worker from mutating
     session state after its caller has moved on. verbatim_tail: The exchanges ``/compress here N`` keeps
@@ -1446,7 +1447,8 @@ def compress_context(
             task_id=task_id, force=force,
         )
 
-    # All automatic entrypoints honor compressor cooldown/breaker state; hygiene's
+    recover_after_overflow(agent.context_compressor, trigger=trigger, bypass_cooldown=bypass_cooldown, force=force)
+    # All automatic entrypoints honor the remaining cooldown/breaker state; hygiene's
     # fresh AIAgent loads the persisted streak via bind_session_state() first.
     if not force and (block_reason := _automatic_compression_gate_blocks(agent, bypass_cooldown)):
         _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)

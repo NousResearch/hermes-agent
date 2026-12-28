@@ -15,6 +15,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.context_compressor_recovery import take_growth_probe_budget
 from agent.context_engine.contract import ContextEngine
 from agent.compaction.context_accounting import calibrate_from_usage, capture_usage_anchor, set_usage_anchor
 from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
@@ -537,6 +538,7 @@ def record_response_usage(
             getattr(compressor, "_verify_compaction_cleared_threshold", False)
         )
         feed_compressor_usage(compressor, usage_dict)
+        compression_attempts, rearmed = take_growth_probe_budget(compressor, compression_attempts, max_compression_attempts)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate

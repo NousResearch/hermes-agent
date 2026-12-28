@@ -431,6 +431,9 @@ class ContextCompressor(
         self._last_summary_fallback_used = self._last_feasibility_skip = False
         self._last_compression_savings_pct = 100.0
         self._ineffective_compression_count = 0
+        self._ineffective_growth_tokens = 0
+        self._ineffective_growth_probe_pending = False
+        self._ineffective_overflow_probe_used = False
         # Wall-clock probe deadline; 0.0 = unarmed (durable copy re-read via _load_anti_thrash_recovery_deadline).
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = 0.0
         self._structural_no_op_len = 0
@@ -588,6 +591,10 @@ class ContextCompressor(
 
     def _record_ineffective_compression_verdict(self, count: int) -> None:
         """Set the anti-thrash strike counter; persists only on change."""
+        if count == 0:
+            self._ineffective_growth_tokens = 0
+            self._ineffective_growth_probe_pending = False
+            self._ineffective_overflow_probe_used = False
         if count == self._ineffective_compression_count:
             return
         self._ineffective_compression_count = count
@@ -976,6 +983,7 @@ class ContextCompressor(
 
     def _apply_real_prompt_verdict(self) -> None:
         """Pair the real prompt count with its rough estimate and judge the armed compaction verdict."""
+        self._ineffective_growth_probe_pending = False
         if self.last_prompt_tokens > 0:
             self.last_real_prompt_tokens = self.last_prompt_tokens
             self._provider_omits_usage = False
@@ -994,9 +1002,12 @@ class ContextCompressor(
             # loop. Keying on real usage compares like with like and fires exactly once per compaction.
             if not self._verify_compaction_cleared_threshold:
                 self._refill_watch.note_reading(self.last_prompt_tokens, self.threshold_tokens)
+                from agent.context_compressor_recovery import recover_after_growth
+                recover_after_growth(self, self.last_prompt_tokens)  # ordinary growth may earn a tripped breaker one probe
             elif self.last_prompt_tokens >= self.threshold_tokens:
                 self._refill_watch.note_not_cleared()
                 self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
+                self._ineffective_growth_tokens = max(self._ineffective_growth_tokens, self.last_prompt_tokens)
                 if not self.quiet_mode:
                     logger.warning(
                         "Compaction did not clear the threshold: %d real tokens still >= %d. The "

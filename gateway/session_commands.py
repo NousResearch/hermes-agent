@@ -517,13 +517,14 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         raise AuthorityRefusal('permission_denied')
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against
-    if live.source is None or (live.source.platform == Platform.LOCAL and local is not True):
+    if local is True:  # this runtime's own local session: main's admission, unchanged
+        _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+        return
+    if live.source is None or live.source.platform == Platform.LOCAL:
         raise AuthorityRefusal('permission_denied')
     write_form = _read_command_write_form(canonical, arg, verdict)
-    if local is True or (verdict == 'refused' and not write_form):
+    if verdict == 'refused' and not write_form:
         _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
-        if local is True:
-            return
     if local is None and definition is None and runner_command is None:
         with (_profile_runtime_scope(Path(connection.authority.profile_id)),
               _skill_lookup_workspace(connection.authority, ref.session_id, live)):

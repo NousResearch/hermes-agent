@@ -215,3 +215,13 @@ def test_only_an_explicit_refusal_can_retry_and_all_success_flags_are_required()
                    {"ok": True, "steps": [{**_STEP_OK, "ok": False}]},
                    {"ok": True, "steps": [{**_STEP_OK, "tool": "click"}]}):
         assert _wait_receipt({"isError": False, "structuredContent": result}) is False
+
+
+def test_run_steps_without_label_waits_does_not_enable_them():
+    backend = cua_backend.CuaDriverBackend()
+    session = backend._session
+    session._tool_schemas["run_steps"] = {"properties": {
+        **_WAIT_STEP["properties"], "steps": {"items": {"properties": {"tool": {}, "args": {}}}}}}
+    session._tool_schemas["get_window_state"] = {"properties": {"tree_format": {"enum": ["elements"]}}}
+    assert not backend.can_wait_for_label(pid=101, window_id=202, label="Ready")
+    assert backend._native_wait(101, 202, "Ready") is None

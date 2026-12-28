@@ -325,11 +325,11 @@ _TGI_OVERFLOW_PATTERNS = ("`inputs` tokens + `max_new_tokens`", "`inputs` must h
 
 # Bare "max_tokens" is load-bearing: the output-cap-retry path keys off it;
 # empty-response advisories mentioning it are intercepted earlier. Groups:
-# generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210); Bedrock; Together.
+# generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210; 1261 "Prompt too long"); Bedrock; Together.
 _CONTEXT_OVERFLOW_PATTERNS = (
     "context length", "context size", "maximum context", "token limit", "too many tokens",
     "reduce the length", "exceeds the limit", "context window", "prompt is too long",
-    "prompt exceeds max length", "max_tokens", "maximum number of tokens",
+    "prompt exceeds max length", "prompt too long", "max_tokens", "maximum number of tokens",
     "exceeds the max_model_len", "max_model_len", "prompt length", "input is too long", "maximum model length",
     "context length exceeded", "truncating input",
     "slot context", "n_ctx_slot",

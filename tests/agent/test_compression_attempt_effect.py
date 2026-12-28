@@ -55,7 +55,7 @@ class _Agent:
     def _build_system_prompt(self, system_message):
         return system_message
 
-    def commit_memory_session(self, _messages):
+    def flush_memory_session(self, _messages):
         pass
 
 
@@ -267,13 +267,14 @@ def test_precise_automatic_triggers_keep_the_coarse_shared_metric_bucket(trigger
 
 @pytest.mark.parametrize(
     ("backoff", "tripped", "label", "transient"),
-    [(True, False, "blocked:structural_backoff", True), (False, True, "blocked:ineffective", False)],
+    # A tripped breaker alone never blocks a provider-proven overflow: it takes the probation probe (#175918).
+    [(True, False, "blocked:structural_backoff", True), (True, True, "blocked:structural_backoff", True)],
 )
 def test_overflow_block_names_the_guard_that_blocked_not_the_bypassed_cooldown(
     caplog, backoff, tripped, label, transient,
 ):
     """Overflow recovery bypasses the summary cooldown, so with a cooldown also active the record and the
-    transient-block signal must reflect the guard that actually blocked (#97488: ``ineffective`` never defers)."""
+    transient-block signal must reflect the guard that actually blocked (#97488)."""
     compressor = _compressor()
     agent = _Agent(compressor)
     compressor._summary_failure_cooldown_until = time.monotonic() + 600

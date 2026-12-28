@@ -59,22 +59,22 @@ class _Scope:
     """What one ``/agents`` reply may list."""
 
     own: frozenset[str]  # the chat's route, plus its current conversation's detached key
-    aliases: dict[str, str]  # an agent's session id or a /bg run id -> the session key it belongs to
+    aliases: dict[str, set[str]]  # an agent's session id or a /bg run id -> the session keys it belongs to
     store: Any
     prefix: str | None  # ``--all``: keys starting with it are listed too; None = only the chat's own
     ownerless: bool  # ``--all``: count the async jobs no chat is recorded for
 
-    def owner_key(self, key: str) -> str:
-        """The session key *key* belongs to; itself when it is one, or names nothing known."""
-        if key in self.aliases:
-            return self.aliases[key]
-        entry = self.store.lookup_by_session_id(key) if self.store is not None and not key.startswith("agent:") else None
-        route = getattr(entry, "session_key", None)
-        return route if isinstance(route, str) else key
+    def owners(self, key: str) -> set[str]:
+        """The session keys *key* belongs to; itself when it is one, or names nothing known. Several chats
+        can be on one conversation (``/resume`` in a second chat), whether or not an agent runs in one."""
+        if key.startswith("agent:"):
+            return {key}
+        stored = self.store.session_keys_for(key) if self.store is not None else ()
+        return self.aliases.get(key, set()).union(stored) or {key}
 
     def lists(self, key: str) -> bool:
-        owner = self.owner_key(key)
-        return owner in self.own or (self.prefix is not None and owner.startswith(self.prefix))
+        return any(owner in self.own or (self.prefix is not None and owner.startswith(self.prefix))
+                   for owner in self.owners(key))
 
 
 def _own_keys(runner, route: str) -> frozenset[str]:
@@ -89,9 +89,10 @@ def _own_keys(runner, route: str) -> frozenset[str]:
 
 
 def _scope(runner, source, *, show_all: bool) -> _Scope:
-    aliases = {sid: key for key, agent in (getattr(runner, "_running_agents", None) or {}).items()
-               if isinstance(sid := getattr(agent, "session_id", None), str) and sid}
-    aliases.update(_BG_CHATS)
+    aliases = {run_id: {key} for run_id, key in _BG_CHATS.items()}
+    for key, agent in (getattr(runner, "_running_agents", None) or {}).items():
+        if isinstance(sid := getattr(agent, "session_id", None), str) and sid:
+            aliases.setdefault(sid, set()).add(key)
     prefix, ownerless = ("" if show_all else None), show_all
     if show_all and getattr(getattr(runner, "config", None), "multiplex_profiles", False):
         # The admin check read this profile's config, so ``--all`` reaches this profile's sessions only,

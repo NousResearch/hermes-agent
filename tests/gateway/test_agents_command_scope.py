@@ -19,7 +19,7 @@ from agent.subagents import background as delegations
 from gateway import agents_listing
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
-from gateway.session import SessionSource, build_session_key
+from gateway.session import SessionSource, SessionStore, build_session_key
 from gateway.session_identity import RoutingIdentity
 from hermes_cli import anon_auth
 from terminal_backends.process_registry import ProcessSession, process_registry
@@ -280,6 +280,25 @@ async def test_agents_counts_a_chats_async_job_for_that_chat_and_its_profiles_ad
         release.set()
         await asyncio.gather(*busy_runner._background_tasks)
     assert await jobs("333") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [None, "111", "222"], ids=["idle", "first-chat-runs", "second-chat-runs"])
+async def test_agents_lists_a_handed_off_process_in_every_chat_on_its_conversation(
+        busy_runner, monkeypatch, tmp_path, running):
+    """After ``/resume`` in a second chat both are on the conversation the process was handed to."""
+    store = busy_runner.session_store = SessionStore(tmp_path, busy_runner.config)
+    first, second = (store.get_or_create_session(_source(user)) for user in ("111", "222"))
+    store.get_or_create_session(_source("333"))
+    store.switch_session(second.session_key, first.session_id)
+    busy_runner._running_agents = {} if running is None else {
+        build_session_key(_source(running)): SimpleNamespace(session_id=first.session_id, model="m")}
+    monkeypatch.setattr(process_registry, "_running", {"proc-handed": ProcessSession(
+        id="proc-handed", command="make", session_key=first.session_id, started_at=time.time())})
+
+    listed = [user for user in ("111", "222", "333") if "proc-handed" in await busy_runner._handle_agents_command(
+        MessageEvent(text="/agents", source=_source(user)))]
+    assert listed == ["111", "222"]
 
 
 @pytest.mark.asyncio

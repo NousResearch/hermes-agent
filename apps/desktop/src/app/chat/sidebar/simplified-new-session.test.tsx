@@ -6,8 +6,10 @@ import { $apiRequestScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
-import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $layoutTree, $narrowViewport, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { dropGroupMainTab, recordGroupMainTab, recordGroupOpenOrigin } from '@/plugins/hermes-bots/group-panes'
+import { slugifyProfileName } from '@/plugins/hermes-bots/labels'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -26,6 +28,7 @@ import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { runNewSessionCommand } from '../../session/new-session-command'
 import { type NewSessionPlacement, startNewSessionDrag } from '../new-session-drag'
 
 import { SimplifiedNewSession } from './simplified-new-session'
@@ -529,5 +532,56 @@ describe('New chat while main holds a chat (#166424)', () => {
     expect($pendingPortalProjectForNewChat.get()).toBeNull()
     expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
     expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
+})
+
+describe('from a group chat opened after a chat on another machine', () => {
+  const LOCAL = { connectionId: 'local', profile: 'research' }
+  const STUDIO = { connectionId: 'studio', profile: 'default' }
+  const chats = [makeSessionInfo({ connection_id: 'studio', id: 'studio-chat', profile: 'default' })]
+
+  /** Puts a group chat hosted on `machine` in front of the Studio chat. */
+  function openGroup(machine: string) {
+    const key = `canonical:${machine}:default:room`
+    const pane = `plugin-workspace:hermes-bots:group:${slugifyProfileName(key)}`
+    const main = { ...group(['workspace', pane]), active: pane }
+    const previousTree = $layoutTree.get()
+    onTestFinished(() => {
+      dropGroupMainTab(key)
+      noteActiveTreeGroup(null)
+      $layoutTree.set(previousTree)
+      window.location.hash = ''
+    })
+    $apiRequestScope.set(LOCAL)
+    $selectedStoredSessionId.set('studio-chat')
+    $fleetRoster.set({
+      primaryConnectionId: 'local',
+      sources: [],
+      agents: [{ ...STUDIO, connectionLabel: 'Studio', connectionKind: 'remote', handle: 'studio::default' }]
+    } as NonNullable<typeof $fleetRoster.value>)
+    recordGroupOpenOrigin(key, 'key')
+    recordGroupMainTab(key, () => {})
+    $layoutTree.set(split('row', [group(['sessions']), main]))
+    noteActiveTreeGroup(main.id)
+  }
+
+  it.each([
+    { machine: 'local', path: '', starts: LOCAL },
+    { machine: 'studio', path: '', starts: STUDIO },
+    { machine: 'local', path: '#/settings', starts: STUDIO }
+  ])('the command starts $starts.connectionId with a $machine group at "$path"', ({ machine, path, starts }) => {
+    openGroup(machine)
+    window.location.hash = path
+    render(<SimplifiedNewSession sessions={chats} />)
+    act(() => runNewSessionCommand())
+    expect(profile.newSessionInAgent).toHaveBeenCalledExactlyOnceWith(starts)
+  })
+
+  it('the button and the command agree, with the sidebar on screen or not', () => {
+    openGroup('local')
+    act(() => runNewSessionCommand())
+    render(<SimplifiedNewSession sessions={chats} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(vi.mocked(profile.newSessionInAgent).mock.calls).toEqual([[LOCAL], [LOCAL]])
   })
 })

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { Select as SelectPrimitive } from 'radix-ui'
 import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -15,6 +16,7 @@ import { useI18n } from '@/i18n'
 import { ChevronDown, Message as IconMessage } from '@/lib/icons'
 import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { $groupMainTabsRev } from '@/plugins/hermes-bots/group-panes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { recordAction } from '@/store/desktop-metrics'
@@ -23,7 +25,7 @@ import { $bindings, bindingsFor } from '@/store/keybinds'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
 import { knownSessionOwner } from '@/store/session'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedStoredSessionId, $frontContentPaneId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
 
@@ -33,7 +35,9 @@ import { tileOwnerRoute } from '../session-tile-owner'
 
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
+  groupNewChatAgent,
   newSessionSplitTarget,
+  pageCoversChats,
   rankNewSessionAgents,
   sidebarNewChatOpensNewTab,
   startSimplifiedAgentSession
@@ -115,7 +119,7 @@ export function SimplifiedNewSession({
 
   // The viewed agent, not the viewed chat: switching between two chats of one agent leaves the
   // button (and its picker's every agent item) alone.
-  const viewedAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
+  const chatAgent = useStoresSelector([$focusedStoredSessionId, $sessionTiles, $newChatRoute], () => {
     const focusedSessionId = $focusedStoredSessionId.get()
     // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
     const viewedOwner = focusedSessionId
@@ -131,6 +135,15 @@ export function SimplifiedNewSession({
       profile: viewedRoute?.targetProfile || (viewedRoute?.profile ?? profile)
     })
   })
+  const groupAgent = useStoresSelector(
+    [$frontContentPaneId, $groupMainTabsRev, $apiRequestScope, $activeGatewayProfile],
+    () => {
+      const agent = groupNewChatAgent()
+
+      return agent && agentSidebarKey(agent)
+    }
+  )
+  const viewedAgent = groupAgent ?? chatAgent
   const bindings = useStore($bindings)
   const shortcut = bindingsFor('session.new', bindings)[0]
   const [open, setOpen] = useState(false)
@@ -158,8 +171,11 @@ export function SimplifiedNewSession({
   const defaultProfile = savedLocalDefault ?? profiles.find(item => item.is_default)?.name ?? 'default'
 
   // The button's own target: the agent of the chat being viewed (so, after a pick, the agent just
-  // used), else the most recently used one.
-  const selected = agents.find(agent => agentKey(agent) === viewedAgent) ?? ranked[0]
+  // used), else the most recently used one. A group chat in front stands for its machine's agent.
+  const agentFor = (key: string) =>
+    agents.find(agent => agentKey(agent) === key) ?? rankNewSessionAgents(agents, sessions, owner, key)[0]
+
+  const selected = agentFor(viewedAgent)
 
   const targetLabel = selected ? qualifiedAgentLabel(selected.label, selected.gateway) : c.newSessionIn
 
@@ -197,16 +213,16 @@ export function SimplifiedNewSession({
 
   /** The row's command. Answers whether it opened a chat, so the keyboard shortcut falls back to the
    *  shell's own fresh draft when this row has nothing to start (see the claim below). */
-  function request(click?: ClickModifiers): boolean {
+  function request(click?: ClickModifiers, target = selected): boolean {
     picked.current = true
     changeOpen(false)
 
-    if (selected) {
+    if (target) {
       recordIaAction('ia.new_session.specific')
       clearPendingPortalProjectNewChat()
 
-      if (!stackedAsTab(click, newSessionSplitTarget(selected))) {
-        startSimplifiedAgentSession(selected)
+      if (!stackedAsTab(click, newSessionSplitTarget(target))) {
+        startSimplifiedAgentSession(target)
       }
 
       return true
@@ -248,7 +264,7 @@ export function SimplifiedNewSession({
   const onCommand = useEffectEvent(() => {
     recordIaAction('ia.new_session.command')
 
-    return request()
+    return request(undefined, pageCoversChats() ? agentFor(chatAgent) : selected)
   })
 
   // The claim answers the shortcut: a row with no agent to start and no fresh-draft action of its own

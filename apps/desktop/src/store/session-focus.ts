@@ -61,6 +61,12 @@ const rememberContentPane = () => {
 $activeTreeGroup.subscribe(rememberContentPane)
 $layoutTree.listen(rememberContentPane)
 
+/** The content in front, plugin workspaces (a group chat) included. `$focusedStoredSessionId` keeps
+ *  naming the chat viewed before one of those. */
+export const $frontContentPaneId = computed([$lastApprovalContentPane, $layoutTree], (last, tree) =>
+  tree && last && findGroupOfPane(tree, last) ? last : ((tree && findGroupOfPane(tree, 'workspace')?.active) ?? null)
+)
+
 export const $focusedTreePaneId = computed(
   [$activeTreeGroup, $layoutTree, $workspaceMode, $lastContentPane],
   (groupId, tree, workspaceMode, lastContentPane) => {

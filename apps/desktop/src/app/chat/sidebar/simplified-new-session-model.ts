@@ -1,12 +1,17 @@
+import { $apiRequestScope } from '@/api/client'
+import { agentMachine } from '@/app/agent-settings/landing'
 import { mainChatOccupied } from '@/app/open-session'
+import { appViewForPath, isOverlayView } from '@/app/routes'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
+import { groupPaneConnection } from '@/plugins/hermes-bots/canonical-group-registry'
 import { $hermesStarting } from '@/store/boot'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
-import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { $activeGatewayProfile, type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $frontContentPaneId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
@@ -77,6 +82,24 @@ export function newSessionSplitTarget(
     }
   }
 }
+
+/** The agent New chat starts from a group chat in front. A group has no agent of its own, so it is the
+ *  active agent of the machine hosting the group, or that machine's default while the window works
+ *  elsewhere. Null with no group in front. */
+export function groupNewChatAgent(): { connectionId: string; profile: string } | null {
+  const connectionId = groupPaneConnection($frontContentPaneId.get())
+
+  if (!connectionId) {
+    return null
+  }
+
+  const active = agentMachine($apiRequestScope.get().connectionId) === connectionId
+
+  return { connectionId, profile: active ? $activeGatewayProfile.get() : 'default' }
+}
+
+/** A full page (Settings, Agents) covers the chats: New chat there is not about the group beneath. */
+export const pageCoversChats = (): boolean => isOverlayView(appViewForPath(window.location.hash.slice(1)))
 
 /** Rank the current agent (`active`, an `agentKey`) first, then frequency weighted by recency in
  *  available chat history. A chat with no machine is `owner`'s, as the sidebar files it. */

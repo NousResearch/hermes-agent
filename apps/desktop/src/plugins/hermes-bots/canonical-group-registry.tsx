@@ -7,8 +7,10 @@ import { disbandCanonicalGroup, discoverCanonicalGroups, listAllCanonicalRooms, 
 import type { CanonicalGroupBinding, CanonicalGroupRoute, CanonicalRoom, CanonicalRoomMember } from './canonical-groups'
 import { cachedUnionRoster } from './data'
 import { $groupChats, uniqueGroupChatName, updateGroupChat } from './group-chat'
+import { gatewayGroupEngine } from './group-engine'
 import { liveGroupChatNames } from './group-membership'
-import { closeGroupChatMainTab } from './group-panes'
+import { closeGroupChatMainTab, groupChatMainTabs, groupOpenOrigin } from './group-panes'
+import { slugifyProfileName } from './labels'
 import { forgetRoomsExcept, lastRooms, rememberRooms } from './last-known-rooms'
 import { rpcMethodMissing } from './rpc-errors'
 import { ID, isRelayedBrowserSecondaryWindow } from './shared'
@@ -122,6 +124,18 @@ export function parseCanonicalGroupKey(key: string): (CanonicalGroupRoute & { ro
   } catch {
     return null
   }
+}
+
+/** The machine hosting the group chat in workspace pane `paneId`: its gateway's connection, or this
+ *  device for a room Desktop itself runs. Null when the pane is not a group chat. */
+export function groupPaneConnection(paneId: null | string): null | string {
+  const prefix = `plugin-workspace:${ID}:group:`
+
+  if (!paneId?.startsWith(prefix)) {return null}
+  const group = [...groupChatMainTabs.keys()].find(name => prefix + slugifyProfileName(name) === paneId) ?? ''
+  const home = canonicalGroupKeyRoute(group, groupOpenOrigin(group)) ?? gatewayGroupEngine($groupChats.get()[group]).engine
+
+  return home?.connectionId || 'local'
 }
 
 /** The binding key for a group opened by name on one (connection, profile).

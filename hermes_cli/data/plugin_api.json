@@ -377,6 +377,17 @@
       "entries": [
         "agent.estop:check_paused"
       ]
+    },
+    {
+      "source": "model-provider-plugin.md § Public helpers for Qwen subscription credentials",
+      "entries": [
+        "hermes_cli.auth:_qwen_subscription_auth_path",
+        "hermes_cli.auth_constants:QWEN_SUBSCRIPTION_BASE_URL",
+        "hermes_cli.auth_qwen_subscription:_JS_TRIM_CHARS",
+        "hermes_cli.auth_qwen_subscription:qwen_subscription_cached_models",
+        "hermes_cli.auth_qwen_subscription:qwen_subscription_refresh_cooldown_seconds",
+        "hermes_cli.auth_qwen_subscription:resolve_qwen_subscription_runtime_credentials"
+      ]
     }
   ]
 }

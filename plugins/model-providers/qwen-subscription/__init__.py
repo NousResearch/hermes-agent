@@ -1,5 +1,7 @@
 """Qwen Plus/Pro subscription provider profile (current Qwen CLI login, #156945)."""
+import errno
 import os
+import stat
 import threading
 from contextlib import contextmanager
 
@@ -30,16 +32,25 @@ def _subscription_file_lock():
     # leave ~/.qwen or the lock umask-readable. make_user_dir creates the dir 0700; the chmod
     # tightens one an older run left loose; the lock inode is created 0600 (no umask window).
     # A planted symlink at the lock path must not redirect the creation or its chmod.
-    if lock_path.is_symlink():
-        raise AuthError(
-            f"Refusing symlinked Qwen Plus/Pro subscription lock file at {lock_path}. "
-            "Remove the link and sign in again.",
-            provider="qwen-subscription", code="qwen_subscription_lock_symlink")
     make_user_dir(lock_path.parent, mode=0o700, parents=True, exist_ok=True)
     if os.name != "nt":  # windows-footgun: ok — POSIX branch
         os.chmod(lock_path.parent, 0o700)  # windows-footgun: ok — POSIX branch
-    os.close(os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600))
-    with open(lock_path, "a+b") as handle:
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = -1
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+        if stat.S_ISLNK(os.lstat(lock_path).st_mode) or not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.ELOOP, "symlink", str(lock_path))
+    except OSError as exc:
+        if fd >= 0:
+            os.close(fd)
+        if exc.errno == errno.ELOOP:
+            raise AuthError(
+                f"Refusing symlinked Qwen Plus/Pro subscription lock file at {lock_path}. "
+                "Remove the link and sign in again.",
+                provider="qwen-subscription", code="qwen_subscription_lock_symlink") from exc
+        raise
+    with os.fdopen(fd, "a+b") as handle:
         if os.name != "nt":  # windows-footgun: ok — POSIX branch
             os.fchmod(handle.fileno(), 0o600)  # windows-footgun: ok — POSIX branch
         if os.name == "nt":  # pragma: no cover - Windows CI

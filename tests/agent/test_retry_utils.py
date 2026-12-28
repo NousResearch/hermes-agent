@@ -136,3 +136,26 @@ class TestParseRetryAfterSeconds:
                 raise RuntimeError("boom")
 
         assert parse_retry_after_seconds(Explosive()) is None
+
+
+class TestStatusOfValidation:
+    def test_status_code_out_of_range_is_not_a_status(self):
+        from agent.retry_utils import _status_of
+
+        for bogus in (0, 9999, True):
+            assert _status_of(SimpleNamespace(status_code=bogus)) is None
+        assert _status_of(SimpleNamespace(status_code=429)) == 429
+        # Sibling-attribute parity: .status already rejects these values.
+        assert _status_of(SimpleNamespace(status=0)) is None
+
+    def test_bogus_outer_status_code_does_not_block_inner_retry_after(self):
+        from agent.retry_utils import provider_retry_after_seconds
+
+        inner = RuntimeError("provider 429")
+        inner.status_code = 429
+        inner.response = SimpleNamespace(headers={"Retry-After": "30"}, status_code=429)
+        outer = RuntimeError("wrapper")
+        outer.status_code = 0
+        outer.__cause__ = inner
+
+        assert provider_retry_after_seconds(outer) == 30.0

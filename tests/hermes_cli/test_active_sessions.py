@@ -479,7 +479,15 @@ def test_liveness_guard_rejects_unknown_pid_state(tmp_path, monkeypatch):
     assert "unknown-owner" in state_path.read_text(encoding="utf-8")
 
 
-def test_unknown_sibling_liveness_only_fences_its_own_session(tmp_path, monkeypatch):
+@pytest.fixture
+def live_sibling_pid(monkeypatch):
+    # These tests model a live but unreadable sibling. PID 1 need not exist on Windows.
+    from gateway import status
+    exists = status._pid_exists
+    monkeypatch.setattr(status, "_pid_exists", lambda pid: pid == 1 or exists(pid))
+
+
+def test_unknown_sibling_liveness_only_fences_its_own_session(tmp_path, monkeypatch, live_sibling_pid):
     """A desktop (liveness-tracked) claim, release and transfer survive an unrelated
     sibling whose owner pid exists but whose start time cannot be read (LXC /proc after
     a backend restart, #113683); the SAME session id still fails closed."""
@@ -513,7 +521,7 @@ def test_unknown_sibling_liveness_only_fences_its_own_session(tmp_path, monkeypa
     assert [e["lease_id"] for e in remaining] == ["stale-sibling"]
 
 
-def test_unknown_sibling_does_not_block_guarded_release_or_orphan_sweep(tmp_path, monkeypatch):
+def test_unknown_sibling_does_not_block_guarded_release_or_orphan_sweep(tmp_path, monkeypatch, live_sibling_pid):
     """Desktop automatic cleanup (orphan reap, disconnect, idle timeout) releases its
     lease through ``release_active_session_liveness_guard``; that path and the
     orphan sweep must tolerate an unknowable, unrelated sibling as well (#113683)."""

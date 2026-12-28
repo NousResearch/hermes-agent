@@ -2,20 +2,20 @@ name: agent-monitor
 title: Agent Monitor
 repo: https://github.com/j9kkk/hermes-plugins
 subdir: agent-monitor
-sha: "44b806c10f779a1850b9d55045c5d99328046d56"
-version: "1.8.0"
+sha: "de4cbaeb1431ab59c15043a16ee1de57e85e983d"
+version: "1.8.1"
 maintainer: j9kkk
 tier: community
 category: desktop
 requires_hermes: ">=1.0.1"
-description: "Self-contained real-time AI Agent telemetry HUD, native Desktop surfaces (statusbar live cost chip, Kanban card badges, sidebar session tags), multi-dimensional cost ledger, and dedicated Settings page (Command Guard & Official Pricing with search/filter/sort and opt-in FX/catalog sync) for Hermes Agent, Web Dashboard, and Desktop — reads Hermes's native state.db, projects.db, and kanban.db strictly in read-only mode with zero historical database duplication and zero external services. Dynamically classifies true original model vendors, tracks five-bucket token usage, dual-view 3D work/token funnels, sandbox command audits, and cost breakdowns across projects, profiles, Kanban chains, and sessions with Hermes Dark, Hermes Light, and Classic HUD themes and EN/ZH UI. Disclosure — Reads Hermes state.db, projects.db, and kanban.db strictly in read-only mode (plus optional read-only lookup of ~/.hermes/cache/openrouter_model_metadata.json); persists only settings.json, pricing.json, and a tiny runtime.db control plane (approvals, live traces, sandbox logs) under ~/.hermes/agent-monitor; defaults to read-only observe mode with optional interactive command gating that escalates back to Hermes native approval on timeout; never reads credential files, sends zero telemetry, and makes zero background or startup network requests (optional manual-only pricing/FX sync accesses public no-key HTTPS endpoints with SSRF, redirect, and 15 MiB size protection plus Diff preview only when explicitly clicked in Settings); Desktop UI stores only theme, currency, and language preferences locally."
-docs_url: https://github.com/j9kkk/hermes-plugins/blob/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/README.md
-image: https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/banner.webp
+description: "Self-contained real-time AI Agent telemetry HUD, native Desktop surfaces (statusbar live cost chip, Kanban card badges, sidebar session tags), multi-dimensional cost ledger, and dedicated Settings page (Command Guard & Official Pricing with search/filter/sort and opt-in FX/catalog sync) for Hermes Agent, Web Dashboard, and Desktop — reads Hermes's native state.db, projects.db, and kanban.db strictly in read-only mode with zero historical database duplication and zero external services. Dynamically classifies true original model vendors, tracks five-bucket token usage, dual-view 3D work/token funnels, sandbox command audits, and cost breakdowns across projects, profiles, Kanban chains, and sessions with Hermes Dark, Hermes Light, and Classic HUD themes and EN/ZH UI. Disclosure — Defaults strictly to the active Hermes profile (settings.json, pricing.json, and lightweight runtime.db live under <active_profile_home>/agent-monitor with per-profile isolation for settings and command approval decisions); cross-profile read-only analytics require explicit opt-in via include_all_profiles. Reads Hermes state.db, projects.db, and kanban.db strictly in read-only mode (plus optional read-only lookup of <active_profile_home>/cache/openrouter_model_metadata.json); defaults to read-only observe mode with optional interactive gate mode that displays the exact verbatim command before approval (or defers oversized/control-char commands to Hermes native approval) while keeping Hermes native approval mirrors strictly notification-only; never reads credential files, sends zero telemetry, and makes zero background or startup network requests (optional manual-only pricing/FX sync accesses public no-key HTTPS endpoints with SSRF, redirect, and 15 MiB size protection plus Diff preview only when explicitly clicked in Settings); Desktop UI uses only public plugin SDK layout and standard windowControlsOverlay (no Desktop shell markup inspection) and stores only theme, currency, and language preferences locally."
+docs_url: https://github.com/j9kkk/hermes-plugins/blob/de4cbaeb1431ab59c15043a16ee1de57e85e983d/agent-monitor/README.md
+image: https://raw.githubusercontent.com/j9kkk/hermes-plugins/de4cbaeb1431ab59c15043a16ee1de57e85e983d/agent-monitor/assets/banner.webp
 screenshots:
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/01-live-hud-dark.png
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/02-classic-hud-token-funnel.png
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/03-cost-ledger-projects.png
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/04-cost-kanban-light.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/de4cbaeb1431ab59c15043a16ee1de57e85e983d/agent-monitor/assets/screenshots/01-live-hud-dark.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/de4cbaeb1431ab59c15043a16ee1de57e85e983d/agent-monitor/assets/screenshots/02-classic-hud-token-funnel.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/de4cbaeb1431ab59c15043a16ee1de57e85e983d/agent-monitor/assets/screenshots/03-cost-ledger-projects.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/de4cbaeb1431ab59c15043a16ee1de57e85e983d/agent-monitor/assets/screenshots/04-cost-kanban-light.png
 readme: true
 platforms: []
 known_issues:

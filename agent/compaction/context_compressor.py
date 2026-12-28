@@ -273,6 +273,10 @@ class ContextCompressor(
     """Default context engine: prune tool results, protect head/tail, summarize the middle
     with an LLM, and iteratively update the previous summary on later compactions."""
 
+    # No session bound yet; ``__init__`` and ``bind_session_state`` set it. A class default so an instance built
+    # without ``__init__`` (``ContextCompressor.__new__``) still reads "no session" instead of raising.
+    _session_id: str = ""
+
     @property
     def name(self) -> str:
         return "compressor"

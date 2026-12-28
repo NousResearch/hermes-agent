@@ -1,0 +1,18 @@
+name: supertoken
+title: SuperToken
+repo: https://github.com/yanstd888/hermes-supertoken-id
+sha: 11f4eabd53006f855fd73f5315f9d36561fdcf33
+description: "SuperToken model provider: prepaid AI API credits behind one OpenAI-compatible endpoint, no subscription. Disclosure — when selected, Hermes sends prompts, tool results, and model requests to SuperToken's API origin https://std.ai.id/v1 (website and signup at supertoken.id) authenticated with the user's own SUPERTOKEN_API_KEY; the model list is fetched live from the public /v1/models catalog; no telemetry, no background processes, no self-updating code. SuperToken is an API credit service, not a cryptocurrency or token project."
+maintainer: yanstd888
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://supertoken.id/
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SUPERTOKEN_API_KEY

@@ -22,7 +22,7 @@ assert "hermes_cli.observability.shared_metrics_desktop" not in sys.modules
 """],
         cwd=Path(__file__).resolve().parents[2],
         env=hermes_child_env(("PATH", "SYSTEMROOT", "TEMP", "TMP"), HERMES_HOME=str(tmp_path)),
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, check=False,
     )
     assert probe.returncode == 0, probe.stdout + probe.stderr
     assert not latch.exists()

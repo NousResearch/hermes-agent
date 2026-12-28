@@ -66,7 +66,7 @@ from agent.compaction.stubs import (
     fallback_tool_action,
     unfinished_outcome,
 )
-from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction._scaffolding import is_user_role_scaffolding
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, typed_ask_text
@@ -1214,8 +1214,9 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             # The summarizer may echo secrets verbatim; redact the output too.
             summary = _redact_compaction_text(content.strip())
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
-            summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
+            # Ground the snapshot first: it replaces that whole section, so a marker deduped into it would be lost.
             summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
+            summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:

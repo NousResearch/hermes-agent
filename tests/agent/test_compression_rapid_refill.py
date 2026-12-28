@@ -6,7 +6,7 @@ of calls. Three such marginal, immediate refills pause elective compaction with 
 warning; provider-proven overflow recovery still runs, and a refill driven by one large
 new input (an attachment) never trips the guard.
 """
-from agent.compaction.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 
@@ -81,7 +81,7 @@ def test_update_model_resets_rapid_refill_pause():
 
 def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
     from types import SimpleNamespace
-    from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 
     cc = _compressor()
     for _ in range(3):

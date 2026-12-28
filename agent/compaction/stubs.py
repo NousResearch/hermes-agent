@@ -919,6 +919,27 @@ def _extract_pruned_skill_names(text: str) -> list[str]:
     return list(dict.fromkeys(m.group(1) for m in _SKILL_PRUNED_MARKER_RE.finditer(text or "")))
 
 
+# A whole marker (canonical or paraphrased up to its closing bracket) plus the one space joining it to a stub
+# line, so dropping a repeat leaves the line intact.
+_SKILL_PRUNED_MARKER_SPAN_RE = re.compile(r"( ?)(?:" + _SKILL_PRUNED_MARKER_RE.pattern + r")[^\]\n]*\]?")
+
+
+def _dedupe_pruned_skill_markers(text: str) -> str:
+    """Leave one canonical prune marker per skill in *text*: the first recognized marker of each skill (a
+    paraphrase included) becomes the canonical one, every later one is dropped. A summary that folds several
+    loads of one skill (one stub line per load, or a previous summary's marker beside a fresh stub) still
+    names that skill once."""
+    seen: set[str] = set()
+
+    def first_only(match: re.Match[str]) -> str:
+        if match.group(2) in seen:
+            return ""
+        seen.add(match.group(2))
+        return match.group(1) + _skill_pruned_marker(match.group(2))
+
+    return _SKILL_PRUNED_MARKER_SPAN_RE.sub(first_only, text)
+
+
 def _is_summary_stub(content: str) -> bool:
     """True for a ``[tool] ... (N chars)`` summary or a lean-tail demotion stub."""
     s = without_skill_safety_rule(content)
@@ -1264,7 +1285,7 @@ def run_proactive_prune(
 ) -> list[dict[str, Any]]:
     """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
     the read dedup resets on a commit. Returns the list the loop continues with."""
-    from agent.compaction.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     return _proactive_tool_result_prune(agent, agent.context_compressor, messages, current_tokens,
                                         effective_task_id=effective_task_id)
@@ -1326,7 +1347,7 @@ def route_change_offload(
         return RouteOffloadVerdict("fallthrough", messages)
     agent._route_offload_checked = seen
     from agent import turn_context as _tc
-    from agent.compaction.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
     tokens = _tc._preflight_request_tokens(agent, messages, active_system_prompt or "")
     pruned = _proactive_tool_result_prune(agent, agent.context_compressor, messages, tokens,

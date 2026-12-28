@@ -108,6 +108,10 @@ class LiveSession:
     shown: dict = field(default_factory=dict)
     # The old owner cannot deliver controls after handing this claim to its successor.
     handed_off_generation: int | None = None
+    # The last claim, and its generation once a stop sent it back to the queue (gateway/session_claim_return.py).
+    claim: object = None
+    returned_generation: int | None = None
+    return_task: object = None  # that return's write
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
@@ -1084,7 +1088,7 @@ class SessionAuthority:
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
-                'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'reply_to', 'turn_author', 'api_text', 'goal_resume', 'model_override',
+                'voice_turn', 'voice_aside', 'hud_origin', 'display_kind', 'title_preview', 'reply_to', 'turn_author', 'api_text', 'goal_resume', 'model_override',
                 'clarify_batch', 'observe_computer', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
@@ -1199,9 +1203,9 @@ class SessionAuthority:
         return self._receipt(row)
 
     async def cancel_or_claimed(self, actor, ref, admission_id):
-        """Cancel a row the caller read ``queued``: None once cancelled, else the started row the
-        drain claimed between that read and the cancel commit (``stale_generation``), which the
-        caller must stop instead of refusing a live execution."""
+        """Cancel a row the caller read ``queued``: None once cancelled, else the started row the drain claimed
+        meanwhile, which the caller must stop instead of refusing a live execution. A claim that a gateway stop put
+        back in the queue (``session_claim_return``) is cancelled there: refused, it would run after the restart."""
         try:
             await self.cancel_queued(actor, ref, admission_id)
             return None
@@ -1209,9 +1213,9 @@ class SessionAuthority:
             if exc.reason != 'stale_generation':
                 raise
         row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=admission_id))
-        if row is None or row['status'] != 'started':
+        if row is None or row['status'] not in ('queued', 'started'):
             raise AuthorityRefusal('stale_generation')
-        return row
+        return row if row['status'] == 'started' else await self.cancel_or_claimed(actor, ref, admission_id)
 
     async def _commit_cancel(self, ref, admission_id, before):
         if before.status == 'queued':
@@ -1347,6 +1351,9 @@ class SessionAuthority:
 
     async def interrupt(self, actor, ref, generation, *, on_stopped=None):
         self.authorize(actor, ref, 'session:control')
+        if generation is not None and self.sessions[ref.session_id].returned_generation == generation:
+            from gateway.session_claim_return import stop_returned
+            return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
@@ -1420,9 +1427,11 @@ class SessionAuthority:
         already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
         awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
         stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
-        execution = self.sessions[ref.session_id].event_stream.execution
-        return (execution.get('execution_generation') == generation
-                and execution.get('admission_id') in self.pending_results)
+        live = self.sessions[ref.session_id]
+        execution = live.event_stream.execution
+        return live.returned_generation == generation or (
+            execution.get('execution_generation') == generation
+            and execution.get('admission_id') in self.pending_results)
 
     def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
@@ -1827,6 +1836,7 @@ class SessionAuthority:
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
         the FIFO and re-raises ManagedExecutionUnknown."""
+        from gateway.session_claim_return import ClaimReturned
         from gateway.session_finite import execute_finite_admission
         from gateway.session_managed_worker import ManagedExecutionUnknown
         review = getattr(live.review, '_background_review_run', None)
@@ -1863,6 +1873,8 @@ class SessionAuthority:
             if cleared:
                 return None, 'settled_unknown'
             self._pause(ref, 'unknown_execution')
+            raise
+        except ClaimReturned:
             raise
         except Exception:
             import logging

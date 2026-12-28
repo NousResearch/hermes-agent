@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import uuid
 
 import pytest
 
@@ -149,6 +150,45 @@ def test_latest_admission_is_the_newest_row_carrying_the_marker(backend, scope_a
     assert store.admissions.latest_admission(session_id="other", payload_marker="text") is None
     assert store.admissions.latest_admission(session_id="absent", payload_marker="native_text_v1") is None
     assert settled.seq < started.seq < queued.seq
+
+
+def test_admitting_finds_an_identity_or_a_batch_member_in_producer_rows_only(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store, SESSION, "other")
+    alone, member, odd, lone = '["completion","alone",1.0]', '["completion","member",2.0]', '["completion","pr\u00f6c \\ \"q\"",3.0]', '["completion","\ud83d",4.0]'
+
+    def carries(shape, **descriptor):
+        return {"text": f"mentions {member}", **({"local_automation_v1": descriptor} if shape == "local" else {"native_text_v1": {"automation": descriptor}})}
+
+    def find(identity, session_id=SESSION):
+        found = store.admissions.admitting(session_id=session_id, identity=identity)
+        return found and found.request_id
+
+    producer = {"principal_id": "automation:route"}
+    _admit(store, epoch, "person", payload={"text": alone, "local_automation_v1": {"identity": alone}})
+    _admit(store, epoch, "elsewhere", session_id="other", payload=carries("local", identity=alone), **producer)
+    # CONTRACT: a person's input, another session's row and text that merely quotes an identity never match.
+    _admit(store, epoch, "quotes", payload=carries("local", identity="x"), **producer)
+    assert (find(alone), find(member), find(alone, "other"), find(alone, "absent")) == (None, None, "elsewhere", None)
+    first = _admit(store, epoch, "first", payload=carries("local", identity=alone), **producer)
+    _admit(store, epoch, "batch", payload=carries("native", identity=alone, identities=[alone, member, odd]), **producer)
+    # CONTRACT: the first row by seq wins, whatever its status; a batch's list replaces its own identity.
+    store.admissions.cancel(epoch=epoch, admission_id=first.admission_id)
+    assert (find(alone), find(member), find(odd)) == ("first", "batch", "batch")
+    _admit(store, epoch, "listless", payload=carries("local", identity=lone, identities=[]), **producer)
+    assert find(lone) is None
+    _admit(store, epoch, "surrogate", payload=carries("local", identity=lone, identities=[lone, odd]), **producer)
+    assert (find(lone), find(odd)) == ("surrogate", "batch")
+
+
+def test_latest_admission_can_be_asked_for_a_payload_it_accepts(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store, SESSION)
+    for who in ("ann", "bob", "bob"):
+        _admit(store, epoch, f"{who}-{uuid.uuid4().hex}", payload={"native_text_v1": {"by": who}})
+    newest = store.admissions.latest_admission(session_id=SESSION, payload_marker="native_text_v1", accept=lambda p: p["native_text_v1"]["by"] == "ann")
+    assert newest.payload == {"native_text_v1": {"by": "ann"}}
+    assert store.admissions.latest_admission(session_id=SESSION, payload_marker="native_text_v1", accept=lambda p: False) is None
 
 
 def test_compact_api_payloads_rewrites_the_settled_candidates(backend, scope_a):

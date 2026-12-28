@@ -38,6 +38,17 @@ def _chat(runner, tmp_path):
     return user, ref, authority.sessions[ref.session_id]
 
 
+def _ran_out_of_room(runner, owner, session_id):
+    """Settle a turn of the chat that ran in *session_id* and could not be compressed to fit its model."""
+    authority = runner.fixture_authority
+    admissions = authority.persistence.admissions
+    admissions.admit(epoch=authority.epoch, principal_id="uid:1000", session_id=owner,
+                     request_id=f"overflow-{session_id}", payload={"text": "is it done?"})
+    turn = admissions.claim(epoch=authority.epoch, session_id=owner)
+    admissions.settle(epoch=authority.epoch, admission_id=turn.admission_id, generation=turn.generation, outcome="failed",
+                      result={"result": {"session_id": session_id, "failed": True, "compression_exhausted": True}})
+
+
 @pytest.mark.asyncio
 async def test_a_chat_emptied_by_an_overflow_shows_its_earlier_messages_but_the_model_does_not_get_them(runner, tmp_path):
     _user, ref, live = _chat(runner, tmp_path)
@@ -46,6 +57,7 @@ async def test_a_chat_emptied_by_an_overflow_shows_its_earlier_messages_but_the_
     entry = runner.session_store.lookup_by_session_key(live.route)
     # Twice: a chat that overflowed again was moved again.
     for prompt in ("continue", "and now?"):
+        _ran_out_of_room(runner, ref.session_id, entry.session_id)
         entry = await runner._hmwa_rotate_exhausted_session(entry, live.route, live.source)
         seed_messages(store, entry.session_id, {"role": "user", "content": prompt})
 
@@ -70,6 +82,7 @@ async def test_a_chat_its_user_reset_stays_cleared(runner, tmp_path, surface):
     if surface == "local":
         user, ref, _live = _chat(runner, tmp_path)
         seed_messages(store, ref.session_id, {"role": "user", "content": "the thesis"})
+        _ran_out_of_room(runner, ref.session_id, ref.session_id)  # the chat stayed; its user then cleared it
         row = store.sessions.get(ref.session_id)
         reset = await mutate_session(runner.fixture_authority, user, ref, {
             "session_id": ref.session_id, "request_id": "reset", "expected_revision": row.runtime_revision,

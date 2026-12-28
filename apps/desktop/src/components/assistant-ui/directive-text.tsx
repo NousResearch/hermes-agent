@@ -4,7 +4,7 @@ import type { Unstable_DirectiveFormatter, Unstable_DirectiveSegment, Unstable_T
 import type { FC, MouseEvent } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
-import { type I18nContextValue, useI18n } from '@/i18n'
+import { type I18nContextValue, translateNow, useI18n } from '@/i18n'
 import { ExternalLink, openLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionLinkTitle } from '@/lib/session-link-title'
@@ -318,6 +318,10 @@ export function refChipLabel(type: string, id: string): string {
     } catch {
       return id
     }
+  }
+
+  if (type === 'file' && isPastedContentPath(id)) {
+    return translateNow('desktop.pastedContent')
   }
 
   // `./` is noise the completer emits, not part of the reference. A trailing

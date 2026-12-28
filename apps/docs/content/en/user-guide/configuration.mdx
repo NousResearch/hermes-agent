@@ -1864,6 +1864,11 @@ title-only hint (the agent turn still sees only the attachment reference), so a 
 this" plus a large paste is named after the pasted topic. Files you attach yourself are never
 read for titling.
 
+Pasting that much over selected text replaces the selection. When the chat's backend runs on
+this computer, a "Pasted content" chip takes its place in the draft; on a remote backend the
+file has to be uploaded, so it goes to the attachment row instead. Undo brings the selected
+text back.
+
 In the local messaging gateway, text messages supply their original request to
 session titling, before channel-bound skills and platform context are added.
 The main model and conversation history still retain the full skill content.

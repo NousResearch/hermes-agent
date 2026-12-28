@@ -18,6 +18,11 @@ export const COMMAND_PASTE_ATTACHMENT_THRESHOLD = 3_000
 /** savePastedText's byte cap (`electron/hardening.ts` COMPOSER_PASTE_MAX_BYTES); a paste kept inline honours it too. */
 export const LARGE_PASTE_MAX_BYTES = 64 * 1024 * 1024
 
+/** Replaces the composer text a large paste was aimed at, with an inline `@file:`
+ *  chip for `refText`, or with nothing when the file goes to the attachment row.
+ *  Returns false when that draft has left the editor. */
+export type ReplaceSelectionWithPaste = (refText: null | string) => boolean
+
 /** Maximum source text retained exclusively for automatic title generation. */
 export const LARGE_PASTE_TITLE_PREVIEW_CHARS = 1_000
 

@@ -61,6 +61,7 @@ import { ChatSwitchIndicator } from './chat-switch-indicator'
 import { ChatBar, ChatBarFallback } from './composer'
 import { ComposerHeartField } from './composer/chat-bar-parts'
 import { FloatingComposerSurface } from './composer/floating-surface'
+import type { ReplaceSelectionWithPaste } from './composer/large-paste'
 import {
   ComposerScopeProvider,
   ComposerSurfaceProvider,
@@ -112,7 +113,7 @@ interface ChatViewProps extends Omit<React.ComponentProps<'div'>, 'onSubmit'> {
   onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onAttachImageBlob: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
   onAttachDroppedItems: (candidates: DroppedFile[], isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
-  onAttachPastedText?: (text: string) => Promise<boolean> | boolean
+  onAttachPastedText?: (text: string, replaceSelection?: ReplaceSelectionWithPaste) => Promise<boolean> | boolean
   onPasteClipboardImage: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles: () => void
   onPickFilesOrPhotos?: () => void

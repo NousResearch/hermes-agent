@@ -109,6 +109,7 @@ import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
+import { attachLargePaste } from './large-paste-attach'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
 import { pausedReplyControls, queueableReplyPause } from './paused-reply'
@@ -1017,31 +1018,15 @@ export const ChatBar = memo(function ChatBar({
       }
     }
 
-    // A paste past the large-paste threshold becomes a `.txt` attachment chip
-    // instead of flooding the composer.
-    // The instruction the user types stays in the input; the pasted source
-    // material rides along as a file. Falls back to inline insertion if the
-    // attachment can't be created (missing bridge, write failure) so the
-    // paste is never lost; a paste rejected as too large is dropped after the
-    // error toast rather than flooding the editor.
     if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
       const editor = event.currentTarget
       const pastedSessionKey = activeQueueSessionKeyRef.current
 
-      void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
-        if (attached) {
-          triggerHaptic('selection')
-
-          return
-        }
-
-        if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
-          return
-        }
-
-        recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
-        scheduleFlushEditorToDraft(editor)
+      void attachLargePaste(editor, pastedText, {
+        attach: onAttachPastedText,
+        isCurrent: () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey,
+        recordUndoPoint,
+        scheduleFlush: scheduleFlushEditorToDraft
       })
 
       return

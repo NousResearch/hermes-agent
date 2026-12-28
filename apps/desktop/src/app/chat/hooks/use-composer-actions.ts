@@ -2,7 +2,12 @@ import { useCallback } from 'react'
 
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
-import { LARGE_PASTE_TITLE_PREVIEW_CHARS, oversizedPasteBytes, pasteSizeLabel } from '@/app/chat/composer/large-paste'
+import {
+  LARGE_PASTE_TITLE_PREVIEW_CHARS,
+  oversizedPasteBytes,
+  pasteSizeLabel,
+  type ReplaceSelectionWithPaste
+} from '@/app/chat/composer/large-paste'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -24,7 +29,8 @@ import {
   updateComposerAttachment
 } from '@/store/composer'
 import { notify, notifyError, readableError } from '@/store/notifications'
-import { $messagingSessions, $selectedStoredSessionId, sessionMatchesStoredId } from '@/store/session'
+import { $messagingSessions, $selectedStoredSessionId, $terminalBackend, sessionMatchesStoredId } from '@/store/session'
+import { isSessionRemote } from '@/store/session-states'
 
 import type { ImageDetachResponse } from '../../types'
 
@@ -819,9 +825,14 @@ export function useComposerActions({
    * A messaging-platform chat also keeps the paste inline: the gateway
    * refuses `file.attach` for a session that is not local, so the chip
    * could never be sent, while the same text sends as a message.
+   *
+   * With `replaceSelection`, the paste takes the place of selected text. Where
+   * the chat's backend reads this machine's files, the file becomes an inline
+   * chip there, like a file dropped from the desktop; elsewhere its bytes have
+   * to be uploaded, so the text is removed and the file goes to the row above.
    */
   const attachPastedText = useCallback(
-    async (text: string) => {
+    async (text: string, replaceSelection?: ReplaceSelectionWithPaste) => {
       const save = window.hermesDesktop?.savePastedText
 
       if (!text || !save) {
@@ -852,12 +863,23 @@ export function useComposerActions({
           return false
         }
 
+        const refText = `@file:${formatRefValue(savedPath, 'file')}`
+
+        const needsUpload =
+          Boolean(window.hermesDesktop?.getStagedFileForAttach?.(savedPath)) ||
+          isSessionRemote(storedId ?? activeSessionId) ||
+          attachmentPathNeedsUpload(savedPath, currentCwd, $terminalBackend.get())
+
+        if (replaceSelection?.(needsUpload ? null : refText) && !needsUpload) {
+          return true
+        }
+
         attachToMain({
           id: attachmentId('file', savedPath),
           kind: 'file',
           label: `${copy.pastedContent} (${pasteSizeLabel(text)})`,
           detail: contextPath(savedPath, currentCwd),
-          refText: `@file:${formatRefValue(savedPath, 'file')}`,
+          refText,
           path: savedPath,
           titlePreview: text.slice(0, LARGE_PASTE_TITLE_PREVIEW_CHARS)
         })
@@ -871,7 +893,7 @@ export function useComposerActions({
         return /too large/i.test(err instanceof Error ? err.message : String(err))
       }
     },
-    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
+    [activeSessionId, attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
   )
 
   const attachContextFolderPath = useCallback(

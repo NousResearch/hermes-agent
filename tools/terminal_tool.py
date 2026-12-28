@@ -46,7 +46,7 @@ from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
-    _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
+    _evict_environment_for_task, _retired_envs, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
 )
 from terminal_backends.config import (
     _is_container_backend, _is_host_cwd, _is_mounted_host_cwd, _is_unusable_container_cwd,
@@ -1091,8 +1091,8 @@ def _stop_cleanup_thread():
 def _atexit_cleanup():
     """Stop the cleanup thread and shut down all remaining sandboxes on exit."""
     _stop_cleanup_thread()
-    if _active_environments:
-        logger.info("Shutting down %d remaining sandbox(es)...", len(_active_environments))
+    if _active_environments or _retired_envs:
+        logger.info("Shutting down %d remaining sandbox(es)...", len(_active_environments) + len(_retired_envs))
         # Snapshot BEFORE cleanup_all_environments empties the dict, then
         # block briefly so docker stop/rm completes before the interpreter
         # exits — otherwise daemon cleanup threads die mid-`docker stop` and

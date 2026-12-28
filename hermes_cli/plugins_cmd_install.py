@@ -1052,7 +1052,7 @@ _ENABLE_RACE_ATTEMPTS = 3
 
 
 def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], None], *,
-                   unless_disabled: bool) -> dict:
+                   unless_disabled: bool, arrived: Callable[[], None] = lambda: None) -> dict:
     """``{"enabled": bool}`` (False: *unless_disabled* and ``plugins.disabled`` names it when the enable
     writes), else the refusal result (``"ok": False``). Enabling admits the plugin, and admission resolves
     its Python dependencies."""
@@ -1067,7 +1067,8 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
         # races it is reported.
         for attempt in range(_ENABLE_RACE_ATTEMPTS):
             try:
-                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled)
+                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled,
+                                                    together=arrived if deps else None)
                 break
             except SelectionRaced:
                 if attempt == _ENABLE_RACE_ATTEMPTS - 1:
@@ -1076,6 +1077,7 @@ def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], Non
         # raced: other writers kept changing the selection; a later attempt has nothing to wait out.
         return {"ok": False, "error": f"enable refused: {exc}", "plugin_name": installed_name, "enabled": False,
                 **({"raced": True} if isinstance(exc, SelectionRaced) else {})}
+    arrived()
     return {"enabled": enabled}
 
 
@@ -1109,19 +1111,22 @@ def dashboard_install_plugin(
     if error is not None:
         return error
     from hermes_cli.observability.shared_metrics.install_origin import install_origin
+    from hermes_cli.plugins_admission import enable_queue
 
     # A click (dashboard, Desktop, TUI) is a user's install; an unattended one is named by its caller.
-    with nullcontext() if unattended else install_origin("user"):
-        placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
-                             step=step, inspected_sha=inspected_sha, scan_notes=warnings,
-                             capability_consent=capability_consent)
-    if isinstance(placed, dict):
-        return placed
-    target, _, _ = placed
-    from hermes_cli.plugins_auto_update import plugin_update_lock
-    with plugin_update_lock(target) if capability_consent is not None else nullcontext():
-        return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step,
-                                         enable=enable, unattended=unattended, capability_consent=capability_consent)
+    with enable_queue().arriving() if enable and not unattended else nullcontext(lambda: None) as arrived:
+        with nullcontext() if unattended else install_origin("user"):
+            placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
+                                 step=step, inspected_sha=inspected_sha, scan_notes=warnings,
+                                 capability_consent=capability_consent)
+        if isinstance(placed, dict):
+            return placed
+        target, _, _ = placed
+        from hermes_cli.plugins_auto_update import plugin_update_lock
+        with plugin_update_lock(target) if capability_consent is not None else nullcontext():
+            return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step, enable=enable,
+                                             unattended=unattended, capability_consent=capability_consent,
+                                             arrived=arrived)
 
 
 def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
@@ -1146,7 +1151,8 @@ def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
 
 
 def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
-                              unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
+                              unattended: bool, capability_consent: Optional[dict],
+                              arrived: Callable[[], None] = lambda: None) -> dict[str, Any]:
     """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
     if capability_consent is not None:
@@ -1174,7 +1180,8 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
             needs_python_sync = True
     kept_disabled = False
     if enable:
-        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended)
+        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended,
+                                 arrived=arrived)
         if outcome.get("ok") is False:
             return outcome
         kept_disabled, enable = not outcome["enabled"], outcome["enabled"]

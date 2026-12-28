@@ -9,11 +9,12 @@ import logging
 from contextlib import nullcontext
 from functools import partial
 
+from gateway.session_history_mount import is_history_mount
 from gateway.session_messaging_compress import is_chat_compress
 from gateway.session_messaging_picks import CHAT_PICKS, is_chat_pick
 from gateway.session_persistence import authority_persistence, owner_rule
 from gateway.user_device_bridge import release_session_devices
-from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID, NOT_CLIENT_LABELS
 from persistence.core.errors import MUTATION_GUARD_REFUSALS, AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -66,23 +67,14 @@ def _authorize_control(authority, actor, ref, params, owner=None):
                     native_transport=getattr(authority, '_native_legacy_transports', {}).get(actor.transport_id) == actor,
                     owner=owner_rule())
             except AuthorityRefusal as exc:
-                # #143845: a finished cron run's row carries the automation principal or no owner, so the
-                # claim check refused the operator's delete/archive/pin, which claim nothing. The read gate
-                # below mounts it for an operator only, and ``require_history_leaf`` still keeps a row with
-                # children; any other row, or a person's stamp, stays refused here.
-                row = store.sessions.get(ref.session_id)
-                if (exc.reason != 'permission_denied'
-                        or params.get('operation') not in {'delete', 'archive', 'sidebar'}
-                        or 'session:operator' not in actor.capabilities
-                        or row is None or row.source != 'cron'
-                        or row.user_id not in (None, '', CRON_PRINCIPAL_ID)):
+                if (exc.reason != 'permission_denied' or 'session:operator' not in actor.capabilities
+                        or not _operator_flags_unclaimed(authority, actor, ref, params.get('operation'))):
                     raise
         if not cold_history:
             operation = params.get('operation')
             if operation in {'delete', 'archive', 'sidebar'}:
                 # The read gate mounts a cold row first, so the checks below see what it is.
                 authority.authorize(actor, ref, 'session:read')
-            from gateway.session_history_mount import is_history_mount
             if operation == 'delete':
                 from gateway.session_history_mount import require_history_leaf
                 require_history_leaf(authority, ref.session_id)
@@ -91,6 +83,34 @@ def _authorize_control(authority, actor, ref, params, owner=None):
                 # archiving or pinning it flags that lineage's rows only.
                 authority.authorize(actor, ref, 'session:control')
     return cold_history
+
+
+def _operator_flags_unclaimed(authority, actor, ref, operation):
+    """Whether the history claim check's refusal of an operator's *operation* on *ref* guarded a claim
+    the write never makes, so the read gate decides instead, as when the row was opened first.
+
+    #143845: a finished cron run's row carries the automation principal or no owner, so the claim check
+    refused the operator's delete/archive/pin. The read gate below mounts it for an operator only, and
+    ``require_history_leaf`` still keeps a row with children.
+
+    A messaging row older than its routing columns carries its platform user's id, not a Hermes owner,
+    and is not history the claim adopts. Only the sidebar's archive and pin pass, which flag that row
+    alone. It is mounted here, as an open would mount it: a row the read gate refuses (another
+    profile's, or one an import bound to someone else) keeps the claim check's answer.
+
+    Any other row, a person's stamp on a cron row, or a delete of a messaging row stays refused."""
+    row = authority_persistence(authority).sessions.get(ref.session_id)
+    if row is None:
+        return False
+    if row.source == 'cron':
+        return operation in {'delete', 'archive', 'sidebar'} and row.user_id in (None, '', CRON_PRINCIPAL_ID)
+    if operation not in {'archive', 'sidebar'} or row.source not in owner_rule().messaging_labels - NOT_CLIENT_LABELS:
+        return False
+    try:
+        authority.authorize(actor, ref, 'session:read')
+    except AuthorityRefusal:
+        return False
+    return is_history_mount(authority.sessions[ref.session_id])
 
 
 def _owner_ref(authority, ref, params):

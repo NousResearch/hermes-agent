@@ -23,6 +23,8 @@ ROWS = {
     'webui-1': ('webui', {'session_key': 'webui-1', 'origin_json': json.dumps({'platform': 'webui'})}),
     'cc-1': ('claude-code', {'origin_json': json.dumps({'imported_from': {'tool': 'claude-code', 'path': '/x'}})}),
     'hook-1': ('webhook', {}),
+    # A messaging row older than its routing columns: its platform user's id and nothing else.
+    'tg-1': ('telegram', {'user_id': '100200300'}),
 }
 
 
@@ -229,3 +231,37 @@ async def test_push_to_talk_reads_voice_off_on_a_mount(tmp_path, monkeypatch):
     runner.session_authority = conn.authority
     monkeypatch.setattr(run_api, '_ACTIVE_RUNNER', runner)
     assert local_voice_enabled(ref.session_id) is False
+
+
+@pytest.mark.asyncio
+async def test_the_http_operator_archives_and_pins_an_old_telegram_chat_before_opening_it(tmp_path, monkeypatch):
+    """The read gate mounts an old Telegram row for the operator, so archive and pin worked once the chat was
+    open, but the dashboard's HTTP sidebar edit before that answered ``permission_denied``: its actor is no
+    native transport, and the history claim check wanted that proof for a flag that claims nothing. The flags
+    change; the row's identity, routes and transcript do not, a cold rewind or delete is still refused, and
+    once mounted it stays read-only."""
+    from gateway.owner_identity import host_owner_subject
+    from gateway.session_contract import SessionActor
+    from gateway.session_mutations import mutate_session
+    conn, ref = await _connect(tmp_path, monkeypatch, 'tg-1')
+    # The actor ``_session_mutation_context`` builds for an authenticated dashboard request.
+    http = SimpleNamespace(authority=conn.authority, actor=SessionActor(
+        host_owner_subject(), ref.profile_id,
+        frozenset({'session:read', 'session:control', 'session:create', 'session:operator'}), 'http'))
+    http.mutate = lambda ref, params: mutate_session(http.authority, http.actor, ref, params)
+    db = conn.authority.persistence
+    columns = ('source', 'user_id', 'session_key', 'chat_id', 'origin_json', 'profile_name', 'message_count')
+    before = session_row(db, ref.session_id)
+    for request_id, operation, payload in (('rewind', 'rewind', {'message_id': 1}), ('delete', 'delete', {})):
+        with pytest.raises(AuthorityRefusal, match='permission_denied'):
+            await _mutate(http, ref, request_id, operation, payload)
+    await _mutate(http, ref, 'archive', 'archive', {'archived': True})
+    assert session_row(db, ref.session_id)['archived'] == 1
+    await _mutate(http, ref, 'unarchive', 'archive', {'archived': False})
+    await _mutate(http, ref, 'pin', 'sidebar', {'pinned': True})
+    after = session_row(db, ref.session_id)
+    assert (after['archived'], after['pinned']) == (0, 1)
+    assert {k: after[k] for k in columns} == {k: before[k] for k in columns}
+    assert db.bindings.history_binding(ref.session_id) is None
+    with pytest.raises(AuthorityRefusal, match='session_read_only'):
+        await _mutate(http, ref, 'rewind-open', 'rewind', {'message_id': 1})

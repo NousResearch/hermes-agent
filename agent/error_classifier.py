@@ -20,7 +20,8 @@ from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset, names_spent_minute_window
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope, unwrap_error_list,
+    _from_cause_chain, _status_of, in_flight_credit_hold, parse_retry_after_seconds, provider_error_source, reset_delay_from_message,
+    reset_envelope, unwrap_error_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -1483,7 +1484,8 @@ def _is_nous_route(c: _Ctx) -> bool:
 def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "", body: Any = None) -> Any:
     """Disambiguate 402: "usage limit, try again in 5 minutes" is a periodic quota, not billing.
     The Nous usage-window code is decisive (its prose names the reset time, which must not
-    demote it to a transient rate limit); every other 402 keeps the text rules. A usage-window 402's
+    demote it to a transient rate limit), and so is OpenRouter's in-flight credit hold, the one 402 that a wait
+    clears; every other 402 keeps the text rules. A usage-window 402's
     optional ``display_message`` (server-set wording) rides in ``error_context`` for the refusal line."""
     if code == _NOUS_USAGE_WINDOW_402_CODE:
         # Tagged so recovery skips the paid-entitlement refresh (none restores included usage before the reset).
@@ -1493,10 +1495,8 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
         # No fallback: another model is the user's call (the limit card offers it), never automatic unless
         # they opted in with ``fallback.on_usage_window`` (read where the fallback walk starts).
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
-    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
-        p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS
-    )
-    return result_fn(**(_V_RATE_LIMIT if transient else _V_BILLING))
+    transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS)
+    return result_fn(**(_V_RATE_LIMIT if transient or in_flight_credit_hold(body) else _V_BILLING))
 
 
 def _usage_window_display_message(body: Any) -> str:

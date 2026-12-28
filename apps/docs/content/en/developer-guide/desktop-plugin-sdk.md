@@ -1354,7 +1354,9 @@ Only everyday switches, numbers and choices from a fixed list the app ships beco
 control. Approvals, security, credentials, URLs, paths, anything that gets run, any
 field that takes typed text, and any provider, engine, model or voice show as a link to
 their Settings page, a key Settings does not have shows as plain text, and an administrator-pinned
-key shows locked.
+key shows locked. Text your plugin draws with `MessageTextContent` belongs to no chat, so
+the row is a link there unless you pass `owner={{ connectionId, profile }}`, the agent
+that wrote the text.
 
 Previewed widgets can also **talk back**. Inside the frame,
 `window.hermes.send('get-price eth')` (or a declarative

@@ -17,6 +17,7 @@ import { ConfigField } from '@/app/settings/config-field'
 import { ENUM_OPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
 import { configFieldValue, voiceFieldVisible } from '@/app/settings/helpers'
+import { settingsOwnerElsewhere } from '@/app/settings/profile-scope'
 import { SettingsCard } from '@/app/settings/settings-card'
 import { VoiceDesktopRows } from '@/app/settings/voice-desktop-rows'
 import { Button } from '@/components/ui/button'
@@ -25,6 +26,7 @@ import { getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { prettyName } from '@/lib/text'
 import { requestRoute } from '@/store/recovery-requests'
+import { setSettingsScope } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { settingDirectiveCopy } from './setting-directive-copy'
@@ -34,7 +36,7 @@ import { useSettingSave } from './use-setting-save'
 /**
  * `::setting{key="…"}`: the Settings page's own row for one key, inside the reply. The directive
  * carries only the key; the label, description, control and value are the app's, read from the machine
- * and profile that own THIS chat, and only the user's own click changes anything.
+ * and profile that own THIS text, and only the user's own click changes anything.
  * `chat-setting-policy.ts` decides which keys may be a control; the rest link to Settings.
  */
 export function SettingDirective({ attrs }: { attrs: Readonly<Record<string, string>> }) {
@@ -65,7 +67,6 @@ interface SettingLinkProps {
 
 function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
   const { locale, t } = useI18n()
-  // Classic has no per-agent settings page to open.
   const portal = usePortalShell()
   const open = settingDirectiveCopy(locale).openInSettings
 
@@ -75,11 +76,27 @@ function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
       prettyName(place.field.split('.').pop() ?? place.field))
     : (t.settings.sections[place.section] ?? place.section)
 
-  return (
-    <Button data-slot="setting-link" onClick={() => requestRoute(settingHref(place, portal ? owner : null))} size="inline" variant="link">
+  // Classic edits one agent of the active machine at a time: pick the chat's own there. It has no page
+  // for another machine's agent, and a link would open the wrong one.
+  if (!portal && owner && settingsOwnerElsewhere(owner)) {
+    return <p>{label}</p>
+  }
+
+  const openPage = () => {
+    if (!portal && owner) {
+      setSettingsScope(owner.profile)
+    }
+
+    requestRoute(settingHref(place, portal ? owner : null))
+  }
+
+  const link = (
+    <Button data-slot="setting-link" onClick={openPage} size="inline" variant="link">
       {bare ? open : `${open}: ${label}`}
     </Button>
   )
+
+  return bare ? link : <p>{link}</p>
 }
 
 interface SettingControlProps {

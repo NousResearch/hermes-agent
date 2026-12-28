@@ -471,7 +471,7 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
     reasoning while preserving any real prior-tail content or live user ask
     embedded in the carrier.
     """
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from session_rules.turns import (
         _COMPACTION_INTERNAL_FIELDS, is_compaction_summary_message, is_compression_continuation_marker,
         shown_without_replay_frame,
@@ -520,7 +520,7 @@ def compaction_summary(message: Any) -> Optional[dict[str, Any]]:
     preamble and end marker, prior-tail content or live ask merged into the carrier, the lean
     sections above and the snapshot's ranking line; ``compacted_messages`` is the count the recovery
     footer names (``None`` when it has none)."""
-    from agent.context_compressor import _LEAN_RECOVERY_HEADING, _LEAN_USER_MESSAGES_HEADING, ContextCompressor
+    from agent.compaction.context_compressor import _LEAN_RECOVERY_HEADING, _LEAN_USER_MESSAGES_HEADING, ContextCompressor
     from session_rules.turns import flatten_message_text, is_compaction_summary_message
 
     if not is_compaction_summary_message(message):

@@ -153,7 +153,7 @@ def _compress(agent, history, raw):
     response = MagicMock()
     response.choices = [MagicMock()]
     response.choices[0].message.content = "## Goal\nNumbered fruit questions.\n## Progress\nEarly ones answered."
-    with patch("agent.context_compressor.call_llm", lambda **_kw: response):
+    with patch("agent.compaction.context_compressor.call_llm", lambda **_kw: response):
         return compress_now(agent, history, parse_compress_args(raw), system_message="", skip_without_window=True)
 
 
@@ -352,7 +352,7 @@ def test_in_place_compress_keeps_a_gap_below_the_newest_held_row(session_db):
     """A surface can hold rows 1–N, miss another surface's rows, then persist its own later rows.
     The newest held id is then the lease watermark, so a cap at that id archives the unseen gap.
     Those rows were never summarized; they must stay live, once each."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     agent, _ = _stored_agent(session_db, _exchanges(10))
     held = _resume(session_db, "sid")[0]

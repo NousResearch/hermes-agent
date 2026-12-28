@@ -159,7 +159,7 @@ def test_old_path_shim_loads_beside_a_pre_update_process_s_stale_modules(old: st
     """A pre-update process holds older copies of the modules the new ones import (here: empty ones, the
     worst case): importing an old path through its shim must not read a single name from them."""
     stale = _first_party_dependencies()
-    assert {"agent.context_compressor", "agent.model_metadata", "agent.redact", "agent.i18n"} <= set(stale)
+    assert {"agent.compaction.context_compressor", "agent.model_metadata", "agent.redact", "agent.i18n"} <= set(stale)
     # _COMPACTION_INTERNAL_FIELDS is read from its owner (session_rules.turns) on first access, not at import.
     eager = tuple(name for name in RELEASE_NAMES[old] if name != "_COMPACTION_INTERNAL_FIELDS")
     _run(f"""
@@ -225,7 +225,7 @@ def test_import_agent_compaction_ui_stays_light() -> None:
         import {DISPLAY}, {TELEMETRY}
         added = sorted(name for name in set(sys.modules) - before if name.split(".")[0] in first_party)
         assert added == {sorted(("agent.compaction.ui", *NEW_MODULES))!r}, added
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.compaction.context_compressor" not in sys.modules
     """)
 
 

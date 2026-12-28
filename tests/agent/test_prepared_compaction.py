@@ -28,7 +28,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.compaction.modes import prepared as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.compaction.modes.prepared import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
@@ -76,7 +76,7 @@ class _StubCompressor(ContextCompressor):
 
 
 def _compressor(*, enabled: bool = True, session_id: str = "S1") -> _StubCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=40960):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40960):
         cc = _StubCompressor(model="test/model", protect_first_n=3, protect_last_n=5, quiet_mode=True)
         cc.context_length = 40960
     cc.threshold_tokens = 20000
@@ -772,7 +772,7 @@ def test_undo_that_cuts_only_the_tail_keeps_the_candidate_and_later_hooks_do_not
 
 
 def test_failed_pass_backs_off_without_touching_live_failure_state(tmp_path, monkeypatch):
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     db = storage_handle(tmp_path)
     seed_session(db, "S1", "cli")
@@ -798,7 +798,7 @@ def test_splice_carries_the_passs_main_model_fallback_and_call_telemetry(monkeyp
     """The summary model failed inside the pass and the main model answered: the live compressor ends up
     as the inline call would leave it (sticky main-model route, the user warning's source, the call's
     telemetry), not as if the broken summary model had worked."""
-    import agent.context_compressor as module
+    import agent.compaction.context_compressor as module
 
     cc = _compressor()
     cc.summary_model = "broken/summary-model"

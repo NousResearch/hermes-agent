@@ -332,6 +332,14 @@ export function watchPreviewTiles(): void {
       reveal()
     }
   })
+  // Registered after the mirror on the same `$dockedVisiblePreviewTabs` atom:
+  // when a previously parked tab enters the tree on focus change, `reveal()`
+  // above ran before the mirror adopted it, so front it once adoption finishes.
+  $dockedVisiblePreviewTabs.listen(() => {
+    if (!isPreviewSelectionHeld() && !isSilentPreviewTabUpdate()) {
+      reveal()
+    }
+  })
   $previewReveal.listen(request => {
     if (!request || !$portalShell.get() || !targetFor(request.id)) {
       return

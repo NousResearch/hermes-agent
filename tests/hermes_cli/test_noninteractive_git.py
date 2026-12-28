@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import http.server
 import os
+import shlex
 import shutil
 import subprocess
 import threading
@@ -230,8 +231,9 @@ class TestNoninteractiveGitEnv:
         assert noninteractive_git_env({"GIT_SSH_COMMAND": "ssh -i k"})["GIT_SSH_COMMAND"] == "ssh -o BatchMode=yes -i k"
         assert noninteractive_git_env({"GIT_SSH_COMMAND": '"C:/T G/TortoiseGitPlink.exe" -i k.ppk'})[
             "GIT_SSH_COMMAND"] == '"C:/T G/TortoiseGitPlink.exe" -batch -i k.ppk'
-        assert pin(noninteractive_git_env({"GIT_SSH": r"C:\Program Files\PuTTY\plink.exe"})) == (
-            r'"C:\Program Files\PuTTY\plink.exe" -batch')
+        # Git runs core.sshCommand through a POSIX shell: an unquoted backslash would be eaten.
+        for path in (r"C:\Program Files\PuTTY\plink.exe", r"C:\PuTTY\plink.exe", "/opt/it's/$x/plink"):
+            assert shlex.split(pin(noninteractive_git_env({"GIT_SSH": path}))) == [path, "-batch"]
         assert pin(noninteractive_git_env({"GIT_SSH": "/usr/bin/ssh"})) == "/usr/bin/ssh -o BatchMode=yes"
 
     @pytest.mark.parametrize("command", ["SSH_AUTH_SOCK=/run/agent ssh -i k", "env X=1 ssh -i k", "nice ssh"])

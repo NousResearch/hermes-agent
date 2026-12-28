@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -420,6 +421,15 @@ _SSH_EXECUTABLE_RE = re.compile(r"""^\s*(?:"([^"]+)"|'([^']+)'|(\S+))""")
 _SSH_BATCH_CHOICE_RE = re.compile(r"(?:^|\s)-batch(?:\s|$)|batchmode", re.IGNORECASE)
 
 
+def _batch_flag(client: str) -> str:
+    """The no-prompt flag of the ssh client at path *client*."""
+    return "-batch" if _PLINK_NAME_RE.match(_client_name(client)) else "-o BatchMode=yes"
+
+
+def _client_name(client: str) -> str:
+    return re.split(r"[/\\]", client)[-1]
+
+
 def _with_batch_flag(command: str) -> str:
     """*command* with its client's no-prompt flag inserted right after the executable. A command that
     starts the client through another program (``env X=1 ssh``, ``SSH_AUTH_SOCK=... ssh``) is left
@@ -427,23 +437,23 @@ def _with_batch_flag(command: str) -> str:
     match = _SSH_EXECUTABLE_RE.match(command)
     if not match or _SSH_BATCH_CHOICE_RE.search(command):
         return command
-    name = re.split(r"[/\\]", next(g for g in match.groups() if g))[-1]
-    plink = _PLINK_NAME_RE.match(name)
-    if not plink and name.lower() not in {"ssh", "ssh.exe"} and command[match.end():].strip():
+    client = next(g for g in match.groups() if g)
+    flag, name = _batch_flag(client), _client_name(client).lower()
+    if flag != "-batch" and name not in {"ssh", "ssh.exe"} and command[match.end():].strip():
         return command
-    flag = "-batch" if plink else "-o BatchMode=yes"
     return f"{command[:match.end()]} {flag}{command[match.end():]}"
 
 
 def _internal_ssh_command(env: Mapping[str, str]) -> str:
     """``core.sshCommand`` for internal git: the user's ``GIT_SSH`` client when set (the config
     pin outranks ``GIT_SSH``, so pinning plain ssh would silently swap out e.g. TortoiseGitPlink
-    and its Pageant keys), else OpenSSH, either way in batch mode."""
-    git_ssh = (env.get("GIT_SSH") or "").strip()
-    if not git_ssh:
+    and its Pageant keys), else OpenSSH, either way in batch mode. ``GIT_SSH`` is a literal path and
+    the pin runs through a POSIX shell, so the path is quoted (``C:\\PuTTY\\plink.exe`` loses its
+    backslashes otherwise)."""
+    client = (env.get("GIT_SSH") or "").strip().strip("\"'")
+    if not client:
         return _GIT_CONFIG_OVERRIDES["core.sshCommand"]
-    quoted = git_ssh if git_ssh[0] in "\"'" or " " not in git_ssh else f'"{git_ssh}"'
-    return _with_batch_flag(quoted)
+    return f"{shlex.quote(client)} {_batch_flag(client)}"
 
 
 def _safe_directory_cache_key(env: Mapping[str, str]) -> tuple:

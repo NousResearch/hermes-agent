@@ -123,7 +123,7 @@ def extract_json_candidate(text: str) -> str:
         start, end = raw.find(opener), raw.rfind(closer)
         if start >= 0 and end > start:
             spans.append((start, raw[start : end + 1]))
-    return sorted(spans)[0][1] if spans else raw
+    return min(spans)[1] if spans else raw
 
 
 def validate_output(text: str, schema: dict[str, Any]) -> tuple[bool, list[str]]:

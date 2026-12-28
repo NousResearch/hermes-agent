@@ -292,6 +292,18 @@ describe('a chat whose resume stalls on a healthy connection', () => {
       rerender(<Harness {...props} gatewayState="closed" historyTraversal />)
       rerender(<Harness {...props} historyTraversal />)
       expect(resumeSession).toHaveBeenLastCalledWith('session-1', true, owner)
+
+      // Back while offline, then Settings opened and closed (a REPLACE, not a POP) before the chat binds.
+      const settings = { currentView: 'settings', locationPathname: '/settings', locationSearch: '', routedSessionId: null }
+      rerender(<Harness {...props} {...other} historyTraversal />)
+      rerender(<Harness {...props} gatewayState="closed" historyTraversal />)
+      rerender(<Harness {...props} {...settings} gatewayState="closed" />)
+      resumeSession.mockClear()
+      rerender(<Harness {...props} gatewayState="closed" />)
+      rerender(<Harness {...props} />)
+      rerender(<Harness {...props} resumeFailedSessionId="session-1" />)
+      advance(resumeRetryDelayMs(0))
+      expect(resumeSession.mock.calls.map(call => call[2])).toEqual([owner, owner])
     } finally {
       cleanup()
       $resumeVisit.set({ expiredSequence: 0 })

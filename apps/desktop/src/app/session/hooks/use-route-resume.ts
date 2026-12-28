@@ -146,6 +146,14 @@ function routeTransition(
   }
 }
 
+/** Closing Settings over a chat queues no request, so it re-enters that chat the way Back does. */
+function returnsToChat(lastChatRef: MutableRefObject<string>, chat: string, historyTraversal: boolean): boolean {
+  const sameChat = chat === lastChatRef.current
+  lastChatRef.current = chat
+
+  return historyTraversal || sameChat
+}
+
 function reconcileResumeVisit(
   pathnameChanged: boolean,
   locationPathname: string,
@@ -156,7 +164,7 @@ function reconcileResumeVisit(
   selectedStoredSessionId: string | null,
   runtimes: Map<string, string>,
   activeSessionId: string | null,
-  historyTraversal: boolean
+  returning: boolean
 ) {
   const cachedRuntime = routedSessionId ? runtimes.get(routedSessionId) : undefined
   const alreadyActive =
@@ -170,9 +178,9 @@ function reconcileResumeVisit(
   if (pathnameChanged && !alreadyActive && (routedSessionId || isNewChatRoute(locationPathname))) {
     expireResumeVisit(handledSequence)
 
-    // Back or Forward to a chat queues no request, so the agent named in its
-    // history entry starts the new visit, offline or not.
-    if (historyTraversal && routedSessionId) {
+    // Back, Forward or closing Settings over a chat queues no request, so the agent
+    // named in its history entry starts the new visit, offline or not.
+    if (returning && routedSessionId) {
       restoreResumeVisit(routedSessionId, routeOwner)
     }
   } else if (alreadyActive && routedSessionId) {
@@ -470,6 +478,8 @@ export function useRouteResume({
 }: RouteResumeOptions) {
   const lastPathnameRef = useRef<string | null>(null)
   const lastRouteOwnerKeyRef = useRef<string>('')
+  // The chat last on screen. It outlives a detour through Settings or another page.
+  const lastChatRef = useRef('')
   const seenGatewayStateRef = useRef(false)
   const wasGatewayOpenRef = useRef(false)
   // True until the FIRST resume this window dispatches. That resume is the
@@ -576,7 +586,7 @@ export function useRouteResume({
       selectedStoredSessionIdRef.current,
       runtimeIdByStoredSessionIdRef.current,
       activeSessionIdRef.current,
-      historyTraversal
+      returnsToChat(lastChatRef, `${locationPathname}\0${currentRouteOwnerKey}`, historyTraversal)
     )
 
     if (!gatewayOpen) {

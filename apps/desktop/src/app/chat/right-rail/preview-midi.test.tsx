@@ -3,9 +3,12 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
+import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { MidiWebAudioPlayer } from '@/lib/midi-player'
 import { classifyLocalPreviewFile } from '@/lib/preview-file-target'
 import { $connection } from '@/store/session'
+import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { LocalFilePreview } from './preview-file'
 import { PreviewMidi } from './preview-midi'
@@ -108,6 +111,50 @@ describe('PreviewMidi', () => {
     expect(readFileText).toHaveBeenCalledWith(path, { full: true })
     expect(readFileDataUrl).not.toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+  })
+
+  it.each([
+    ['cities.mid', 413, false, 'Preview anyway'],
+    ['score.mid', 413, true, 'Preview unavailable'],
+    ['score.midi', 413, true, 'Preview unavailable'],
+    ['private.mid', 403, false, 'Preview unavailable']
+  ] as const)('handles %s when the data URL route returns %i', async (name, status, binary, expected) => {
+    seedWebappSession('test-token')
+    const reads: string[] = []
+    const path = '/work/' + name
+    vi.stubGlobal('fetch', async (url: URL) => {
+      if (url.pathname === '/api/fs/read-data-url') {
+        return Response.json({ detail: 'Read refused' }, { status })
+      }
+      if (url.pathname === '/api/fs/read-text') {
+        const full = url.searchParams.get('full') === '1'
+        reads.push(full ? 'full' : 'preview')
+        return Response.json({ binary, byteSize: 17 * 1024 * 1024, path, text: binary ? 'MThd' : 'Paris,1', truncated: !full })
+      }
+      return Response.json({})
+    })
+
+    try {
+      expect(installBrowserDesktopBridge()).toBe(true)
+      $connection.set(await window.hermesDesktop.getConnection('default'))
+      const target = await normalizeOrLocalPreviewTarget(path)
+      render(<LocalFilePreview reloadKey={0} target={target!} />)
+
+      const action = await screen.findByText(expected)
+      if (expected === 'Preview anyway') {
+        expect(reads).toEqual(['preview'])
+        fireEvent.click(action)
+        await screen.findByText(/Paris/)
+        expect(reads).toEqual(['preview', 'full'])
+      } else {
+        expect(reads).toEqual(name === 'score.mid' ? ['preview'] : [])
+      }
+      expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
+    } finally {
+      clearWebappSession()
+      Reflect.deleteProperty(window, 'hermesDesktop')
+      window.document.documentElement.removeAttribute('data-hermes-desktop-host')
+    }
   })
 
   it.each([['file.mid', 'MThd'], ['file.mid', 'bad\0data'], ['file.midi', 'text']])(

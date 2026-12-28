@@ -27,6 +27,7 @@ import { ShowInFolderFrom } from '@/components/chat/show-in-folder'
 import { PageLoader } from '@/components/page-loader'
 import { Tip } from '@/components/ui/tooltip'
 import { translateNow, useI18n } from '@/i18n'
+import { BrowserApiError } from '@/lib/browser-transport'
 import {
   desktopFileDiff,
   DesktopFileMissingError,
@@ -1069,8 +1070,13 @@ function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: 
 function buildTextPreviewState(
   result: Awaited<ReturnType<typeof readTextPreview>>,
   fallbackLanguage: string | undefined,
-  forcePreview: boolean
+  forcePreview: boolean,
+  mayBeMapInfo: boolean
 ): { shouldBlock: boolean; state: LocalPreviewState } {
+  if (mayBeMapInfo && result.binary && result.byteSize !== undefined) {
+    checkMidiSize(result.byteSize)
+  }
+
   const shouldBlock = !forcePreview && (result.binary || (result.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
 
   return {
@@ -1101,7 +1107,7 @@ async function loadOptionalFileDiff(filePath: string): Promise<string> {
 function previewReadPolicy(target: PreviewTarget, filePath: string, forcePreview: boolean) {
   const kind = target.previewKind
   const mayBeMapInfo = kind === 'midi' && fileExtension(filePath) === '.mid'
-  const largeTextTable = mayBeMapInfo && target.binary === false && (target.byteSize ?? 0) > MAX_MIDI_PREVIEW_BYTES
+  const largeTextTable = mayBeMapInfo && (forcePreview || (target.binary === false && (target.byteSize ?? 0) > MAX_MIDI_PREVIEW_BYTES))
   const usesDataUrl = kind === 'image' || kind === 'pdf' || (kind === 'midi' && !largeTextTable)
   const isText = mayBeMapInfo || kind === 'text' || kind === 'binary' || kind === 'html'
   const blockedByTarget = !usesDataUrl && !forcePreview && (target.binary || target.large)
@@ -1110,7 +1116,10 @@ function previewReadPolicy(target: PreviewTarget, filePath: string, forcePreview
 }
 
 /** A text .mid table must go through the text reader to establish editability. */
-function binaryPreviewState(dataUrl: string, isMidi: boolean, mayBeMapInfo: boolean): LocalPreviewState | null {
+function binaryPreviewState(dataUrl: string | null, isMidi: boolean, mayBeMapInfo: boolean): LocalPreviewState | null {
+  if (dataUrl === null) {
+    return null
+  }
   if (!isMidi || !dataUrl) {
     return { dataUrl, loading: false }
   }
@@ -1234,6 +1243,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           }
           const dataUrl = await resolveBinaryPreviewDataUrl(filePath, target.dataUrl, refresh, {
             sessionId, maxBytes: isMidi ? MAX_MIDI_PREVIEW_BYTES : undefined
+          }).catch((error: unknown) => {
+            // The Webapp caps data URLs below the text viewer's opt-in limit.
+            if (mayBeMapInfo && error instanceof BrowserApiError && error.status === 413) {
+              return null
+            }
+            throw error
           })
 
           if (!active) {
@@ -1253,7 +1268,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           return
         }
 
-        const { shouldBlock, state: nextState } = buildTextPreviewState(result, target.language, forcePreview)
+        const { shouldBlock, state: nextState } = buildTextPreviewState(result, target.language, forcePreview, mayBeMapInfo)
         setState(nextState)
 
         if (!shouldBlock) {

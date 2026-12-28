@@ -1,8 +1,8 @@
 /**
  * A Webapp tab that was open when a new build was deployed (W1). It never reloads mid-task: the new
- * build loads at the next new chat when nothing is running (lib/deployed-build.ts has the rule), on
- * the next visit, when the person picks "Refresh now", or when a part of this page's own build is gone
- * and an error stands in its place (again only when nothing is running).
+ * build loads at the next new chat when nothing is running (lib/deployed-build.ts has the rule) and no
+ * attachment or message edit is unsent, on the next visit, when the person picks "Refresh now", or when
+ * a part of this page's own build is gone and an error stands in its place (under the same conditions).
  *
  * Detection reads the host's no-store index and compares its entry module with the one this page
  * booted from, only while the tab is visible. The desktop app updates through its own flow
@@ -15,6 +15,7 @@ import { type ApplyConditions, entryModuleOf, isNewerBuild, mayApplyOnNewChat } 
 import { isBrowserHostedDesktop } from '@/lib/platform'
 
 import { $workingSessionIds } from './session-states'
+import { holdsUnsentInput } from './unsent-input'
 import { $voiceStreamPaintOwners } from './voice-stream-paint'
 
 export interface DeployedBuildProbe {
@@ -44,6 +45,9 @@ export const $applyConditions = computed(
   [$workingSessionIds, $voiceStreamPaintOwners],
   (working, voice): ApplyConditions => ({ workingChats: working.length, voiceActive: voice > 0 })
 )
+
+/** A reload now cuts no running work short and drops no attachment or message edit. */
+const mayReloadByItself = () => mayApplyOnNewChat($applyConditions.get()) && !holdsUnsentInput()
 
 export async function checkForNewVersion(probe: DeployedBuildProbe): Promise<void> {
   if ($newVersionReady.get()) {
@@ -105,7 +109,7 @@ export function watchForNewVersion(probe: DeployedBuildProbe = browserBuildProbe
 
 /** A new chat was opened: load the waiting build if that interrupts nothing. True when it reloads. */
 export function applyNewVersionOnNewChat(reload: () => void = () => window.location.reload()): boolean {
-  if (!$newVersionReady.get() || !mayApplyOnNewChat($applyConditions.get())) {
+  if (!$newVersionReady.get() || !mayReloadByItself()) {
     return false
   }
 
@@ -144,7 +148,7 @@ export async function applyNewVersionOnMissingChunk(
 
   await checkForNewVersion(probe)
 
-  if (!$newVersionReady.get() || !mayApplyOnNewChat($applyConditions.get()) || !claimReloadFrom(probe.running)) {
+  if (!$newVersionReady.get() || !mayReloadByItself() || !claimReloadFrom(probe.running)) {
     return false
   }
 

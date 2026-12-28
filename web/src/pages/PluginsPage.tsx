@@ -7,17 +7,15 @@ import { api } from "@/lib/api";
 import { runDashboardPluginUpdate } from "@/lib/plugin-update";
 import { InstalledPluginsHeader } from "@/pages/PluginsPage_updateAll";
 import { setupHasDetails, setupHasInstallableSteps } from "@/lib/memory-provider-setup";
+import type { CatalogEntry, CatalogRemovedEntry, CatalogResponse } from "@/lib/api";
 import type {
-  CatalogEntry,
-  CatalogRemovedEntry,
-  CatalogResponse,
   HubAgentPluginRow,
   MemoryProviderConfig,
   MemoryProviderField,
   MemoryProviderInfo,
   MemoryProviderSetupResult,
   PluginsHubResponse,
-} from "@/lib/api";
+} from "@/lib/api-types";
 import { Button } from "@nous-research/ui/ui/components/button";
 import { Badge } from "@nous-research/ui/ui/components/badge";
 import { Select, SelectOption } from "@nous-research/ui/ui/components/select";

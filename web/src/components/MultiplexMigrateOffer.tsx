@@ -1,6 +1,6 @@
 import { Button } from "@nous-research/ui/ui/components/button";
 import { CardContent } from "@nous-research/ui/ui/components/card";
-import type { GatewayMigratePlan } from "@/lib/api";
+import type { GatewayMigratePlan } from "@/lib/api-types";
 
 /**
  * Gateway card footer offering `hermes gateway migrate --multiplex` when several profiles each run their

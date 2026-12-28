@@ -1,6 +1,6 @@
 import { skillCatalogInstallIdentifier } from "@hermes/shared";
 
-import type { SkillHubInstalledEntry, SkillHubResult } from "@/lib/api";
+import type { SkillHubInstalledEntry, SkillHubResult } from "@/lib/api-types";
 
 /**
  * The installed lock entry a hub search or featured hit names. The backend keys

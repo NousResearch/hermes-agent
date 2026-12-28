@@ -2,11 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ExternalLink, Loader2, Terminal, X } from "lucide-react";
 import { api } from "@/lib/api";
-import type {
-  ToolsetConfig,
-  ToolsetInfo,
-  ToolsetProvider,
-} from "@/lib/api";
+import type { ToolsetConfig, ToolsetInfo, ToolsetProvider } from "@/lib/api-types";
 import { useToast } from "@nous-research/ui/hooks/use-toast";
 import { Button } from "@nous-research/ui/ui/components/button";
 import { Input } from "@nous-research/ui/ui/components/input";

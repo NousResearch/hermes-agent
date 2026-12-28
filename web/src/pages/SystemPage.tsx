@@ -58,8 +58,8 @@ import {
   sharedGatewayRestartDescription,
   sharedGatewayRestartedMessage,
 } from "@/lib/shared-gateway";
+import type { StatusResponse } from "@/lib/api";
 import type {
-  StatusResponse,
   MemoryStatus,
   MemoryProviderInfo,
   CredentialPoolProvider,
@@ -72,7 +72,7 @@ import type {
   PortalStatus,
   DebugShareResponse,
   GatewayMigratePlan,
-} from "@/lib/api";
+} from "@/lib/api-types";
 import { apiErrorFromResponse, errorMessage } from "@/lib/api-error";
 
 function formatBytes(n: number): string {

@@ -31,9 +31,9 @@ import type {
   MessagingPlatform,
   MessagingPlatformEnvVar,
   MessagingPlatformUpdate,
-  TelegramOnboardingStartResponse,
   WhatsAppOnboardingStartResponse,
 } from "@/lib/api";
+import type { TelegramOnboardingStartResponse } from "@/lib/api-types";
 import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { usePlatformsSignaturePoll } from "@/hooks/usePlatformsSignaturePoll";
 import { AllowlistInput } from "@/components/AllowlistInput";

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { SkillHubInstalledEntry } from "@/lib/api";
+import type { SkillHubInstalledEntry } from "@/lib/api-types";
 import { installedHubEntry } from "@/lib/skill-hub-installed";
 
 const entry = (name: string): SkillHubInstalledEntry => ({

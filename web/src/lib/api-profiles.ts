@@ -1,4 +1,4 @@
-import type { ProfileInfo } from "./api";
+import type { ProfileInfo } from "./api-types";
 
 /** Receipt returned by the dashboard's POST /api/profiles endpoint. */
 export interface ProfileCreateResponse {

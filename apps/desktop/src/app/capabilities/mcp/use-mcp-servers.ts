@@ -61,6 +61,8 @@ export interface McpServersController extends McpDraft, PublishedProbes {
     baseFilter?: McpToolsFilter
   ) => Promise<boolean>
   statuses: Record<string, ServerStatus>
+  /** Switches flipped and not yet saved and read back, with the value to show meanwhile. */
+  switching: Readonly<Record<string, boolean>>
   toggleTool: (name: string, toolName: string) => Promise<void>
 }
 
@@ -101,6 +103,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   })
 
   const [saving, setSaving] = useState(false)
+  const [switching, setSwitching] = useState<Record<string, boolean>>({})
 
   const [authing, setAuthing] = useState<null | string>(null)
 
@@ -124,6 +127,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     profileEpoch.current += 1
     fleet.resetForProfileSwitch()
     setAuthing(null)
+    setSwitching({})
     draft.reset()
     armProfileLatch()
   })
@@ -239,6 +243,15 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
   }
 
+  // A first read still in flight can predate a save, and a refetch joins it instead of starting over.
+  const rereadConfig = async () => {
+    if (!config) {
+      await refetchConfigQuery()
+    }
+
+    await refetchConfigQuery()
+  }
+
   // `save` wrote one server on its own: change it here the same way, then read what else changed on disk.
   const saveOne = async (
     serverName: string,
@@ -270,8 +283,12 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
 
     setConfig(current => (current ? { ...current, mcp_servers: change(getServers(current)) } : current))
     mirror(change(servers), change)
-    void refetchConfigQuery()
     void silentReload()
+    const reread = rereadConfig()
+
+    if (!config) {
+      await reread
+    }
 
     return true
   }
@@ -337,33 +354,40 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const setServerEnabled = async (serverName: string, enabled: boolean) => {
-    if (serverName in servers) {
-      const saved = await writeEntry(
-        serverName,
-        entry => withEnabled(entry, enabled),
-        () => saveMcpServerEnabled(serverName, enabled, profile ?? undefined)
-      )
-
-      if (saved && enabled) {
-        void fleet.runProbe(serverName)
-      }
-
-      return
-    }
-
     if (profilePending) {
       return
     }
 
+    const fromPlugin = !(serverName in servers) && pluginServers?.some(server => server.name === serverName)
+    const save = () => saveMcpServerEnabled(serverName, enabled, profile ?? undefined)
+
+    setSwitching(current => ({ ...current, [serverName]: enabled }))
+
     try {
-      await saveMcpServerEnabled(serverName, enabled, profile ?? undefined)
-      void queryClient.invalidateQueries({ queryKey: pluginServersQueryKey(profile ?? null) })
-      void silentReload()
+      if (fromPlugin) {
+        await save()
+        void silentReload()
+        await queryClient.invalidateQueries({ queryKey: pluginServersQueryKey(profile ?? null) })
+      } else {
+        const saved = await saveOne(serverName, save, doc =>
+          doc[serverName] ? { ...doc, [serverName]: withEnabled(doc[serverName], enabled) } : doc
+        )
+
+        if (!saved) {
+          return
+        }
+      }
+
       if (enabled) {
         void fleet.runProbe(serverName)
       }
     } catch (err) {
       notifyError(err, m.saveFailed)
+    } finally {
+      // A later flip of the same switch owns it now.
+      setSwitching(({ [serverName]: shown, ...rest }) =>
+        shown === undefined || shown === enabled ? rest : { ...rest, [serverName]: shown }
+      )
     }
   }
 
@@ -381,7 +405,8 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
       return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered), saveTools(serverName))
     }
 
-    if (profilePending) {
+    // Until the config is read, a server's saved filter is unknown and this would replace it.
+    if (profilePending || !config) {
       return false
     }
 
@@ -487,6 +512,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     setServerEnabled,
     setServerTools,
     statuses,
+    switching,
     toggleTool,
     toolCounts: fleet.toolCounts,
     usageByServer: fleet.usageByServer

@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
-from agent.compaction.prepared_compaction import has_deferred_prepared_guard, note_output_reserve
+from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_output_reserve
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from agent.turn_surface_tools import request_tools

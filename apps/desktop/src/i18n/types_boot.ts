@@ -38,11 +38,14 @@ export interface BootTranslations {
     desktopBootFailed: string
     gatewayConnectionLost: string
     gatewayConnectionLostDetail: string
+    machineUpdating: (machine: string) => string
+    machineUpdatingDetail: string
     reconnectNow: string
     connectionSettings: string
     gatewaySignInRequired: string
     gatewaySignInRequiredDetail: string
     signInAgain: string
+    machineSignedOut: (machine: string) => string
     ipcBridgeUnavailable: string
   }
   causes: {

@@ -136,7 +136,10 @@ const REMARK_PLUGINS = [
 // ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
 function rehypePlainRefusedLinks() {
   return function visit(node: MarkdownNode): void {
-    if (String(node.properties?.title ?? '').startsWith('Blocked URL:') && node.children?.at(-1)?.value === ' [blocked]') {
+    if (
+      String(node.properties?.title ?? '').startsWith('Blocked URL:') &&
+      node.children?.at(-1)?.value === ' [blocked]'
+    ) {
       node.children.pop()
       delete node.properties?.title
     }
@@ -653,6 +656,21 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
 // once and every code subtree remounts. Only the consumers below re-render.
 const MarkdownStreamingContext = createContext(false)
 
+// Whether an ancestor already resolves its box direction with `dir="auto"`.
+// HTML's dir=auto algorithm reads the first strong character of the subtree but
+// skips every descendant that carries its own dir attribute — including
+// `dir="auto"`. A nested attribute on an inner <li>/<p> therefore hides that
+// text from its <ul>/<ol>/<blockquote>, which resolves LTR and strands the
+// markers/border on the wrong side. Inside such a box these inner prose blocks
+// stay attribute-free so they can contribute their text; the box owners below
+// read and extend this flag.
+const InsideAutoBoxContext = createContext(false)
+
+/** `dir` for a prose block that does not own list/quote chrome (p, li, h1-h6). */
+function useProseBlockDir(boxDir: 'auto' | 'ltr' | 'rtl') {
+  return useContext(InsideAutoBoxContext) ? undefined : boxDir
+}
+
 const parseSettledMarkdownIntoBlocksCached = (markdown: string) => parseMarkdownIntoBlocksCached(markdown, false)
 
 /**
@@ -804,26 +822,57 @@ function MarkdownTextSurface({
   const components = useMemo(
     () =>
       ({
-        h1: ({ className, ...props }: ComponentProps<'h1'>) => (
-          <h1 className={cn('my-1 font-semibold', HEADING_SIZES.h1, className)} {...props} />
-        ),
-        h2: ({ className, ...props }: ComponentProps<'h2'>) => (
-          <h2 className={cn('my-1 font-semibold', HEADING_SIZES.h2, className)} {...props} />
-        ),
-        h3: ({ className, ...props }: ComponentProps<'h3'>) => (
-          <h3 className={cn('my-1 font-semibold', HEADING_SIZES.h3, className)} {...props} />
-        ),
-        h4: ({ className, ...props }: ComponentProps<'h4'>) => (
-          <h4 className={cn('my-1 font-semibold', HEADING_SIZES.h4, className)} {...props} />
-        ),
-        p: ({ children, ...props }: ComponentProps<'p'>) =>
-          previewOnly ? (
-            <p {...props}>{decorateText ? decorateText(children) : children}</p>
+        h1: function Heading1({ className, ...props }: ComponentProps<'h1'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return <h1 className={cn('my-1 font-semibold', HEADING_SIZES.h1, className)} dir={dir} {...props} />
+        },
+        h2: function Heading2({ className, ...props }: ComponentProps<'h2'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return <h2 className={cn('my-1 font-semibold', HEADING_SIZES.h2, className)} dir={dir} {...props} />
+        },
+        h3: function Heading3({ className, ...props }: ComponentProps<'h3'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return <h3 className={cn('my-1 font-semibold', HEADING_SIZES.h3, className)} dir={dir} {...props} />
+        },
+        h4: function Heading4({ className, ...props }: ComponentProps<'h4'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return <h4 className={cn('my-1 font-semibold', HEADING_SIZES.h4, className)} dir={dir} {...props} />
+        },
+        // h5/h6 are rare in transcripts; they keep their scale and only join
+        // the same per-block direction contract.
+        h5: function Heading5({ className, ...props }: ComponentProps<'h5'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return <h5 className={className} dir={dir} {...props} />
+        },
+        h6: function Heading6({ className, ...props }: ComponentProps<'h6'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return <h6 className={className} dir={dir} {...props} />
+        },
+        // A `dir` on each top-level block resolves its box direction from the
+        // block's own first strong character, so list markers, alignment and
+        // copy follow the text instead of the surface's LTR chrome. A block
+        // nested in a `dir="auto"` list/quote box leaves the attribute off —
+        // HTML skips descendants that carry one, including `auto`, so a nested
+        // attribute would force that box to fall back to LTR.
+        p: function Paragraph({ children, ...props }: ComponentProps<'p'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return previewOnly ? (
+            <p dir={dir} {...props}>
+              {decorateText ? decorateText(children) : children}
+            </p>
           ) : (
-            <MarkdownParagraph {...props} scratchpad={scratchpad}>
+            <MarkdownParagraph {...props} dir={dir} scratchpad={scratchpad}>
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
-          ),
+          )
+        },
         a: previewOnly ? PreviewOnlyMarkdownLink : relativeFileLinks ? MarkdownLink : RootedMarkdownLink,
         // Inline code must not vote when an ancestor resolves `dir="auto"`
         // (HTML's algorithm skips descendants that carry their own dir),
@@ -841,12 +890,15 @@ function MarkdownTextSurface({
         // touches — an RTL list otherwise renders its numbers stranded at
         // the far left. `dir="auto"` lets the browser resolve the box
         // direction from content; the plaintext rules in styles.css keep
-        // owning per-line text direction. Inline code carries `dir="ltr"`
-        // (see the `code` override) so it doesn't vote here either, same
-        // contract as the CSS isolate.
+        // owning per-line text direction. Their descendants (li, p, nested
+        // lists) stay attribute-free inside that auto box so their text is
+        // actually seen by the resolution — an inner `dir` would hide it.
+        // Inline code carries `dir="ltr"` (see the `code` override) so it
+        // doesn't vote here either, same contract as the CSS isolate.
         // A `> [!NOTE]`/`[!WARNING]`/... blockquote renders as a GFM alert
         // callout; everything else stays a plain quote.
-        blockquote: ({ children, className, ...props }: ComponentProps<'blockquote'>) => {
+        blockquote: function BlockQuote({ children, className, ...props }: ComponentProps<'blockquote'>) {
+          const insideAutoBox = useContext(InsideAutoBoxContext)
           const alert = extractAlert(children)
 
           if (alert) {
@@ -854,26 +906,48 @@ function MarkdownTextSurface({
           }
 
           return (
-            <blockquote
-              className={cn('border-s-2 border-(--ui-stroke-tertiary) ps-3 text-muted-foreground italic', className)}
-              dir={boxDir}
-              {...props}
-            >
-              {children}
-            </blockquote>
+            <InsideAutoBoxContext value={insideAutoBox || boxDir === 'auto'}>
+              <blockquote
+                className={cn('border-s-2 border-(--ui-stroke-tertiary) ps-3 text-muted-foreground italic', className)}
+                dir={insideAutoBox ? undefined : boxDir}
+                {...props}
+              >
+                {children}
+              </blockquote>
+            </InsideAutoBoxContext>
           )
         },
-        ul: ({ className, ...props }: ComponentProps<'ul'>) => (
-          <ul className={cn('my-1 gap-0', className)} dir={boxDir} {...props} />
-        ),
-        ol: ({ className, ...props }: ComponentProps<'ol'>) => (
-          <ol className={cn('my-1 gap-0', className)} dir={boxDir} {...props} />
-        ),
-        li: ({ children, className, ...props }: ComponentProps<'li'>) => (
-          <li className={cn('leading-(--dt-line-height)', className)} {...props}>
-            {decorateText ? decorateText(children) : children}
-          </li>
-        ),
+        ul: function BulletList({ children, className, ...props }: ComponentProps<'ul'>) {
+          const insideAutoBox = useContext(InsideAutoBoxContext)
+
+          return (
+            <InsideAutoBoxContext value={insideAutoBox || boxDir === 'auto'}>
+              <ul className={cn('my-1 gap-0', className)} dir={insideAutoBox ? undefined : boxDir} {...props}>
+                {children}
+              </ul>
+            </InsideAutoBoxContext>
+          )
+        },
+        ol: function NumberedList({ children, className, ...props }: ComponentProps<'ol'>) {
+          const insideAutoBox = useContext(InsideAutoBoxContext)
+
+          return (
+            <InsideAutoBoxContext value={insideAutoBox || boxDir === 'auto'}>
+              <ol className={cn('my-1 gap-0', className)} dir={insideAutoBox ? undefined : boxDir} {...props}>
+                {children}
+              </ol>
+            </InsideAutoBoxContext>
+          )
+        },
+        li: function ListItem({ children, className, ...props }: ComponentProps<'li'>) {
+          const dir = useProseBlockDir(boxDir)
+
+          return (
+            <li className={cn('leading-(--dt-line-height)', className)} dir={dir} {...props}>
+              {decorateText ? decorateText(children) : children}
+            </li>
+          )
+        },
         // Columns are drag-resizable; the widths live outside the transcript
         // (see markdown-table-widths.ts) so a new turn or a session switch
         // doesn't undo a resize.
@@ -881,13 +955,16 @@ function MarkdownTextSurface({
         thead: ({ className, ...props }: ComponentProps<'thead'>) => (
           <thead className={cn('m-0 bg-muted/35 text-muted-foreground', className)} {...props} />
         ),
-        th: ResizableMarkdownTh,
+        th: ({ className, ...props }: ComponentProps<'th'>) => (
+          <ResizableMarkdownTh className={className} dir={boxDir} {...props} />
+        ),
         td: ({ children, className, ...props }: ComponentProps<'td'>) => (
           <td
             className={cn(
               'px-2.5 py-1.5 align-top text-[length:var(--conversation-text-font-size)] leading-snug',
               className
             )}
+            dir={boxDir}
             {...props}
           >
             {decorateText ? decorateText(children) : children}

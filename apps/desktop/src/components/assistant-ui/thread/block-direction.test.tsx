@@ -1,11 +1,13 @@
 // Lists and blockquotes have chrome beside the text (markers, the quote
 // border) whose side is driven by the box's CSS direction, which the
 // unicode-bidi:plaintext rules never touch. These tests pin the split of
-// responsibilities: ul/ol/blockquote carry dir="auto" so the browser
-// resolves their box direction from content, inline code carries dir="ltr"
-// so it neither votes in that resolution nor reorders, and plain prose
-// blocks stay attribute-free (the plaintext CSS owns them). jsdom does not
-// resolve dir="auto", so the contract is asserted at the attribute level.
+// responsibilities: every top-level prose block (p, headings, ul/ol,
+// blockquote, table cells) carries dir="auto" so the browser resolves its own
+// box direction from the text, while descendants of a dir="auto" list/quote
+// box carry no dir of their own (HTML's resolution skips them, which would
+// hide their text from the box) and inline code carries dir="ltr" so it
+// neither participates in that resolution nor reorders. jsdom does not resolve
+// dir="auto", so the contract is asserted at the attribute level.
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'

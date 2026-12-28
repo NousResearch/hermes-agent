@@ -172,16 +172,21 @@ def _build_verbatim_user_section(turns: list[Message], *, opening_only: bool = F
     return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
 
 
-def _build_recovery_footer(session_id: str, region_len: int) -> str:
+def _build_recovery_footer(session_id: str, region_len: int, *, searchable: bool = True) -> str:
     """Deterministic pointer to the compacted region in session history.
     state.db keeps every pre-compaction message; naming the session_search re-access path lets the model
-    treat compaction as deferred retrieval, not loss."""
+    treat compaction as deferred retrieval, not loss. Without ``searchable`` (the session cannot call
+    ``session_search``) the footer keeps its first sentence, whose count clients read, and names no tool."""
     if not session_id:
         return ""
-    return (
+    preserved = (
         "\n\n" + _LEAN_RECOVERY_HEADING + "\n"
-        f"The {region_len} compacted message(s) remain fully preserved in "
-        "session history. If you need any detail this summary does not carry "
+        f"The {region_len} compacted message(s) remain fully preserved in session history."
+    )
+    if not searchable:
+        return preserved
+    return preserved + (
+        " If you need any detail this summary does not carry "
         "(exact command output, file contents, error text, earlier visible messages), recover it with: "
         f"session_search(query='<keywords>', session_id='{session_id}', "
         "role_filter='user,assistant,tool', detail='full') — "
@@ -212,11 +217,12 @@ HARD RULES for this section:
 Spend up to ~{{log_budget}} tokens of the total here — this section is the detailed record; the sections above stay concise.]"""
 
 
-def _build_anchor_index(turns: list[Message]) -> str:
-    """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first."""
+def _build_anchor_index(turns: list[Message], *, searchable: bool = True) -> str:
+    """Regex-harvest exact identifiers from the compacted region (LLM-free); per-category caps, most-frequent first.
+    ``searchable`` says whether the index may name ``session_search`` (the session can call it)."""
     contents = (_typed_user_text(m["content"]) if m.get("role") == "user" and isinstance(m.get("content"), str) else m.get("content") for m in turns)
     text = "\n".join(c for c in contents if isinstance(c, str) and c)
-    return build_anchor_index(text)
+    return build_anchor_index(text, searchable=searchable)
 
 
 # Message-count window (distinct from the token-based tail boundary) in which a

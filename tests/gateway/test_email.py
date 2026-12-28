@@ -1280,12 +1280,12 @@ class TestSenderAuthentication(unittest.TestCase):
                     )
                     self.assertEqual(ok, expected, reason)
 
-    def test_spf_alias_cannot_override_misaligned_mailfrom(self):
-        ok, reason = self._verify(
-            "user@example.com",
-            ["mx.ourserver.com; spf=pass smtp.mailfrom=other.test smtp.mail=user@example.com"],
-        )
-        self.assertFalse(ok, reason)
+    def test_spf_identities_that_disagree_are_refused(self):
+        for props in ("smtp.mailfrom=other.test smtp.mail=user@example.com",
+                      "smtp.mailfrom=user@example.com smtp.mail=other.test"):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; spf=pass {props}"])
+                self.assertFalse(ok, reason)
 
     def test_dkim_identity_precedence(self):
         for props, expected in (

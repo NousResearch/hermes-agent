@@ -70,3 +70,6 @@ def test_floor_builder_derives_pre_staged_tools_from_package_minimum_glibc(tmp_p
     bundled_pkg = get_package('ripgrep')
     monkeypatch.setattr(bundled_pkg, 'minimum_glibc', {target: (2, 38)})
     assert 'ripgrep' in _x64_gpu_tools()
+    # Light has no payload to carry them.
+    monkeypatch.setenv('HERMES_DESKTOP_VARIANT', 'light')
+    assert _x64_gpu_tools() == []

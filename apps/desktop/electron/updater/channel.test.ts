@@ -9,6 +9,7 @@ import { ChannelResolver } from './channel'
 import type { ChannelBuild, ChannelManifest, ChannelRecord, RetiredChannel } from './channel-protocol'
 import { decodeChannelManifest, decodeChannelRecord, sameChannelIdentity } from './channel-protocol'
 import { ChannelStrategy } from './channel-strategy'
+import { runningWorkRefusal } from './running-work'
 
 const servers: Server[] = []
 afterEach(async (): Promise<void> => {
@@ -381,6 +382,41 @@ test('pins the checked target during apply even after R2 advances, and never aut
   expect((await pending).ok).toBe(true)
   expect(calls).toEqual(['check', 'c'.repeat(32)])
   expect(f.requests).toHaveLength(2)
+})
+
+test('a channel build names the work its native update would wait for, also before the first check', async (): Promise<void> => {
+  const f = await fixture()
+  const calls: string[] = []
+
+  const channel = (updateAvailable: boolean) =>
+    new ChannelStrategy({
+      resolver: new ChannelResolver({ build: f.build, platform: 'darwin', arch: 'arm64', signer: 'ABCDE12345' }),
+      build: f.build,
+      mechanism: 'app-installer',
+      nativeFactory: () => ({
+        mechanism: 'app-installer',
+        check: async () => ({ supported: true, updateAvailable }),
+        apply: async opts => {
+          calls.push(`apply confirmed=${opts?.confirmActiveWork}`)
+
+          return { ok: true }
+        },
+        activeWork: async () => [{ kind: 'chat' }]
+      })
+    })
+
+  const strategy = channel(true)
+  await expect(runningWorkRefusal(strategy, false)).resolves.toMatchObject({
+    error: 'active-work',
+    activeWork: [{ kind: 'chat' }]
+  })
+  expect(calls).toEqual([])
+
+  // The question left the operation free, on the same target.
+  await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ ok: true })
+  expect(calls).toEqual(['apply confirmed=true'])
+
+  await expect(runningWorkRefusal(channel(false), false)).resolves.toBeNull()
 })
 
 test('in-place retirement resolves with the receiver kind and routes through the normal apply path, never the migration machinery', async (): Promise<void> => {

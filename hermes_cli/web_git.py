@@ -114,8 +114,11 @@ def _is_dir(cwd: str) -> bool:
 
 
 def _status_z(cwd: str, *extra: str, run: _GitRunner = _git) -> tuple[int, str]:
-    """(returncode, raw) of ``git status --porcelain=v2 -z``."""
-    code, raw, _ = run(cwd, ["status", "--porcelain=v2", *extra, "-z"])
+    """(returncode, raw) of ``git status --porcelain=v2 -z``. A repo's ``status.showUntrackedFiles=no``
+    is overruled: it would hide new files that Revert all deletes and Commit takes. An explicit
+    ``all`` is kept, so each new file stays a row of its own to stage or revert."""
+    untracked = "all" if _git_line(cwd, ["config", "status.showUntrackedFiles"], run=run) == "all" else "normal"
+    code, raw, _ = run(cwd, ["status", "--porcelain=v2", f"--untracked-files={untracked}", *extra, "-z"])
     return code, raw
 
 
@@ -375,12 +378,12 @@ def file_diff_vs_head(cwd: str, file_path: str) -> str:
 
 
 def review_stage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["add", "--", file_path] if file_path else ["add", "-A"])
+    _git_ok(cwd, ["add", "--", f":(literal){file_path}"] if file_path else ["add", "-A"])
     return {"ok": True}
 
 
 def review_unstage(cwd: str, file_path: str | None) -> dict:
-    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", file_path] if file_path else [])])
+    _git_ok(cwd, ["reset", "-q", "HEAD", *(["--", f":(literal){file_path}"] if file_path else [])])
     return {"ok": True}
 
 
@@ -388,7 +391,8 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
         raise RuntimeError("git is not available")
-    target = ["--", file_path or "."]
+    # Literal: a row named ``a[1].txt`` must never also discard ``a1.txt``.
+    target = ["--", f":(literal){file_path}" if file_path else "."]
     _git_write(cwd, ["checkout", "HEAD", *target])
     _git_write(cwd, ["clean", "-fd", *target])
     return {"ok": True}
@@ -533,7 +537,11 @@ def review_ship_info(cwd: str) -> dict:
     """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
     is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
     Create PR (gated on ghReady) can run without launching it."""
-    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd) or not _gh(cwd, ["auth", "status"])[0]:
+    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd):
+        return {"ghReady": False, "pr": None}
+    # `auth status` exits 1 when ANY stored account or host is stale; `repo view` then asks whether the
+    # login gh uses for THIS repository works.
+    if not any(_gh(cwd, args)[0] for args in (["auth", "status"], ["repo", "view", "--json", "url"])):
         return {"ghReady": False, "pr": None}
     pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
     if pr and pr.get("url"):

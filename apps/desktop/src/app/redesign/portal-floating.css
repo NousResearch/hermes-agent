@@ -384,10 +384,11 @@
    not: a short dialog seats its buttons one padding above the edge, as a tall one does. The footer
    may close the body itself or the wrappers that close it (a submit form, its fieldset), which the
    sticky footer rides to the body's floor. A flush body (the model picker's p-0) lays its own
-   footer out and is left alone. */
+   footer out and is left alone. `data-dialog-body` keeps the `:has()` off every other div: one that
+   any div can reach restyles the open chat each time a streaming reply adds an element. */
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0']):has(
+  > div:where([data-dialog-body]):not(.p-0):has(
     > [data-slot='dialog-footer']:last-child,
     > :last-child > [data-slot='dialog-footer']:last-child,
     > :last-child > :last-child > [data-slot='dialog-footer']:last-child
@@ -397,16 +398,16 @@
 
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0'])
+  > div:not(.p-0)
   > [data-slot='dialog-footer']:last-child,
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0'])
+  > div:not(.p-0)
   > :last-child
   > [data-slot='dialog-footer']:last-child,
 :root[data-shell='portal']
   [data-slot='dialog-content']
-  > div:not([class~='p-0'])
+  > div:not(.p-0)
   > :last-child
   > :last-child
   > [data-slot='dialog-footer']:last-child {
@@ -591,24 +592,24 @@
      when the form is short. */
   :root[data-shell='portal']
     [data-slot='dialog-content']
-    > div:not([class~='p-0']):has(> [data-slot='dialog-footer'], > :last-child > [data-slot='dialog-footer']),
+    > div:where([data-dialog-body]):not(.p-0):has(> [data-slot='dialog-footer'], > :last-child > [data-slot='dialog-footer']),
   :root[data-shell='portal']
     [data-slot='dialog-content']
-    > div:not([class~='p-0'])
-    > :last-child:has(> [data-slot='dialog-footer']) {
+    > div:not(.p-0)
+    > :last-child:where([data-dialog-body] > *):has(> [data-slot='dialog-footer']) {
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
   }
 
-  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not([class~='p-0']) > * {
+  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not(.p-0) > * {
     min-width: 0;
   }
 
-  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not([class~='p-0']) > [data-slot='dialog-footer'],
+  :root[data-shell='portal'] [data-slot='dialog-content'] > div:not(.p-0) > [data-slot='dialog-footer'],
   :root[data-shell='portal']
     [data-slot='dialog-content']
-    > div:not([class~='p-0'])
+    > div:not(.p-0)
     > :last-child
     > [data-slot='dialog-footer'] {
     margin-top: auto;

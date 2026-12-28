@@ -30,9 +30,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
     "providers": {},
     "fallback_providers": [],
-    # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
-    # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
-    # of switching the turn to a fallback model.
+    # min_switch_reset_seconds: stay on a rate-limited primary if its reset is sooner
+    # than this threshold (0 = off), letting retry backoff ride out the window.
+    # on_usage_window: opt in to fallback until a usage-window plan limit resets.
     "fallback": FallbackSection.defaults(),
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
@@ -129,10 +129,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # re-billing deterministic empties (unsignaled refusals, zero output tokens) while failing
         # open on ambiguous evidence (missing usage, any tokens, model/provider change).
         "empty_response_guard": {
+            # Also cuts the budget from 3 retries to 1 for a prompt of 50,000 input tokens or more.
             "enabled": True,  # False = legacy fixed 3 retries unconditionally
-            # When one empty attempt's estimated input cost >= this USD, the streak's retry budget
-            # drops from 3 to 1. Unknown pricing / missing usage leaves it untouched.
-            "cost_threshold_usd": 0.25,
         },
         # Fast mode: "" / "normal" (off), "fast" (always), "auto" (first fast_auto_seconds of every
         # turn), "cold" (first turn of a session only).
@@ -141,15 +139,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Responses-only `text.verbosity` (never chat_completions): "" = not sent, or low | medium | high.
         "text_verbosity": "",
         "daybreak": False,  # opt-in; only catalog-listed Codex models (agent/codex_service_tiers.py)
-        # System-prompt guidance telling the model to call tools instead of describing actions.
-        # "auto" = gpt/codex models; true/false = force for all models; or a list of model-name
-        # substrings (e.g. ["gpt", "codex", "gemini", "qwen"]).
+        # "Following through" prompt block: act on a problem instead of describing or offering the fix. "auto" = the model
+        # families in agent/model_guidance/follow_through.py; true/false = force; or a list of model-name substrings.
         "tool_use_enforcement": "auto",
-        # Execution-discipline prompt block (tool persistence, tools for arithmetic/system facts,
-        # read-back after external writes, count reconciliation, literal identifiers,
-        # verification-gated completion). Chosen once per session by model name (byte-stable).
-        # "auto" = gpt/codex/grok/deepseek/kimi/qwen/glm/minimax/mimo/mistral; true/false = force;
-        # or a list of model-name substrings.
+        # Gated a second block that the one above replaced. true or a matching list still opts a model in; auto/false add nothing.
         "execution_guidance": "auto",
         # When the model narrates an action ("I'll go check the logs...") but emits no tool call,
         # inject a "continue now, execute the tools" nudge and loop (max 2 nudges/turn). Corrective
@@ -244,8 +237,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "gateway_startup_restore_drain_timeout": 30,
         # Max seconds the boot turn-machinery warm-up (run_agent import graph, tool schemas +
         # availability probes, context-file tier) may hold the inbound gate shut, so an early
-        # message isn't served with a skeleton system prompt. On timeout the gate opens and warm-up
-        # finishes in the background. 0 = disable warm-up (lazy init).
+        # message isn't served with a skeleton system prompt. READY does not wait for it. On timeout the
+        # gate opens and warm-up finishes in the background. 0 = disable warm-up (lazy init).
         "gateway_startup_warmup_timeout": 20,
         # Stale-stream ceiling (s) for local providers (Ollama, oMLX, llama-cpp) when the base stale
         # timeout is at its 180s default, so a wedged local server eventually trips the detector
@@ -599,16 +592,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # A prune only commits when it reclaims at least this many tokens, then waits for a
         # trigger-sized runway to regrow before rearming. 0 = no minimum-savings gate.
         "proactive_prune_min_reclaim_tokens": 4096,
-        # micro_compact: opt-in — after each turn fold the oldest un-absorbed exchange into a
-        # rolling summary, amortizing compression cost. Off by default because every pass rewrites
-        # sent history and breaks the prompt-cache prefix EVERY turn; enable only if the amortized
-        # stall beats the cached-prefix discount. See apps/docs/content/en/developer-guide/micro-compaction.md.
-        "micro_compact": False,
-        # Cadence: run a pass every Nth completed turn (1 = one cache break per turn, 5 = a fifth of
-        # the breaks). Clamped >= 1; ignored unless micro_compact is true.
-        "micro_compact_every_n_turns": 1,
-        # Once the rolling summary exceeds this many tokens, the next pass re-summarizes it.
-        "micro_compact_defrag_threshold_tokens": 2000,
         # Gateway session-hygiene force-compress threshold, by message count.
         "hygiene_hard_message_limit": 5000,
         # Max seconds the gateway waits for pre-agent hygiene compression WITHOUT forward progress.
@@ -653,16 +636,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
         # auto: official Codex subscription only. True also opts in on other eligible
-        # Responses routes. False keeps Hermes summaries; see agent.native_compaction.
+        # Responses routes. False keeps Hermes summaries; see agent.compaction.modes.native.
         "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
         "codex_responses_compact_threshold": None,
-        # in_place: compaction rewrites the message list and system prompt WITHOUT rotating the
-        # session id (no parent_session_id chain, no `name #N` renumbering), avoiding the session-rotation
-        # bug cluster. Pre-compaction turns are soft-archived under the same id (active=0, compacted=1) —
-        # still session_search-able. False = legacy rotating-compaction path.
-        "in_place": True,
+        # Compaction stays in place. Earlier turns remain searchable; legacy in_place: false only warns.
         # Per-model threshold overrides: keys substring-match the model name (longest wins), values
         # replace the global `threshold`, e.g. {"glm-5.2": 0.40}. Prefix a key with "<provider>:" to
         # scope it to one route ({"openai-codex:astra": 0.85} leaves Astra on OpenRouter/Nous at the
@@ -863,7 +842,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # truncated stream, pending tool result, iteration/budget limit) instead of the bare
         # "(empty)" sentinel.
         "turn_completion_explainer": True,
-        "show_cost": False,       # $ cost in the status bar
         "battery": False,         # battery read-out first in status bar; no-op w/o battery
         # Focus view (/verbose focus): display-only. Pins tool_progress to "off", reports per-turn
         # hidden-line count, pins a "focus" status segment. focus_saved_tool_progress holds the mode
@@ -988,13 +966,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # under the ~100 s tunnel cap (web_server_keepalive). Remote: 60/40. null or 0 = pings off.
         "ws_ping_interval": 20.0,
         "ws_ping_timeout": 20.0,
+        "replay_coalesce_deltas": True,  # reconnect replay: one entry per streamed block; False = per token
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
         # client disconnects. 0 = park forever. Env: HERMES_TUI_WS_ORPHAN_REAP_GRACE_S.
         "ws_orphan_reap_grace_s": 20.0,
         # A detached RUNNING turn is only interrupted once its activity clock (API waits, stream
         # tokens, tool heartbeats) has been idle this many seconds; an active turn runs to
-        # completion. Default = agent.turn_liveness.timeout_s. 0 = interrupt at grace.
-        # See #100325, #98028.
+        # completion. Default = agent.turn_liveness.timeout_s. 0 = interrupt at grace (#100325, #98028).
         "ws_orphan_activity_stale_s": 600.0,
         # On gateway boot, close tui/desktop/subagent rows orphaned by a dead gateway (start AND
         # newest message older than HERMES_TUI_SESSION_TTL_S, default 6h) with
@@ -1066,7 +1044,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "model_id": "eleven_multilingual_v2",
         },
         "openai": {
-            "model": "gpt-4o-mini-tts",
+            "model": "gpt-4o-mini-tts",  # retires 2027-01-06: speech.synthesis.openai_realtime takes over
             # gpt-4o-mini-tts: alloy ash ballad cedar coral echo fable marin nova onyx sage shimmer verse.
             # Empty: marin for gpt-*-tts on OpenAI/Nous, alloy for tts-1(-hd) and a custom base_url.
             "voice": "",
@@ -1078,13 +1056,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "pcm_sample_rate": 24000,
         },
         "gemini": {
-            "model": "gemini-2.5-flash-preview-tts",
+            "model": "gemini-3.8-flash-tts",
             "voice": "Kore",
-            # Gemini 3.1: aux-model rewrite inserts [audio tags] into the TTS script only.
-            "audio_tags": False,
-            # Optional local text file with performance direction; may include a `{transcript}`
-            # placeholder, else the live transcript is appended.
+            "audio_tags": False,  # aux-model inserts audio tags (3.1: [tags], 3.8: <events>)
+            # Local direction file: 3.8 sends it as style; 2.5/3.1 use it as the prompt ({transcript}).
             "persona_prompt_file": "",
+            "style": "",  # Gemini 3.8 speech_metadata.style; overrides persona_prompt_file
         },
         "xai": {
             "voice_id": "eve",  # or a custom voice ID (docs.x.ai custom voices)
@@ -1192,7 +1169,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # null = 3 inside delegated subagents (they run unattended), unlimited for the main agent;
         # an explicit number applies everywhere; 0 = unlimited.
         "max_calls_per_image": None,
-        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db; 0 = off
+        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db (tool images all are); 0 = off
     },
     # "Hey Hermes" hands-free wake word: always-on, on-device hotword detection that starts a fresh
     # voice session. Off by default; toggle with /wake.
@@ -1308,8 +1285,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
-        "max_tasks_per_call": 0,  # 0 = concurrency limit; raise to queue additional tasks
-        "max_cost_usd_per_call": 0,  # 0 = no cost ceiling for queued starts
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
         # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
@@ -1615,7 +1590,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",
-        # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
+        # After this many guardian DENYs in a row, or policy refusals in one turn, the deny message hard-stops. 0 off.
         "denial_breaker_threshold": 3,
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
         # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
@@ -2432,13 +2407,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "override_existing": True,
         },
     },
-    # Paste collapse thresholds (TUI + CLI); 0 disables each. threshold: bracketed pastes with this
-    # many newlines collapse to a file reference. fallback: same test for terminals without
-    # bracketed paste, gated by chars/newlines-added heuristics. char_threshold: single-line pastes
-    # this long collapse too.
-    "paste_collapse_threshold": 5,
-    "paste_collapse_threshold_fallback": 5,
-    "paste_collapse_char_threshold": 2000,
+    # Paste collapse thresholds (TUI + CLI); 0 disables each. A paste below both stays ordinary text in
+    # the input; one reaching either becomes a file reference. threshold: lines. fallback: lines, in
+    # terminals without bracketed paste. char_threshold: characters. At these defaults a paste that
+    # would run as a command still collapses from 5 lines / 2,000 characters.
+    "paste_collapse_threshold": 50,
+    "paste_collapse_threshold_fallback": 50,
+    "paste_collapse_char_threshold": 10_000,
 
     # Bot Desktop: a headless Xfce screen per profile on the gateway host (Linux), streamed to Hermes
     # Desktop where a human can watch, take over (logins, 2FA, CAPTCHAs) and hand back. `hermes computer-use screen`.
@@ -2646,7 +2621,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 61,  # Config schema version - bump this when adding new required fields
+    "_config_version": 63,  # Config schema version - bump this when adding new required fields
 }
 
 

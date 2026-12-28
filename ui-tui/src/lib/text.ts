@@ -63,7 +63,8 @@ export const edgePreview = (s: string, head = 16, tail = 28) => {
 }
 
 export const pasteTokenLabel = (text: string, lineCount: number) => {
-  const preview = edgePreview(text)
+  // The composer runs `{!…}` found in its visible text, and this label is part of that text.
+  const preview = edgePreview(text).replaceAll('{!', '{ !')
 
   const chip = t('libText.text.pasteLinesChip', compactNumber(lineCount))
 
@@ -305,7 +306,7 @@ export const estimateRows = (text: string, w: number, compact = false) => {
 
   for (const raw of text.split('\n')) {
     const line = stripAnsi(raw)
-    const maybeFence = line.match(/^\s*(`{3,}|~{3,})(.*)$/)
+    const maybeFence = line.match(/^\s*(`{3,}(?![^`]*`)|~{3,})(.*)$/)
 
     if (maybeFence) {
       const marker = maybeFence[1]!

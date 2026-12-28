@@ -3,6 +3,7 @@ import type { NavigateFunction } from 'react-router'
 import { type ArtifactRecord, openArtifactRecord } from '@/app/artifacts/artifact-utils'
 import type { IndexedChat } from '@/app/artifacts/item-index-snapshot'
 import { translateNow } from '@/i18n'
+import type { FileOrigin } from '@/lib/local-file'
 import { downloadGatewayFileWithFeedback, isArtifactFilePath } from '@/lib/media'
 import { notifyError } from '@/store/notifications'
 import { setSessionOwnerHint } from '@/store/session'
@@ -54,3 +55,10 @@ export async function downloadItem(item: ArtifactRecord, chat: IndexedChat | und
 /** Open a file item as classic's Library does, through the gateway that owns its chat. */
 export const openFileItem = (item: ArtifactRecord, chat: IndexedChat | undefined): Promise<void> =>
   openArtifactRecord(item, owner(item, chat), translateNow('artifacts.openFailed'))
+
+/** Whether the item's file may be on this computer: by its chat's agent, or what the index read. */
+export const itemOrigin = (item: ArtifactRecord, chat: IndexedChat | undefined): FileOrigin => ({
+  connectionId: chat?.connectionId,
+  onUserDevice: Boolean(item.onUserDevice),
+  sessionId: item.sessionId
+})

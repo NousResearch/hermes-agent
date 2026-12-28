@@ -367,7 +367,8 @@ const firstString = (...candidates: unknown[]): string => {
 export function delegateTaskPayloads(
   payload: GatewayEventPayload | undefined,
   phase: 'running' | 'complete',
-  sourceEventType?: string
+  sourceEventType?: string,
+  onDispatch?: (toolId: string) => void
 ): Record<string, unknown>[] {
   if (payload?.name !== 'delegate_task') {
     return []
@@ -381,6 +382,14 @@ export function delegateTaskPayloads(
   const failedResult = Boolean(payload.error) || ['timeout', 'error', 'failed', 'failure'].includes(resultStatus)
   const status = phase === 'complete' ? (failedResult ? 'failed' : 'completed') : 'running'
   const toolId = payload.tool_id || payload.tool_call_id || payload.id || 'delegate_task'
+
+  // The card reads pending, refused and inline tasks from the dispatch receipt. Only the
+  // tool call has finished, so drop its start placeholders without completing the children.
+  if (phase === 'complete' && resultStatus === 'dispatched' && !failedResult) {
+    onDispatch?.(String(toolId))
+    return []
+  }
+
   const progressText = firstString(payload.preview, payload.message, payload.context)
 
   const eventType =

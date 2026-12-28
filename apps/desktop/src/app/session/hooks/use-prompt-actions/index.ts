@@ -49,6 +49,7 @@ import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
 import { $signUpRequired } from '@/store/visitor-access'
+import type { SessionInfo } from '@/types/hermes'
 
 import type {
   ClientSessionState,
@@ -79,6 +80,7 @@ import {
   planRestore,
   rebindSurvivorRowIds,
   retryKeepsDeepConfirm,
+  type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
   type SurvivorUserRowIds
@@ -339,6 +341,7 @@ interface PromptActionsOptions {
   getRouteToken: () => string
   handleSkinCommand: (arg: string) => string
   openMemoryGraph: () => void
+  openPickedSession: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
@@ -391,6 +394,7 @@ export function usePromptActions({
   getRouteToken,
   handleSkinCommand,
   openMemoryGraph,
+  openPickedSession,
   refreshSessions,
   requestGateway,
   resumeStoredSession,
@@ -445,12 +449,18 @@ export function usePromptActions({
 
           return { ...state, messages: [...state.messages, message] }
         },
-        storedSessionId ?? selectedStoredSessionIdRef.current
+        // The selected stored id names the MAIN pane's conversation. Only the
+        // main runtime may fall back to it: a notice for a tile runtime (a
+        // slash command typed in a split tile) carrying the main chat's id
+        // reads as a stored-id rotation and re-keys the tile onto the main
+        // chat — the tile's tab is retitled and the split layout rebuilt.
+        // `undefined` leaves the tile's own stored id untouched.
+        storedSessionId ?? (sessionId === activeSessionIdRef.current ? selectedStoredSessionIdRef.current : undefined)
       )
 
       return messageId
     },
-    [selectedStoredSessionIdRef, updateSessionState]
+    [activeSessionIdRef, selectedStoredSessionIdRef, updateSessionState]
   )
 
   // In-flight drop-time eager uploads, keyed by attachment id. Submit joins
@@ -765,9 +775,9 @@ export function usePromptActions({
     handleSkinCommand,
     handoffSession,
     openMemoryGraph,
+    openPickedSession,
     refreshSessions,
     requestGateway,
-    resumeStoredSession,
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
     submitPromptText,
@@ -1189,7 +1199,7 @@ export function usePromptActions({
       text: string,
       truncateOrdinal: number | undefined,
       truncateMessageId: string | undefined,
-      interruptFirst: boolean,
+      interruptFirst: RewindInterrupt,
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
@@ -1272,7 +1282,7 @@ export function usePromptActions({
           plan.text,
           plan.truncateOrdinal,
           plan.truncateMessageId,
-          false,
+          'never',
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),

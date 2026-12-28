@@ -983,7 +983,7 @@ class GatewayInboundMixin(
         alternation; works on any backend). A failing builder replies with a retry hint."""
         await self._send_command_ack(source, ack, name)
         try:
-            event.text = await asyncio.to_thread(build)
+            event.replace_command(await asyncio.to_thread(build))
         except Exception:
             return True, t("gateway.prompt_command.start_failed", command=name)
         return False, None
@@ -1024,7 +1024,7 @@ class GatewayInboundMixin(
             else t("gateway.init.ack_generate")
         )
         await self._send_command_ack(source, _ack, "init")
-        event.text = _init_prompt
+        event.replace_command(_init_prompt)
         return False, None
 
     async def _hm_cmd_blueprint(self, event, source, _quick_key):
@@ -1038,7 +1038,7 @@ class GatewayInboundMixin(
         if _text:
             await self._send_command_ack(source, _text, "blueprint")
         try:
-            event.text = _blueprint_seed
+            event.replace_command(_blueprint_seed)
         except Exception:
             return True, _text or None
         return False, None
@@ -1085,6 +1085,9 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Dispatch built-in idle-path commands → ``(handled, result)``; prompt-rewriting commands
         mutate ``event.text`` and return ``(False, None)`` to fall through to the agent."""
+        from gateway.session_commands import local_admission_refusal
+        if (refusal := local_admission_refusal(canonical, source)) is not None:
+            return True, refusal  # before the handler stops anything
         plain_handler = (
             self._gateway_plain_command_handlers().get(canonical)
             or self._gateway_idle_command_handlers().get(canonical)
@@ -1212,9 +1215,17 @@ class GatewayInboundMixin(
     ) -> Optional[str]:
         """Replies owned by in-flight work: pending /update prompt, clarify, slash-confirm.
         Only events that may control the gateway (``allow_gateway_control``) can answer them, never
-        an admitted turn: it was offered here before its commit, or a slash command queued it."""
+        an admitted messaging turn: it was offered here before its commit, or a slash command queued it."""
         from gateway.session_ingress import executing_admission
-        if not event.allow_gateway_control or getattr(event, "_fifo_only", False) or executing_admission.get():
+        if executing_admission.get():
+            # A local client's input is admitted directly (``prompt.submit``), never offered here
+            # first: its own turn is the only place it can answer a slash-confirm an earlier
+            # local turn raised (/undo under ``destructive_slash_confirm``).
+            if source.platform != Platform.LOCAL:
+                return None
+            from gateway.session_commands import local_confirm_reply
+            return await local_confirm_reply(self, event, _quick_key)
+        if not event.allow_gateway_control or getattr(event, "_fifo_only", False):
             return None
         _reply = self._hm_update_prompt_reply(event, _quick_key)
         if _reply is None:
@@ -1232,6 +1243,9 @@ class GatewayInboundMixin(
         bare yes/no to a blocking approval) pierce the mute, so the running turn never hangs on
         them; commands pierce it too. Internal events skip both, so completions are never lost."""
         if is_internal:
+            if source.platform == Platform.LOCAL:
+                from gateway.session_commands import drop_local_confirm
+                drop_local_confirm(_quick_key)
             return False, None
         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
         if _reply is not None:
@@ -1451,7 +1465,7 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        from agent.compression_lock_attestation import deferred_session
+        from agent.compaction.persistence.locks import deferred_session
         deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa

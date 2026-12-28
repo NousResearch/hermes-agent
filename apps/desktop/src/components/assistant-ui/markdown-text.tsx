@@ -18,7 +18,7 @@ import {
   useDeferredValue,
   useMemo
 } from 'react'
-import { defaultRemarkPlugins } from 'streamdown'
+import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
@@ -29,8 +29,10 @@ import {
 } from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
@@ -45,14 +47,18 @@ import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
+  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
+  isRelativeFileLinkTarget,
   mediaImagePathFromMarkdownHref,
   mediaKind,
+  mediaMarkdownHref,
   mediaName,
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
-import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { isWebKitEngine } from '@/lib/platform'
+import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -62,6 +68,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
+import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
@@ -89,19 +96,71 @@ const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
 // highlighter (shiki-highlighter.tsx) and a plugin would be dead weight.
 const PLUGINS = { math: mathPlugin }
 
+interface MarkdownNode {
+  children?: MarkdownNode[]
+  properties?: Record<string, unknown>
+  type: string
+  url?: string
+  value?: string
+}
+
+// File links whose text `preprocessMarkdown` cannot match whole: relative targets (`docs/guide.md`,
+// `main.py:42`), inline-code labels, titles, parentheses. Runs before the URL hardener, which refuses them.
+function remarkFileLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (node.type === 'link' && node.url) {
+      const relative = isRelativeFileLinkTarget(node.url)
+
+      if (relative) {
+        // The preview resolves against the session's cwd; the inline player needs a rooted path. A section
+        // anchor or query (`guide.md#install`) is not part of the file name; a line reference is kept.
+        node.url = previewMarkdownHref(node.url.replace(/(?:\?|#(?!L\d+(?:-L?\d+)?$)).*$/i, ''))
+      } else if (isLocalFilesystemImageTarget(node.url)) {
+        node.url = mediaKind(node.url) === 'file' ? previewMarkdownHref(node.url) : mediaMarkdownHref(node.url)
+      }
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
+  remarkFileLinks,
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
+
+// Streamdown's URL hardener turns a refused link into inert text reading "label [blocked]". Most are
+// ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
+function rehypePlainRefusedLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (String(node.properties?.title ?? '').startsWith('Blocked URL:') && node.children?.at(-1)?.value === ' [blocked]') {
+      node.children.pop()
+      delete node.properties?.title
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
+const REHYPE_PLUGINS = [rehypePlainRefusedLinks]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    const markdown = preprocessMarkdown(text)
+
+    // A single line without repairable syntax needs no completion. Remend
+    // also trims a trailing space, even on an otherwise plain line.
+    if (!markdown.endsWith(' ') && !/[\r\n\\`*_~[\]<>$]/.test(markdown)) {
+      return markdown
+    }
+
+    return tailBoundedRemend(markdown)
   } catch {
     return text
   }
@@ -283,6 +342,14 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
   return sessionRef ? <SessionRefLink value={sessionRef} /> : null
 }
 
+/** Rooms and scheduled reports were not written in the viewing chat's working directory, so a relative
+ *  file link there could open another project's file. It stays plain text. */
+function RootedMarkdownLink(props: ComponentProps<'a'>) {
+  const target = previewTargetFromMarkdownHref(props.href)
+
+  return target && isRelativeFileLinkTarget(target) ? <span>{props.children}</span> : <MarkdownLink {...props} />
+}
+
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
   const internalLink = renderInternalMarkdownLink(href, children)
 
@@ -441,7 +508,8 @@ function MarkdownImageContent({
         Couldn&apos;t load {name}.{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
           Open image
-        </button>
+        </button>{' '}
+        <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
       </span>
     )
@@ -475,6 +543,7 @@ function MarkdownImageContent({
               ? 'absolute left-0 top-0 block h-full w-fit'
               : 'block w-fit max-w-[min(100%,var(--image-preview-max-width))]'
           }
+          filePath={rawSrc}
           onError={event => {
             image.onError()
             onError?.(event)
@@ -509,6 +578,8 @@ interface MarkdownTextSurfaceProps {
   disableArtifacts?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
+  /** The text was written in this session's working directory, so relative file links resolve there. */
+  relativeFileLinks?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
    *  td) — a transcript surface styles its own inline tokens (a Bot Mode room's
    *  routed @mentions) without owning the Markdown pipeline. Nested inline
@@ -560,7 +631,11 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
       <ExpandableBlock className="p-2">
         {chunks.map((chunk, index) => (
           <div
-            className="whitespace-pre-wrap wrap-anywhere [content-visibility:auto]"
+            className={cn(
+              'whitespace-pre-wrap wrap-anywhere',
+              // Wrapped lines make the height estimate wrong; see TurnRow (thread/list.tsx) for WebKit.
+              !isWebKitEngine() && '[content-visibility:auto]'
+            )}
             key={index}
             style={{ containIntrinsicSize: `auto ${chunk.lines * 16}px` }}
           >
@@ -609,15 +684,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }
@@ -666,6 +747,11 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  // Scope the pulsing glow/mask to a fence that is still open at the stream tail
+  // so closed fences drop their animated compositor layer while the rest of the
+  // reply streams; `defer` stays message-scoped so Shiki waits until settlement.
+  const fenceIncomplete = useIsCodeFenceIncomplete()
+  const fenceStreaming = streaming && fenceIncomplete
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
@@ -674,13 +760,13 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
   if (previewOnly) {
-    return <SyntaxHighlighter {...props} defer={streaming} />
+    return <SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />
   }
 
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />}
       language={props.language}
       streaming={streaming}
     />
@@ -693,6 +779,7 @@ function MarkdownTextSurface({
   decorateText,
   disableArtifacts,
   previewOnly,
+  relativeFileLinks,
   scratchpad,
   textDirection
 }: MarkdownTextSurfaceProps) {
@@ -737,7 +824,7 @@ function MarkdownTextSurface({
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           ),
-        a: previewOnly ? PreviewOnlyMarkdownLink : MarkdownLink,
+        a: previewOnly ? PreviewOnlyMarkdownLink : relativeFileLinks ? MarkdownLink : RootedMarkdownLink,
         // Inline code must not vote when an ancestor resolves `dir="auto"`
         // (HTML's algorithm skips descendants that carry their own dir),
         // mirroring the CSS isolate that already keeps it out of the
@@ -815,7 +902,7 @@ function MarkdownTextSurface({
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
+    [boxDir, decorateText, disableArtifacts, previewOnly, relativeFileLinks, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -847,6 +934,7 @@ function MarkdownTextSurface({
       <MarkdownStreamingContext value={isStreaming}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
+            BlockComponent={CachedPluginBlock}
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}
@@ -863,6 +951,7 @@ function MarkdownTextSurface({
             }
             plugins={PLUGINS}
             preprocess={preprocessWithTailRepair}
+            rehypePlugins={REHYPE_PLUGINS}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>
@@ -925,7 +1014,7 @@ const MarkdownTextImpl = ({
 }: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface containerProps={containerProps} textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} relativeFileLinks textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

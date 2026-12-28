@@ -39,6 +39,26 @@ describe('JsonRpcRequestChannel', () => {
     expect(await send('prompt.submit')).not.toHaveProperty('params.surface')
   })
 
+  it('sends hud_origin only to a gateway that advertised it on this socket', async () => {
+    const channel = new JsonRpcRequestChannel()
+    const { transport, last } = spyTransport()
+    const live = { hud_origin: true, surface: 'voice-live' }
+
+    for (const [payload, sent] of [
+      [{ hud_origin: true }, live],
+      [{}, { surface: 'voice-live' }]
+    ] as const) {
+      channel.attach(transport)
+      channel.handleFrame(JSON.stringify({ method: 'event', params: { type: 'gateway.ready', payload } }))
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+      const pending = channel.request('prompt.submit', live)
+      expect(last()).toMatchObject({ params: sent })
+      expect('hud_origin' in (last() as unknown as { params: object }).params).toBe('hud_origin' in sent)
+      channel.handleFrame(JSON.stringify({ id: last().id, result: {} }))
+      await pending
+    }
+  })
+
   it('routes responses to the pending call and keeps JSON-RPC code/data on errors', async () => {
     const events: string[] = []
     const channel = new JsonRpcRequestChannel({ onEvent: ev => void events.push(ev.type), requestIdPrefix: 'x' })
@@ -417,6 +437,70 @@ describe('JsonRpcRequestChannel', () => {
     )
     await Promise.resolve()
     expect(onCapabilitiesChange).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for the capabilities answer also when asked before the ready frame, on whichever connection sends it', async () => {
+    const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'c' })
+    const { last, transport } = spyTransport()
+    channel.attach(spyTransport().transport)
+    const paging = channel.waitForCapabilities().then(() => channel.projectSessionsPaging)
+    channel.attach(transport)
+
+    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } }))
+    channel.handleFrame(
+      JSON.stringify({ id: last().id, jsonrpc: '2.0', result: { project_sessions_paging: true, server_requests: [] } })
+    )
+    await expect(paging).resolves.toBe(true)
+  })
+
+  it.each([
+    ['the connection drops', (channel: JsonRpcRequestChannel) => channel.detach(new Error('closed'))],
+    ['the backend has not said it is ready after five seconds', () => void vi.advanceTimersByTime(5_000)]
+  ])('stops waiting for capabilities when %s', async (_case, end) => {
+    vi.useFakeTimers()
+
+    try {
+      const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'c' })
+      channel.attach(spyTransport().transport)
+      const settled = vi.fn()
+      void channel.waitForCapabilities().then(settled)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).not.toHaveBeenCalled()
+
+      end(channel)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(settled).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('waits five seconds per connection for the ready frame, not per question', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'c' })
+      const ask = () => {
+        const settled = vi.fn()
+        void channel.waitForCapabilities().then(settled)
+
+        return settled
+      }
+      channel.attach(spyTransport().transport)
+      await vi.advanceTimersByTimeAsync(3_000)
+      const first = ask()
+      channel.attach(spyTransport().transport)
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(first).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(first).toHaveBeenCalledOnce()
+
+      const later = ask()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(later).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('remembers client_activity from the capabilities answer for that connection only', async () => {

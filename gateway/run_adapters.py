@@ -555,7 +555,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         → running), re-bind the home channel to the CLI session_id, dispatch a synthetic event, mark
         ``completed``/``failed``."""
         from gateway.run import _async_profile_runtime_scope, _reclaim_stale, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import off_loop_gate, profile_has_pending_handoff
+        from gateway.run_idle_gates import profile_has_pending_handoff, scopes_with_work
         await asyncio.sleep(5)  # let platforms connect before dispatching through them
         # Does _process_handoff accept the profile argument? Test stand-ins bind a one-arg callable.
         try:
@@ -626,12 +626,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         try:
             while self._running:
                 try:
-                    for profile_name, profile_home in await _resolve_handoff_watch_scopes(self):
-                        # Idle gate (run_idle_gates): skip the scope entry when the profile's store
-                        # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
-                        if profile_home is not None and not await off_loop_gate(
-                                self, lambda home=profile_home: profile_has_pending_handoff(home)):
-                            continue
+                    # Idle gate (run_idle_gates): skip the scope entry when the profile's store
+                    # holds no pending handoff. The root poll (None) is unscoped and stays cheap.
+                    for profile_name, profile_home in await scopes_with_work(
+                            self, await _resolve_handoff_watch_scopes(self), profile_has_pending_handoff):
                         async with _scope(profile_home):
                             await _tick(profile_name)
                 except asyncio.CancelledError:
@@ -1124,7 +1122,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     self.pairing_stores[name] = (
                         self.pairing_store if name == active else PairingStore(profile=name)
                     )
-            publish_runtime_status(served_profiles=served)
+            from gateway.run_platform_reconcile import profile_route_rows
+            publish_runtime_status(served_profiles=served,
+                                   profile_routes=profile_route_rows(getattr(getattr(self, "config", None), "profile_routes", None)))
             # The host record is what a second `gateway run` reads to decide attach-vs-start; keep
             # its served set in step with the live one (it is republished, never re-claimed).
             from gateway.host_rendezvous import ROLE_GATEWAY, owns_host_lock, publish_record
@@ -1148,10 +1148,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         # Hydrate external secret sources off-loop ONCE: sync hydration would stall every heartbeat.
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_home)
         # A platform that left core for a catalog plugin is installed before discovery below.
-        from gateway.run_startup import recover_left_core_in
+        from gateway.run_catalog_recovery import recover_secondary
         from gateway.run_sessions_only import runner_sessions_only  # it connects no platform: install none
         installed = None if runner_sessions_only(self) else await asyncio.to_thread(
-            recover_left_core_in, profile_home, hydrate_secrets=False)
+            recover_secondary, profile_home, starting=not getattr(self, "_running", False))
         if installed:
             self._note_profile_installs(profile_name, installed)
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):

@@ -345,3 +345,35 @@ async def test_toolsets_on_a_messaging_session_marks_what_its_chat_enables(owner
     marked = {line.split()[1] for line in output.splitlines() if line.strip().startswith('(*)')}
     assert 'web' in marked, output
     assert 'terminal' not in marked, output
+
+
+_SESSION_COMMANDS = ['new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch', 'queue hi', 'steer hi', 'resume']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', _SESSION_COMMANDS)
+async def test_refused_session_commands_on_a_messaging_session_name_the_owning_chat(owner, command):
+    ref = _telegram(owner, chat_id='session-command-chat')
+    before = _route(owner, ref.session_id)
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') == 'session_source', reply
+    shown = '/' + command.split()[0]
+    assert (error.get('data') or {}).get('detail') == (
+        f'{shown} runs in the telegram chat that owns this session, not from this viewer'), reply
+    assert _route(owner, ref.session_id) == before and owner.adapter.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['new', 'model'])
+async def test_refused_session_commands_on_an_api_session_keep_the_plain_refusal(owner, command):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    api = owner.authority.register(SessionSource(
+        platform=Platform.API_SERVER, chat_id='api-session-command', chat_type='dm', user_id='human'))
+    reply = await owner.dispatch('slash.exec', session_id=api.session_id, command=command)
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') != 'session_source', reply
+    assert 'runs in the' not in ((error.get('data') or {}).get('detail') or ''), reply

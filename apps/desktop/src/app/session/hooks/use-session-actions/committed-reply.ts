@@ -4,7 +4,7 @@ import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
 import { isLiveTailRow } from './optimistic-user-dedup'
-import { transcriptRowIds } from './pending-turn-identity'
+import { finalReplyRowId, transcriptRowIds } from './pending-turn-identity'
 
 /**
  * True when `next` is a pure forward extension of the previous *answer* text.
@@ -45,9 +45,14 @@ export function settledReplyPastTool(page: ChatMessage[], live: ChatMessage): Ch
 
   if (
     fold?.role !== 'assistant' ||
-    fold.rowId === undefined ||
-    !receipt.row_ids.includes(fold.rowId) ||
-    !fold.parts.some(part => part.type === 'tool-call') ||
+    !fold.parts.some(
+      part =>
+        part.type === 'tool-call' &&
+        // A turn that opens on its tool call hydrates into a bubble with no row of its own.
+        (fold.rowId === undefined
+          ? live.parts.some(own => own.type === 'tool-call' && own.toolCallId === part.toolCallId)
+          : receipt.row_ids.includes(fold.rowId))
+    ) ||
     transcriptRowIds(fold).includes(receipt.final_assistant_row_id) ||
     replyAfterLastTool(fold).trim() ||
     !replyAfterLastTool(live).trim()
@@ -82,6 +87,43 @@ export function lastFoldedResponseText(message: ChatMessage): string {
   }
 
   return afterTool ? text : ''
+}
+
+const foldedAnswer = (message: ChatMessage) =>
+  textWithoutReferenceLines(replyAfterLastTool(message)).replace(/\s+/g, ' ').trim()
+
+/**
+ * Whether the page makes a durably completed live reply redundant: it holds the
+ * reply's final row, starts after it (older history brings it back), or carries
+ * the answer under the newer row id a compaction gave it (#117867). A page that
+ * merely reaches past the reply's row number proves none of that, and the live
+ * row can then be the only copy on screen (#168519). The row is the receipt's
+ * final one: a refresh mid-turn addresses the live bubble by its first row.
+ */
+export function pageAccountsForReply(page: ChatMessage[], storedRowIds: Set<number>, live: ChatMessage): boolean {
+  const finalRowId = finalReplyRowId(live)
+
+  if (live.durableComplete !== true || finalRowId === undefined || ![...storedRowIds].some(id => id >= finalRowId)) {
+    return false
+  }
+
+  if (storedRowIds.has(finalRowId) || ![...storedRowIds].some(id => id < finalRowId)) {
+    return true
+  }
+
+  const answer = foldedAnswer(live)
+
+  return page.some(row => {
+    if (row.role !== 'assistant' || isLiveTailRow(row) || !transcriptRowIds(row).some(id => id > finalRowId)) {
+      return false
+    }
+
+    const stored = foldedAnswer(row)
+
+    return (
+      stored === answer || isStrictAnswerTextExtension(stored, answer) || isStrictAnswerTextExtension(answer, stored)
+    )
+  })
 }
 
 const spokenText = (message: ChatMessage) =>

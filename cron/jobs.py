@@ -44,6 +44,7 @@ from cron.jobs_normalize import (
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
+from cron.unreadable_schedule import flag_unreadable_schedule, readable_again
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -2074,6 +2075,7 @@ def _apply_schedule_update(updated: dict[str, Any], updates: dict[str, Any], job
         updated["next_run_at"] = _next_run_or_reject_past_oneshot(
             updated_schedule, updated.get("name", job_id), updated_schedule, "update ",
             updated.get("timezone"))
+        updated.update(readable_again(updated))
 
 
 def _fill_missing_next_run(updated: dict[str, Any]) -> None:
@@ -3009,6 +3011,7 @@ def _recover_missing_next_run(job: dict[str, Any], scan: _DueScan) -> Optional[s
     fields: dict[str, Any] = {"next_run_at": recovered_next}
     if _is_recoverable_error_job(job):
         fields["state"] = "scheduled"
+    fields.update(readable_again(job))
     job.update(fields)
     scan.persist(job["id"], **fields)
     return recovered_next
@@ -3330,6 +3333,8 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
                 continue
             if _has_pause_marker(job):
                 _self_disable_half_paused(job, scan)
+                continue
+            if flag_unreadable_schedule(job, scan):
                 continue
             if _evaluate_due_job(job, scan, run_claim_ttl):
                 due.append(job)

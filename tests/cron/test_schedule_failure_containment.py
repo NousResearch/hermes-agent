@@ -5,10 +5,12 @@ from datetime import datetime, timedelta
 from cron.jobs import (
     advance_next_runs,
     create_job,
+    get_due_jobs,
     get_job,
     load_jobs,
     mark_job_run,
     save_jobs,
+    update_job,
 )
 
 
@@ -59,3 +61,23 @@ def test_unparseable_schedule_does_not_stop_the_other_due_jobs(hermes_home):
 
     assert get_job(good["id"])["next_run_at"] != due
     assert get_job(bad["id"])["next_run_at"] == due
+
+
+def test_unreadable_schedule_is_reported_until_it_is_fixed(hermes_home):
+    """The job says why it stopped, and both ways of fixing it (edit, hand edit) put it back."""
+    job_id = create_job(prompt="Bad", schedule="0 9 * * *")["id"]
+
+    def set_expr(expr):
+        jobs = load_jobs()
+        jobs[0]["schedule"]["expr"] = expr
+        save_jobs(jobs)
+        assert get_due_jobs() == []
+        return get_job(job_id)
+
+    broken = set_expr("not a cron")
+    assert (broken["state"], broken["enabled"], broken["next_run_at"]) == ("error", True, None)
+    assert "'not a cron'" in broken["last_error"]
+
+    for fixed in (set_expr("0 9 * * *"), set_expr("still bad") and update_job(job_id, {"schedule": "0 7 * * *"})):
+        assert (fixed["state"], fixed["last_error"]) == ("scheduled", None)
+        assert fixed["next_run_at"]

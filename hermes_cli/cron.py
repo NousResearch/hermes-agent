@@ -192,7 +192,8 @@ def _unverified_targets(unverified) -> str:
     return ", ".join(map(str, unverified)) if isinstance(unverified, list) else str(unverified)
 
 
-_STATE_BADGES = {"paused": ("[paused]", Colors.YELLOW), "completed": ("[completed]", Colors.BLUE)}
+_STATE_BADGES = {"paused": ("[paused]", Colors.YELLOW), "completed": ("[completed]", Colors.BLUE),
+                 "error": ("[error]", Colors.RED)}
 
 
 def cron_list(show_all: bool = False):
@@ -307,6 +308,8 @@ def _missed_fire_issue(job: dict[str, Any], fire_err: dict[str, Any]) -> str:
 def _job_warnings(job: dict[str, Any]) -> list[str]:
     """Delivery / fire warning lines for one job in ``cron list``."""
     lines = []
+    if job.get("state") == "error" and job.get("last_error"):  # no next run could be computed
+        lines.append(color(f"⚠ {job['last_error']}", Colors.RED))
     if queued := job.get("last_delivery_queued"):
         lines.append(f"Delivery still in progress (the result was handed off but not confirmed yet): {queued}")
     if job.get("last_delivery_error"):
@@ -775,7 +778,8 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
+        issue = _next_run_overdue_issue(next_run, job=job) if next_run else (
+            (job.get("state") == "error" and job.get("last_error")) or "active job has no next_run_at")
         if issue:
             issues.append(issue)
     script = str(job.get("script") or "").strip()

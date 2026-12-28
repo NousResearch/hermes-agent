@@ -75,7 +75,12 @@ function updatedLaunch(running = 'Hermes.AppImage') {
   const cliLink = path.join(root, 'home', '.local', 'bin', 'hermes')
   const extraction = path.join(root, 'extraction')
 
-  for (const dir of [path.join(root, 'user-data'), path.dirname(image), path.dirname(cliLink), path.join(resources, 'agent-payload', 'bin')]) {
+  for (const dir of [
+    path.join(root, 'user-data'),
+    path.dirname(image),
+    path.dirname(cliLink),
+    path.join(resources, 'agent-payload', 'bin')
+  ]) {
     fs.mkdirSync(dir, { recursive: true })
   }
 
@@ -153,7 +158,19 @@ function updatedLaunch(running = 'Hermes.AppImage') {
       ...over
     })
 
-  return { backup: path.join(root, 'Apps', backup), exit, image, store, oldBuild, cliLink, extraction, shown, pausedAtChecks, logged, launch }
+  return {
+    backup: path.join(root, 'Apps', backup),
+    exit,
+    image,
+    store,
+    oldBuild,
+    cliLink,
+    extraction,
+    shown,
+    pausedAtChecks,
+    logged,
+    launch
+  }
 }
 
 describe.skipIf(process.platform !== 'linux')('the first launch after an in-app AppImage update', () => {
@@ -221,7 +238,11 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     installedPayload(oldBuild, '0.23.0', path.join(apps, 'H-0.23.0.AppImage'))
 
     await launch()
-    expect(fs.readdirSync(apps).sort()).toEqual(['H-0.23.0-previous.AppImage', 'Side-previous.AppImage', 'Side.AppImage'])
+    expect(fs.readdirSync(apps).sort()).toEqual([
+      'H-0.23.0-previous.AppImage',
+      'Side-previous.AppImage',
+      'Side.AppImage'
+    ])
 
     windowConnects()
     expect(fs.readdirSync(apps)).toEqual(['Side.AppImage'])
@@ -256,7 +277,13 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
       fs.rmSync(installed, { force: true })
       fs.writeFileSync(installed, 'saved by the user meanwhile')
 
-      return { ok: true, status: 'compatible', targetVersion: '0.25.0', profilesChecked: 1, reason: 'compatible' } as const
+      return {
+        ok: true,
+        status: 'compatible',
+        targetVersion: '0.25.0',
+        profilesChecked: 1,
+        reason: 'compatible'
+      } as const
     }
 
     await launch({ checkStateCompat })

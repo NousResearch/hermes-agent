@@ -198,6 +198,16 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(images()).toEqual({ 'Hermes.AppImage': 'new' })
   })
 
+  it('is not dropped for an older one that the same build set aside before another update came between', () => {
+    connects(path.basename(put('Side.AppImage', 'older')))
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    updateInApp('third', at('Side.AppImage'))
+    updateInApp('fourth', at('Side.AppImage'))
+    upgradeFromDownload('third', put('H-0.27.0.AppImage', 'third'), at('Hermes.AppImage'))
+
+    expect(Object.values(images())).toContain('works')
+  })
+
   it('is not dropped for one set aside earlier when neither build could be identified', () => {
     const replace = (running: string, old: string) =>
       replaceAppImage({ userDataDir: dir, build: null, running }, old, keep => defaultReplaceAppImageFile(running, old, keep))
@@ -539,6 +549,30 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
 
     updateInApp('broken', at('Side.AppImage'))
     expect(images()).toMatchObject({ 'Hermes.AppImage': 'installed', 'Side-previous.AppImage': 'works too' })
+  })
+
+  it('is kept by the next update although the disk was full when it was opened again and connected', () => {
+    starts(path.basename(put('Side.AppImage', 'first')))
+    updateInApp('second', at('Side.AppImage'))
+    const windowConnects = starts('Side-previous.AppImage')
+    const full = diskFillsUp()
+    windowConnects()
+    full.mockRestore()
+
+    upgradeFromDownload('third', put('H-0.27.0.AppImage', 'third'), put('Hermes.AppImage', 'installed'))
+    upgradeFromDownload('fourth', put('H-0.28.0.AppImage', 'fourth'), at('Side-previous.AppImage'))
+    expect(Object.values(images())).toContain('first')
+  })
+
+  it('is still named when the disk was already full before another version started and connected', () => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    put('Side.AppImage', 'started on a full disk')
+    const full = diskFillsUp()
+    connects('Side.AppImage')
+    full.mockRestore()
+
+    starts('Hermes.AppImage')
+    expect(previousAppImage()).toBe(at('Hermes-previous.AppImage'))
   })
 
   it('does not stop a window from connecting when the record can be neither written nor removed', () => {

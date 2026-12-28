@@ -15,6 +15,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { ChatItemsPane } from './chat-items-pane'
 
 const getSessionMessages = vi.hoisted(() => vi.fn())
+const remoteFiles = vi.hoisted(() => vi.fn(() => true))
 const readHtml = vi.hoisted(() => vi.fn(async () => `data:text/html;base64,${btoa('<p>hi</p>')}`))
 
 vi.mock('@/hermes', async () => ({
@@ -25,7 +26,7 @@ vi.mock('@/hermes', async () => ({
 // The browser-hosted Webapp: files live on the gateway, not on this computer.
 vi.mock('@/lib/desktop-fs', async original => ({
   ...(await original<typeof DesktopFs>()),
-  isDesktopFsRemoteMode: () => true,
+  isDesktopFsRemoteMode: remoteFiles,
   readDesktopFileDataUrl: readHtml
 }))
 
@@ -47,6 +48,8 @@ afterEach(() => {
   $previewTabs.set([])
   setPreviewScope('default')
   readHtml.mockClear()
+  remoteFiles.mockReturnValue(true)
+  vi.unstubAllGlobals()
   $shellChoice.set(null)
   setSelectedStoredSessionId(null)
   setSessions([])
@@ -83,4 +86,14 @@ it.each(panes)('does not open a late read from %s in a different profile', async
   await act(async () => pending.resolve(`data:text/html;base64,${btoa('<p>old profile</p>')}`))
 
   expect($previewTabs.get()).toHaveLength(0)
+})
+
+it('still opens the tab of a file deleted from this computer, so the click is answered', async () => {
+  remoteFiles.mockReturnValue(false)
+  vi.stubGlobal('hermesDesktop', { normalizePreviewTarget: async () => null })
+  render(<MemoryRouter>{panes[1][1]}</MemoryRouter>)
+
+  fireEvent.click(await screen.findByRole('button', { name: /index\.html/ }))
+
+  await waitFor(() => expect($previewTabs.get()[0]?.target.path).toBe('/srv/report/index.html'))
 })

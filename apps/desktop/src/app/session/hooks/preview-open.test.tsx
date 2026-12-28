@@ -15,7 +15,8 @@ import {
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
-import { $activeSessionId, $currentCwd, $messages, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $connection, $currentCwd, $messages, $selectedStoredSessionId, setSessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
 
 import { usePreviewRouting } from './use-preview-routing'
 
@@ -164,6 +165,25 @@ describe('preview routing', () => {
       })
 
       expect($previewTarget.get()?.path).toBe('/tmp/artifact-test.html')
+    })
+
+    it("opens a file of another machine's chat through that machine from a local window (#170532)", async () => {
+      const api = vi.fn(async (_request: { connectionId?: string; path: string }) => ({ binary: false, text: '# Report' }))
+      const missing = { ...fileTarget('/srv/report.md'), previewKind: 'missing' }
+      Object.defineProperty(window, 'hermesDesktop', {
+        configurable: true,
+        value: { api, normalizePreviewTarget: vi.fn(async () => missing) }
+      })
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+      setSessions([{ connection_id: 'box', id: RUNTIME_SESSION_ID, profile: 'default' } as SessionInfo])
+      render(<Harness />)
+
+      await emitPreviewOpen('/srv/report.md')
+      await waitFor(() => expect($previewTarget.get()?.path).toBe('/srv/report.md'))
+
+      expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual(['box'])
+      $connection.set(null)
+      setSessions([])
     })
 
     it('ignores an open from a session that is not the one on screen', async () => {

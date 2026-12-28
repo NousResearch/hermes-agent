@@ -10,6 +10,7 @@
 
 import { registry } from '@/contrib/registry'
 import { readJson, writeJson, writeKey } from '@/lib/storage'
+import { asPanelRestore } from '@/store/desktop-metrics-areas'
 import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
 import { $paneStates } from '@/store/panes'
 
@@ -233,7 +234,7 @@ export function applyLayoutPreset(id: string, tree: LayoutNode) {
     return
   }
 
-  asLayoutIntent(() => applyTree(geometry, id, specs.get(id)?.resting))
+  asPanelRestore(() => asLayoutIntent(() => applyTree(geometry, id, specs.get(id)?.resting)))
 }
 
 /** Keep a preview through `send` (true once the pick is applied), or restore the prior layout. */

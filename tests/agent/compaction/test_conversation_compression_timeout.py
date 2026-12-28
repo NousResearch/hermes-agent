@@ -11,7 +11,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-import agent.conversation_compression as facade
+import agent.compaction.conversation_compression as facade
 from agent.compaction.persistence import locks as timeout_mod
 from agent.compaction.persistence.locks import (
     CompressionCommitFence,

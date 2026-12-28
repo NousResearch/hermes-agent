@@ -61,6 +61,10 @@ def test_signed_out_turn_keeps_the_users_message(tmp_path):
     assert [m["role"] for m in rows] == ["user", "assistant"]
     assert rows[0]["content"] == "my long question" and rows[0]["platform_message_id"] == "m-1"
     assert rows[1]["display_kind"] == FAILED_TURN_DISPLAY_KIND
+    # A reopened chat draws the error card from this row: without the reason only the notice is left.
+    reason = rows[1]["display_metadata"]
+    assert "not logged into" in reason["error"]
+    assert (reason["error_surface"]["layer"], reason["error_surface"]["provider"]) == ("auth", "nous")
 
 
 def test_refused_queued_message_is_saved_once_and_the_one_before_it_is_not_repeated(tmp_path, monkeypatch):

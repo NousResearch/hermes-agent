@@ -358,11 +358,12 @@ declare global {
         // backend under the new HERMES_HOME (reloads the window). Pass null to
         // clear the preference.
         set: (name: string | null) => Promise<DesktopActiveProfile>
-        // Browser host only: stream a profile archive from the gateway and trigger a browser download.
+        // Save a profile archive from the gateway that owns it on this computer: Electron asks where
+        // (null when canceled) and streams it there, the browser host triggers a browser download.
         downloadArchive?: (
           name: string,
-          options?: { connectionId?: null | string; extraFiles?: Record<string, string> }
-        ) => Promise<{ filename: string }>
+          options?: { connectionId?: null | string; extraFiles?: Record<string, string>; title?: string }
+        ) => Promise<null | { filename: string; path?: string }>
       }
       api: <T>(request: HermesApiRequest) => Promise<T>
       notify: (payload: HermesNotification) => Promise<boolean>
@@ -1296,7 +1297,8 @@ export interface HermesConnection {
   ssh?: { port?: null | number }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
-  source?: 'env' | 'local' | 'settings'
+  // 'profile': the profile's own saved override, which wins over the window's saved connection.
+  source?: 'env' | 'local' | 'profile' | 'settings'
   token: string
   wsUrl: string
   logs: string[]
@@ -2088,6 +2090,10 @@ export interface HermesReviewList {
   // The resolved base ref the scope diffed against (branch merge-base / turn
   // baseline), or null for the uncommitted scope.
   base: null | string
+  // Uncommitted changes in the repo when `files` is capped; absent when every change is listed.
+  total?: number
+  // How many of those changes are wholly new folders, each reported as one row ending in `/`.
+  newFolders?: number
 }
 
 // The branch's PR (if any) as reported by `gh pr view`.

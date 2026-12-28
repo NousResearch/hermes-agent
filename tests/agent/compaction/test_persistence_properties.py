@@ -220,7 +220,7 @@ def test_checkpoint_gate_counts_every_suppression_and_warns_once_per_authority(c
     authorities = [f"property-authority-{name}" for name in calls]
     agent = SimpleNamespace()
     handler = _Records()
-    logger = logging.getLogger("agent.conversation_compression")
+    logger = logging.getLogger("agent.compaction.conversation_compression")
     logger.addHandler(handler)
     try:
         for authority in authorities:

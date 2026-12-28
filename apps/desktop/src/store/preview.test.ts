@@ -41,7 +41,7 @@ import {
   setPreviewScope,
   setPreviewTabPinned
 } from './preview'
-import { $activeSessionId, $selectedStoredSessionId, $sessions } from './session'
+import { $activeSessionId, $connection, $selectedStoredSessionId, $sessions } from './session'
 import { dropSessionState, publishSessionState } from './session-states'
 
 function fileTarget(source: string): PreviewTarget {
@@ -952,6 +952,32 @@ describe('preview session scoping (#73890)', () => {
     } finally {
       noteActiveTreeGroup(null)
       $layoutTree.set(previousTree)
+    }
+  })
+
+  it("never reuses a pinned file for another machine's file at the same path", () => {
+    const sessions = $sessions.get()
+
+    try {
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+      $sessions.set([
+        { connection_id: 'local', id: 'here', profile: 'default' } as SessionInfo,
+        { connection_id: 'box', id: 'box-chat', profile: 'default' } as SessionInfo
+      ])
+      $selectedStoredSessionId.set('here')
+      openPreview(fileTarget('/vault/note.md'))
+      setPreviewTabPinned($previewTabs.get()[0]!.id, true)
+
+      $selectedStoredSessionId.set('box-chat')
+      openPreview(fileTarget('/vault/note.md'))
+      // Each machine still has one tab for the file.
+      openPreview(fileTarget('/vault/note.md'))
+
+      expect($previewTabs.get().map(tab => tab.sessionId)).toEqual(['here', 'box-chat'])
+      expect(new Set($previewTabs.get().map(tab => tab.id)).size).toBe(2)
+    } finally {
+      $sessions.set(sessions)
+      $connection.set(null)
     }
   })
 

@@ -15,10 +15,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
-    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
-    compression_skipped_due_to_lock, context_compression_timed_out,
+    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, context_compression_timed_out,
 )
 from agent.compaction.media import (
     apply_cached_image_shrinks, compute_payload_image_target_bytes,
@@ -204,7 +203,8 @@ class _Recovery(OverflowVerdict):
         ``fail_on_timeout`` a host timeout (recovery spent its wait budget with no
         committed summary) ends the turn failed, since re-sending would hit the same
         overflow. A Stop that arrived during the pass wins over every verdict here."""
-        from agent.conversation_compression import conversation_history_after_compression
+        from agent.compaction.conversation_compression import conversation_history_after_compression
+        from agent.compaction.turn.preflight_flow import _pass_noop_signal, overflow_noop_deferral_reason
         from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _compression_deferred_result
 
         agent = self.agent
@@ -221,14 +221,16 @@ class _Recovery(OverflowVerdict):
             return self.stopped(_retry)
         # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
         same, deferred = self.messages is before, None
-        if same and compression_skipped_due_to_lock(agent):
-            deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
-        elif (same and compression_blocked_transiently(agent)) or _summary_server_failure_aborted(
-            agent, correlated_only=not same,
-        ):
+        # A held lock or a lapsing guard defers; the shared verdict bounds blocks re-armed every turn.
+        noop_reason = overflow_noop_deferral_reason(agent, request_tokens, _pass_noop_signal(agent, unchanged=same))
+        if noop_reason is not None:
+            deferred = _compression_deferred_result(agent, self.messages, self.api_call_count, reason=noop_reason)
+        elif _summary_server_failure_aborted(agent, correlated_only=not same):
             deferred = _compression_deferred_result(
                 agent, self.messages, self.api_call_count, reason="transient_block",
             )
+        elif not same:
+            agent._overflow_deferral_streak = 0
         if deferred is not None:
             self.compression_attempts -= 1
             agent._persist_session(self.messages, self.conversation_history if same else self.messages)

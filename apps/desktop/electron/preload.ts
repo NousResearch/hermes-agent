@@ -429,6 +429,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:profile:default:changed', listener)
     },
+    downloadArchive: (profile, options) =>
+      ipcRenderer.invoke('hermes:profile:downloadArchive', { ...options, profile }).then(unwrapCloudSignInIpc),
     get: () => ipcRenderer.invoke('hermes:profile:get'),
     remember: name => ipcRenderer.invoke('hermes:profile:remember', name),
     importConnections: (record: Record<string, string>) =>

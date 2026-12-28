@@ -2045,5 +2045,5 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)
         register_bubble_cleanup(response, turn_ctx)
-        await self._hmwa_persist_refused_follow_up(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await self._hmwa_persist_unrun_turn(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return response

@@ -107,3 +107,40 @@ def test_refused_queued_message_is_saved_once_and_the_one_before_it_is_not_repea
     assert _TwoTurnAgent.calls == ["A"]
     assert rows[:3] == [("user", "A"), ("assistant", "done-1"), ("user", "B")]
     assert [role for role, _ in rows[3:]] == ["assistant"]
+
+
+def test_message_stopped_before_its_agent_ran_stays_in_the_chat(tmp_path):
+    """Stop during the wait for tool servers (or for the turn's lease): the user's row and one closing row
+    are stored, and the live reply does not say the stored line a second time."""
+    from agent.turn_facade_lease import STOPPED_BEFORE_START
+    from gateway.run import GatewayRunner
+    from gateway.session_results import execution_result
+    from gateway.session_settlement_recovery import completion_payload
+
+    source = SessionSource(platform=Platform.LOCAL, chat_id="c", user_id="u")
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        sid = store.get_or_create_session(source).session_id
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+        ctx = SimpleNamespace(session_id=sid, message="expanded text", persist_user_message="my question",
+                              persist_user_timestamp=None, persist_user_display_kind=None, inbound_message_id=None,
+                              persist_user_display_metadata=None, _interrupt_depth=0)
+        result = {"final_response": STOPPED_BEFORE_START, "messages": [], "completed": False, "interrupted": True,
+                  "agent_persisted": False, "turn_exit_reason": "stopped_before_start"}
+        captured = {"result": dict(result)}
+        token = execution_result.set(captured)
+        try:
+            await runner._hmwa_persist_unrun_turn(ctx, result)
+        finally:
+            execution_result.reset(token)
+        db = store._persistence_for_session_id(sid)
+        rows = [(m["role"], m["content"], m["display_kind"]) for m in transcript_rows(db, sid) if m["role"] != "session_meta"]
+        close_stores_under(db.scope.profile_dir)
+        return rows, completion_payload({"admission_id": "a", "request_id": "r"}, {"outcome": "interrupted"},
+                                        STOPPED_BEFORE_START, captured)
+
+    rows, complete = asyncio.run(check())
+    assert rows == [("user", "my question", None), ("assistant", STOPPED_BEFORE_START, FAILED_TURN_DISPLAY_KIND)]
+    assert complete["status"] == "interrupted" and complete["text"] == ""

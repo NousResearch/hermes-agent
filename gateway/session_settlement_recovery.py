@@ -106,6 +106,9 @@ def completion_payload(row, settled, response, captured):
             complete['failure_reason'] = captured_result['failure_reason']
         if isinstance(captured_result.get('last_reasoning'), str) and captured_result['last_reasoning'].strip():
             complete['reasoning'] = captured_result['last_reasoning'].strip()
+    if complete.get('text') and complete['text'] == captured_result.get('stored_notice'):
+        # The chat already holds this line as its own row; as the turn's reply it would show twice.
+        complete['text'] = complete['content'] = ''
     if complete.get('text') and captured_result.get('response_reused'):
         complete['response_reused'] = True
     # The committed row addresses of the turn: a viewer binds the streamed reply to

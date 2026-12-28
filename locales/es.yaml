@@ -172,6 +172,7 @@ gateway:
     aborted: "⚠️ Compresión abortada ({error}). No se eliminó ningún mensaje — la conversación está intacta. Ejecuta /compress para reintentar, /reset para una sesión limpia, o revisa la configuración de tu modelo auxiliary.compression."
     aux_failed: "ℹ️ El modelo de compresión configurado `{model}` falló ({error}). Recuperado con tu modelo principal — el contexto está intacto — pero quizá quieras revisar `auxiliary.compression.model` en config.yaml."
     turnhold_deferred: "ℹ️ Compresión de contexto aplazada — el resumen aún se está transmitiendo. Se continúa sin compresión en este turno."
+    hygiene_running: "🗜️ Comprimiendo el contexto en segundo plano — los mensajes nuevos esperan a que termine el resumen."
     failed: "Compresión fallida: {error}"
     hygiene_timeout: "⚠️ Acortar el historial de la conversación tardó demasiado, así que lo omití y dejé todo tal cual. Ejecuta /compress para intentarlo de nuevo o /new para empezar de cero."
     hygiene_timeout_doctor_hint: " Si esto sigue ocurriendo, ejecuta `hermes doctor` en el host."

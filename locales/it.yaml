@@ -172,6 +172,7 @@ gateway:
     aborted: "⚠️ Compressione interrotta ({error}). Nessun messaggio è stato eliminato — la conversazione è invariata. Esegui /compress per riprovare, /reset per una nuova sessione, o controlla la configurazione del modello auxiliary.compression."
     aux_failed: "ℹ️ Il modello di compressione configurato `{model}` non è riuscito ({error}). Recupero effettuato usando il modello principale — il contesto è intatto — ma potresti voler controllare `auxiliary.compression.model` in config.yaml."
     turnhold_deferred: "ℹ️ Compressione del contesto rinviata — il riepilogo è ancora in streaming. Si continua senza compressione per questo turno."
+    hygiene_running: "🗜️ Compressione del contesto in background — i nuovi messaggi attendono la fine del riepilogo."
     failed: "Compressione non riuscita: {error}"
     hygiene_timeout: "⚠️ Accorciare la cronologia della conversazione ha richiesto troppo tempo, quindi ho saltato il passaggio e mantenuto tutto com'è. Esegui /compress per riprovare o /new per ricominciare da zero."
     hygiene_timeout_doctor_hint: " Se il problema si ripete, esegui `hermes doctor` sull'host."

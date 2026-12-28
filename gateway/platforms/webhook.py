@@ -22,7 +22,6 @@ import os
 import re
 import subprocess
 import time
-import urllib.parse
 import uuid
 from collections import deque
 from datetime import datetime, timezone, UTC
@@ -41,7 +40,6 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
-from agent.proxy_bypass import is_loopback_host
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -179,38 +177,24 @@ def _is_loopback_host(host: Optional[str]) -> bool:
     return bool(host) and host.strip().lower() in _LOOPBACK_HOSTS
 
 
-def _is_loopback_host_header(value: Optional[str]) -> bool:
-    """True when an HTTP ``Host`` value names a loopback address (any port); malformed fails closed."""
-    value = (value or "").strip()
-    if not value or any(c in value for c in "@/\\?#, \t"):
-        return False
-    try:
-        parts = urllib.parse.urlsplit("//" + value)
-        parts.port  # raises ValueError on a malformed port
-    except ValueError:
-        return False
-    # ``localhost.`` is the absolute form of ``localhost``; a rebound name stays foreign either way.
-    return is_loopback_host((parts.hostname or "").rstrip("."))
+# The ``Origin`` of a page served from this machine; anything else, ``null`` included, is another site's.
+_LOOPBACK_ORIGIN_RE = re.compile(r"https?://(?:localhost|127(?:\.[0-9]{1,3}){3}|\[::1\])(?::[0-9]+)?", re.IGNORECASE)
 
 
 def _no_auth_browser_refusal(headers) -> Optional[str]:
-    """Why a request to an ``INSECURE_NO_AUTH`` route must be refused as browser-originated, or None.
+    """Why a request to an ``INSECURE_NO_AUTH`` route must be refused as sent by a web page, or None.
 
     Such a route trusts anything that reaches its loopback socket, and a web page open in the
-    operator's browser reaches it too: a cross-site form or ``no-cors`` fetch needs no preflight
-    (``_parse_body`` accepts JSON and form bodies whatever the ``Content-Type``), and a page on a
-    hostname re-resolved to 127.0.0.1 (DNS rebinding) is same-origin to the listener. Refuse what only
-    a browser sends (an ``Origin`` header, a ``Sec-Fetch-Site`` other than ``none``/``same-origin``)
-    and any ``Host`` that is not a loopback name. curl and local scripts send none of these. A request
-    with no ``Host`` at all (HTTP/1.0) cannot come from a browser, so only a present one is checked.
+    operator's browser reaches it too: a form or ``no-cors`` fetch needs no preflight (``_parse_body``
+    accepts JSON and form bodies whatever the ``Content-Type``). Browsers put the page's ``Origin`` on
+    every POST, including one from a hostname re-resolved to 127.0.0.1 (DNS rebinding), so ``Host`` is
+    not checked: a tunnel or container forwarding to this port sends its own. A page served from this
+    machine may still post. ``Sec-Fetch-Site`` covers a request whose ``Origin`` was stripped.
     """
-    if headers.get("Origin") is not None:
-        return "browser-originated request"
+    if (origin := headers.get("Origin")) is not None:
+        return None if _LOOPBACK_ORIGIN_RE.fullmatch(origin) else "browser-originated request"
     if (headers.get("Sec-Fetch-Site") or "none").strip().lower() not in {"none", "same-origin"}:
         return "cross-site request"
-    host = headers.get("Host")
-    if host is not None and not _is_loopback_host_header(host):
-        return "non-loopback Host"
     return None
 
 

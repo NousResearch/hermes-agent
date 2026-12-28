@@ -580,11 +580,17 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         if own_home is not None:
             _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        # The paths come with the patch: listed by a second command, they could describe another state.
-        result = _run_quiet([git, *harden_git_argv([*args, "-p", "--raw", "-z"])], cwd, 30, env=env,
-                            errors="surrogateescape")
+        def run(*argv: str) -> subprocess.CompletedProcess:
+            return _run_quiet([git, *harden_git_argv(argv)], cwd, 30, env=env, errors="surrogateescape")
+
+        # Another process may change the repository between two git runs. What the paths are relative to is
+        # settled before the patch is read, and the paths come with the patch.
+        work_tree = run("rev-parse", "--is-inside-work-tree", "--show-toplevel").stdout
+        relative = run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true"
+        args = ["-c", f"diff.relative={str(relative).lower()}", *args]
+        result = run(*args, "-p", "--raw", "-z")
         if result.returncode == 0:  # a patch that failed or outgrew the output cap is not attached: no paths to judge
-            result.stdout = _allowed_git_patch(result.stdout, cwd, git, env, args)
+            result.stdout = _allowed_git_patch(result.stdout, cwd, work_tree, relative, run, args)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -599,25 +605,27 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
 _GIT_RAW_RECORD = r"::?[0-7]{6}(?: [0-7]{6}){1,2}(?: [0-9a-f]+\.*){2,3} (?:[RC]\d+\0([^\0]+)|[A-Z]+\d*)\0([^\0]+)\0"
 
 
-def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[str]) -> str:
+def _allowed_git_patch(output: str, cwd: Path, work_tree: str, relative: bool,
+                       run: Callable[..., subprocess.CompletedProcess], args: list[str]) -> str:
     """The patch in *output*, printed by ``git <args> -p --raw -z``. Refused when it touches a path
     ``@file`` refuses (a staged ``.env``, a credential store in a dotfiles repository): the patch
     carries that file's lines.
 
     The paths come from the raw records, never from the patch text, whose headers are spelled by
-    repository config (``diff.mnemonicPrefix``, ``diff.noprefix``, quoting).
+    repository config (``diff.mnemonicPrefix``, ``diff.noprefix``, quoting). *work_tree* is what
+    ``git rev-parse --is-inside-work-tree --show-toplevel`` printed, *relative* the ``diff.relative`` in use.
     """
-    def run(*argv: str) -> subprocess.CompletedProcess:
-        return _run_quiet([git, *harden_git_argv(argv)], cwd, 30, env=env, errors="surrogateescape")
-
     # The lookahead tries every position: file content that imitates a record cannot swallow a real one.
     records = list(re.finditer(f"(?={_GIT_RAW_RECORD})", output))
     if not records and re.search(r"^diff --", output, re.MULTILINE):
         raise ValueError("the paths of the git patch could not be read")
     # Names are relative to the work tree root, or to *cwd* under ``diff.relative``, which git ignores
     # for a conflicted file. A repository without a work tree has no root: its names are judged below *cwd*.
-    top = cwd / run("rev-parse", "--show-toplevel").stdout.removesuffix("\n")
-    root = cwd if run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true" else top
+    inside, _, toplevel = work_tree.partition("\n")
+    if not toplevel and inside != "false":  # the lookup failed: *cwd* may not be the root
+        raise ValueError("the work tree root of the git patch could not be read")
+    top = cwd / toplevel.removesuffix("\n")
+    root = cwd if relative else top
     conflicted = sorted({record[2] for record in records if output.startswith("::", record.start())},
                         key=_git_bytes)  # git's order: they may be split over several runs
     listed = {(root, name) for record in records for name in record.groups() if name}
@@ -633,18 +641,19 @@ def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[s
             raise ValueError(f"git patch touches a sensitive credential path ({_printable(name)}) and cannot be attached")
 
     # A diff has its records in front, a log has them in every commit.
-    is_log = args[0] == "log"
+    is_log = "log" in args
     patch = re.sub(f"(?:{_GIT_RAW_RECORD})+\0?", "", output, count=0 if is_log else 1)
     if is_log:
         patch = patch.replace("\0", "\n")  # ``-z`` also ends each commit with a NUL
     # Next to ``--raw`` git leaves out the patch of a conflicted file: ask for those files alone, all judged above.
+    # Only while they are unmerged: a name resolved in the meantime may hold a renamed file nobody judged.
     conflict_patch = ""
     for pathspecs in _conflict_pathspecs(conflicted):
-        conflicts = run(*args, "--", *pathspecs)
+        conflicts = run(*args, "--diff-filter=U", "--", *pathspecs)
         if conflicts.returncode != 0:
             raise ValueError(conflicts.stderr.strip() or "git command failed")
         conflict_patch += conflicts.stdout
-        if len(_git_bytes(conflict_patch)) > _MAX_QUIET_OUTPUT_BYTES:  # one cap for all runs together
+        if len(_git_bytes(conflict_patch + patch)) > _MAX_QUIET_OUTPUT_BYTES:  # one cap for all runs together
             raise ValueError("git command failed")
     return _printable(conflict_patch + patch)
 

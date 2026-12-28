@@ -490,6 +490,93 @@ def test_file_that_takes_the_place_of_a_conflicted_one_is_not_attached_unjudged(
     assert _FAKE_VALUE not in result.message
 
 
+def test_env_file_renamed_over_a_resolved_conflict_is_not_attached(sample_repo: Path, monkeypatch):
+    """The patch of a conflicted file is a second git run: by then the name may belong to the renamed secret file."""
+    from agent import context_references
+
+    _commit_env(sample_repo)
+    _git(sample_repo, "commit", "--allow-empty", "-m", "base")
+    _conflict_in(sample_repo, "notes.txt", ours="ours\n", theirs="theirs\n")
+    real_run, replaced = context_references._run_quiet, []
+
+    def _renamed_before_the_second_run(cmd, *args, **kwargs):
+        if "--" in cmd and not replaced:
+            replaced.append(True)
+            _git(sample_repo, "rm", "-qf", "notes.txt")
+            _git(sample_repo, "mv", ".env", "notes.txt")
+            text = (sample_repo / "notes.txt").read_text(encoding="utf-8")
+            (sample_repo / "notes.txt").write_text(text.replace("REGION=eu", "REGION=us"), encoding="utf-8")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _renamed_before_the_second_run)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=100_000)
+
+    assert replaced
+    assert _FAKE_VALUE not in result.message
+
+
+@pytest.mark.parametrize("moment", ["config", "diff"])
+def test_credential_store_patch_is_refused_when_relative_paths_are_switched_off_meanwhile(
+    tmp_path: Path, monkeypatch, moment: str,
+):
+    """The patch and the check use one value of ``diff.relative``, whichever git run the change follows."""
+    from agent import context_references
+
+    hermes_home = _hermes_home_repo(tmp_path / "top", monkeypatch)
+    _git(hermes_home, "config", "diff.relative", "true")
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    real_run, switched = context_references._run_quiet, []
+
+    def _switched_after(cmd, *args, **kwargs):
+        result = real_run(cmd, *args, **kwargs)
+        if moment in cmd and not switched:
+            switched.append(True)
+            _git(hermes_home, "config", "diff.relative", "false")
+        return result
+
+    monkeypatch.setattr(context_references, "_run_quiet", _switched_after)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=hermes_home, context_length=100_000)
+
+    assert switched
+    assert any("sensitive credential path" in warning for warning in result.warnings), result.warnings
+    assert _FAKE_VALUE not in result.message
+
+
+@pytest.mark.parametrize("fails", ["later", "at once"])
+def test_credential_store_patch_is_refused_when_the_work_tree_root_cannot_be_looked_up(
+    tmp_path: Path, monkeypatch, fails: str,
+):
+    """Without the root, a name from a subdirectory would be judged at the wrong place."""
+    from agent import context_references
+
+    hermes_home = _hermes_home_repo(tmp_path / "top", monkeypatch)
+    (hermes_home / "auth.json").write_text(f'{{"key": "{_FAKE_VALUE}"}}\n', encoding="utf-8")
+    real_run, patch_read = context_references._run_quiet, []
+
+    def _lookup_fails(cmd, *args, **kwargs):
+        if "rev-parse" in cmd and (fails == "at once" or patch_read):
+            return subprocess.CompletedProcess(cmd, 128, "", "fatal: not a git repository")
+        if "diff" in cmd:
+            patch_read.append(True)
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(context_references, "_run_quiet", _lookup_fails)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=hermes_home, context_length=100_000)
+
+    assert patch_read
+    assert result.warnings
+    assert _FAKE_VALUE not in result.message
+
+
+def test_commits_are_attached_without_a_work_tree(sample_repo: Path):
+    """Inside the git directory, as in a bare repository, there is no root to look up."""
+    from agent.context_references import preprocess_context_references
+
+    result = preprocess_context_references("Inspect @git:1", cwd=sample_repo / ".git", context_length=100_000)
+
+    assert _attached_patch(result) == _git_output(sample_repo, "log", "-1", "-p")
+
+
 # Written on one command line, these names outgrow what Windows allows.
 _MANY_NAMES = [f"conflicts/a_file_with_a_typical_name_{number:03}.txt" for number in range(300)]
 
@@ -540,6 +627,17 @@ def test_output_cap_holds_for_the_patches_of_all_conflicted_files_together(sampl
     _conflicts_in_index(sample_repo, _MANY_NAMES, "żżżżżżżż\n" * 100)
     # More than any single run prints, and more than all of them have characters: the cap counts bytes.
     monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 550_000)
+    result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
+
+    assert result.warnings == ["@diff: git command failed"]
+
+
+def test_output_cap_counts_the_other_files_next_to_the_conflicted_ones(sample_repo: Path, monkeypatch):
+    from agent import context_references
+
+    _conflicts_in_index(sample_repo, ["notes.txt"], "merged\n" * 10_000)
+    (sample_repo / "README.md").write_text("changed\n" * 10_000, encoding="utf-8")
+    monkeypatch.setattr(context_references, "_MAX_QUIET_OUTPUT_BYTES", 120_000)  # more than either part
     result = context_references.preprocess_context_references("Inspect @diff", cwd=sample_repo, context_length=1_000_000)
 
     assert result.warnings == ["@diff: git command failed"]

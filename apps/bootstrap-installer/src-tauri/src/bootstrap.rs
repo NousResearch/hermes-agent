@@ -566,16 +566,6 @@ fn write_bootstrap_complete_marker(install_root: &Path, pin: &Pin) -> Result<ser
             )
         })?;
     }
-    // Windows rename fails if the destination already exists; drop any prior
-    // marker first so a re-run can still publish a fresh payload.
-    if marker_path.exists() {
-        std::fs::remove_file(&marker_path).with_context(|| {
-            format!(
-                "could not replace existing bootstrap marker {}",
-                marker_path.display()
-            )
-        })?;
-    }
     if let Err(err) = std::fs::rename(&tmp_path, &marker_path) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(err).with_context(|| {
@@ -1483,6 +1473,11 @@ mod tests {
         std::fs::write(root.join(".hermes-bootstrap-complete"), receipt).unwrap();
         let marker = write_bootstrap_complete_marker(&root, &pin).unwrap();
         assert_eq!(marker["pinnedCommit"], head);
+        let on_disk = std::fs::read(root.join(".hermes-bootstrap-complete")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&on_disk).unwrap(),
+            marker
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

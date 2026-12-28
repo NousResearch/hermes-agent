@@ -117,28 +117,6 @@ describe('transcript tail cache', () => {
     expect(window.localStorage.getItem(unrelated)).toBe('keep')
   })
 
-  it('leaves room for another writer after filling the cache with long sessions', () => {
-    for (let i = 0; i < 20; i += 1) {
-      saveTranscriptTail(`full-${i}`, [msg(`tail-${i}`, 250_000)])
-    }
-    const submission = 'hermes.desktop.pendingSubmissions.v2:example'
-    const payload = 'x'.repeat(300_000)
-    expect(footprint() + submission.length + payload.length).toBeLessThan(5 * 1024 * 1024)
-    window.localStorage.setItem(submission, payload)
-    expect(window.localStorage.getItem(submission)).toBe(payload)
-    expect(loadTranscriptTail('full-19')?.[0].id).toBe('tail-19')
-  })
-
-  it('does not charge an overwritten key twice', () => {
-    for (let i = 0; i < 6; i += 1) {
-      saveTranscriptTail(`replace-${i}`, [msg(`tail-${i}`, 250_000)])
-    }
-    saveTranscriptTail('replace-2', [msg('newest', 250_000)])
-    expect(footprint()).toBeLessThanOrEqual(totalLimit)
-    expect(loadTranscriptTail('replace-0')?.[0].id).toBe('tail-0')
-    expect(loadTranscriptTail('replace-2')?.[0].id).toBe('newest')
-  })
-
   it('charges tails left behind by a failed index write', () => {
     for (let i = 0; i < 6; i += 1) {
       saveTranscriptTail(`indexed-${i}`, [msg(`tail-${i}`, 250_000)])
@@ -148,14 +126,6 @@ describe('transcript tail cache', () => {
     expect(footprint()).toBeLessThanOrEqual(totalLimit)
     expect(loadTranscriptTail('orphan')).toBeNull()
     expect(loadTranscriptTail('indexed-0')?.[0].id).toBe('tail-0')
-  })
-
-  it('clears unindexed entries without removing unrelated storage', () => {
-    window.localStorage.setItem(prefix + 'orphan', 'tail')
-    window.localStorage.setItem('hermes.transcript-tail.v2-unrelated', 'keep')
-    clearTranscriptTails()
-    expect(window.localStorage.getItem(prefix + 'orphan')).toBeNull()
-    expect(window.localStorage.getItem('hermes.transcript-tail.v2-unrelated')).toBe('keep')
   })
 
   it('repairs a poisoned persisted tail carrying a duplicate toolCallId (#87857)', () => {

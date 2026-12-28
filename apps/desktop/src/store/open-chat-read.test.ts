@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $routeOverlayOpen } from '@/app/routes'
+import { $routeOverlayOpen, $workspaceIsPage, sessionRoute } from '@/app/routes'
+import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/types/hermes'
@@ -44,6 +46,72 @@ const front = (active: string, ...panes: string[]) =>
   $layoutTree.set(group(['workspace', PREVIEW, ...panes], { active, id: 'main' }))
 
 const writes = () => patch.mock.calls.map(([, unread]) => unread)
+const owners = () => patch.mock.calls.map(([, , owner]) => owner)
+
+const alpha = { connectionId: 'local', profile: 'alpha' }
+const work = { connectionId: 'local', profile: 'work' }
+
+/** The same id on both agents, alpha's listed first, both unread again. */
+const listTwins = () => {
+  $unreadWriteGuard.set(new Map())
+  setSessions(
+    [alpha, work].map(({ connectionId, profile }) =>
+      row({ connection_id: connectionId, last_read_at: 0, profile, unread: true })
+    )
+  )
+}
+
+/** Main driven by the real route resume: `click` queues a request for that owner, `back` only changes the address. */
+function mainChat() {
+  const selected = { current: null as null | string }
+  const none = { current: null }
+
+  const resumeSession = async (sessionId: string) => {
+    selected.current = sessionId
+    setSelectedStoredSessionId(sessionId)
+  }
+
+  const go = (sessionId: string, owner?: typeof alpha) => {
+    window.location.hash = sessionRoute(sessionId, owner)
+    const [locationPathname, search = ''] = sessionRoute(sessionId, owner).split('?')
+
+    return { locationPathname, locationSearch: search && `?${search}`, routedSessionId: sessionId }
+  }
+
+  const fixed = {
+    activeSessionId: null,
+    activeSessionIdRef: none,
+    creatingSessionRef: { current: false },
+    currentView: 'chat',
+    freshDraftReady: false,
+    gatewayState: 'open',
+    resumeExhaustedSessionId: null,
+    resumeFailedSessionId: null,
+    resumeSession,
+    runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+    selectedStoredSessionIdRef: selected,
+    startFreshSessionDraft: () => undefined
+  }
+
+  const { rerender } = renderHook(
+    (at: ReturnType<typeof go>) =>
+      useRouteResume({
+        ...fixed,
+        ...at,
+        selectedStoredSessionId: selected.current,
+        sessionResumeRequest: $sessionResumeRequest.get()
+      }),
+    { initialProps: go('first-chat') }
+  )
+
+  return {
+    back: (sessionId: string, owner?: typeof alpha) => rerender(go(sessionId, owner)),
+    click: (sessionId: string, owner?: typeof alpha) => {
+      requestSessionResume(sessionId, owner)
+      rerender(go(sessionId, owner))
+    }
+  }
+}
 
 describe('the chat on screen stays read for the other devices', () => {
   beforeEach(() => {
@@ -51,6 +119,8 @@ describe('the chat on screen stays read for the other devices', () => {
     $layoutTree.set(null)
     $sessionTiles.set([])
     $routeOverlayOpen.set(false)
+    $workspaceIsPage.set(false)
+    window.location.hash = ''
     $sessions.set([])
     $messagingSessions.set([])
     $selectedStoredSessionId.set(null)
@@ -131,16 +201,8 @@ describe('the chat on screen stays read for the other devices', () => {
   })
 
   it("reads only the opened agent's chat in main when another agent's shares its id", () => {
-    const alpha = { connectionId: 'local', profile: 'alpha' }
-    const work = { connectionId: 'local', profile: 'work' }
-    const twins = () =>
-      [alpha, work].map(owner =>
-        row({ connection_id: owner.connectionId, last_read_at: 0, profile: owner.profile, unread: true })
-      )
-    const owners = () => patch.mock.calls.map(([, , owner]) => owner)
-
     // Main has no tab to name the owner, and alpha is listed first.
-    setSessions(twins())
+    listTwins()
     requestSessionResume(id, work)
     setSelectedStoredSessionId(id)
     expect(owners()).toEqual([work])
@@ -148,18 +210,54 @@ describe('the chat on screen stays read for the other devices', () => {
     // Back to it with no request of its own: the recorded route still names work.
     setSelectedStoredSessionId(null)
     requestSessionResume('another-chat')
-    $unreadWriteGuard.set(new Map())
-    setSessions(twins())
+    listTwins()
     setSelectedStoredSessionId(id)
     expect(owners()).toEqual([work, work])
 
     // Both routes are recorded now: the click decides.
     setSelectedStoredSessionId(null)
-    $unreadWriteGuard.set(new Map())
-    setSessions(twins())
+    listTwins()
     requestSessionResume(id, alpha)
     setSelectedStoredSessionId(id)
     expect(owners()).toEqual([work, work, alpha])
+  })
+
+  it("Back reads the agent its address names, not the same-id chat of another agent opened since", () => {
+    const main = mainChat()
+
+    for (const covered of [false, true]) {
+      patch.mockClear()
+      listTwins()
+      main.click(id, alpha)
+      main.click('another-chat')
+      listTwins()
+      main.click(id, work)
+      main.back('another-chat')
+      listTwins()
+      expect(owners()).toEqual([alpha, work])
+
+      // The last request for this id is still work's, and both routes are recorded.
+      $workspaceIsPage.set(covered)
+      main.back(id, alpha)
+      $workspaceIsPage.set(false)
+      expect(owners()).toEqual([alpha, work, alpha])
+      main.back('another-chat')
+    }
+  })
+
+  it('Back to an address that names no agent reads neither same-id chat when both were opened', () => {
+    const main = mainChat()
+    listTwins()
+    main.click(id, alpha)
+    main.click('another-chat')
+    main.click(id, work)
+    main.back('another-chat')
+    listTwins()
+    patch.mockClear()
+
+    main.back(id)
+    expect($selectedStoredSessionId.get()).toBe(id)
+    expect(owners()).toEqual([])
   })
 
   it('still reads a chat of another agent that names no owner, before its gateway is in front', () => {

@@ -31,6 +31,16 @@ describe('parseSlashCommand', () => {
     expect(looksLikeSlashCommand('/usr/local/bin')).toBe(false)
     expect(looksLikeSlashCommand('run /clean')).toBe(false)
   })
+
+  it('reads a slash followed by a space and words as prose, and a lone slash as the menu', () => {
+    for (const prose of ['/ some text', '/  some text', '/\nsome text', '/ /help']) {
+      expect(looksLikeSlashCommand(prose)).toBe(false)
+    }
+
+    for (const command of ['/', '/  ', '/typo', '/typo words']) {
+      expect(looksLikeSlashCommand(command)).toBe(true)
+    }
+  })
 })
 
 describe('parseCommandDispatch', () => {

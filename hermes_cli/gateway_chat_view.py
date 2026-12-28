@@ -699,6 +699,7 @@ class GatewayChatView:
                 return exit_code
             from prompt_toolkit import PromptSession
             from prompt_toolkit.patch_stdout import patch_stdout
+            from hermes_cli.cli_terminal_input import _looks_like_slash_command
             from hermes_cli.skin_engine import get_active_prompt_symbol, get_active_skin
             welcome = "Welcome to Hermes Agent! Type your message or /help for commands."
             print(get_active_skin().get_branding("welcome", welcome), flush=True)
@@ -716,7 +717,7 @@ class GatewayChatView:
                         text = (await self._read_line(prompt, prompt_symbol)).strip()
                         if not text:
                             continue
-                        if text.startswith("/"):
+                        if _looks_like_slash_command(text):
                             if not await self.command(text):
                                 self._clear_program_resume()
                                 return 0

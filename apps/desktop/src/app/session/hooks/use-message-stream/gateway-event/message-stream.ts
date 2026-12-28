@@ -197,7 +197,13 @@ function matchesTailUserBubble(message: ChatMessage, submissionId: string, await
   const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
 
   if (awaitingLocalStart) {
-    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+    if (
+      submissionId &&
+      message.rowId === undefined &&
+      !isProjection &&
+      message.submissionId &&
+      message.submissionId !== submissionId
+    ) {
       return false
     }
 

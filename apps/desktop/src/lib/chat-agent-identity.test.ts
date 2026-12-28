@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopAgentRoster } from '@/global'
 
-import { agentNameWithMachine, resolveChatAgent } from './chat-agent-identity'
+import { agentNameWithMachine, resolveChatAgent, resolveChatTabAgent } from './chat-agent-identity'
 
 const LOCAL_DEFAULT = {
   display_name: 'Hermes',
@@ -72,6 +72,73 @@ describe('resolveChatAgent', () => {
     })
 
     expect(agent).toEqual({ connectionId: null, profile: 'default', title: 'Hermes' })
+  })
+})
+
+describe('resolveChatTabAgent', () => {
+  it('resolves a listed session row just like resolveChatAgent', () => {
+    const agent = resolveChatTabAgent({
+      activeConnectionId: 'alpha',
+      fallbackOwner: { connectionId: 'alpha', profile: 'default' },
+      profiles: [LOCAL_DEFAULT],
+      roster: ROSTER,
+      sessionId: 'remote-chat',
+      sessions: [CHAT]
+    })
+
+    expect(agent).toEqual({ connectionId: 'beta', profile: 'default', title: 'Beta Hermes' })
+  })
+
+  it('falls back to the provided owner route and targetProfile when no row is listed', () => {
+    const agent = resolveChatTabAgent({
+      activeConnectionId: 'alpha',
+      fallbackOwner: { connectionId: 'beta', profile: 'router', targetProfile: 'agent-b' },
+      profiles: [LOCAL_DEFAULT],
+      roster: {
+        ...ROSTER,
+        agents: [
+          ...ROSTER.agents,
+          {
+            connectionId: 'beta',
+            connectionKind: 'ssh',
+            connectionLabel: 'Beta',
+            handle: 'agent-b-beta',
+            profile: 'agent-b',
+            profileMetadata: { title: 'Agent B' }
+          }
+        ]
+      },
+      sessionId: 'draft-tile',
+      sessions: []
+    })
+
+    expect(agent).toEqual({ connectionId: 'beta', profile: 'agent-b', title: 'Agent B' })
+  })
+
+  it('distinguishes same-named default profiles across connections on fallback', () => {
+    const agent = resolveChatTabAgent({
+      activeConnectionId: 'alpha',
+      fallbackOwner: { connectionId: 'beta', profile: 'default' },
+      profiles: [LOCAL_DEFAULT],
+      roster: ROSTER,
+      sessionId: null,
+      sessions: []
+    })
+
+    expect(agent).toEqual({ connectionId: 'beta', profile: 'default', title: 'Beta Hermes' })
+  })
+
+  it('returns null when neither a listed row nor a fallback owner exists', () => {
+    expect(
+      resolveChatTabAgent({
+        activeConnectionId: 'alpha',
+        fallbackOwner: null,
+        profiles: [LOCAL_DEFAULT],
+        roster: ROSTER,
+        sessionId: 'missing-chat',
+        sessions: []
+      })
+    ).toBeNull()
   })
 })
 

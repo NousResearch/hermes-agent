@@ -9,8 +9,16 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
-import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { $activeGatewayProfile, $newChatProfile, $newChatRoute, $profiles } from '@/store/profile'
+import {
+  $connection,
+  $cronSessions,
+  $gatewayState,
+  $messagingSessions,
+  $sessions,
+  $unreadFinishedSessionIds
+} from '@/store/session'
+import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeCwdSession } from '@/test/session-info'
@@ -21,7 +29,7 @@ import { agentKey, type SimplifiedAgent } from '../use-simplified-agents'
 import { useNewAgentOffers } from './new-agent-offers'
 import { PortalAgentGroups } from './portal-agent-groups'
 import { PortalAgentProjects } from './portal-agent-projects'
-import { PortalChatTabMark } from './portal-live-mark'
+import { PortalChatTabMark, PortalChatTabStatus } from './portal-live-mark'
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { clearTypeTransitions } from './portal-type-label'
 
@@ -58,7 +66,14 @@ beforeEach(() => {
   } as never)
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
+  $profiles.set([])
+  $activeGatewayProfile.set('default')
+  $newChatProfile.set(null)
+  $newChatRoute.set(null)
+  $cronSessions.set([])
+  $messagingSessions.set([])
   $sessions.set([])
+  $sessionTiles.set([])
   $subagentsBySession.set({})
   $unreadFinishedSessionIds.set([])
 })
@@ -70,7 +85,14 @@ afterEach(() => {
   setInterfaceMode('simple')
   $portalAgentProjects.set({})
   $portalProjectExpanded.set({})
+  $profiles.set([])
+  $activeGatewayProfile.set('default')
+  $newChatProfile.set(null)
+  $newChatRoute.set(null)
+  $cronSessions.set([])
+  $messagingSessions.set([])
   $sessions.set([])
+  $sessionTiles.set([])
   $subagentsBySession.set({})
   $unreadFinishedSessionIds.set([])
   $fleetRoster.set(null)
@@ -436,5 +458,152 @@ describe('chat tab live mark', () => {
 
     expect(mark?.dataset.state).toBe('unread')
     expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
+  })
+})
+
+describe('multi-agent tab identity', () => {
+  const MULTI_PROFILES = [
+    {
+      display_name: 'Agent A',
+      has_env: false,
+      is_default: true,
+      model: null,
+      name: 'default',
+      path: '/profiles/default',
+      provider: null,
+      skill_count: 0
+    },
+    {
+      display_name: 'Agent B',
+      has_env: false,
+      is_default: false,
+      model: null,
+      name: 'agent-b',
+      path: '/profiles/agent-b',
+      provider: null,
+      skill_count: 0
+    }
+  ]
+
+  const MULTI_ROSTER = {
+    agents: [
+      {
+        connectionId: 'studio',
+        connectionKind: 'ssh',
+        connectionLabel: 'Studio',
+        handle: 'default-studio',
+        profile: 'default',
+        profileMetadata: { title: 'Agent A' }
+      },
+      {
+        connectionId: 'studio',
+        connectionKind: 'ssh',
+        connectionLabel: 'Studio',
+        handle: 'agent-b-studio',
+        profile: 'agent-b',
+        profileMetadata: { title: 'Agent B' }
+      }
+    ],
+    primaryConnectionId: 'studio',
+    sources: [{ connectionId: 'studio', kind: 'ssh', label: 'Studio', reachable: true }]
+  }
+
+  const renderTab = (storedSessionId: null | string) =>
+    render(
+      <RootTooltipProvider>
+        <PortalChatTabMark storedSessionId={storedSessionId} />
+        <span data-testid="tab-status">
+          <PortalChatTabStatus storedSessionId={storedSessionId} />
+        </span>
+      </RootTooltipProvider>
+    )
+
+  it('keeps an idle tab unmarked and silent in a single-agent setup', () => {
+    $profiles.set([MULTI_PROFILES[0]])
+    $sessions.set([
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'solo-idle', profile: 'default', title: 'Solo' })
+    ])
+
+    const { container, getByTestId } = renderTab('solo-idle')
+
+    expect(container.querySelector('[data-slot="portal-chat-tab-agent"]')).toBeNull()
+    expect(container.querySelector('.portal-row-mark')).toBeNull()
+    expect(getByTestId('tab-status').textContent).toBe('')
+  })
+
+  it('shows the agent orb and announces the agent name on an idle tab when 2+ agents exist', () => {
+    $profiles.set(MULTI_PROFILES)
+    $fleetRoster.set(MULTI_ROSTER as never)
+    $sessions.set([
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'multi-idle', profile: 'agent-b', title: 'Chat B' })
+    ])
+
+    const { container, getByTestId } = renderTab('multi-idle')
+    const agent = container.querySelector<HTMLElement>('[data-slot="portal-chat-tab-agent"]')
+
+    expect(agent).not.toBeNull()
+    expect(agent?.querySelector('[data-slot="agent-orb"]')).not.toBeNull()
+    expect(container.querySelector('.portal-row-mark')).toBeNull()
+    expect(getByTestId('tab-status').textContent).toBe('Agent B')
+  })
+
+  it('shows both live status mark and agent orb on a working tab and announces both', () => {
+    $profiles.set(MULTI_PROFILES)
+    $fleetRoster.set(MULTI_ROSTER as never)
+    $sessions.set([
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'multi-work', profile: 'agent-b', title: 'Chat B' })
+    ])
+    publishSessionState('rt-multi-work', { ...createClientSessionState('multi-work'), busy: true })
+
+    const { container, getByTestId } = renderTab('multi-work')
+
+    expect(container.querySelector<HTMLElement>('.portal-row-mark')?.dataset.state).toBe('working')
+    expect(container.querySelector('[data-slot="portal-chat-tab-agent"] [data-slot="agent-orb"]')).not.toBeNull()
+    expect(getByTestId('tab-status').textContent).toContain('Agent B')
+    expect(getByTestId('tab-status').textContent).toContain('Session running')
+  })
+
+  it('shows both unread dot and agent orb on an unread finished tab', () => {
+    $profiles.set(MULTI_PROFILES)
+    $fleetRoster.set(MULTI_ROSTER as never)
+    $sessions.set([
+      makeCwdSession('/repo', { connection_id: 'studio', id: 'multi-unread', profile: 'agent-b', title: 'Chat B' })
+    ])
+    $unreadFinishedSessionIds.set(['multi-unread'])
+
+    const { container, getByTestId } = renderTab('multi-unread')
+
+    expect(container.querySelector<HTMLElement>('.portal-row-mark')?.dataset.state).toBe('unread')
+    expect(container.querySelector('[data-slot="portal-chat-tab-agent"] [data-slot="agent-orb"]')).not.toBeNull()
+    expect(getByTestId('tab-status').textContent).toContain('Agent B')
+    expect(getByTestId('tab-status').textContent).toContain('Finished — unread')
+  })
+
+  it('resolves an unlisted draft tile owner route', () => {
+    $profiles.set(MULTI_PROFILES)
+    $fleetRoster.set(MULTI_ROSTER as never)
+    $sessionTiles.set([
+      {
+        dir: 'center',
+        ownerRoute: { connectionId: 'studio', profile: 'agent-b' },
+        storedSessionId: 'draft-tile-b'
+      }
+    ])
+
+    const { container, getByTestId } = renderTab('draft-tile-b')
+
+    expect(container.querySelector('[data-slot="portal-chat-tab-agent"] [data-slot="agent-orb"]')).not.toBeNull()
+    expect(getByTestId('tab-status').textContent).toBe('Agent B')
+  })
+
+  it('resolves a fresh main workspace draft from $newChatRoute', () => {
+    $profiles.set(MULTI_PROFILES)
+    $fleetRoster.set(MULTI_ROSTER as never)
+    $newChatRoute.set({ connectionId: 'studio', profile: 'agent-b' })
+
+    const { container, getByTestId } = renderTab(null)
+
+    expect(container.querySelector('[data-slot="portal-chat-tab-agent"] [data-slot="agent-orb"]')).not.toBeNull()
+    expect(getByTestId('tab-status').textContent).toBe('Agent B')
   })
 })

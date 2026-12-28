@@ -595,14 +595,13 @@ const syncWorkspaceTitle = () => {
                 }
               />
             )
-          : selected
-            ? () => <PortalChatTabMark storedSessionId={selected} />
-            : undefined
+          : () => <PortalChatTabMark storedSessionId={selected} />
         : () => <SessionStatusDot botChatTab={botChatTab} session={stored} storedSessionId={selected} />,
       // The spoken twin of that mark: a screen reader hears working /
-      // needs-input / unread from the tab itself, not just the sidebar row.
+      // needs-input / unread (and the owning agent in multi-agent setups) from
+      // the tab itself, not just the sidebar row.
       tabDescription:
-        $portalShell.get() && !botChatTab && selected
+        $portalShell.get() && !botChatTab
           ? () => <PortalChatTabStatus storedSessionId={selected} />
           : undefined,
       // A draft's name lives in its composer, not in any session row, so the

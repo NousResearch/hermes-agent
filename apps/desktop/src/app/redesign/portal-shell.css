@@ -1188,6 +1188,17 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   block-size: 0.8125rem;
 }
 
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] .portal-chat-tab-agent {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] .portal-row-mark + .portal-chat-tab-agent {
+  margin-inline-start: 0.25rem;
+}
+
 /* The leading tool icon keeps its 16px inset from the tab's edge (12px padding + 4px) so the wider
    padding leaves the icon lane — and the × the side-panel strip swaps over it — where it was. */
 :root[data-shell='portal']

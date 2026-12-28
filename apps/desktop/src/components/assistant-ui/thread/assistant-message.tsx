@@ -101,7 +101,7 @@ import { $connectionsRegistry, registryConnectionKind } from '@/store/connection
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
+import { startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
@@ -1322,6 +1322,14 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   return textButton(className, () => (block ? runBillingRecovery(block) : requestBillingSettings()), label)
 }
 
+/** The agent and machine a chat belongs to, as provider setup takes them. */
+function chatOwnerScope(connectionId: null | string | undefined, ownerProfile: null | string | undefined) {
+  const key = normalizeProfileKey(ownerProfile)
+  const profile = key === 'default' ? undefined : key
+
+  return connectionId !== undefined ? { connectionId, profile: profile ?? null } : profile
+}
+
 // One renderer per action (Error System Overhaul action table → the app's existing handlers).
 const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) => ReactNode> = {
   switch_to_model: ({ className, surface }) => {
@@ -1367,22 +1375,20 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
         to={updateApiKeyRoute(surface)}
       />
     ) : null,
-  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
-    if (!isOAuthReauthSurface(surface)) {
-      return null
-    }
-
-    const key = normalizeProfileKey(ownerProfile)
-    const profile = key === 'default' ? undefined : key
-    const scope =
-      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
-
-    return textButton(
+  set_up_provider: ({ className, copy, ownerConnectionId, ownerProfile }) =>
+    textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, scope),
-      copy.errorSignInAgain(surface.providerLabel || surface.provider)
-    )
-  },
+      () => startManualOnboarding(null, chatOwnerScope(ownerConnectionId, ownerProfile)),
+      copy.errorProviderMissing.action
+    ),
+  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) =>
+    isOAuthReauthSurface(surface)
+      ? textButton(
+          className,
+          () => startManualProviderOAuth(surface.provider, chatOwnerScope(ownerConnectionId, ownerProfile)),
+          copy.errorSignInAgain(surface.providerLabel || surface.provider)
+        )
+      : null,
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
   connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
     inRouter ? (

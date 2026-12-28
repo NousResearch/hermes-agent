@@ -257,6 +257,9 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
     if reason in ("invalid_provider", "persistent_rejected") and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
         surface["message"] = error_text
+    if result.get("provider_missing") is True:
+        # No provider was ever set up: a client offers setup, not a fix for a key nobody entered.
+        surface["provider_missing"] = True
     if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
         # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.
         surface["auth_kind"] = "oauth"

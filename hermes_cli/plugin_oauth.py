@@ -873,11 +873,11 @@ class PluginOAuth:
         from agent.secret_scope import UnscopedSecretError
         from hermes_cli.auth_constants import AuthError
         from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
-        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_cli.plugin_sdk.policy import owner_profile_scope
         from hermes_sdk import OAuthError
 
         failure: OAuthError
-        with _plugin_home_scope(self._home()):
+        with owner_profile_scope(self._home()):
             try:
                 return action(self._slot(oauth_id))
             except ProviderNotSignedIn as exc:

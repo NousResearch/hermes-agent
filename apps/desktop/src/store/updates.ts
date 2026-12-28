@@ -1304,6 +1304,10 @@ async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollS
  *  backend (which may have restarted and lost track of the process) says about it. */
 const updateProgress = (polled: BackendPollStatus): string => [polled.lines.length, ...polled.lines.slice(-20)].join('\n')
 
+/** A running update that may print nothing new for a while. The marker is reported held only while the
+ *  updater still gets somewhere: electron/ssh-machine-updating.ts ends a stalled one. */
+const isLiveWait = (polled: BackendPollStatus): boolean => Boolean(polled.waiting_for_idle || polled.update_marker_held)
+
 const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
   Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
 
@@ -1355,8 +1359,7 @@ async function followBackendUpdate(
     ingestBackendWaitStatus(last)
 
     if (last.running || last.cancelling) {
-      // A held machine-wide marker proves a live updater, however long it takes.
-      if (last.waiting_for_idle || last.update_marker_held) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
+      if (isLiveWait(last)) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
       continue
     }
 

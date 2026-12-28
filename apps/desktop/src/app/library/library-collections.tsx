@@ -44,7 +44,7 @@ export function useItemImageSrc(
 
     setState({ failed: false, src: '' })
     const owner = connectionId ? { connectionId, profile } : undefined
-    resolveMediaDisplaySrc(item.value, owner, undefined, intent).then(
+    resolveMediaDisplaySrc(item.value, owner, item.sessionId, intent).then(
       src => live && setState({ failed: !src, src }),
       () => live && setState({ failed: true, src: '' })
     )
@@ -52,7 +52,7 @@ export function useItemImageSrc(
     return () => {
       live = false
     }
-  }, [connectionId, intent, item.value, profile])
+  }, [connectionId, intent, item.sessionId, item.value, profile])
 
   return state
 }

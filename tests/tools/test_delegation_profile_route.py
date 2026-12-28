@@ -619,3 +619,10 @@ def test_profile_child_gets_only_tools_both_the_parent_and_the_profile_have(two_
     assert not {"crm", "spotify"} & set(toolsets)
 
     assert build(platform_toolsets={"cli": []})[0] == set()
+
+    parent.enabled_toolsets = ["mcp-file", "mcp-crm"]  # MCP servers; the first shares its name with a built-in toolset
+    tools, toolsets, _ = build(platform_toolsets={"cli": ["file", "crm"]})
+    assert not {"write_file", "read_file"} & tools and {"mcp-file", "mcp-crm"} <= set(toolsets)
+
+    parent.enabled_toolsets = ["all"]
+    assert build(platform_toolsets={"cli": ["web", "no_mcp"]})[0] == {"web_search", "web_extract"}

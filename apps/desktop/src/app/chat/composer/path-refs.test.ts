@@ -53,6 +53,22 @@ describe('pathifyRefs', () => {
   it('leaves an email alone', () => {
     expect(pathifyRefs('mail me at brooklyn@nous.dev/x')).toBe('mail me at brooklyn@nous.dev/x')
   })
+
+  it('leaves paths inside an inline code span literal', () => {
+    const text = 'run `ansible-playbook -e @vault/secrets.yml` now'
+
+    expect(pathifyRefs(text)).toBe(text)
+  })
+
+  it('leaves paths inside a fenced code block literal', () => {
+    const text = '```\ncd ~/dev && ansible-playbook -e @vault/secrets.yml\n```'
+
+    expect(pathifyRefs(text)).toBe(text)
+  })
+
+  it('still promotes a bare path next to a code span', () => {
+    expect(pathifyRefs('`@scope/name` then @src/main.ts')).toBe('`@scope/name` then @file:`src/main.ts`')
+  })
 })
 
 describe('chipTypedPathOnSpace', () => {
@@ -88,5 +104,12 @@ describe('chipTypedPathOnSpace', () => {
     const { event } = spaceOn('look at @folder:`apps/desktop`')
 
     expect(chipTypedPathOnSpace(event)).toBe(false)
+  })
+
+  it('does not chip a path typed inside a code span', () => {
+    const { editor, event } = spaceOn('run `ansible -e @vault/secrets.yml')
+
+    expect(chipTypedPathOnSpace(event)).toBe(false)
+    expect(editor.querySelector('[data-ref-text]')).toBeNull()
   })
 })

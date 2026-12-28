@@ -287,6 +287,9 @@ test('macOS close-to-tray leaves fullscreen before hiding, so no empty Space is 
     // Hiding now would strand the fullscreen Space: wait for the exit.
     expect(main.fullScreen).toBe(false)
     expect(main.visible).toBe(true)
+    // So does a second close during the exit, though isFullScreen() already reads false.
+    expect(main.close().preventDefault).toHaveBeenCalled()
+    expect(main.visible).toBe(true)
     main.emit('leave-full-screen')
     expect(main.visible).toBe(false)
 

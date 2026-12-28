@@ -674,6 +674,65 @@ class TestGatewayRedeliverySweep:
             await connector.stop()
 
     @pytest.mark.asyncio
+    async def test_repeated_local_flood_windows_leave_a_final_reply_due(self, monkeypatch):
+        """#176459: another send can re-arm the chat window every time this reply comes due."""
+        from gateway.config import Platform, PlatformConfig
+        from plugins.platforms.telegram.adapter import TelegramAdapter
+
+        now = time.time()
+        monkeypatch.setattr(time, "time", lambda: now)
+        adapter = TelegramAdapter(PlatformConfig(enabled=True, token="test-token", typing_indicator=False))
+        adapter._rich_send_disabled = True
+        adapter._bot = MagicMock()
+        adapter._bot.send_message = AsyncMock(return_value=MagicMock(message_id=42))
+        cooldown = 8.0
+        monkeypatch.setattr(adapter, "_send_flood_cooldown_remaining", lambda _: cooldown)
+        runner = self._runner()
+        runner.adapters = {Platform.TELEGRAM: adapter}
+        runner._schedule_flood_redelivery = MagicMock()  # drive each deadline ourselves
+        _record(platform="telegram", session_key="agent:main:telegram:dm:123", chat_id="123", thread_id=None)
+        dl.mark_failed("ob-1", "flood_control:8")
+        delay = cooldown
+        for _ in range(dl.MAX_ATTEMPTS):
+            [retry] = dl.pending_retries()
+            due = retry["not_before"]
+            assert dl.sweep_failed_for_runtime("telegram", now=due - 0.1) == []
+            now = due
+            assert await runner._redeliver_failed_obligations_for_platform(Platform.TELEGRAM) == 0
+            assert _row("ob-1")["attempts"] == 0
+            next_delay = dl.pending_retries()[0]["not_before"] - now
+            assert delay < next_delay <= dl.FLOOD_RETRY_DEFAULT_SECONDS
+            delay = next_delay
+        adapter._bot.send_message.assert_not_awaited()
+        assert runner._schedule_flood_redelivery.call_count == dl.MAX_ATTEMPTS
+        now = dl.pending_retries()[0]["not_before"]
+        cooldown = None
+        assert await runner._redeliver_failed_obligations_for_platform(Platform.TELEGRAM) == 1
+        assert await runner._redeliver_failed_obligations_for_platform(Platform.TELEGRAM) == 0
+        adapter._bot.send_message.assert_awaited_once()
+        assert _row("ob-1")["state"] == "delivered" and _row("ob-1")["attempts"] == 1
+        assert dl.pending_retries() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("raw, attempts", [
+        ({"local_flood": True}, 0), (None, 1), ({"never_sent": True}, 1),
+        ({"local_flood": True, "partial_overflow": True}, 1), ({"local_flood": True, "delivery_uncertain": True}, 1),
+    ])
+    async def test_boot_refunds_only_a_local_flood_before_dispatch(self, raw, attempts):
+        from gateway.platforms.base import SendResult
+
+        _record()
+        _orphan("ob-1")
+        adapter = self._adapter()
+        adapter.send.return_value = SendResult(success=False, error="flood_control:185", retry_after=185, raw_response=raw)
+        runner = self._runner(adapter)
+        runner._schedule_flood_redelivery = MagicMock()
+        before = time.time()
+        assert await runner._redeliver_pending_obligations() == 0
+        assert _row("ob-1")["attempts"] == attempts
+        assert dl.pending_retries()[0]["not_before"] >= before + 185
+
+    @pytest.mark.asyncio
     async def test_runtime_failed_redelivery_clears_resume_before_send(self):
         from gateway.config import Platform
 

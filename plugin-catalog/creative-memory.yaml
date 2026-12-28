@@ -1,8 +1,8 @@
 name: creative-memory
 title: Creative Memory
 repo: https://github.com/elfvvv10/creative-memory-mcp
-sha: 7aca815b58151623081f214369fbc51b5ee04b69
-version: "0.3.4"
+sha: 179cce26d060522e6a75ab8a2e321c85c09fcb13
+version: "0.3.5"
 description: >-
   A working memory for music producers. Gives your AI agent a long-term memory over a folder of
   markdown notes — track dashboards, session capture and wrap-ups, cross-track patterns,
@@ -11,14 +11,14 @@ description: >-
   the markdown vault folder you point it at (CREATIVE_MEMORY_VAULT_PATH); no telemetry, no
   network calls in the server, no credentials, no shell commands. `uv run` fetches the declared
   Python dependency mcp>=1.0.0,<2 from PyPI on first launch if it is not cached. Note writes stay
-  off until you set CREATIVE_MEMORY_READ_ONLY=false; each note write saves a .md.bak copy first,
-  and the three session-bookkeeping tools still write small state files under meta/ in read-only
-  mode (documented in the README).
+  off until you set CREATIVE_MEMORY_READ_ONLY=false; each note overwrite requires a successful
+  .md.bak backup first (the write is refused if backup fails), and the three session-bookkeeping
+  tools still write small state files under meta/ in read-only mode (documented in the README).
 maintainer: "Andrew Haynes <elfvvv10@protonmail.com>"
 tier: community
 category: memory
 requires_hermes: ">=0.22.6"
-docs_url: https://github.com/elfvvv10/creative-memory-mcp/blob/7aca815b58151623081f214369fbc51b5ee04b69/README.md
+docs_url: https://github.com/elfvvv10/creative-memory-mcp/blob/179cce26d060522e6a75ab8a2e321c85c09fcb13/README.md
 readme: true
 platforms:
   - linux

@@ -182,6 +182,18 @@ def test_restart_interrupts_only_a_gateway_whose_own_install_was_deleted(monkeyp
     assert restarts == []
 
     shutil.rmtree(root)
+    monkeypatch.setattr(gw, "_restart_all", lambda *a: restarts.append(a))
+    with pytest.raises(SystemExit):  # --all also restarts gateways whose files are fine
+        gw._cmd_restart(SimpleNamespace(all=True, system=False, force=False, interrupt=False))
+    healthy = tmp_path / "healthy"
+    healthy.mkdir()
+    with monkeypatch.context() as two:  # a second busy gateway this restart also takes down
+        two.setattr("hermes_cli.gateway_lifecycle_guards._candidate_homes",
+                    lambda system=False: [gw.get_hermes_home(), healthy])
+        with pytest.raises(SystemExit):
+            gw._cmd_restart(args)
+    assert restarts == []
+
     gw._cmd_restart(args)
     assert len(restarts) == 1
     assert "install was deleted by an update" in capsys.readouterr().out

@@ -83,11 +83,12 @@ def refusal_lines(verb: str, homes: list[Path], *, flag_hint: str = f"hermes gat
     return []
 
 
-def _answering_install_gone(homes: list[Path]) -> bool:
-    """Whether the gateway ``refusal_lines`` named (the first that answers) lost its install tree."""
+def _only_deleted_installs_busy(homes: list[Path]) -> bool:
+    """Whether every gateway among ``homes`` with live work lost its own install tree."""
     from hermes_cli.gateway_owner_install import owner_install_gone
 
-    return next((owner_install_gone(home) for home in homes if live_work(home) is not None), False)
+    busy = [home for home in homes if refusal_lines("restart", [home])]
+    return bool(busy) and all(owner_install_gone(home) for home in busy)
 
 
 def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> list[str]:
@@ -136,7 +137,8 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
             return
         print(f"  Cancelled: the gateway was not {'stopped' if verb == 'stop' else 'restarted'}.")
         sys.exit(1)
-    if verb == "restart" and not profile and _answering_install_gone(homes):
+    # Never for --all: it also restarts gateways this look does not cover, whose files are fine.
+    if verb == "restart" and not profile and not getattr(args, "all", False) and _only_deleted_installs_busy(homes):
         print_warning(lines[0].replace("Refusing to restart the gateway",
                                        "The running gateway's install was deleted by an update, so its "
                                        "sessions cannot finish; restarting it"))

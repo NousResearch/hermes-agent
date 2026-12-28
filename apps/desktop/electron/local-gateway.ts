@@ -271,7 +271,11 @@ export async function ensureLocalGateway(
   let payload = parseGatewayEnsureOutput(result)
   const installGone = () => payload.owner_install_gone === true && (payload.state === 'ready' || isRestartWait(payload))
   const gone = installGone()
-  const stale = restartStale && (gone || (result.code === 0 && payload.state === 'ready')) ? staleGatewayCode(payload) : null
+
+  // A deleted install is reason enough: a rebuilt package keeps its commit, and some builds cannot name one.
+  const stale = !restartStale ? null
+    : gone ? { gateway: payload.endpoint.code_sha || 'unknown', client: payload.client_code_sha || 'unknown' }
+      : result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
   // take whatever answers the re-ensure.

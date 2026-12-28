@@ -37,6 +37,22 @@ test('an owner whose install was deleted is restarted on every dial and never at
   expect((await dial()).gatewayEndpoint.instance_id).toBe('new')
 })
 
+// The commit cannot tell a deleted owner apart: a rebuilt package keeps it, and some builds have none.
+test.each([['same', 'same'], [null, null], [null, 'new'], ['old', null]])('a deleted owner is replaced whatever the commits say (%s, %s)', async (gateway, client) => {
+  for (const state of [{ state: 'ready' }, { state: 'draining', reason_code: 'restart_wait' }]) {
+    let payload: Record<string, unknown> = { ...state, endpoint: { ...endpoint, code_sha: gateway }, owner_install_gone: true }
+    let restarts = 0
+
+    const restartStale = createStaleGatewayRestarter(async () => {
+      restarts += 1
+      payload = { state: 'ready', endpoint: { ...endpoint, instance_id: 'new', code_sha: client } }
+    }, () => undefined)
+
+    const attached = await ensureLocalGateway(async () => ({ code: 0, stdout: JSON.stringify({ ...payload, client_code_sha: client }) }), undefined, restartStale)
+    expect([attached.gatewayEndpoint.instance_id, restarts]).toEqual(['new', 1])
+  }
+})
+
 test('the logged restart reason keeps the refusal, not only a later startup hint', () => {
   const stdout = '✗ Refusing to restart the gateway: 1 live session(s) would be interrupted.\n  • chat turn\n'
 

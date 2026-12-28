@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 from typing import Callable, Optional
 
+from gateway.restart import is_gateway_supervisor_process
 from gateway.restart_launch import plan_detached_restart
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.gateway_owner_install import install_gone
@@ -38,7 +39,9 @@ async def package_gone_watcher(runner, root: Path, *, poll_s: float = POLL_S,
                                can_relaunch: Callable[[], bool] = _can_relaunch,
                                max_polls: Optional[int] = None) -> None:
     """Request one restart-when-idle after ``_CONFIRMATIONS`` consecutive reads. ``max_polls`` bounds tests.
-    A restart that could not launch its helper clears the request, and the next poll asks again."""
+    A restart that could not launch its helper clears the request, and the next poll asks again. A
+    supervisor that restarts this process gets the restart, as with ``/restart``: no second copy."""
+    via_service = is_gateway_supervisor_process()
     seen = polls = 0
     while getattr(runner, "_running", False) and (max_polls is None or polls < max_polls):
         polls += 1
@@ -47,7 +50,7 @@ async def package_gone_watcher(runner, root: Path, *, poll_s: float = POLL_S,
                 and await asyncio.to_thread(can_relaunch)):
             logger.error("The app package this gateway runs from was deleted by an update; restarting from "
                          "the installed version once idle")
-            runner.request_restart(detached=True, via_service=False)
+            runner.request_restart(detached=not via_service, via_service=via_service)
         await asyncio.sleep(poll_s)
 
 

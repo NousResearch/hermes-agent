@@ -497,6 +497,9 @@ function activateSharedPrimary(
 }
 
 async function openSecondary(entry: Secondary, wake = false): Promise<void> {
+  if (g.secondaries.get(entry.scope) !== entry) {
+    return
+  }
   const desktop = window.hermesDesktop
 
   const reauthError = g.reauthFailures.get(entry.scope)?.error
@@ -536,6 +539,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
         const { reconcileBusyStatesOnReconnect, resetRouteOwnedTileRuntimeBindings, resetTileRuntimeBindings } =
           await import('@/store/session-states')
 
+        if (g.secondaries.get(entry.scope) !== entry) {
+          return
+        }
         const scope = { connectionId: entry.connectionId || 'local', profile: entry.profile }
 
         // Only the window's ambient gateway carries un-owned tiles and the main
@@ -577,6 +583,10 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
             `Timed out connecting to profile "${entry.profile}"`
           )
 
+    // The descriptor or ticket can arrive after retirement or a same-scope replacement.
+    if (g.secondaries.get(entry.scope) !== entry) {
+      return
+    }
     entry.connection = conn
 
     const wsDeps =
@@ -590,6 +600,9 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
           : desktop
 
     const wsUrl = await mintSecondaryWsUrl(entry, wake, wsDeps, conn)
+    if (g.secondaries.get(entry.scope) !== entry) {
+      return
+    }
 
     try {
       entry.unansweredRequest = false
@@ -603,6 +616,10 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       throw error
     }
 
+    if (g.secondaries.get(entry.scope) !== entry) {
+      entry.gateway.close('dial finished after the route was disposed')
+      return
+    }
     entry.lastOpenedAt = Date.now()
     // A fresh socket owes nothing to a previous socket's missed pings.
     entry.livenessProbeFailures = 0
@@ -634,9 +651,14 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 
   try {
     await pending
-    noteSecondaryCloudOutcome(entry, null)
+    if (g.secondaries.get(entry.scope) === entry) {
+      noteSecondaryCloudOutcome(entry, null)
+    }
   } catch (error) {
-    if (parksUntilSignIn(error) && g.secondaries.get(entry.scope) === entry) {
+    if (g.secondaries.get(entry.scope) !== entry) {
+      throw error
+    }
+    if (parksUntilSignIn(error)) {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
       entry.wantOpen = false
       clearTimer(entry)
@@ -722,7 +744,8 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
 function scheduleReconnect(entry: Secondary): void {
   // The keeper never starts This device. An existing local route still gets the slow retry.
   const localRetryAt = entry.connectionId === LOCAL_CONNECTION_ID ? entry.stallRetryAt : null
-  if (entry.gateway.signedOut || entry.reconnecting || entry.reconnectTimer !== null || (!entry.wantOpen && localRetryAt === null)) {
+  if (g.secondaries.get(entry.scope) !== entry || entry.gateway.signedOut || entry.reconnecting ||
+      entry.reconnectTimer !== null || (!entry.wantOpen && localRetryAt === null)) {
     return
   }
 
@@ -732,6 +755,9 @@ function scheduleReconnect(entry: Secondary): void {
   entry.reconnectAttempt += 1
   entry.reconnectTimer = setTimeout(() => {
     entry.reconnectTimer = null
+    if (g.secondaries.get(entry.scope) !== entry) {
+      return
+    }
     if (localRetryAt !== null) { reviveDueStallPark(entry) }
     void reconnectSecondary(entry)
   }, delay)
@@ -761,6 +787,9 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
   try {
     await openSecondary(entry, wake)
   } catch (error) {
+    if (g.secondaries.get(entry.scope) !== entry) {
+      return
+    }
     // Failed retries restart cooldown so pollers cannot slip between ladder attempts.
     recordDialFailure(entry, error)
 
@@ -1839,15 +1868,16 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
  *  A request that threw (timeout, abort, drop, error reply) is never routine. */
 function disposeSecondary(entry: Secondary, reason: string, routine = false): void {
   retireConnectionSocket(entry.gateway) // even a parked entry leaves the map after this call
+  clearTimer(entry)
+  clearSecondaryLivenessReprobe(entry)
 
-  if (!entry.wantOpen) {
+  // A stall-parked route has wantOpen=false, but is still armed for a slow retry.
+  if (!entry.wantOpen && entry.stallRetryAt === null) {
     return
   }
 
-  entry.wantOpen = false
+  resetDialBudget(entry, false)
   entry.pendingConnectionRedial = false
-  clearTimer(entry)
-  clearSecondaryLivenessReprobe(entry)
   entry.offEvent()
   entry.offRequest()
   entry.offState()
@@ -1856,7 +1886,9 @@ function disposeSecondary(entry: Secondary, reason: string, routine = false): vo
   noteGatewaySocketState()
   // Release can re-enter disposal at refcount zero. wantOpen is already false,
   // and listeners are detached, so explicit teardown never rearms reconnect.
-  releaseTurnLeasesForScope(entry.scope)
+  if (g.secondaries.get(entry.scope) === entry) {
+    releaseTurnLeasesForScope(entry.scope)
+  }
 }
 
 // Invariant restore for every eviction path: if the active key names a

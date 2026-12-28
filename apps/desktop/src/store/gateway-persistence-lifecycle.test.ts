@@ -25,6 +25,7 @@ const {
   openGatewayForAgent,
   reconnectSecondaryGateways,
   requestGatewayForAgent,
+  retireLocalProfileGateways,
   setPrimaryGateway,
   setPrimaryGatewayConnection
 } = await import('./gateway')
@@ -266,6 +267,47 @@ it('retries an explicitly opened This device slowly after stalls without keeping
   await vi.advanceTimersByTimeAsync(60_000)
   expect(getConnectionFor).toHaveBeenCalledTimes(5)
   expect(liveSecondaryConnectionIds().has('local')).toBe(true)
+})
+
+it.each(['retired', 'replaced'] as const)('does not redial the old stall-parked local route after it is %s', async lifecycle => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.9)
+  getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
+  await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(getConnectionFor).toHaveBeenCalledTimes(4)
+
+  retireLocalProfileGateways('default')
+  getConnectionFor.mockResolvedValue(descriptor())
+  if (lifecycle === 'replaced') {
+    const replacement = openGatewayForAgent('local', 'default', { spawnPriority: 'foreground' })
+    await vi.advanceTimersByTimeAsync(0)
+    await replacement
+    expect(getConnectionFor).toHaveBeenCalledTimes(5)
+  }
+  await vi.advanceTimersByTimeAsync(60_000)
+
+  expect(getConnectionFor).toHaveBeenCalledTimes(lifecycle === 'replaced' ? 5 : 4)
+  expect(FakeWebSocket.instances).toHaveLength(lifecycle === 'replaced' ? 1 : 0)
+  expect(liveSecondaryConnectionIds().has('local')).toBe(lifecycle === 'replaced')
+})
+
+it('does not continue a slow local retry whose descriptor arrives after retirement', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0.9)
+  getConnectionFor.mockRejectedValue(new TimeoutError('Timed out connecting to profile "default"'))
+  await expect(ensureGatewayForAgent('local', 'default')).resolves.toBe(false)
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(getConnectionFor).toHaveBeenCalledTimes(4)
+
+  const pending = deferred<HermesConnection>()
+  getConnectionFor.mockReturnValueOnce(pending.promise)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(getConnectionFor).toHaveBeenCalledTimes(5)
+  retireLocalProfileGateways('default')
+  pending.resolve(descriptor())
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(window.hermesDesktop.getGatewayWsUrlFor).not.toHaveBeenCalled()
+  expect(FakeWebSocket.instances).toHaveLength(0)
 })
 
 it('coalesces overlapping maintenance and never resurrects a removed gateway when its dial finishes', async () => {

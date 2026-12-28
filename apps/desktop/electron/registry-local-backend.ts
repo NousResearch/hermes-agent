@@ -54,5 +54,10 @@ export function ensureRegistryLocalBackend(
     return deps.delegate(profile, { passive: opts.passive })
   }
 
-  return deps.dialForcedLocal(profileKey, localRoute.poolKey, { passive: opts.passive, retry: opts.authHost || opts.retryLocal })
+  // A confirmed This device mutation may retry after repair without waiting out an automatic
+  // start refusal. The dialer still enforces the passive no-start guard before considering retry.
+  return deps.dialForcedLocal(profileKey, localRoute.poolKey, {
+    passive: opts.passive,
+    retry: opts.thisDeviceOnly || opts.authHost || opts.retryLocal
+  })
 }

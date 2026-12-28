@@ -4,8 +4,9 @@
  *
  * Pins (`hermes.desktop.pinnedSessions`), composer drafts
  * (`hermes:composer-drafts:v4`, mirrored to v3), queued prompts
- * (`hermes.desktop.composerQueue.v1`) and interrupted sends
- * (`hermes:composer-outbox:v1:*`) are keyed by session id and re-asserted
+ * (`hermes.desktop.composerQueue.v1`), interrupted sends
+ * (`hermes:composer-outbox:v1:*`) and unsettled pending submissions
+ * (`hermes.desktop.pendingSubmissions.v2:*`) are keyed by session id and re-asserted
  * or probed at boot. When a session is removed from state.db (retention purge,
  * manual delete, another surface pruning it), those keys go stale: nothing
  * ever drops them, so every boot re-requests the dead ids and the gateway
@@ -26,6 +27,7 @@ import { clearSessionDraft, isFreshDraftScope, stashedDraftScopes } from '@/stor
 import { dropInterruptedSends, interruptedSendScopes } from '@/store/composer-outbox'
 import { $queuedPromptsBySession, clearQueuedPrompts } from '@/store/composer-queue'
 import { $pinnedSessionIds, dropPinnedSession } from '@/store/layout'
+import { dropPendingSubmissions, journaledPendingSessions } from '@/store/pending-submissions'
 import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
@@ -151,6 +153,13 @@ function collectCandidates(): string[] {
     }
   }
 
+  // An unsettled send is re-read from its owner on every gateway open; a settled one expires by itself.
+  for (const session of journaledPendingSessions()) {
+    if (!covered.has(session) && !isFreshDraftScope(session)) {
+      candidates.add(session)
+    }
+  }
+
   return [...candidates].filter(id => {
     const expiresAt = alive.get(id)
 
@@ -187,6 +196,7 @@ function dropDeadId(id: string): void {
   }
 
   dropInterruptedSends(id)
+  dropPendingSubmissions([id])
 }
 
 async function sweepOnce(requireLoaded = true): Promise<void> {

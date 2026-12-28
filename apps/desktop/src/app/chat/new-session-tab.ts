@@ -2,7 +2,11 @@ import { atom } from 'nanostores'
 
 import type { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import { $workspaceMode, $workspaceNewSessionTarget, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
-import { type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
+import { $pendingPortalProjectForNewChat, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import { $newChatProfile, $newChatRoute, type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+
+import { mainChatOccupied } from '../open-session'
 
 import type { NewSessionSplitHandler } from './new-session-drag'
 import { frontUntouchedDraftTab } from './reuse-draft-tab'
@@ -91,6 +95,13 @@ export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void 
     return
   }
 
+  // With a chat in main no draft owns these any more: an agent picked for an earlier draft must not
+  // pull this tab away from the machine and agent the window has since moved to (#170832).
+  if (mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())) {
+    $newChatProfile.set(null)
+    $newChatRoute.set(null)
+  }
+
   if (pendingCreates.has(DEFAULT_TAB_KEY) || frontUntouchedDraftTab()) {
     return
   }
@@ -99,22 +110,37 @@ export function openNewSessionTab(openNewSessionTile: OpenNewSessionTile): void 
 }
 
 /**
- * A sidebar New chat that stacks a tab (an agent card's "+" while main holds a chat, or a center
- * drop): the same unlisted draft tab, single-flight per target like the tab-strip "+", so a
- * second click during a slow `session.create` does not open a twin.
+ * A sidebar New chat that stacks a tab (an agent card's, workspace's or project's "+" while main
+ * holds a chat, or a center drop): the same unlisted draft tab, single-flight per target like the
+ * tab-strip "+", and a blank tab this "+" already opened is fronted instead of stacking a twin
+ * (#173782). A drop names a strip slot, so it always creates there.
  *
- * A project's "+" is not latched: each click arms its own pending project claim before it gets
- * here, and only the create that carries a claim clears it, so a joined click would strand its
- * claim (a phantom "New chat" row), and folderless projects of one agent share a key.
+ * A project's "+" arms its own pending project claim on every click before it gets here, and only
+ * the create that carries a claim clears it: a click that joins a create or goes back to a blank
+ * tab disarms its claim itself, or a phantom "New chat" row stays behind.
  */
-export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, target?: TabTarget): void {
+export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, target: TabTarget = {}): void {
   const create = () => openNewSessionTile('center', { ...target, listed: false })
+  const claim = target.claimPendingProject ? $pendingPortalProjectForNewChat.get() : null
 
-  if (target?.claimPendingProject) {
+  if (target.claimPendingProject && !claim) {
     void create()
 
     return
   }
 
-  singleFlight(newSessionTabKey(target), create)
+  const placed = target.anchor !== undefined || target.before !== undefined
+  // Folderless projects of one agent share everything but the project.
+  const key = claim ? `${newSessionTabKey(target)}:${claim.projectId}` : newSessionTabKey(target)
+  const pending = pendingCreates.get(key)
+
+  if (!pending && (placed || !frontUntouchedDraftTab({ ...target, projectId: claim?.projectId }))) {
+    singleFlight(key, create)
+
+    return
+  }
+
+  if (claim) {
+    void Promise.resolve(pending).finally(() => clearPendingPortalProjectNewChat(claim.id))
+  }
 }

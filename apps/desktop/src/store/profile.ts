@@ -542,13 +542,23 @@ function profilePickConnectionId(profile?: string): null | string {
   return null
 }
 
+// The owner a gateway switch in flight is moving to; null while none is.
+let switchingTo: null | { connectionId: null | string; profile: string } = null
+
+/** The profile a new chat nobody picked an owner for belongs to: the one the window is moving to
+ *  while a switch is in flight, else the active one. A clicked chat is painted before its gateway
+ *  switch lands, so the active profile can still be the previous chat's (#170832). */
+export function ambientNewChatProfile(): string {
+  return normalizeProfileKey(switchingTo?.profile ?? $activeGatewayProfile.get())
+}
+
 /**
  * The EXACT owner route the next new chat is created on, or null for the
  * legacy ambient path. An explicit agent route ($newChatRoute) wins; else,
  * whenever a registry source is live, the (connection, profile) pair is
  * derived from the source captured with the profile intent — falling back to
- * the source a profile pick would dial (an uncaptured intent), or to the
- * active source when there is no profile intent at all — so session.create,
+ * the source a profile pick would dial (an uncaptured intent), or, with no
+ * profile intent at all, to the source the window is on or moving to — so session.create,
  * the owner hint, the optimistic row and every later session-scoped RPC name
  * the same registry entry. A legacy profile-only activation yields null.
  */
@@ -568,7 +578,9 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   const connectionId = (
     (intentProfile
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
-      : activeGatewayConnectionId()) ?? ''
+      : switchingTo
+        ? switchingTo.connectionId
+        : activeGatewayConnectionId()) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -577,7 +589,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+    profile: normalizeProfileKey(intentProfile || ambientNewChatProfile())
   }
 }
 
@@ -891,6 +903,7 @@ export async function ensureGatewayProfile(
     return
   }
 
+  switchingTo = { connectionId: null, profile: target }
   $gatewaySwapTarget.set(target)
   gatewaySwitch = (async () => {
     // A Webapp tab routes on its cached served set, which predates a profile
@@ -953,6 +966,7 @@ export async function ensureGatewayProfile(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }
@@ -1147,6 +1161,7 @@ export async function ensureGatewayAgent(
   }
 
   suppressFailureDismissOnSwap = preserveFailureRetry === true
+  switchingTo = { connectionId: connection, profile: target }
 
   try {
     $gatewaySwapTarget.set(target)
@@ -1222,6 +1237,7 @@ export async function ensureGatewayAgent(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }

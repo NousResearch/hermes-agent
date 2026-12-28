@@ -1419,6 +1419,9 @@ export const jaOverrides = {
       authenticatedTitle: '認証済み',
       authenticatedMessage: (server, count) => `${server}: ツール ${count} 個`,
       authenticate: '認証',
+      signInKept: server => `${server} への以前のサインインを引き続き使用しています。`,
+      keepSignIn: '維持する',
+      signedOut: server => `${server} からサインアウトしました。`,
       noOutput: 'まだ出力がありません。',
       deepLinkTitle: 'MCP サーバーを追加しますか？',
       deepLinkDescription:
@@ -2971,6 +2974,9 @@ export const jaOverrides = {
     queueStuckTitle: 'キュー内のメッセージを送信できません',
     queueStuckBody:
       'キューに入れたターンの送信が繰り返し失敗しました。まだキューに残っています。もう一度送信してください。',
+    queueUnsavedTitle: 'キュー内のメッセージを保存できません',
+    queueUnsavedBody:
+      'キューに入れたメッセージをこのデバイスに保存できませんでした。メッセージは送信されますが、送信されるまで Hermes を開いたままにしてください。閉じるとメッセージは失われます。',
     queueDroppedTitle: 'キューのエントリを破棄しました',
     queueDroppedBody:
       'このバックグラウンドのエントリは、セッションを繰り返し再開できなかったため破棄されました。キューの他のエントリには影響しません。',

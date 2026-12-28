@@ -2119,6 +2119,9 @@ export const frOverrides = {
       authenticatedTitle: 'Authentifié',
       authenticatedMessage: (server, count) => `${server} : ${count} outils`,
       authenticate: 'Authentifier',
+      signInKept: server => `Votre connexion précédente à ${server} est toujours utilisée.`,
+      keepSignIn: 'Conserver',
+      signedOut: server => `Déconnecté de ${server}.`,
       noOutput: 'Aucune sortie pour le moment.',
       deepLinkTitle: 'Ajouter un serveur MCP ?',
       deepLinkDescription:
@@ -4396,6 +4399,9 @@ export const frOverrides = {
     queueStuckTitle: "Message en file d'attente non envoyé",
     queueStuckBody:
       "Un tour en file d'attente a continué à échouer lors de l'envoi. Il est toujours en file d'attente — essayez de l'envoyer à nouveau.",
+    queueUnsavedTitle: "Message en file d'attente non enregistré",
+    queueUnsavedBody:
+      "Hermes n'a pas pu enregistrer votre message en file d'attente sur cet appareil. Il sera tout de même envoyé, mais gardez Hermes ouvert jusque-là, sinon le message sera perdu.",
     queueDroppedTitle: "Élément en file d'attente abandonné",
     queueDroppedBody:
       "Cette entrée d'arrière-plan a été abandonnée car sa session n'a pas pu être reprise après plusieurs tentatives. Le reste de la file d'attente est inchangé.",

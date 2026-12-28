@@ -20,7 +20,7 @@ from agent.compaction.stubs import (
     _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _extract_pruned_skill_names, _is_demotable_text,
     _is_protected_skill_row, _is_summary_stub, _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify,
     _summarize_tool_result, _summarize_tool_result_unguarded, _json_dict, _result_failure_suffix, ProactivePruneMixin,
-    unfinished_outcome, fallback_tool_action, tool_output_text,
+    shortened_result, unfinished_outcome, fallback_tool_action, tool_calls_by_result_index, tool_output_text,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
@@ -1234,7 +1234,7 @@ class ContextCompressor(
         return min(boundary, len(result) - min_protect)
 
     @staticmethod
-    def _dedupe_tool_results(result: list[dict[str, Any]]) -> int:
+    def _dedupe_tool_results(result: list[dict[str, Any]], calls: dict[int, tuple[str, str]]) -> int:
         """Pass 1: keep the newest copy of identical tool results, back-reference older ones."""
         pruned = 0
         content_hashes: set = set()
@@ -1246,14 +1246,15 @@ class ContextCompressor(
                 continue
             h = hashlib.md5(content.encode("utf-8", errors="replace"), usedforsecurity=False).hexdigest()[:12]
             if h in content_hashes:
-                result[i] = {**msg, "content": "[Duplicate tool output — same content as a more recent call]"}
+                result[i] = shortened_result(
+                    msg, "[Duplicate tool output — same content as a more recent call]", calls.get(i, ("unknown", ""))[0])
                 pruned += 1
             content_hashes.add(h)
         return pruned
 
     @staticmethod
     def _demote_tool_result_at(
-        result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        result: list[dict[str, Any]], idx: int, calls: dict[int, tuple[str, str]],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
         """Replace the tool result at ``idx`` with a 1-line summary; True if modified.
@@ -1270,10 +1271,11 @@ class ContextCompressor(
             return new_msg is not None
         if not _is_demotable_text(content, min_prune_chars):
             return False
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        tool_name, tool_args = calls.get(idx, ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
+        result[idx] = shortened_result(
+            msg, _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition")), tool_name)
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:
@@ -1296,7 +1298,7 @@ class ContextCompressor(
         if not messages:
             return messages, 0
         result = [m.copy() for m in messages]
-        call_id_to_tool = _tool_calls_by_id(result)
+        calls = tool_calls_by_result_index(result)
         prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
         # The pending tool round is output the model asked for and has not read yet: a stub makes it re-run the
         # call (side effects included) or answer blind. Passes 2-4 spare it, call args included, unless it alone
@@ -1304,7 +1306,7 @@ class ContextCompressor(
         # is not room the round can keep) — the #61932 single-200KB-read case, which must still give way.
         spared = self._spared_pending_tool_round(result)
         prune_boundary = min(prune_boundary, spared.start) if spared else prune_boundary
-        pruned = self._dedupe_tool_results(result)
+        pruned = self._dedupe_tool_results(result, calls)
         # Just-loaded / tail-referenced skills keep full skill_view bodies through the ordinary passes.
         # Without this, a skill loaded moments before a compaction can be demoted to metadata while the
         # model still believes its instructions are in context. See #32106.
@@ -1316,7 +1318,7 @@ class ContextCompressor(
         unread = _pending_tool_round(result)
         pruned += sum(
             (self._demote_unread_at if i in unread else self._demote_tool_result_at)(
-                result, i, call_id_to_tool, min_prune_chars, protected_skills)
+                result, i, calls, min_prune_chars, protected_skills)
             for i in range(max(0, prune_boundary))
         )
         # Pass 3: retire image payloads inside the protected tail; re-sent embeds otherwise make
@@ -1325,7 +1327,7 @@ class ContextCompressor(
         pruned += _retire_stale_tool_result_images(result, spared=spared)
         if protect_tail_tokens is not None and protect_tail_tokens > 0 and result:
             pruned += self._pressure_demote_tail(
-                result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
+                result, prune_boundary, protect_tail_tokens, calls, min_prune_chars, spared,
             )
         return result, pruned
 

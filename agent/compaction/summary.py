@@ -64,6 +64,7 @@ from agent.compaction.stubs import (
     _extract_pruned_skill_names,
     elide,
     fallback_tool_action,
+    shortened_result,
     tool_calls_by_result_index,
     unfinished_outcome,
 )
@@ -616,13 +617,14 @@ def salvage_grown_transcript(
     out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
     tool_indices = [i for i, msg in enumerate(out) if isinstance(msg, dict) and msg.get("role") == "tool"]
     keep_tools = set(tool_indices[-_SALVAGE_KEEP_RECENT_TOOLS:])
+    calls = tool_calls_by_result_index(out)
     for index, msg in enumerate(out):
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "tool" and index not in keep_tools:
             content = msg.get("content")
             if isinstance(content, str) and len(content) > _PRUNE_MIN_CHARS:
-                msg["content"] = _PRUNED_TOOL_PLACEHOLDER
+                out[index] = msg = shortened_result(msg, _PRUNED_TOOL_PLACEHOLDER, calls.get(index, ("unknown", ""))[0])
         content = msg.get("content")
         if (
             isinstance(content, str)

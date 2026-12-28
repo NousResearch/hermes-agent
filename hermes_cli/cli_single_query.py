@@ -501,6 +501,7 @@ def _configure_quiet_agent(agent) -> None:
     agent.tool_progress_callback = None
     agent.tool_start_callback = None
     agent.tool_complete_callback = None
+    agent.inline_diff_callback = None
     agent.tool_progress_mode = "off"
 
 

@@ -27,7 +27,7 @@ class _SendingWs:
 
     def __init__(self, chunks: list[bytes]):
         self._chunks = list(chunks)
-        self.closed = False
+        self.close_codes: list[int] = []
 
     async def accept(self):
         pass
@@ -41,7 +41,7 @@ class _SendingWs:
         pass
 
     async def close(self, code=1000, reason=""):
-        self.closed = True
+        self.close_codes.append(code)
 
 
 async def _bridge_capture(home: str, ws: _SendingWs, viewer_id: str = "desk-1") -> bytes:
@@ -101,7 +101,7 @@ def test_ws_unframeable_message_closes_the_socket(holds_lease):
             got = asyncio.run(_bridge_capture(home, ws))
         finally:
             reset_lease()
-    assert ws.closed is True
+    assert ws.close_codes[0] == 1003  # the bridge also closes with its own code on the way out
     assert got == _HANDSHAKE
 
 

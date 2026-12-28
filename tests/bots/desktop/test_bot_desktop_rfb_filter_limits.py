@@ -62,8 +62,8 @@ def fence(flags=0, payload=b""):
 
 
 def test_fence_flags_do_not_widen_the_frame_and_gated_input_stays_dropped():
-    """A watcher (no input lease) sends a Fence carrying the Request bit (bit 31, set on
-    every fence noVNC emits) followed by a KeyEvent. Correct framing reads the payload
+    """A watcher (no input lease) sends a Fence carrying the Request bit (bit 31)
+    followed by a KeyEvent. Correct framing reads the payload
     length at offset 8: the fence emits as 9 bytes and the KeyEvent frames as the input
     message it is, so it is dropped. Reading the flags high byte at offset 4 as the length
     instead frames 9 + 0x80 bytes, and once the stream supplies them the KeyEvent rides
@@ -150,17 +150,24 @@ def test_qemu_subtype_split_across_feeds(holder):
     assert parser.feed(qemu_rest) == expected
 
 
+@pytest.mark.parametrize("version, tail", [
+    (b"RFB 003.003\n", b"\x01"), (b"RFB 003.006\n", b"\x01"),
+    (b"RFB 003.007\n", b"\x01\x01"), (b"RFB 003.008\n", b"\x01\x01"),
+])
+@pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("holder", [False, True])
-def test_rfb_33_handshake_does_not_desync_the_stream(holder):
-    """A client answering "RFB 003.003" sends ClientInit right after the version (13 bytes,
+def test_handshake_length_follows_the_declared_minor(holder, split, version, tail):
+    """A client answering a minor below 7 sends ClientInit right after the version (13 bytes,
     no security-type pick). Consuming a fixed 14 reads the first message byte into the
     handshake and shifts every later frame by one: a watcher's KeyEvent then rides inside
     whatever blob the desynced parser happens to forward."""
     parser = RfbClientFilter(lambda: holder)
-    handshake_33 = b"RFB 003.003\n\x01"  # version + ClientInit(shared=1)
+    handshake = version + tail
     key_event = b"\x04\x00\x61\x00\x00\x00\x00\x00"
-    got = parser.feed(handshake_33 + key_event)
-    assert got == handshake_33 + (key_event if holder else b"")
+    stream = handshake + key_event
+    chunks = [bytes([byte]) for byte in stream] if split else [stream]
+    got = b"".join(parser.feed(chunk) for chunk in chunks)
+    assert got == handshake + (key_event if holder else b"")
 
 
 def test_malformed_version_drops_the_stream():

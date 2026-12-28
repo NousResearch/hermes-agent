@@ -333,6 +333,9 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     ref = SessionRef(authority.profile_id, sid)
     if adapter.policies.get(chat_id) != policy:
         publish_committed_policy(authority, ref)
+    pace = getattr(authority.runner, '_kanban_wake_backoff', None)
+    if pace is not None:  # the receipt passed every check: wakes slowed while it was refused go out now
+        pace.restored(authority.profile_id, {sid, *receipt.get('lineage', ())})
     return ref
 
 

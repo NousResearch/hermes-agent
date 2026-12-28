@@ -242,7 +242,7 @@ _REFUSED = ['marker_aged_out', 'row_without_receipt', 'legacy_marker_only', 'ide
 
 
 async def _edited_chat(tmp_path, monkeypatch, case):
-    """A closed local chat whose stored state is *case*; ``repair()`` puts the store back."""
+    """A local chat whose stored state is *case*, closed unless ``open_*``; ``repair()`` puts the store back."""
     import sqlite3
     from contextlib import closing
     from dataclasses import replace
@@ -258,7 +258,7 @@ async def _edited_chat(tmp_path, monkeypatch, case):
         await mutate_session(authority, replace(actor, capabilities=actor.capabilities | {'session:control'}), ref, {
             'session_id': sid, 'request_id': 'delete', 'expected_revision': 0, 'expected_generation': 0,
             'operation': 'delete', 'payload': {}})
-    else:
+    elif not case.startswith('open_'):
         retire_live_sessions(authority, [sid])
 
     def write(*statements):
@@ -271,17 +271,18 @@ async def _edited_chat(tmp_path, monkeypatch, case):
             'legacy_marker_only': [drop, ('INSERT INTO state_meta(key,value) VALUES(?,?)',
                                           ('gateway.local_legacy.v1:' + sid, '{}'))],
             'identity_mismatch': [('UPDATE sessions SET session_key=? WHERE id=?', ('agent:main:local:dm:other', sid))],
-            'unreadable_receipt': [('UPDATE state_meta SET value=? WHERE key=?', ('{', policy))]}[case])
+            'unreadable_receipt': [('UPDATE state_meta SET value=? WHERE key=?', ('{', policy))]}[case.removeprefix('open_')])
     return runner, authority, ref, source, lambda: write(
         drop, ('INSERT INTO state_meta(key,value) VALUES(?,?)', (policy, saved)),
         ('UPDATE sessions SET session_key=? WHERE id=?', (key, sid)))
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['deleted', *_REFUSED])
+@pytest.mark.parametrize('case', ['deleted', *_REFUSED, 'open_identity_mismatch', 'open_unreadable_receipt'])
 async def test_kanban_drops_only_a_proven_deleted_chat_and_paces_the_rest(tmp_path, monkeypatch, caplog, case):
     """#155582/#169556: a deleted chat's subscription ends on the first tick. A chat that only cannot be opened keeps
-    its subscription and event, is not retried every 5 s, and gets its wake as soon as it opens again."""
+    its subscription and event, is not retried every 5 s, and gets its wake as soon as it restores. Being open is not proof: an open chat's
+    stored receipt can be the damaged one."""
     from gateway.session_local_recovery import restore_local_session
     from hermes_cli import kanban_db as kb
     from hermes_cli import kanban_db_connect as kbc

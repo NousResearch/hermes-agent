@@ -1052,8 +1052,8 @@ export const PluginsTab = memo(function PluginsTab({
   // re-filtering and re-sorting the entire catalog on every keystroke, click, or busy-state tick.
   const isInstalled = useCallback((entry: CatalogEntry) => packageById.has(entry.id), [packageById])
 
-  // Filter after matching the feed against this profile. Removing a default makes it
-  // discoverable again; the installed page always keeps its controls and updates.
+  // Hide defaults from discovery only while installed in this profile. Both the
+  // Updates filter and the agent's installed page still need their controls.
   const isPreinstalled = useCallback(
     (entry: CatalogEntry) => packageById.get(entry.id)?.agent?.catalog_default === true,
     [packageById]
@@ -1418,6 +1418,7 @@ export const PluginsTab = memo(function PluginsTab({
       // Installing is the Capabilities page's, which reaches only the open machine's agents: an agent
       // on another machine keeps its one way in here.
       headerActions={headerActions}
+      hideFromBrowse={installedOnly ? undefined : isPreinstalled}
       installedEntries={installedEntries}
       installedFailed={status === 'error'}
       // An agent's own Plugins page is its installed plugins and nothing else, like a phone's list
@@ -1425,7 +1426,6 @@ export const PluginsTab = memo(function PluginsTab({
       installedOnly={installedOnly}
       installedPending={status !== 'ready' || !ownsList}
       isInstalled={isInstalled}
-      isSuperseded={installedOnly ? undefined : isPreinstalled}
       kind="plugins"
       matchInstalled={matchInstalled}
       notice={notice}

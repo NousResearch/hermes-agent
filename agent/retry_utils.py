@@ -32,7 +32,8 @@ _ZAI_CODING_OVERLOAD_SHORT_ATTEMPTS = 3
 def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
     """Parse a ``Retry-After`` value (numeric / HTTP-date) or a headers mapping (both casings tried) into
     seconds, clamped at 0.0; None when absent / unparseable. A mapping's ``retry-after-ms`` wins over
-    ``Retry-After``, matching the OpenAI SDK whose own retries Hermes disables (Azure sends it)."""
+    ``Retry-After``, matching the OpenAI SDK whose own retries Hermes disables (Azure sends it); under a second
+    it counts as 1 s, the least ``Retry-After`` can ask for, so a 20 ms hint cannot spend every retry at once."""
     raw = value_or_headers
     if raw is not None and not isinstance(raw, (str, int, float)):
         getter = getattr(raw, "get", None)
@@ -52,7 +53,7 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
         except ValueError:
             seconds = math.nan  # malformed millis: fall back to Retry-After
         if math.isfinite(seconds):
-            return max(0.0, seconds)
+            return max(1.0, seconds) if seconds > 0 else 0.0
     if raw is None or isinstance(raw, bool):
         return None
     try:

@@ -1,6 +1,7 @@
 import { extractDeepLink } from './deep-link-protocol'
 import { type MacApplicationsGuardResult, macGuardAllowsWindows } from './mac-applications-guard'
 import { hasClosePreviewFlag } from './preview-guest-escape'
+import { hasStartHiddenFlag } from './start-hidden'
 import { shouldFocusToTakeKeyboard } from './window-focus-policy'
 
 type MainWindowLike = {
@@ -81,8 +82,9 @@ export function handleSecondInstance<T extends MainWindowLike>(
     isReady: macGuardAllowsWindows(deps.launchGuard),
     createWindow: deps.createWindow,
     focusWindow: deps.focusWindow,
-    // deep-link delivery focuses a live window after its renderer is ready.
-    focusExisting: !url
+    // deep-link delivery focuses a live window after its renderer is ready;
+    // a login launch that finds Hermes already running must not surface it.
+    focusExisting: !url && !hasStartHiddenFlag(argv)
   })
 }
 

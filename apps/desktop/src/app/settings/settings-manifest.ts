@@ -245,6 +245,12 @@ export const SETTINGS_MANIFEST = {
       available: () => Boolean(window.hermesDesktop?.minimizeToTray),
       copy: t => ({ label: t.settings.config.minimizeToTrayTitle, description: t.settings.config.minimizeToTrayDesc })
     },
+    launchAtLogin: {
+      subpage: 'window-layout',
+      keywords: ['startup', 'autostart', 'login', 'sign in', 'boot', 'tray', 'background'],
+      available: () => Boolean(window.hermesDesktop?.launchAtLogin),
+      copy: t => ({ label: t.settings.config.launchAtLoginTitle, description: t.settings.config.launchAtLoginDesc })
+    },
     translucency: {
       ...appearanceSetting('window-layout', ['opacity', 'transparent', 'glass', 'blur'], 'translucency'),
       available: () => TRANSLUCENCY_SUPPORTED

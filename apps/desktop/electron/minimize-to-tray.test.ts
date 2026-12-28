@@ -396,3 +396,34 @@ test('persistence, disabling, failed tray creation, and handoff never strand hid
   disabled.main.close()
   expect(disabled.main.destroyed).toBe(true)
 })
+
+test('a hidden launch stays off the taskbar until the tray restores it', async () => {
+  setPlatform('win32')
+
+  try {
+    const { controller, main } = setup()
+    main.visible = false
+    await controller.setEnabled(true)
+
+    expect(controller.startHidden(main as unknown as BrowserWindow)).toBe(true)
+    expect(main.visible).toBe(false)
+    expect(main.skipped).toBe(true)
+
+    native.trays[0].emit('click')
+    expect(main.visible).toBe(true)
+    expect(main.skipped).toBe(false)
+    expect(main.focused).toBe(true)
+  } finally {
+    restorePlatform()
+  }
+})
+
+test('a hidden launch is refused when no tray could bring the window back', async () => {
+  const { controller, main } = setup()
+  await controller.start()
+  expect(controller.startHidden(main as unknown as BrowserWindow)).toBe(false)
+
+  native.fail = true
+  await controller.setEnabled(true)
+  expect(controller.startHidden(main as unknown as BrowserWindow)).toBe(false)
+})

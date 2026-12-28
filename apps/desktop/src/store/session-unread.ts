@@ -17,6 +17,7 @@ import {
   $messages,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionResumeRequest,
   $sessions,
   $unlistedSessionOwnerRows,
   $unreadFinishedSessionIds,
@@ -1174,9 +1175,13 @@ function rehydrateFromDiskOnce(): void {
   }
 }
 
-/** False only when the focused tab is *id* and names another owner: a same-id chat of theirs. */
-export function isOwnedByFocusedTile(row: SessionInfo, id: string): boolean {
-  const owner = focusedTileOwner(id)
+/** False only when the chat opened as *id* names another owner: a same-id chat of theirs. The focused
+ *  tab names its own. In main, the request that opened it does (it is selected before its gateway is),
+ *  else its one recorded route. With none of these, any row of that id may be the opened one. */
+export function isOwnedByOpenedChat(row: SessionInfo, id: string): boolean {
+  const request = $sessionResumeRequest.get()
+  const route = (request?.sessionId === id ? request.ownerRoute : undefined) ?? getSessionOwnerHint(id)
+  const owner = focusedTileOwner(id) ?? (route && normalizeProfileKey(route.targetProfile || route.profile))
 
   return !owner || owner === profileKeyForRow(row)
 }

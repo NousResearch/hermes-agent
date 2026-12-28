@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SessionViewProvider } from '@/app/chat/session-view'
+import { applyFreshDraftWorkspace } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
 import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { I18nProvider } from '@/i18n'
 import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -12,6 +13,7 @@ import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
   $portalCreateProjectDialog,
+  armPortalProjectNewChat,
   clearPendingPortalProjectNewChat,
   deletePortalProject,
   type PortalProject,
@@ -265,4 +267,14 @@ it('hands a filed tab to its new project’s "+", and back to New chat once it h
 
   await applyDraftProject(chat, null)
   expect(newChatProject('tab-3')).toBeUndefined()
+})
+
+it('forgets a choice when the next new chat starts, and keeps a project’s own +', async () => {
+  await applyDraftProject({ owner: OWNER }, ROWS[1])
+  applyFreshDraftWorkspace({})
+  expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+  armPortalProjectNewChat(OWNER, 'p_docs', [])
+  applyFreshDraftWorkspace({ workspaceTarget: '/work/docs' })
+  expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_docs')
 })

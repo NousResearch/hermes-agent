@@ -1,0 +1,21 @@
+name: pmprompt
+title: PMPrompt
+repo: https://github.com/abrudtkuhl/hermes-plugin-pmprompt
+sha: d80c82a9c756b06d7c86ed849e1561e0288ad2cd
+version: "0.1.0"
+description: "39 open-source product management skills from PMPrompt (pmprompt.com) for Hermes Agent: writing and reviewing PRDs, Shape Up and shaping, Opportunity Solution Trees, Jobs-to-be-Done, OKRs, roadmaps, RICE prioritization, positioning, experiments, metrics reviews, launch plans and stakeholder updates. Native plugin that registers the skills as pmprompt:<skill>, plus three read-only lookup tools (pmprompt_list_skills, pmprompt_search_skills, pmprompt_get_skill) and a /pmprompt slash command to browse or search them. Disclosure: local only. The plugin reads the skill files bundled in its own folder; it makes no network calls, needs no API keys or accounts, runs no shell commands, starts no background processes and writes no files. It has no Python dependencies. Some skills mention optional third-party connectors (project trackers, knowledge bases, analytics) and tell the agent to use them only if the user already connected them; the plugin installs and configures no connector or MCP server. Skills are copied unchanged from pmprompt/claude-plugin-product-management 0.8.1 (MIT)."
+maintainer: abrudtkuhl
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://pmprompt.com/claude-product-management-plugin
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - pmprompt_list_skills
+    - pmprompt_search_skills
+    - pmprompt_get_skill
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

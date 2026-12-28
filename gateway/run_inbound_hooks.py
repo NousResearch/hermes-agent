@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import copy
 import dataclasses
 import functools
 import inspect
@@ -25,6 +24,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
 from gateway.session import AsyncSessionStore, SessionSource, build_session_context
 from gateway.session_claim_return import give_back_claim
+from gateway.session_identity import replace_source
 
 if TYPE_CHECKING:
     from hermes_cli.commands import CommandDef
@@ -370,8 +370,7 @@ class GatewayInboundHooksMixin:
             # judge the member who set the loop. A loop without a route was set by the operator, in the CLI.
             if not route:
                 return None
-            source = copy.copy(source)  # keeps the pinned routing identity
-            source.user_id = route.get("user_id")
+            source = replace_source(source, user_id=route.get("user_id"))
         listed = policy_for_runner_source(self, source).user_runnable_commands
         for name in (key.lstrip("/") for key in keys):
             spellings = [c for c in listed if c.replace("_", "-") == name.replace("_", "-")]

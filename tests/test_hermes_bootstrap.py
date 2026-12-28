@@ -838,3 +838,6 @@ def test_a_command_under_sudo_loads_the_installs_dependencies_but_keeps_roots_ho
                             env=env, capture_output=True, encoding="utf-8", timeout=60, check=False)
     assert result.returncode == 0, result.stderr
     assert result.stdout.split() == [str(root_account / ".hermes")]
+    # A lock or cache root creates here is root's: the user's next launch could not open or remove it.
+    assert sorted(entry.name for entry in state.iterdir()) == ["environments", "facts.json"]
+    assert [entry.name for entry in packages.iterdir()] == ["only_in_the_install.py"]

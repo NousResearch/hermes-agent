@@ -795,12 +795,14 @@ def _dependency_home_behind_sudo() -> Path | None:
 
 def _activate_borrowed_dependencies(home: Path) -> None:
     """Load *home*'s committed dependencies and nothing else of it: this process keeps its own home, so
-    root writes no config, plugins or logs into the user's. Syncs and repairs stay the owner's too."""
+    root writes no config, plugins or logs into the user's. Syncs and repairs stay the owner's too, and
+    so does the bytecode cache: the owner cannot delete a tree holding root's ``__pycache__``."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
     token = set_hermes_home_override(home)  # health: allow HX016 -- runs before agent.* can be imported; reset below
+    sys.dont_write_bytecode = True
     try:
-        activate_dependencies(_root)
+        activate_dependencies(_root, borrowed=True)
     finally:
         reset_hermes_home_override(token)
 

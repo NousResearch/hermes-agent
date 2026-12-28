@@ -713,6 +713,8 @@
     "boot.errors.gatewaySignInRequired",
     "boot.errors.gatewaySignInRequiredDetail",
     "boot.errors.ipcBridgeUnavailable",
+    "boot.errors.machineUpdating",
+    "boot.errors.machineUpdatingDetail",
     "boot.errors.openLogs",
     "boot.errors.reconnectNow",
     "boot.errors.restartHermes",

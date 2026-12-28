@@ -72,7 +72,6 @@ import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   type GatewayReconnectOptions,
-  reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
@@ -87,7 +86,8 @@ import {
 } from '@/store/gateway-switch'
 import { forgetItemIndexOwner } from '@/store/item-index'
 import { watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
-import { notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { noteMachineUpdating } from '@/store/machine-updating'
+import { notify, notifyError } from '@/store/notifications'
 import { startPresenceReporter } from '@/store/presence'
 import {
   $activeGatewayProfile,
@@ -136,6 +136,7 @@ import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
+import { escalateLostConnection } from './reconnect-escalation'
 import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
 import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
@@ -152,18 +153,6 @@ import {
   type WakeSignalSource
 } from './wake-recovery'
 import { type BootStage, decideBootRetry, mintBootGatewayWsUrl } from './webapp-boot-mint-retry'
-
-// After the reconnect loop has been failing for this long, raise a NON-blocking
-// warning toast. Full-screen BootFailureOverlay used to lock the user out of
-// reading/drafting for the whole blip even though the transcript is still on
-// screen underneath. Confirmed reauth still escalates to the overlay (Sign in
-// is required). Time-based (not attempt-count) because full-jitter backoff
-// makes attempt counts a meaningless clock.
-//
-// 5 minutes (not the historical ~45s) so brief transport weather — ticket mint
-// flaps, sleep/wake, Wi‑Fi blips that self-heal in 1–3 minutes — never even
-// toast. Chat stays readable/draftable the whole time either way.
-const RECONNECT_ESCALATE_AFTER_MS = 300_000
 
 // Bound for the sleep/wake liveness probe (see reconnectNow): long enough to
 // ride out a busy-but-healthy backend's scheduling jitter, short enough that a
@@ -658,6 +647,7 @@ export function useGatewayBoot({
       } catch (err) {
         const reauthError = wakeRecovery.isRouteCurrent(attempt) ? primaryReauth.recordFailure(err) : null
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
+        void (isActivePrimary() && noteMachineUpdating(err))
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
@@ -671,22 +661,7 @@ export function useGatewayBoot({
             reconnectFailingSince = Date.now()
           }
 
-          if (Date.now() - reconnectFailingSince >= RECONNECT_ESCALATE_AFTER_MS && !escalated) {
-            escalated = true
-            // Non-blocking: chat stays readable/draftable while we keep retrying.
-            // Settings / Gateway menu remain reachable without a modal lockout.
-            notify({
-              kind: 'warning',
-              title: translateNow('boot.errors.gatewayConnectionLost'),
-              message: translateNow('boot.errors.gatewayConnectionLostDetail'),
-              durationMs: 0,
-              action: {
-                label: translateNow('boot.errors.reconnectNow'),
-                onClick: () => void reconnectGateway().catch(() => undefined)
-              },
-              secondaryAction: RECOVERY_ACTIONS.openGateways()
-            })
-          }
+          escalated = escalateLostConnection(reconnectFailingSince, escalated)
 
           if (retryAction === 'prompt') {
             clearReconnectTimer()
@@ -1868,7 +1843,7 @@ export function useGatewayBoot({
         }
 
         if (decision.retry) {
-          bootRetryAttempt += 1
+          bootRetryAttempt += noteMachineUpdating(err) ? 0 : 1
           bootFailed = false
           resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
           clearBootRetryTimer()

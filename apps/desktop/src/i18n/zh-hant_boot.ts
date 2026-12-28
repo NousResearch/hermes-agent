@@ -34,6 +34,8 @@ export const zhHantBoot = {
       gatewayConnectionLost: '與閘道的連線已中斷',
       gatewayConnectionLostDetail:
         'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成後即可再次開啟其中的對話。Hermes 會自動重新連線。',
       gatewaySignInRequired: '需要閘道登入',
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
     },

@@ -1355,7 +1355,8 @@ async function followBackendUpdate(
     ingestBackendWaitStatus(last)
 
     if (last.running || last.cancelling) {
-      if (last.waiting_for_idle) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
+      // A held machine-wide marker proves a live updater, however long it takes.
+      if (last.waiting_for_idle || last.update_marker_held) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
       continue
     }
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,8 @@ _JSON_DECODER = json.JSONDecoder()
 # Cap on opener positions probed per answer, so a bracket-dense blob (diff, stack trace, base64
 # chunk) cannot turn candidate extraction into a quadratic scan.
 _MAX_JSON_SCAN_ATTEMPTS = 256
+# An opener that begins a JSON object, unlike a stray prose brace (``{x}``).
+_JSON_OBJECT_START = re.compile(r'\{\s*"')
 
 
 def coerce_output_schema(raw: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
@@ -72,8 +75,9 @@ def first_json_value_span(source: str, openers: str = "{[") -> Optional[str]:
     on trailing prose with braces (and, for the judge's non-greedy regex, on any nested object).
 
     Every ``{``/``[`` is tried in document order with ``JSONDecoder.raw_decode``, which stops at
-    the END of the first complete value. Attempts are capped so a bracket-dense blob (a diff, a
-    stack trace) cannot turn validation into a quadratic scan.
+    the END of the first complete value. A ``{"`` that does not decode is a broken or cut-off answer,
+    so the search stops there: the complete objects inside it are only parts of it. Attempts are capped
+    so a bracket-dense blob (a diff, a stack trace) cannot turn validation into a quadratic scan.
     """
     attempts = 0
     for index, char in enumerate(source):
@@ -85,6 +89,8 @@ def first_json_value_span(source: str, openers: str = "{[") -> Optional[str]:
         try:
             _value, end = _JSON_DECODER.raw_decode(source, index)
         except (ValueError, RecursionError):
+            if _JSON_OBJECT_START.match(source, index):
+                return None
             continue
         return source[index:end]
     return None

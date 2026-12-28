@@ -70,6 +70,26 @@ def _patch_list_profiles(names: list[str]):
     ]
 
 
+def test_cut_off_reply_is_refused_not_read_as_its_first_subtask(kanban_home):
+    """A reply that ran out of tokens has complete objects inside an unfinished one. Taking one of those
+    would replace the card with its first subtask and drop the rest."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="ship a feature", triage=True)
+    patches = _patch_list_profiles(["orchestrator", "researcher"])
+    for p in patches:
+        p.start()
+    try:
+        with _patch_aux_client('{"fanout": true, "tasks": [{"title": "research", "body": "look it up"}, {"title": "bui'):
+            outcome = decomp.decompose_task(tid, author="me")
+    finally:
+        for p in patches:
+            p.stop()
+    assert not outcome.ok and "malformed JSON" in outcome.reason
+    with kbc.connect() as conn:
+        task = kb.get_task(conn, tid)
+    assert (task.title, task.status) == ("ship a feature", "triage")
+
+
 def test_decompose_with_fanout_creates_children(kanban_home):
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="ship a feature", triage=True)

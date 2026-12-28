@@ -4868,6 +4868,8 @@
     "settings.appearance.sessionDensityDesc",
     "settings.appearance.sessionDensityDetailed",
     "settings.appearance.sessionDensityTitle",
+    "settings.appearance.streamerModeDesc",
+    "settings.appearance.streamerModeTitle",
     "settings.appearance.tabStripAlways",
     "settings.appearance.tabStripAuto",
     "settings.appearance.tabStripDesc",

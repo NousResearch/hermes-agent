@@ -710,6 +710,9 @@ export const jaOverrides = {
       backdropDesc: '会話の背後に表示される淡い彫像の画像。',
       edgeHoverRevealTitle: 'ウィンドウ端のホバーで隠れたサイドバーを表示',
       edgeHoverRevealDesc: 'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
+      streamerModeTitle: '配信モード',
+      streamerModeDesc:
+        '画面共有中にメールアドレス、API キー、パスワードを隠します。ターミナル、画像、ウェブページ内では表示されたままです。',
       composerAutopredictTitle: '入力欄の自動予測',
       composerAutopredictDesc: '入力中に、過去のプロンプトからの続きと次のメッセージの候補をゴーストテキストで表示します。',
       userBubbleTitle: 'メッセージの吹き出し',

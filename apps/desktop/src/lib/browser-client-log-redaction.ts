@@ -144,7 +144,7 @@ const BARE_ASSIGNMENT_RE = new RegExp(
 const VENDOR_TOKEN_RE =
   /(?<![A-Za-z0-9_])(?:sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}|ctx7sk-[A-Za-z0-9_-]{10,}|sk_(?:live|test)_[A-Za-z0-9]{10,}|sk_[A-Za-z0-9_]{10,}|rk_live_[A-Za-z0-9]{10,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xoxd-[A-Za-z0-9%+/=-]{8,}|xox[a-eprs]-[A-Za-z0-9-]{8,}|xapp-\d+-[A-Za-z0-9-]{10,}|AIza[A-Za-z0-9_-]{30,}|GOCSPX-[A-Za-z0-9_-]{8,}|ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{40,}|1\/\/0[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|hf_[A-Za-z0-9]{10,}|npm_[A-Za-z0-9]{10,}|pypi-[A-Za-z0-9_-]{10,}|pplx-[A-Za-z0-9]{10,}|xai-[A-Za-z0-9]{30,}|gsk_[A-Za-z0-9]{10,}|ntn_[A-Za-z0-9]{10,}|fw[-_][A-Za-z0-9]{30,}|r8_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){1,2})/g
 const EMAIL_ADDRESS_RE =
-  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]+\.(?:service|slice|scope|socket|mount|timer)(?![A-Za-z0-9._%+-]))[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9._%+-])/g
+  /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@(?![A-Za-z0-9.-]+\.(?:service|slice|scope|socket|mount|timer)(?!\.?[A-Za-z0-9_%+-]))[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?!\.?[A-Za-z0-9_%+-])/g
 
 function canonicalParamName(rawKey: string): string {
   let decoded = rawKey
@@ -280,4 +280,28 @@ function redactShapes(input: string, logOnly: boolean): string {
   } catch {
     return REDACTION_UNAVAILABLE
   }
+}
+
+const PEM_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g
+// Tighter than BARE_ASSIGNMENT_RE: this one paints over live UI text, so the value needs a digit
+// ("API key: configured" is a status, not a key).
+const VISIBLE_ASSIGNMENT_RE =
+  /((?:api[_-]?key|token|secret|passw(?:or)?d|passphrase)["']?\s*[:=]\s*["']?)(?=[^\s"',;]*\d)[^\s"',;]{8,}/gi
+
+/** `text` with every private span replaced, for places a highlight cannot reach (the tab title). */
+export function maskPrivateText(text: string): string {
+  return privateTextSpans(text).reduce(
+    (masked, [start, end]) => masked.slice(0, start) + '•'.repeat(end - start) + masked.slice(end),
+    text
+  )
+}
+
+/** Where `text` shows an email address or a credential, as [start, end) offsets (streamer mode). */
+export function privateTextSpans(text: string): (readonly [number, number])[] {
+  // `git@github.com:…` is a remote every checkout shows, not somebody's address.
+  return [EMAIL_ADDRESS_RE, VENDOR_TOKEN_RE, PEM_KEY_RE, VISIBLE_ASSIGNMENT_RE].flatMap(pattern =>
+    [...text.matchAll(pattern)]
+      .filter(match => !match[0].startsWith('git@'))
+      .map(match => [match.index + (match[1]?.length ?? 0), match.index + match[0].length] as const)
+  )
 }

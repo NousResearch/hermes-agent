@@ -181,6 +181,7 @@ function StoredKeyValue({
   const stored = (
     <Input
       className={className}
+      data-streamer-private={revealedValue === undefined ? undefined : ''}
       onFocus={revealedValue === undefined ? onEdit : undefined}
       readOnly
       value={revealedValue ?? masked}

@@ -20,6 +20,7 @@
 import { computed } from 'nanostores'
 
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { maskPrivateText } from '@/lib/browser-client-log-redaction'
 import { agentNameWithMachine } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -33,6 +34,8 @@ import { $sessions, sessionMatchesStoredId } from './session'
 import { $unreadSessionCount } from './session-dot-state'
 import { $focusedStoredSessionId } from './session-focus'
 import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
+import { $streamerMode } from './streamer-mode'
+
 export interface BrowserTabStatus {
   /** The focused chat's agent, with its machine when that has a real name. */
   agent: string
@@ -128,7 +131,9 @@ export function installBrowserTabTitle(): () => void {
   }
 
   // A background attention flash alternates its text with the status title.
-  const $shown = computed([$browserTabTitle, $tabFlashText], (status, flash) => flash ?? status)
+  const $shown = computed([$browserTabTitle, $tabFlashText, $streamerMode], (status, flash, streamer) =>
+    streamer ? maskPrivateText(flash ?? status) : (flash ?? status)
+  )
 
   return $shown.subscribe(title => {
     if (document.title !== title) {

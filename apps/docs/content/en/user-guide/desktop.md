@@ -404,6 +404,12 @@ Existing layouts are retained on upgrade. Advanced continues using the original 
 
 Simple shadows your display preferences instead of overwriting them. Every keybind still works in Simple — **Ctrl+`**, **Cmd/Ctrl+J** and **Cmd/Ctrl+G** open the terminal, file browser and review for the current session, and the next launch is quiet again. With more than one agent the agent rail stays, since it is then the only way to switch. First-run onboarding sets the mode from the layout you pick: *Basic* starts in Simple, *Elite* in Advanced; skipping leaves it on Advanced.
 
+#### Streamer mode
+
+Turn on **Settings → Appearance → Streamer mode** (or run **Toggle streamer mode** from the command palette) before you share your screen or record a demo. Hermes paints over email addresses, API keys, tokens and passwords in chats, the composer, chat titles and settings, in every window. The text underneath is unchanged, so copying still works.
+
+It recognizes values by their shape, so an unusual key in a chat can still show. Terminals, images, web pages in the preview pane and hover tooltips drawn by the system are not covered.
+
 #### Minimize to tray
 
 Enable **Settings → Appearance → Window layout → Minimize to tray** to hide minimized windows from the taskbar or Dock while their sessions keep running. The setting is off by default and applies only to this device.

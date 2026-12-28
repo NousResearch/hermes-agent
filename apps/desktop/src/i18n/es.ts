@@ -1187,6 +1187,9 @@ export const esOverrides = {
       backdropDesc: 'La tenue imagen de la estatua detrás de la conversación.',
       edgeHoverRevealTitle: 'Mostrar barras laterales ocultas al pasar el cursor por el borde',
       edgeHoverRevealDesc: 'Pasar el cursor por el borde de la ventana desliza la barra lateral o el panel de archivos oculto. Desactivado, permanecen cerrados hasta usar el botón o el atajo.',
+      streamerModeTitle: 'Modo streamer',
+      streamerModeDesc:
+        'Oculta direcciones de correo, claves de API y contraseñas mientras compartes la pantalla. Siguen visibles en terminales, imágenes y páginas web.',
       composerAutopredictTitle: 'Sugerencias del compositor',
       composerAutopredictDesc:
         'Muestra mientras escribes completados en texto fantasma de prompts anteriores y sugerencias para el próximo mensaje.',

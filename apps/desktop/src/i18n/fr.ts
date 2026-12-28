@@ -1190,6 +1190,9 @@ export const frOverrides = {
       backdropDesc: "L'image de statue discrète derrière la conversation.",
       edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
       edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
+      streamerModeTitle: 'Mode streamer',
+      streamerModeDesc:
+        'Masque les adresses e-mail, les clés API et les mots de passe pendant le partage d’écran. Ils restent visibles dans les terminaux, les images et les pages web.',
       composerAutopredictTitle: 'Suggestions du champ de saisie',
       composerAutopredictDesc:
         "Affiche pendant la saisie des complétions en texte fantôme issues de prompts précédents et des suggestions de prochain message.",

@@ -1184,6 +1184,9 @@ export const deOverrides = {
       backdropDesc: 'Das zarte Statuenbild hinter der Konversation.',
       edgeHoverRevealTitle: 'Versteckte Seitenleisten beim Hover am Rand einblenden',
       edgeHoverRevealDesc: 'Beim Zeigen auf einen Fensterrand gleitet eine ausgeblendete Seitenleiste oder Dateien-Leiste ein. Ausgeschaltet bleiben sie zu, bis du die Schaltfläche oder Tastenkombination verwendest.',
+      streamerModeTitle: 'Streamer-Modus',
+      streamerModeDesc:
+        'Blendet E-Mail-Adressen, API-Schlüssel und Passwörter aus, während du deinen Bildschirm teilst. In Terminals, Bildern und Webseiten bleiben sie sichtbar.',
       composerAutopredictTitle: 'Automatische Vorschläge im Eingabefeld',
       composerAutopredictDesc:
         'Beim Tippen Ergänzungen aus früheren Prompts und Vorschläge für die nächste Nachricht als blassen Text anzeigen.',

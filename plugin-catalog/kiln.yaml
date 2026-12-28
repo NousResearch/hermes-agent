@@ -1,7 +1,7 @@
 name: kiln
 title: Kiln
 repo: https://github.com/sandstorm12/hermes-plugins
-sha: 52f1b4d7c60bc8a06ae4a9bb4905ccd9d8aac980
+sha: 1fc58020ce429b042da1d1bbb4721ed58e122f92
 subdir: kiln
 description: >-
   Long-running commands in their own systemd --user units, with live progress in the chat.
@@ -24,7 +24,7 @@ maintainer: sandstorm12
 tier: community
 category: tools
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/sandstorm12/hermes-plugins/blob/52f1b4d7c60bc8a06ae4a9bb4905ccd9d8aac980/kiln/README.md
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/1fc58020ce429b042da1d1bbb4721ed58e122f92/kiln/README.md
 version: "0.1.0"
 platforms: [linux]
 capabilities:

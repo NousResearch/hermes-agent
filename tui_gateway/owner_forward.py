@@ -219,6 +219,14 @@ class _Relay:
                     payload = _payload_for(event_type, params.get("payload"))
                     if payload is None:
                         continue
+                    if event_type == "message.start":
+                        for key in ("user_text", "user_attachment_refs", "user_submission_id", "user_prompt_deferred"):
+                            payload.pop(key, None)
+                    elif event_type == "message.complete" and isinstance(payload.get("persisted_turn"), dict):
+                        if payload["persisted_turn"].get("submission_id") == self.request_id:
+                            payload["persisted_turn"] = {
+                                k: v for k, v in payload["persisted_turn"].items() if k != "submission_id"
+                            }
                     self.emit(event_type, self.sid, payload)
                     settled = event_type == "message.complete"
         finally:
@@ -226,6 +234,10 @@ class _Relay:
                 # Lost the owner mid-relay: the work is durable and still runs there. An empty
                 # completion settles the bubble; the client re-reads the stored transcript.
                 self.emit("message.complete", self.sid, {"text": ""})
+
+
+#: Calls that wait on another machine (an SSH machine is connected and its Hermes started first).
+_MACHINE_CALL_TIMEOUT_S = {"groups.peer.seat": 240.0, "groups.peer.reachable": 90.0}
 
 
 def forward_rpc(home: Path, endpoint, method: str, params: dict) -> Any:
@@ -238,7 +250,7 @@ def forward_rpc(home: Path, endpoint, method: str, params: dict) -> Any:
 
     async def call():
         async with connect_owner(home, endpoint, scope="host", max_size=frame) as client:
-            return await client.rpc(method, **params)
+            return await client.rpc(method, _timeout=_MACHINE_CALL_TIMEOUT_S.get(method), **params)
     return asyncio.run(call())
 
 

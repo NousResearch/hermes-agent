@@ -21,6 +21,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from agent.i18n import t
 from agent.prompt_cache_scope import conversation_id, resolve_prompt_cache_scope_safe
 from agent.thread_scoped_output import thread_scoped_silence
+from agent.turn_surface_tools import request_tools
 
 logger = logging.getLogger(__name__)
 
@@ -999,7 +1000,6 @@ def _detach_fork_compression(review_agent: Any) -> None:
                 "(fail-closed, issue #93057 / #38727)",
                 exc_info=True,
             )
-    review_agent.compression_in_place = True
     review_agent.compression_enabled = detached
     if detached:
         review_agent._review_defer_compaction_before_first_response = True
@@ -1062,7 +1062,7 @@ def _inherit_parent_tool_surface(review_agent: Any, agent: Any) -> None:
     empty list included) so the request prefix matches byte-for-byte, then freeze the snapshot
     generation. Dispatch stays behind the review whitelist; advertising is not permission."""
     # getattr: /btw and review callers build bare object.__new__ agents in tests without ``tools``.
-    review_agent.tools = copy.deepcopy(getattr(agent, "tools", None) or [])
+    review_agent.tools = copy.deepcopy(request_tools(agent, getattr(agent, "tools", None)) or [])
     review_agent.valid_tool_names = {tool["function"]["name"] for tool in review_agent.tools}
     review_agent._tool_snapshot_generation = _FROZEN_TOOL_SNAPSHOT_GENERATION
 
@@ -1090,6 +1090,7 @@ def build_cache_parity_fork(
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
     # Read once: the effort and the route verdicts that decide its wire form must come from one capture.
+    from agent.native_video import inherit_videos
     from agent.voice_turn_route import review_reasoning
     voice = None if _routed else review_reasoning(agent)
     review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice))
@@ -1142,6 +1143,7 @@ def build_cache_parity_fork(
         # the fork does not rebuild the tier and place a breakpoint the parent never sent.
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
+        inherit_videos(review_agent, agent)
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
         # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it

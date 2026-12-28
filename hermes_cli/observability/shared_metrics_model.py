@@ -167,9 +167,10 @@ def record_tool_call_quality(agent: Any, tool_calls: Iterable[Any], repaired_ids
             return
         from .shared_metrics_signals import tool_unavailable_fields
         from .shared_metrics_connectors import tool_batch_fields
+        from agent.turn_surface_tools import request_tool_names, request_tools
         route = model_route(getattr(agent, "provider", None), getattr(agent, "model", None))
-        valid_names = getattr(agent, "valid_tool_names", None) or frozenset()
-        required = _required_params(getattr(agent, "tools", None))
+        valid_names = request_tool_names(agent, getattr(agent, "valid_tool_names", None) or frozenset())
+        required = _required_params(request_tools(agent, getattr(agent, "tools", None)))
         tool_calls = list(tool_calls)
         if (batch := tool_batch_fields(route, tool_calls)) is not None:
             record_process_mark(contract.TOOL_BATCH_MARK, batch)

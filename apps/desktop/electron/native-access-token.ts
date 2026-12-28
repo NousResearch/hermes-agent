@@ -1,4 +1,5 @@
 import { nativeLoginKey, type NativeTokenSet } from './native-oauth'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 export interface NativeAccessTokenOptions {
   forceRefresh?: boolean
@@ -154,8 +155,14 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
       }
 
       assertCurrent()
-      if (expected?.refreshToken && !expected.loginId && !rotated.loginId) {
-        rotated.legacyKey = nativeLoginKey(expected)
+      if (expected?.refreshToken && !rotated.loginId) {
+        if (!expected.loginId) {
+          rotated.legacyKey = nativeLoginKey(expected)
+        } else if (rotated.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
+          // A refresh continues the same login, so a reply that names none (a
+          // proxy dropped the header) keeps its id. A Cloud pass is another login.
+          rotated.loginId = expected.loginId
+        }
       }
       commitRefresh(baseUrl, expected, rotated)
 

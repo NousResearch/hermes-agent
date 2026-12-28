@@ -285,7 +285,7 @@ def test_a_bundled_nous_signed_driver_runs_standard_mode_without_an_applications
 
 @pytest.mark.parametrize("case", ["bundled-only", "final-accessibility-off", "failed-polls", "applications-copy"])
 def test_permissions_grant_on_a_bundled_only_mac_runs_the_bundled_permission_host(monkeypatch, tmp_path, case):
-    """#167160: `cua-driver permissions grant` (0.52.0 through 0.76.3) always opens /Applications/CuaDriver.app
+    """#167160: `cua-driver permissions grant` (0.52.0 through 0.82.1) always opens /Applications/CuaDriver.app
     as its permission host. With only the bundled app, Hermes runs that host from the bundled app itself
     (`open -n -W -g <app> --args __permissions-host-request --result-file <getconf DARWIN_USER_TEMP_DIR>/...`,
     whatever this process's TMPDIR), in the CLI's order: request, poll, request Screen Recording once

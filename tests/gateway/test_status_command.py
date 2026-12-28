@@ -722,10 +722,10 @@ async def test_context_all_appends_expanded_listings():
     }
     from unittest.mock import patch as _patch
     with _patch(
-        "agent.context_breakdown.compute_session_context_breakdown",
+        "agent.compaction.context_breakdown.compute_session_context_breakdown",
         return_value=fake_payload,
     ), _patch(
-        "agent.context_breakdown.compute_context_details",
+        "agent.compaction.context_breakdown.compute_context_details",
         return_value=fake_details,
     ):
         result = await runner._handle_context_command(_make_event("/context all"))

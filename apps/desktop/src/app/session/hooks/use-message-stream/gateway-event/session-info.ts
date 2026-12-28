@@ -44,6 +44,7 @@ import {
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
 import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
+import { noteTurnSettled } from '../../use-session-actions/settled-turns'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -58,6 +59,20 @@ import {
 
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
+
+function noteIdleSessionInfoSettled(
+  sessionId: string,
+  event: { execution_generation?: number },
+  payload: { execution_generation?: number; running?: boolean } | undefined,
+  nextBusy: boolean | undefined
+): void {
+  const identified =
+    typeof event.execution_generation === 'number' || typeof payload?.execution_generation === 'number'
+
+  if (identified && payload?.running === false && nextBusy === false) {
+    noteTurnSettled(sessionId, false)
+  }
+}
 
 /**
  * Whether a `session.info` payload's `stored_session_id` may be treated as the
@@ -844,6 +859,8 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         payload?.stored_session_id || undefined
       )
 
+      noteIdleSessionInfoSettled(sessionId, event, payload, nextState?.busy)
+
       if (endedLiveTurn) {
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
@@ -853,7 +870,6 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         // not one per tick.
         scheduleSessionsRefresh()
         void refreshBackgroundProcesses(sessionId)
-
         // The transcript catch-up IS scoped, and skipped when a streamed
         // bubble survived the settle (its late complete owns it, see above).
         // The stream died, but the turn itself may have completed and been

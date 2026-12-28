@@ -77,7 +77,8 @@ async function connected(
   deviceBridge: boolean,
   deviceProfiles = false,
   deviceConnections = false,
-  allowlist = false
+  allowlist = false,
+  hardware = false
 ) {
   const dial = client.connect('ws://x')
   const socket = FakeWebSocket.instances.at(-1)!
@@ -92,6 +93,7 @@ async function connected(
     device_bridge: deviceBridge,
     device_bridge_allowlist: allowlist,
     device_bridge_connections: deviceConnections,
+    device_bridge_hardware: hardware,
     device_bridge_profiles: deviceProfiles,
     server_requests: []
   })
@@ -158,6 +160,22 @@ describe('user device declaration', () => {
     await vi.waitFor(() => expect(declarations(older!)).toEqual([DEVICE]))
     await vi.waitFor(() => expect(declarations(profilesOnly!)).toEqual([{ ...DEVICE, off_profiles: ['code-review'] }]))
     await vi.waitFor(() => expect(declarations(current!)).toEqual([perAgent]))
+  })
+
+  it('sends the hardware only to a backend that reads it, on an allowlisted declaration too', async () => {
+    const hardware = { cores: 32, cpu: 'Ryzen', gpus: ['RTX 4090 (24 GB)'], memory_gb: 254 }
+    const listed = { ...DEVICE, connection_id: 'spark', on_profiles: ['coder'] }
+
+    for (const plain of [DEVICE, listed]) {
+      for (const reads of [false, true]) {
+        const client = makeClient()
+
+        client.device = { ...plain, hardware }
+        const socket = await connected(client, true, true, true, true, reads)
+
+        await vi.waitFor(() => expect(declarations(socket)).toEqual([reads ? { ...plain, hardware } : plain]))
+      }
+    }
   })
 
   it('never downgrades a profile allowlist to a machine-wide declaration on an older backend', async () => {

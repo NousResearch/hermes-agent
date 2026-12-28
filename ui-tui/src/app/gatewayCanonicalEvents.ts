@@ -154,6 +154,7 @@ export function openCanonicalApproval(
       description: String(shared.description ?? 'dangerous command'),
       jobs: approvalJobs(shared.jobs),
       kind: shared.approval_kind ?? undefined,
+      optional: shared.optional === true,
       requestId: shared.prompt_id,
       sharedControl,
       smartDenied: shared.smart_denied === true,

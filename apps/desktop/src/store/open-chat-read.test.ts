@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $routeOverlayOpen } from '@/app/routes'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
@@ -14,7 +17,7 @@ vi.mock('@/hermes', async importOriginal => ({
 
 import { watchOpenChatRead } from './open-chat-read'
 import { $messagingSessions, $selectedStoredSessionId, $sessions, setSelectedStoredSessionId, setSessions } from './session'
-import { clearAllSessionStates } from './session-states'
+import { $sessionTiles, clearAllSessionStates } from './session-states'
 import { $unreadWriteGuard, markSessionUnread } from './session-unread-remote'
 
 // The gateway's `last_read_at` is what the other devices see. Opening a chat stamps it once, so a reply
@@ -26,11 +29,19 @@ let chat = 0
 let id = ''
 const row = (over: Partial<SessionInfo> = {}) => makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
 const settle = () => new Promise(resolve => setTimeout(resolve))
+const PREVIEW = 'preview-tile:file:test'
+
+const front = (active: string, ...panes: string[]) =>
+  $layoutTree.set(group(['workspace', PREVIEW, ...panes], { active, id: 'main' }))
+
 const writes = () => patch.mock.calls.map(([, unread]) => unread)
 
 describe('the chat on screen stays read for the other devices', () => {
   beforeEach(() => {
     clearAllSessionStates()
+    $layoutTree.set(null)
+    $sessionTiles.set([])
+    $routeOverlayOpen.set(false)
     $sessions.set([])
     $messagingSessions.set([])
     $selectedStoredSessionId.set(null)
@@ -63,6 +74,48 @@ describe('the chat on screen stays read for the other devices', () => {
 
     vi.mocked(document.hasFocus).mockReturnValue(true)
     window.dispatchEvent(new Event('focus'))
+    expect(writes()).toEqual([false])
+  })
+
+  it('leaves a reply unread while a file preview or a page covers the chat, until it shows again', () => {
+    setSessions([row()])
+    $selectedStoredSessionId.set(id)
+    front('workspace')
+    noteActiveTreeGroup('main')
+    front(PREVIEW)
+    setSessions([row({ message_count: 4, unread: true })])
+    expect(writes()).toEqual([])
+
+    $routeOverlayOpen.set(true)
+    front('workspace')
+    expect(writes()).toEqual([])
+
+    $routeOverlayOpen.set(false)
+    expect(writes()).toEqual([false])
+  })
+
+  it('reads a chat opened behind a page only once it shows', () => {
+    $routeOverlayOpen.set(true)
+    setSessions([row({ last_read_at: 0, unread: true })])
+    setSelectedStoredSessionId(id)
+    expect(writes()).toEqual([])
+
+    $routeOverlayOpen.set(false)
+    expect(writes()).toEqual([false])
+  })
+
+  it("does not read another agent's chat that shares the fronted tab's id", () => {
+    const tile = `session-tile:${id}`
+    $sessionTiles.set([{ id: 't', ownerProfile: 'beta', storedSessionId: id } as never])
+    setSessions([row({ last_read_at: 0, profile: 'alpha', unread: true })])
+    front('workspace', tile)
+    noteActiveTreeGroup('main')
+    front(tile, tile)
+    expect(writes()).toEqual([])
+
+    setSessions([row({ last_read_at: 0, profile: 'beta', unread: true })])
+    front('workspace', tile)
+    front(tile, tile)
     expect(writes()).toEqual([false])
   })
 

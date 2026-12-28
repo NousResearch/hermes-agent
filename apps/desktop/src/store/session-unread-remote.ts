@@ -51,10 +51,12 @@ export function guardedUnread(row: SessionInfo, entry?: UnreadWrite): boolean {
 // request hands the next one its last confirmed value, including on rejection.
 const saving = new Map<string, Promise<boolean>>()
 
-function rowFor(storedId: string) {
+function rowFor(storedId: string, owned: (row: SessionInfo) => boolean = () => true) {
   // Messaging rows (telegram, …) live outside recents — resolve across every
   // slice or their unread toggle silently no-ops (#126732).
-  return ownerLookupSessionRows().find(row => row.id === storedId) ?? listedRows().find(row => row.id === storedId)
+  const matches = (row: SessionInfo) => row.id === storedId && owned(row)
+
+  return ownerLookupSessionRows().find(matches) ?? listedRows().find(matches)
 }
 
 /** The watermark a write leaves on the row, until a page brings the gateway's own. */
@@ -151,12 +153,22 @@ const neverTracked = (row: SessionInfo) => row.last_read_at === null && !isMessa
 
 /** Opening a session records the read on its gateway (auto-mark-read).
  *  Best-effort: a failed PATCH is healed by the next honest refresh. */
-export async function clearUnreadOnOpen(storedId: string): Promise<void> {
-  const row = rowFor(storedId)
+export async function clearUnreadOnOpen(storedId: string, owned?: (row: SessionInfo) => boolean): Promise<void> {
+  const row = rowFor(storedId, owned)
 
   if (row && (guardedUnread(row, $unreadWriteGuard.get().get(storedId)) || neverTracked(row))) {
     await stampRead(row)
   }
+}
+
+let onOpen: (storedId: string) => void = storedId => void clearUnreadOnOpen(storedId)
+
+/** A chat was selected. Read at once, unless this window waits for its transcript to show. */
+export const readOpenedChat = (storedId: string): void => onOpen(storedId)
+
+/** open-chat-read.ts takes the reads over here: `session` importing it would be a load cycle. */
+export function holdOpenReads(open: (storedId: string) => void): void {
+  onOpen = open
 }
 
 /** The state each row was last stamped at. A refused write, or a page older than the write, brings the

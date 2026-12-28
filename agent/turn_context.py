@@ -1573,7 +1573,8 @@ def build_turn_context(
     # Reset first: a cached gateway agent must never carry the previous turn's bot author into a human turn.
     turn_author = parse_turn_author(turn_author)
     agent._turn_author = turn_author
-
+    # Per-call system_message overrides the ephemeral prompt for this call only.
+    agent._ephemeral_suppressed_for_turn = bool(system_message)
     # A session an older build rotated: adopt its live continuation (or reopen an orphan) before binding log/turn
     # ids or copying client history, so everything in this turn belongs to the canonical tip.
     recovered_history = recover_rotated_compression_session(agent)
@@ -1791,8 +1792,9 @@ def build_turn_context(
 def effective_system_prompt(agent: Any, active_system_prompt: Any) -> str:
     """The system text used both for prepared-pass admission and for dispatch."""
     effective_system = active_system_prompt or ""
-    if agent.ephemeral_system_prompt:
-        effective_system = (effective_system + "\n\n" + agent.ephemeral_system_prompt).strip()
+    ephemeral = agent.ephemeral_system_prompt
+    if ephemeral and not getattr(agent, "_ephemeral_suppressed_for_turn", False):
+        effective_system = (effective_system + "\n\n" + ephemeral).strip()
     return effective_system
 
 

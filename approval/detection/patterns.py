@@ -1869,7 +1869,10 @@ def _output_option_write_findings(command: str):
 def _execution_flag_findings_both_reads(command: str):
     """Execution-flag findings for *command* read normally and with its terminal escapes as text."""
     for text in dict.fromkeys((command, escape_bytes_as_text(command))):
-        yield from _execution_flag_findings(_normalize_command_for_detection(text))
+        preserved = normalize_preserving_quotes(expand_ansi_c_quotes(text))
+        yield from _execution_flag_findings(preserved, faithful=True)
+        if _backslash_may_be_literal(preserved):
+            yield from _execution_flag_findings(_normalize_command_for_detection(text))
 
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):

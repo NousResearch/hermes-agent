@@ -203,6 +203,11 @@ def test_a_quoted_directory_does_not_hide_the_next_command_on_windows(command):
     assert detect_hardline_command(command)[0] is True
 
 
+@pytest.mark.platforms("windows")
+def test_an_inline_script_after_a_quoted_directory_prompts_on_windows():
+    assert detect_dangerous_command(r'cd "logs\" & python -c "import os" & cd "x\"')[0] is True
+
+
 @pytest.mark.parametrize("command", [
     r'plink win "dir \"logs\\\" & shutdown /s /t 0"',
     r'pwsh-preview -c "dir \"logs\\\"; Stop-Computer"',
@@ -225,3 +230,17 @@ def test_nested_escaped_quotes_are_data_beside_an_odd_apostrophe(command):
 def test_a_backslash_before_crlf_does_not_join_the_next_line():
     # The backslash escapes the CR; the LF still ends the command.
     assert detect_hardline_command("cd /srv \\\r\nreboot") == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize(("command", "description"), [
+    (r'echo "a\"b"; python3 -c "import os"', "script execution via -e/-c flag"),
+    (r"""echo 'don'\''t'; bash -c "ls" """, "shell command via -c/-lc flag"),
+    (r"""x="$(python3 -c 'print(1)')" """, "script execution via -e/-c flag"),
+    (r'cmd /c "dir \"logs\\\" & python -c x"', "command parser limit or malformed executable payload"),
+])
+def test_an_inline_script_after_an_escaped_quote_prompts(command, description):
+    assert detect_dangerous_command(command)[2] == description
+
+
+def test_an_inline_script_named_in_escaped_quotes_is_data():
+    assert detect_dangerous_command(r'git commit -m "doc: \"a; python3 -c x\""') == (False, None, None)

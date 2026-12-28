@@ -533,7 +533,8 @@ _PS_DASH, _PS_NAME_END = r"[\"']?(?:--?|/)[\"']?", r"[\"']?(?!\S)"
 _PS_ENCODED_COMMAND_SPELLINGS = r"[\"']?-[\"']?(?:ec|" + _ps_prefixes(("encodedcommand", 1)) + r")\b"
 _PS_EXPANSION = r"(?:\$?\((?:[^()\n]++|\([^()\n]*\))*+\)|`[^`\n]*`)"  # $(...), nested once, or backticks
 _PS_WORD = r"(?:" + _PS_EXPANSION + r"""|"[^"\n]*"|'[^'\n]*'|[^\s;&|<>()`"'])++"""
-_PS_BLANK = r"(?:[^\S\n]|[`^]\r?\n)"  # PowerShell and cmd continue a line with a trailing ` or ^
+# PowerShell continues a line with a trailing ` after white space, cmd with a trailing ^; the ` that closes V=`pwsh -v` does not.
+_PS_BLANK = r"(?:[^\S\n]|(?:(?<=\s)`|\^)\r?\n)"
 _PS_GAP = _PS_BLANK + r"++(?:(?:\d*|&)[<>]++&?[^\S\n]*+(?:" + _PS_WORD + r")?" + _PS_BLANK + r"++){0,8}+"  # blanks and redirections
 _PS_OPTION_STEP = (
     r"(?:" + _PS_GAP + r"(?:" + _PS_DASH + r"(?:" + _PS_NO_VALUE_SWITCH + r")" + _PS_NAME_END +

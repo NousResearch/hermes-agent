@@ -78,6 +78,8 @@ def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_te
     "which pwsh || echo -en missing",
     "pwsh -v; echo -en done",
     "pwsh -nop\necho -en done",
+    "V=`pwsh -v`\necho -en done",
+    "V=`pwsh --version 2>/dev/null`\r\necho -en done",
 ])
 def test_newly_listed_spellings_end_at_the_script_and_at_the_next_command(command):
     """PowerShell runs the first word that is not one of its options as the script; `|`, `;`, a newline start another command."""
@@ -134,6 +136,7 @@ def test_unattended_job_still_runs_a_script_argument_or_a_later_command(monkeypa
     'pwsh -config "" -ep bypass -ec dABvAHUAYwBoAA==',
     "pwsh -NoProfile `\n  -ep bypass `\n  -ec dABvAHUAYwBoAA==",
     "powershell.exe -NoProfile ^\r\n  -ec dABvAHUAYwBoAA==",
+    "powershell.exe^\r\n  -ec dABvAHUAYwBoAA==",
     "pwsh -nop 2>&1 -ec dABvAHUAYwBoAA==",
     "pwsh > out.txt -ec dABvAHUAYwBoAA==",
     'pwsh "$OPTS" -ec dABvAHUAYwBoAA==',

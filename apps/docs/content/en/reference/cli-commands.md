@@ -1790,8 +1790,9 @@ Manage MCP (Model Context Protocol) server configurations. Running Hermes itself
 | `list` (alias: `ls`) | List configured MCP servers. |
 | `test <name>` | Test connection to an MCP server. |
 | `configure <name>` (alias: `config`) | Toggle tool selection for a server. |
-| `login <name>` | Force re-authentication for an OAuth-based MCP server. |
-| `reauth <name>` or `reauth --all` | Re-authenticate one OAuth server, or every OAuth server in turn. |
+| `login <name>` | Force re-authentication for an OAuth-based MCP server. If it does not finish, asks whether to keep the previous sign-in. |
+| `reauth <name>` or `reauth --all` | Re-authenticate one OAuth server, or every OAuth server in turn. `--all` keeps the previous sign-in of each server that fails and lists them. |
+| `logout <name>` or `logout --all` | Sign out: delete the stored OAuth sign-in of one server, or of every server. |
 | `install`, `catalog`, `picker` | Removed with the MCP catalog. They print the `hermes mcp add` command to use instead; `install` exits 1. |
 
 See [MCP Config Reference](./mcp-config-reference.md), [Use MCP with Hermes](../guides/use-mcp-with-hermes.md), and [MCP Server Mode](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server).

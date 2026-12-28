@@ -4,13 +4,18 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import type { McpServers } from '@/lib/mcp-servers'
 import { queryClient } from '@/lib/query-client'
+import { $notifications, clearNotifications } from '@/store/notifications'
 
 import { useMcpServers } from './use-mcp-servers'
 
-vi.mock('./use-mcp-probes', () => ({ useMcpProbes: () => ({ probes: {} }) }))
+const runProbe = vi.fn()
+
+vi.mock('./use-mcp-probes', () => ({ useMcpProbes: () => ({ probes: {}, runProbe, setProbe: vi.fn() }) }))
+vi.mock('@/lib/mcp-oauth-host', () => ({ completeMcpOAuth: () => Promise.reject(new Error('access_denied')) }))
 
 afterEach(() => {
   cleanup()
+  clearNotifications()
   queryClient.clear()
   vi.unstubAllGlobals()
 })
@@ -128,5 +133,51 @@ it.each<[string, (page: Page) => Promise<unknown>, McpServers]>([
     expect(disk.servers).toEqual({ ...saved, newer: { command: 'new' } })
     cleanup()
     queryClient.clear()
+  }
+})
+
+it.each([
+  ['an earlier sign-in is stored', { stored: true }, true],
+  ['there is none', { stored: false }, false],
+  // Before this route existed, the gateway deleted the earlier sign-in first.
+  ['the gateway cannot say', new Error('405: {"detail":"Method Not Allowed"}'), false]
+])('a failed sign-in offers Keep and Sign out only when %s', async (_label, answer, offered) => {
+  const { api, result } = await openPage({ srv: { auth: 'oauth', url: 'https://mcp.example' } })
+  const plain = api.getMockImplementation()!
+
+  api.mockImplementation(async request => {
+    if (request.path === '/api/mcp/servers/srv/auth') {
+      if (answer instanceof Error) {
+        throw answer
+      }
+
+      return { ok: true, tools: [], ...answer }
+    }
+
+    return plain(request)
+  })
+
+  await act(() => result.current.authenticate('srv'))
+
+  const [toast] = $notifications.get()
+  expect(toast.kind).toBe('error')
+  expect([toast.action?.label, toast.secondaryAction?.label]).toEqual(
+    offered ? ['Keep', 'Sign out'] : [undefined, undefined]
+  )
+  expect(toast.message.includes('Your previous sign-in to srv is still in use.')).toBe(offered)
+
+  const signOut = expect.objectContaining({
+    method: 'POST',
+    path: '/api/mcp/servers/srv/sign-out',
+    profile: 'ops'
+  })
+
+  toast.action?.onClick()
+  expect(api).not.toHaveBeenCalledWith(signOut)
+
+  if (offered) {
+    act(() => toast.secondaryAction?.onClick())
+    await waitFor(() => expect($notifications.get()[0].message).toBe('Signed out of srv.'))
+    expect(api).toHaveBeenCalledWith(signOut)
   }
 })

@@ -6,10 +6,12 @@ import json
 import logging
 import os
 import re
+import shlex
 import sys
 import time
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from agent.i18n import t
 from hermes_cli.config import (
     cfg_get,
     load_config,
@@ -533,6 +535,7 @@ def _probe_single_server(
     except BaseException as exc:
         redacted = _redact_probe_exception(exc)
         with contextlib.suppress(Exception):
+            redacted.interrupted = isinstance(exc, KeyboardInterrupt)  # ty: ignore[missing-attribute] -- read by the login
             redacted.failure_class = probe_failure_class(exc)
         raise redacted from None
     return tools_found
@@ -1263,11 +1266,82 @@ def _app_published_token(name: str) -> bool:
     return liveness_for(name).kind == "server_json"
 
 
-def _probe_signing_in(name: str, config: dict, *, staged: bool) -> tuple[list[tuple[str, str]], bool]:
+def sign_out_command(name: str) -> str:
+    """The command that signs this profile out of *name*."""
+    from hermes_cli.memory_provider_migration import _profile_command  # health: allow PLC0415 -- only a failed sign-in prints it
+    return _profile_command(f"mcp logout {shlex.quote(name)}", get_hermes_home())
+
+
+def _has_previous_sign_in(name: str, config: dict) -> bool:
+    """True when a stored sign-in outlives a failed new one: granted for this server's URL, to the OAuth
+    client the config still names."""
+    from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth.flows import configured_client_drops_sign_in  # health: allow PLC0415 -- loads with the storage
+    try:
+        config = _resolve_mcp_server_config(config)
+        storage = HermesTokenStorage(name, server_url=config.get("url"))
+        return storage.has_cached_tokens() and not configured_client_drops_sign_in(storage, config.get("oauth") or {})
+    except OSError as exc:
+        logger.debug("Could not check the stored OAuth sign-in for '%s': %s", name, exc)
+        return False
+
+
+def stored_sign_in(name: str) -> bool:
+    """True when the saved or plugin server *name* has a sign-in the user can keep using or sign out of."""
+    from tui_gateway.mcp_rpc_helpers import server_configs_with_sources  # health: allow PLC0415 -- it imports this module
+    config = server_configs_with_sources(_get_mcp_servers())[0].get(name)
+    return bool(config and config.get("url")) and _has_previous_sign_in(name, config)
+
+
+def _ask_keep_sign_in(name: str) -> bool:
+    """Ask whether to keep the previous sign-in to *name*. Only a typed "n" or "no" gives it up: Enter,
+    Ctrl+C and end of input keep it, and any other text (a late redirect URL) asks again."""
+    from hermes_cli.curses_ui import flush_stdin  # health: allow PLC0415 -- only an interactive failure needs it
+    from tools.mcp.auth.flows import release_stdin  # health: allow PLC0415 -- loads the MCP SDK
+    release_stdin()
+    flush_stdin()
+    question = color(f"  {t('cli.mcp_sign_in.question', name=name)} [Y/n]: ", Colors.YELLOW)
+    shown = sys.stdout if sys.stdout.isatty() else sys.stderr  # ``mcp login srv > file`` still shows it
+    try:
+        while True:
+            print(question, end="", file=shown, flush=True)
+            answer = input().strip().lower()
+            if answer in {"", "y", "yes"}:
+                return True
+            if answer in {"n", "no"}:
+                return False
+    except (KeyboardInterrupt, EOFError):
+        print(file=shown)
+        return True
+
+
+def _settle_previous_sign_in(name: str) -> None:
+    """After a failed sign-in, let the user keep or give up the previous one to *name*. Without a terminal
+    nobody is there to ask: it is kept, and one line says how to sign out."""
+    from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth.flows import _stdin_is_console  # health: allow PLC0415 -- loads with the coordinator
+    in_use = t("cli.mcp_sign_in.still_in_use", name=name)
+    if not _stdin_is_console() or not (sys.stdout.isatty() or sys.stderr.isatty()):
+        _info(f"{in_use} {t('cli.mcp_sign_in.how_to_sign_out', command=sign_out_command(name))}")
+    elif _ask_keep_sign_in(name):
+        _info(in_use)
+    else:
+        try:
+            get_manager().remove(name)
+        except OSError as exc:
+            _error(t("cli.mcp_sign_in.sign_out_failed", name=name, error=exc))
+        else:
+            _success(t("cli.mcp_sign_in.signed_out", name=name))
+
+
+def _probe_signing_in(
+    name: str, config: dict, *, staged: bool, replaced: list[str]
+) -> tuple[list[tuple[str, str]], bool]:
     """Connect as an interactive login and return ``(tools, whether a token is stored)``.
 
-    A *staged* sign-in replaces the stored one once the server accepted its token. A token that landed
-    before the connection failed is kept only when there was no earlier sign-in to protect."""
+    A *staged* sign-in replaces the stored one once the server accepted its token, and *replaced* then
+    names it. A token that landed before the connection failed is kept only when there was no earlier
+    sign-in to protect."""
     from tools.mcp.auth.coordinator import interactive_login, staged_sign_in  # health: allow PLC0415 -- loads the MCP SDK
     from tools.mcp.auth.flows import login_connect_timeout  # health: allow PLC0415 -- loads with the coordinator
 
@@ -1279,6 +1353,7 @@ def _probe_signing_in(name: str, config: dict, *, staged: bool) -> tuple[list[tu
         except Exception:
             if _oauth_tokens_present(name) and (details.get("initialized") or not had_sign_in):
                 publish()
+                replaced.append(name)
             raise
         signed_in = _oauth_tokens_present(name)
         if signed_in:
@@ -1292,12 +1367,14 @@ def _reauth_oauth_server(
     *,
     flow: str | None = None,
     persist_config: bool = True,
+    kept: list[str] | None = None,
 ) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
     Neither flow touches the stored sign-in until the new one succeeded: browser login runs staged
     (``staged_sign_in``), device login writes only after approval. Both verify a token landed. Shared
-    by ``login`` and ``reauth``.
+    by ``login`` and ``reauth``. When the new sign-in fails over an earlier one, the user is asked whether
+    to keep that one; a caller that passes *kept* gets the name there instead, and nothing is asked.
     """
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
@@ -1326,6 +1403,13 @@ def _reauth_oauth_server(
     if selected_flow not in {"browser", "device"}:
         _error("oauth.flow must be browser or device")
         return False
+    had_sign_in, replaced = _has_previous_sign_in(name, server_config), []
+
+    def not_signed_in() -> bool:
+        if had_sign_in and not replaced:
+            _settle_previous_sign_in(name) if kept is None else kept.append(name)
+        return False
+
     print()
     _info(f"Starting OAuth flow for '{name}'...")
 
@@ -1333,8 +1417,9 @@ def _reauth_oauth_server(
         if selected_flow == "device":
             from tools.mcp.auth.flows import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
+            replaced.append(name)
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        tools, signed_in = _probe_signing_in(name, probe_config, staged=selected_flow == "browser")
+        tools, signed_in = _probe_signing_in(name, probe_config, staged=selected_flow == "browser", replaced=replaced)
         if not signed_in:
             _warning("Server responded, but no OAuth token was obtained — authentication did not complete.")
             print()
@@ -1352,7 +1437,7 @@ def _reauth_oauth_server(
                 print(color(f"    {line}", Colors.DIM))
             print()
             _info("Then re-run `hermes mcp login " + name + "`.")
-            return False
+            return not_signed_in()
         if tools:
             _success(f"Authenticated — {len(tools)} tool(s) available")
         else:
@@ -1360,14 +1445,20 @@ def _reauth_oauth_server(
         if adopt_oauth and persist_config and _save_mcp_server(name, server_config):
             _success(f"Saved auth: oauth for '{name}' in {display_hermes_home()}/config.yaml")
         return True
-    except Exception as exc:
-        try:
-            from tools.mcp.auth import humanize_oauth_registration_error
-            humanized = humanize_oauth_registration_error(name, exc, server_url=url)
-        except Exception:
-            humanized = None
-        _error(f"Authentication failed: {redact_mcp_probe_text(humanized or exc)}")
-        return False
+    except (Exception, KeyboardInterrupt) as exc:  # health: allow BLE001 -- any failure is printed as the sign-in's outcome
+        from tools.mcp.auth.flows import _USER_SKIPPED_SENTINEL  # health: allow PLC0415 -- loads with the flow above
+        if isinstance(exc, KeyboardInterrupt) or getattr(exc, "interrupted", False) or str(exc) == _USER_SKIPPED_SENTINEL:
+            reason = t("cli.mcp_sign_in.cancelled")
+        else:
+            try:
+                from tools.mcp.auth import humanize_oauth_registration_error
+                humanized = humanize_oauth_registration_error(name, exc, server_url=url)
+            except Exception:
+                humanized = None
+            reason = redact_mcp_probe_text(humanized or exc)
+        print()
+        _error(f"Authentication failed: {reason}")
+        return not_signed_in()
 
 
 def cmd_mcp_login(args):
@@ -1407,15 +1498,18 @@ def cmd_mcp_reauth(args):
             return 0
         print()
         _info(f"Re-authenticating {len(oauth_servers)} OAuth server(s) one at a time...")
-        succeeded = 0
+        succeeded, kept = 0, []
         for n, c in oauth_servers:
             print()
             print(color(f"  ── {n} ──", Colors.CYAN + Colors.BOLD))
-            if (_reauth_oauth_server(n, c, flow=flow) if flow is not None else _reauth_oauth_server(n, c)):
+            if _reauth_oauth_server(n, c, flow=flow, kept=kept):
                 succeeded += 1
         print()
         all_signed_in = succeeded == len(oauth_servers)
         (_success if all_signed_in else _warning)(f"Re-authenticated {succeeded}/{len(oauth_servers)} server(s)")
+        if kept:
+            _info(t("cli.mcp_sign_in.all_still_in_use", names=", ".join(kept)))
+            _info(t("cli.mcp_sign_in.how_to_sign_out", command=sign_out_command("NAME")))
         return 0 if all_signed_in else 1
     if not name:
         _error("Specify a server name, or use --all to re-auth every OAuth server.")

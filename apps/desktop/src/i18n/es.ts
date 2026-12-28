@@ -2109,6 +2109,9 @@ export const esOverrides = {
       authenticatedTitle: 'Autenticado',
       authenticatedMessage: (server, count) => `${server}: ${count} herramientas`,
       authenticate: 'Autenticar',
+      signInKept: server => `Tu sesión anterior en ${server} sigue en uso.`,
+      keepSignIn: 'Mantener',
+      signedOut: server => `Sesión cerrada en ${server}.`,
       noOutput: 'Aún no hay salida.',
       deepLinkTitle: '¿Añadir servidor MCP?',
       deepLinkDescription:

@@ -2470,6 +2470,15 @@ cli:
     bell_context: "명확화"
     label: "명확화"
     timed_out_locked_answers: "(명확화 요청이 {timeout}초 후 시간 초과 — 확정된 답변을 반환했어요)"
+  mcp_sign_in:
+    question: "{name}에 대한 이전 로그인을 계속 사용할까요?"
+    still_in_use: "{name}에 대한 이전 로그인을 계속 사용 중입니다."
+    how_to_sign_out: "로그아웃하려면 `{command}` 명령을 실행하세요."
+    signed_out: "{name}에서 로그아웃했습니다."
+    sign_out_failed: "{name}에서 로그아웃하지 못했습니다: {error}"
+    cancelled: "로그인이 취소되었습니다"
+    all_still_in_use: "이전 로그인을 계속 사용 중: {names}."
+    still_saved: "{name}에 대한 이전 로그인이 아직 저장되어 있습니다."
   connect:
     bell_context: "연결 설정"
     cannot_restart: "이 연결은 다시 시작할 수 없어요. 취소한 뒤 에이전트에게 다시 요청해 주세요."

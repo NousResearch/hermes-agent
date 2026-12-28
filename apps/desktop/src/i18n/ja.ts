@@ -1419,6 +1419,9 @@ export const jaOverrides = {
       authenticatedTitle: '認証済み',
       authenticatedMessage: (server, count) => `${server}: ツール ${count} 個`,
       authenticate: '認証',
+      signInKept: server => `${server} への以前のサインインを引き続き使用しています。`,
+      keepSignIn: '維持する',
+      signedOut: server => `${server} からサインアウトしました。`,
       noOutput: 'まだ出力がありません。',
       deepLinkTitle: 'MCP サーバーを追加しますか？',
       deepLinkDescription:

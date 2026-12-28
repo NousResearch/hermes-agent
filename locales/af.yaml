@@ -2470,6 +2470,15 @@ cli:
     bell_context: "verduideliking"
     label: "Verduidelik"
     timed_out_locked_answers: "(verduideliking se tyd het na {timeout}s verstryk — vasgestelde antwoorde teruggestuur)"
+  mcp_sign_in:
+    question: "Hou aan om jou vorige aanmelding by {name} te gebruik?"
+    still_in_use: "Jou vorige aanmelding by {name} is steeds in gebruik."
+    how_to_sign_out: "Om af te meld, voer `{command}` uit."
+    signed_out: "Afgemeld van {name}."
+    sign_out_failed: "Kon nie van {name} afmeld nie: {error}"
+    cancelled: "die aanmelding is gekanselleer"
+    all_still_in_use: "Gebruik steeds die vorige aanmelding: {names}."
+    still_saved: "Jou vorige aanmelding by {name} is steeds gestoor."
   connect:
     bell_context: "verbindingsopstelling"
     cannot_restart: "Hierdie verbinding kan nie weer begin word nie. Kanselleer en vra die agent weer."

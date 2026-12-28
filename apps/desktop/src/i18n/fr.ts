@@ -2119,6 +2119,9 @@ export const frOverrides = {
       authenticatedTitle: 'Authentifié',
       authenticatedMessage: (server, count) => `${server} : ${count} outils`,
       authenticate: 'Authentifier',
+      signInKept: server => `Votre connexion précédente à ${server} est toujours utilisée.`,
+      keepSignIn: 'Conserver',
+      signedOut: server => `Déconnecté de ${server}.`,
       noOutput: 'Aucune sortie pour le moment.',
       deepLinkTitle: 'Ajouter un serveur MCP ?',
       deepLinkDescription:

@@ -1447,6 +1447,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       authenticatedTitle: string
       authenticatedMessage: (server: string, count: number) => string
       authenticate: string
+      signInKept: (server: string) => string
+      keepSignIn: string
+      signedOut: (server: string) => string
       noOutput: string
       deepLinkTitle: string
       deepLinkDescription: string

@@ -39,6 +39,7 @@ import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enable
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
+import { $streamerMode, setStreamerMode } from '@/store/streamer-mode'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
 import { $textDirection, setTextDirection, TEXT_DIRECTIONS, type TextDirection } from '@/store/text-direction'
 import { $hideThreadTimeline, setHideThreadTimeline } from '@/store/thread-timeline'
@@ -847,12 +848,28 @@ function AppActionsRow() {
 }
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
+function StreamerModeRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+
+  return (
+    <ToggleRow
+      checked={useStore($streamerMode)}
+      description={a.streamerModeDesc}
+      id={settingElementId(ids.streamerMode)}
+      label={a.streamerModeTitle}
+      onChange={setStreamerMode}
+    />
+  )
+}
+
 function WindowDeviceRows() {
   // Portal fixes its built-in zone strips and owns its band tools; classic is the only shell with these controls.
   const portal = usePortalShell()
 
   return (
     <>
+      <StreamerModeRow />
       {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
       {Boolean(window.hermesDesktop?.minimizeToTray) && (

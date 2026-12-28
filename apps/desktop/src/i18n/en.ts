@@ -1121,6 +1121,9 @@ export const en: Translations = {
       backdropDesc: 'The faint statue image behind the conversation.',
       edgeHoverRevealTitle: 'Reveal Hidden Sidebars on Edge Hover',
       edgeHoverRevealDesc: 'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
+      streamerModeTitle: 'Streamer mode',
+      streamerModeDesc:
+        'Hide email addresses, API keys and passwords while you share your screen. Terminals, images and web pages still show them.',
       composerAutopredictTitle: 'Composer autopredict',
       composerAutopredictDesc:
         'Show inline ghost-text completions from past prompts and next-message suggestions while typing.',

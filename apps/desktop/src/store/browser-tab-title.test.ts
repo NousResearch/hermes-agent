@@ -13,6 +13,8 @@ import { $connectionsRegistry } from './connection-registry-state'
 import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds, setSessions } from './session'
 import { $botChatScopes, $sessionTiles, clearAllSessionStates, publishSessionState } from './session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from './session-unread'
+import { setStreamerMode } from './streamer-mode'
+
 const row = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ message_count: 3, ...over })
 
 const state = (storedId: string, over: { busy?: boolean; needsInput?: boolean } = {}) => ({
@@ -98,6 +100,18 @@ describe('installBrowserTabTitle', () => {
     $selectedStoredSessionId.set('s2')
     $unreadFinishedSessionIds.set([])
     expect(document.title).toBe('Draft essay – writer')
+  })
+
+  it('hides private text in the tab while streamer mode is on', () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    setSessions([row({ id: 's1', title: 'Reply to ada@example.com' })])
+    $selectedStoredSessionId.set('s1')
+    uninstall = installBrowserTabTitle()
+    setStreamerMode(true)
+    expect(document.title).not.toContain('ada@example.com')
+
+    setStreamerMode(false)
+    expect(document.title).toContain('ada@example.com')
   })
 
   it('names the agent and its machine, in a chat with no title too', () => {

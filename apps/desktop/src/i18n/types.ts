@@ -943,6 +943,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backdropDesc: string
       edgeHoverRevealTitle: string
       edgeHoverRevealDesc: string
+      streamerModeTitle: string
+      streamerModeDesc: string
       composerAutopredictTitle: string
       composerAutopredictDesc: string
       userBubbleTitle: string

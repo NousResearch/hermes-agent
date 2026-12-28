@@ -408,6 +408,9 @@ export const zhHantSettings = {
       backdropDesc: '對話後方那張淡淡的雕像圖片。',
       edgeHoverRevealTitle: '游標停在視窗邊緣時展開隱藏側邊欄',
       edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
+      streamerModeTitle: '實況模式',
+      streamerModeDesc:
+        '分享螢幕時隱藏電子郵件地址、API 金鑰和密碼。終端機、圖片和網頁中仍會顯示。',
       composerAutopredictTitle: '輸入框自動預測',
       composerAutopredictDesc: '輸入時以內聯幽靈文字顯示來自歷史提示的補全與下一則訊息建議。',
       userBubbleTitle: '訊息氣泡',

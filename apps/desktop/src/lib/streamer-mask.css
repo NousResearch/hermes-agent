@@ -1,0 +1,16 @@
+/* Streamer mode (lib/streamer-mask.ts). The text stays in the DOM, so copy and layout are unchanged. */
+::highlight(hermes-streamer-mask) {
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  text-shadow: none;
+  background-color: rgb(127 127 127 / 0.6);
+}
+
+/* Selected text takes the color of the layer below it, so private text stays hidden while selected. */
+:root[data-streamer-mode] *::selection {
+  color: currentColor;
+}
+
+:root[data-streamer-mode] :is(input[type='email'], [data-streamer-private]:is(input, textarea), [data-streamer-match]) {
+  -webkit-text-security: disc;
+}

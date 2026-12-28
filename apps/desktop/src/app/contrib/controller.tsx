@@ -53,6 +53,7 @@ import { LocalizedTabTitle, translateNow } from '@/i18n'
 import { NEW_SESSION_TITLE, sessionTitle as storedSessionTitle } from '@/lib/chat-runtime'
 import {
   Download,
+  EyeOff,
   FileText,
   LayoutDashboard,
   PanelBottom,
@@ -99,6 +100,7 @@ import { watchSessionPins } from '@/store/session-pin-sync'
 import { $botChatScopes } from '@/store/session-states'
 import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
+import { $streamerMode, setStreamerMode } from '@/store/streamer-mode'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 
 import { BrowserPopoutShell } from '../chat/browser-popout-shell'
@@ -466,6 +468,14 @@ registry.registerMany([
     // this does to what I can see".
     get: () => Boolean(targetZoneTabStripVisible()),
     set: () => void toggleTargetZoneTabStrip()
+  }),
+  paletteToggle({
+    id: 'view.toggleStreamerMode',
+    label: 'Toggle streamer mode',
+    icon: EyeOff,
+    keywords: ['streamer', 'stream', 'screen share', 'privacy', 'hide', 'email', 'secrets', 'api keys', 'demo'],
+    get: () => $streamerMode.get(),
+    set: setStreamerMode
   }),
   // The keybind panel's non-titlebar door (the keyboard icon is gone).
   {

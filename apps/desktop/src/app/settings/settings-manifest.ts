@@ -277,6 +277,11 @@ export const SETTINGS_MANIFEST = {
         description: t.settings.appearance.edgeHoverRevealDesc
       })
     },
+    streamerMode: appearanceSetting(
+      'window-layout',
+      ['stream', 'screen share', 'sharing', 'recording', 'demo', 'privacy', 'hide', 'email', 'secrets', 'api key', 'obs'],
+      'streamerMode'
+    ),
     composerAutopredict: appearanceSetting(
       'chat-display',
       [

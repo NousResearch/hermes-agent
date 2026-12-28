@@ -13,6 +13,8 @@ import './store/power'
 import './store/translucency'
 // Side-effect: applies the persisted user-bubble transparency on load.
 import './store/user-bubble-transparency'
+// Side-effect: hides private text before anything paints when streamer mode is on.
+import './store/streamer-mode'
 // Side-effect: restores chat typography before the first conversation paints.
 import './store/chat-text-scale'
 // Side-effect: mirrors the keep-awake mode to main and listens for main's

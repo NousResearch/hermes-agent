@@ -271,7 +271,10 @@ export function EnvVarField({ envVar, isSet, onSaved, onCleared, profile, defaul
         </div>
 
         {isSet && revealed !== null && (
-          <div className="rounded-md bg-background px-2.5 py-1.5 font-mono text-xs text-foreground">
+          <div
+            className="rounded-md bg-background px-2.5 py-1.5 font-mono text-xs text-foreground"
+            data-streamer-private=""
+          >
             {revealed || '---'}
           </div>
         )}

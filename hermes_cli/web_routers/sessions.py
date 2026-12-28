@@ -1110,7 +1110,8 @@ async def get_session_messages(
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    before_cursor: Optional[str] = None, omit_tool_outputs: bool = False,
+    request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
@@ -1128,7 +1129,8 @@ async def get_session_messages(
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
         latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
-        _limit = 500 if limit is None else min(limit, 500)
+        # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
+        _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
@@ -1138,7 +1140,7 @@ async def get_session_messages(
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
-            tool_preview_chars=tool_preview_chars))
+            tool_preview_chars=tool_preview_chars, omit_tool_outputs=omit_tool_outputs))
         rows = [row.as_wire_row() for row in page.rows]
         return sid, _limit, latest_page, rows, page.has_more, page.next_cursor, heal and (store.scope.profile_dir, heal)
 

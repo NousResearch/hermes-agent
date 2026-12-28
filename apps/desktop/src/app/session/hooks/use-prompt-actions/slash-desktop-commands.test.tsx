@@ -370,7 +370,7 @@ describe('/history', () => {
 
     // History is a paginated REST read: no session.resume at all (no inlined transcript, no 4130, no attach).
     expect(callsOf(requestGateway, 'session.resume')).toEqual([])
-    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith('rt-abc123', undefined, { toolPreviewChars: 1 })
+    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith('rt-abc123', undefined, { omitToolOutputs: true })
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
     expect(text).toContain(`${copy.historyYou}: first question`)

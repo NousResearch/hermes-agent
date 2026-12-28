@@ -81,6 +81,10 @@ async def send_refused_voice_as_file(adapter: Any, error: Exception, sent_path: 
     if not (kinds.voice_note_refused(error) and sent_path.lower().endswith(voice_exts)):
         return None
     logger.info("[Telegram] chat %s takes no voice messages; sending the audio as a file", chat_id)
-    if source_path.lower().endswith(voice_exts):  # sendAudio takes only MP3/M4A
-        return await adapter.send_document(chat_id, source_path, caption, reply_to=reply_to, metadata=metadata)
-    return await adapter.send_voice(chat_id, source_path, caption, reply_to, metadata, is_voice=False)
+    if source_path.lower().endswith((".mp3", ".m4a")):  # all that sendAudio takes
+        return await adapter.send_voice(chat_id, source_path, caption, reply_to, metadata, is_voice=False)
+    result = await adapter.send_document(chat_id, source_path, reply_to=reply_to, metadata=metadata)
+    if result.success and caption:  # a file's caption shows raw Markdown, and this may be the reply's only text
+        text = await adapter.send(chat_id, caption, reply_to=reply_to, metadata=metadata)
+        return result if text.success else text
+    return result

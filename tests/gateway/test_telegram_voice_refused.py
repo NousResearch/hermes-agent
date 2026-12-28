@@ -44,18 +44,19 @@ def transcoder(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name, kind", [("reply.ogg", "document"), ("reply.mp3", "audio")])
+@pytest.mark.parametrize("name, kind", [("reply.ogg", "document"), ("reply.wav", "document"), ("reply.mp3", "audio")])
 async def test_refused_voice_note_arrives_as_a_file(tmp_path, transcoder, name, kind):
     clip = tmp_path / name
     clip.write_bytes(b"the original")
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="1:x"))
     adapter._bot = chat = _Chat()
 
-    result = await adapter.send_voice("5", str(clip), caption="Good morning", is_voice=True)
+    result = await adapter.send_voice("5", str(clip), caption="**Good** morning", is_voice=True)
 
     assert result.success and result.message_id == "7"
-    assert chat.got == [(kind, b"the original", "Good morning")]
-    assert chat.notices == []  # no "couldn't deliver" notice beside the file
+    # Formatted either way, and no "couldn't deliver" notice beside the file.
+    assert chat.got == [(kind, b"the original", "*Good* morning" if kind == "audio" else None)]
+    assert chat.notices == ([] if kind == "audio" else ["*Good* morning"])
 
 
 @pytest.mark.asyncio

@@ -141,7 +141,7 @@ export function setAppearance(appearance: Appearance): void {
  * persisted, so a stuck profile heals on its first launch.
  */
 export const $translucency = computed([$translucencyBook, $appearance], (book, appearance) => {
-  const state = resolveTranslucency(book, appearance, isWindowsPlatform())
+  const state = resolveTranslucency(book, appearance, isWindowsPlatform(), GLASS_SUPPORTED)
 
   return TRANSLUCENCY_SUPPORTED ? state : { ...state, intensity: 0, fade: 0 }
 })

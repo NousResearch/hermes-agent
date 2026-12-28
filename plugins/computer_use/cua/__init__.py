@@ -10,6 +10,7 @@ from tools.computer_use.backend import ComputerUseBackend, ComputerUseProvider
 class CuaDriverProvider(ComputerUseProvider):
     name = "cua"
     display_name = "cua-driver (background)"
+    supports_program = True
 
     def create_backend(self, *, permission_mode: str) -> ComputerUseBackend:
         from tools.computer_use.cua_backend import CuaDriverBackend

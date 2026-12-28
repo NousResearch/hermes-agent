@@ -196,6 +196,12 @@ class ComputerUseProvider(ProviderBase):
     an action the driver cannot perform returns ``ActionResult(ok=False, code="unsupported_action", message=...)``
     rather than changing the schema."""
 
+    # Opt-in capability flag: the provider's backend serves the notebook ``program`` action and
+    # ``run_steps`` (see :func:`tools.computer_use.schema.program_schema`). Declared on the provider
+    # because the tool schema is built before any backend is started; a provider whose driver cannot
+    # run that workflow (e.g. a transport that cannot bound inputs to a captured window) leaves it off.
+    supports_program: bool = False
+
     @abstractmethod
     def create_backend(self, *, permission_mode: str) -> ComputerUseBackend:
         """A fresh, unstarted backend for one Hermes session (the tool calls ``start()``/``stop()``).

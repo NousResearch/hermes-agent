@@ -989,6 +989,18 @@ Human-readable label shown in `hermes tools`. Defaults to `name`.
 ComputerUseProvider.display_name: str
 ```
 
+### ComputerUseProvider.supports_program [#computer-use-provider-supports-program]
+
+Opt-in capability flag (`bool`, default `False`): the provider's backend serves the notebook
+`program` action and `run_steps`. When `True` the tool schema leads with `program` (JavaScript plans
+queued over a captured window) alongside the single actions; when `False` those two actions are
+omitted from the schema. The schema is built before any backend starts, so the flag is declared on
+the provider. The built-in `cua` provider sets it.
+
+```python
+ComputerUseProvider.supports_program: bool = False
+```
+
 ### ComputerUseProvider.get_setup_schema [#computer-use-provider-get-setup-schema]
 
 Provider row for the `hermes tools` picker.

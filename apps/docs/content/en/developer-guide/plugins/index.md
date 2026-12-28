@@ -3265,6 +3265,7 @@ class MyBackend(ComputerUseBackend):
 class MyDriverProvider(ComputerUseProvider):
     name = "my-driver"
     display_name = "My driver"
+    supports_program = False            # True to offer the notebook `program` action + `run_steps`
 
     def create_backend(self, *, permission_mode):
         return MyBackend()                  # permission_mode: standard | bounded | unrestricted
@@ -3306,6 +3307,8 @@ Rules:
   falls back to another driver.
 - **The model-facing schema is the same for every provider**, so the prompt cache survives a driver
   swap. Report gaps per action with `ActionResult(ok=False, code="unsupported_action", ...)`.
+- **Notebook actions are opt-in**: set `supports_program = True` on the provider to get `program`
+  and `run_steps` in the schema (the built-in `cua` provider does). The default omits them.
 - Approval gating, the Bot Desktop lease, screenshot dedup, element caps and vision routing all run
   in the tool, above the backend. The backend only drives the screen.
 - `hermes computer-use status`/`doctor`/`permissions` run cua-driver checks only when `cua` is

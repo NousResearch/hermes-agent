@@ -358,6 +358,97 @@ def test_naming_the_route_a_task_already_takes_still_runs(tmp_path, monkeypatch,
         manager.unload()
 
 
+WELCOME = "https://welcome-api.nousresearch.com/v1"
+LOCAL = "http://127.0.0.1:9/v1"
+# parent route, delegation section, what the child starts on, asks that name it, asks that name something else
+NAMED_ROUTES = {
+    "respelled-model": (
+        {}, {"base_url": "https://api.anthropic.com", "api_key": "k", "model": "anthropic/claude-sonnet-4.5"},
+        ("claude-sonnet-4-5", "anthropic"),
+        [{"model": "claude-sonnet-4-5"}, {"model": "anthropic/claude-sonnet-4.5"}, {"model": "Claude-Sonnet-4.5"}],
+        [{"model": "claude-opus-4-5"}, {"model": "openai/claude-sonnet-4.5"}]),
+    "bare-model": (
+        {}, {"base_url": "https://api.anthropic.com", "api_key": "k", "model": "claude-sonnet-4.5"},
+        ("claude-sonnet-4-5", "anthropic"), [{"model": "anthropic/claude-sonnet-4.5"}], [{"model": "claude-haiku-4.5"}]),
+    "pinned-model": (
+        {"provider": "nous", "base_url": WELCOME, "model": "nous/welcome"}, {"model": "openai/gpt-5"},
+        ("nous/welcome", "nous"), [{"model": "nous/welcome"}, {"provider": "nous"}],
+        [{"model": "openai/gpt-5"}, {"model": "gpt-5"}]),
+    "aggregator-model": (
+        {}, {"model": "openai/gpt-5"}, ("openai/gpt-5", "openrouter"), [{"model": "OpenAI/gpt-5"}], [{"model": "gpt-5"}]),
+    "named-endpoint": (
+        {}, {"provider": "openrouter", "base_url": LOCAL, "api_key": "k", "model": "m"}, ("m", "custom"),
+        [{"provider": "openrouter"}, {"provider": "custom"}], [{"provider": "anthropic"}, {"provider": "custom:bar"}]),
+    "known-host-under-another-name": (
+        {}, {"provider": "openrouter", "base_url": "https://api.anthropic.com", "api_key": "k", "model": "claude-x"},
+        ("claude-x", "anthropic"), [{"provider": "anthropic"}], [{"provider": "openrouter"}]),
+    "provider-alias": (
+        {}, {"provider": "z.ai", "model": "glm-5"}, ("glm-5", "zai"),
+        [{"provider": "z.ai"}, {"provider": "ZAI"}], [{"provider": "openrouter"}]),
+    "inherited-named-custom": (
+        {"provider": "custom", "requested_provider": "custom:foo", "base_url": LOCAL, "model": "m"}, {},
+        ("m", "custom"), [{"provider": "custom:foo"}, {"provider": "custom"}], [{"provider": "custom:bar"}]),
+    "model-only-pin-inherits-provider-name": (
+        {"provider": "custom", "requested_provider": "custom:foo", "base_url": LOCAL, "model": "m"}, {"model": "m2"},
+        ("m2", "custom"), [{"provider": "custom:foo", "model": "m2"}], [{"provider": "custom:foo", "model": "m"}]),
+    "fallback-won": (
+        {}, {"provider": "minimax", "model": "minimax-m2", "fallback_providers": [{"provider": "z.ai", "model": "glm-5"}]},
+        ("glm-5", "zai"), [{"provider": "z.ai"}, {"provider": "zai", "model": "glm-5"}],
+        [{"provider": "minimax"}, {"model": "minimax-m2"}]),
+}
+
+
+@pytest.mark.parametrize("case", NAMED_ROUTES)
+def test_a_named_route_is_judged_by_what_the_child_starts_on(tmp_path, monkeypatch, case):
+    """Children are really constructed (only their run is stubbed), so the oracle is the child itself: naming the
+    model or provider it starts on, or the configured spelling of the same one, runs; naming anything else, the
+    configured model included when agent start replaces it, starts nothing for the whole batch."""
+    from agent.subagents import spawn as dt
+    from run_agent import AIAgent
+
+    parent_route, delegation, runs_on, same, other = NAMED_ROUTES[case]
+    built, build = [], dt._build_child_preserving_parent_tools
+
+    def record(**kwargs):
+        built.append(build(**kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(dt, "_build_child_preserving_parent_tools", record)
+    monkeypatch.setattr(dt, "_run_single_child", lambda task_index, goal, child=None, parent_agent=None, **kw: {
+        "task_index": task_index, "status": "completed", "summary": "ok", "api_calls": 1, "duration_seconds": 0})
+    monkeypatch.setattr("hermes_cli.nous_auth_keepalive.start_nous_auth_keepalive", lambda: None)
+    monkeypatch.setattr("agent.agent_init.fetch_model_metadata", lambda *a, **k: {})
+    _, manager = _home(tmp_path, monkeypatch, {"max_spawn_depth": 2, **delegation}, plugins=())
+    monkeypatch.delenv("MINIMAX_API_KEY", raising=False)
+    monkeypatch.setenv("GLM_API_KEY", "glm-key")
+    monkeypatch.setenv("GLM_BASE_URL", LOCAL)
+    try:
+        parent = AIAgent(**{"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1", "api_key": "parent-key",
+                            "model": "openai/parent", **parent_route}, session_id="root", quiet_mode=True,
+                         skip_memory=True, skip_context_files=True)
+        parent._delegate_depth = 1  # an orchestrator: the call joins inline
+
+        def send(tasks, **call):
+            built.clear()
+            return json.loads(AIAgent._dispatch_delegate_task(parent, {"tasks": tasks, **call}))
+
+        plain = {"goal": "a plain sibling task"}
+        assert "results" in send([plain])
+        assert [(c.model, c.provider) for c in built] == [runs_on]
+        for ask in other:
+            for tasks, call in (([plain, {"goal": "review the first module", **ask}], {}), ([plain], ask)):
+                out = send(tasks, **call)
+                assert [(c.model, c.provider) for c in built] == [] and "No subagent was started" in out["error"], ask
+                assert repr(runs_on[0]) in out["error"] or repr(runs_on[1]) in out["error"]
+        for ask in same:
+            out = send([plain, {"goal": "review the first module", **ask}], **ask)
+            assert [(c.model, c.provider) for c in built] == [runs_on] * 2, (ask, out)
+        if case == "pinned-model":  # no setting of the user's picks the model there
+            assert "delegation.model" not in send([plain], model="openai/gpt-5")["error"]
+    finally:
+        manager.unload()
+
+
 def test_a_global_backend_switch_is_refused_on_a_managed_install(tmp_path, monkeypatch):
     """Like every other config writer: a package-manager-managed install's config.yaml is never written."""
     home, manager = _home(tmp_path, monkeypatch, {"backend": "probe-options"})

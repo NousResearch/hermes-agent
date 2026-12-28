@@ -123,8 +123,9 @@ hermes -p work auth add openai-codex
 
 - A provider the agent has no login or key for now reads as signed out. Keys in the agent's own `.env` keep working.
 - The Nous Portal sign-in that agents share is not offered to this agent, and signing it in or out of Nous leaves the shared one alone.
-- Logins and keys already copied into the agent's `auth.json` stay. Check with `hermes -p work auth list` and drop them with `hermes -p work auth remove`. A Nous login imported from the shared one is still the same account until you sign in again.
-- Restart the agent's gateway and open chats after changing the setting.
+- Logins and keys already copied into the agent's `auth.json` stay. Check with `hermes -p work auth list` and drop them with `hermes -p work auth remove`. A Nous login imported from the shared one is still the same account: sign the agent in to Nous again right after turning the setting off.
+- Restart the agent's gateway and start new chats after changing the setting. A session with a frozen config, such as a Kanban worker's, keeps the value it started with.
+- `hermes -p work cloud ...` always uses the default agent's Nous login, and a run with `--ignore-user-config` or `--safe-mode` ignores this setting like any other.
 
 The setting does nothing in the default agent. It separates accounts and billing; it is not a security boundary, since agents of one OS user can read each other's files.
 

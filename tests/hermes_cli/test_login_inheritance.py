@@ -133,6 +133,29 @@ def test_an_imported_nous_grant_keeps_rotating_with_the_shared_copy(root, work):
     assert stale["refresh_token"] == "ref-2"
 
 
+def test_an_imported_nous_grant_kept_beside_another_account_rotates_there(root, work):
+    """The store holds another account and this grant under ``renewal``: only that copy changes."""
+    auth_nous._write_shared_nous_state(_nous("ref-other", sid="other-grant", sub="other-account"), renewal=False)
+    auth_nous._write_shared_nous_state(_nous("ref-1", sid="root-grant", issued=-100), renewal=True)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    auth_nous._write_shared_nous_state(_nous("ref-2", sid="root-grant"), renewal=True)
+
+    shared = _shared_file(root)
+    assert (shared["refresh_token"], shared["renewal"]["refresh_token"]) == ("ref-other", "ref-2")
+
+
+def test_a_login_added_to_a_borrowing_pool_is_the_profiles_own_after_the_opt_out(root, work):
+    from agent.credential_pool import PooledCredential
+
+    pool = load_pool("openai-codex")
+    pool.add_entry(PooledCredential.from_dict("openai-codex", _codex_row("work")))
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    entry = pool.select()
+    assert entry is not None and entry.access_token == "tok-work"
+
+
 def test_a_pool_loaded_before_the_opt_out_stops_using_the_default_profiles_login(root, work, monkeypatch):
     """A running chat must not refresh the borrowed login, or save a copy of it in the profile."""
     pool = load_pool("openai-codex")

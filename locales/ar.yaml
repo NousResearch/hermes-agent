@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} تمّت — {title}{handoff}"
       review_requested: "👀 {head} جاهزة للمراجعة — {title}{handoff}"
+      missing_files: "⚠️ لم يُرفق، لا يوجد ملف كهذا في مساحة عمل المهمة: {files}"
       changes_default_reason: "ملاحظات المراجع تتطلّب تغييرات"
       reviewer_suffix: " — المراجع @{reviewer}"
       implementer_suffix: " → المنفّذ @{implementer}"

@@ -1133,7 +1133,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _adapter = self._delivery_adapter_for(source)
                 if not _adapter:
                     continue
-                if hasattr(_adapter, 'has_pending_interrupt') and _adapter.has_pending_interrupt(session_key):
+                if hasattr(_adapter, 'has_pending_interrupt') and _adapter.has_pending_interrupt(session_key, current_run=turn_ctx._run_still_current()):
                     agent = agent_holder[0]
                     if agent:
                         await self._run_agent_fire_pending_interrupt(
@@ -1158,7 +1158,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _backup_agent = turn_ctx.agent_holder[0]
         if (_backup_adapter and _backup_agent
                 and hasattr(_backup_adapter, 'has_pending_interrupt')
-                and _backup_adapter.has_pending_interrupt(session_key)):
+                and _backup_adapter.has_pending_interrupt(session_key, current_run=turn_ctx._run_still_current())):
             await self._run_agent_fire_pending_interrupt(
                 _backup_adapter, _backup_agent, source, session_key, _interrupt_detected,
                 turn_ctx.streaming_tts_consumer_holder,
@@ -2018,7 +2018,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         turn_context, turn_owner = copy_context(), asyncio.current_task()
         try:
-            # run_sync is TurnRunner.run_sync (bound method; executor call unchanged).
             worker = self._run_agent_start_turn_worker(turn_ctx, turn_runner.run_sync)
             _executor_task_holder[0] = worker.executor_task  # read late by _notify_long_running
             response = await self._run_agent_await_turn_worker(worker, turn_ctx, _interrupt_detected, interrupt_monitor)
@@ -2046,4 +2045,5 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)
         register_bubble_cleanup(response, turn_ctx)
+        await self._hmwa_persist_refused_follow_up(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return response

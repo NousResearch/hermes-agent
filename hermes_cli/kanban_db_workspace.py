@@ -14,7 +14,7 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
@@ -343,6 +343,58 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
     if not row or row["workspace_kind"] != "scratch" or not row["workspace_path"]:
         return None
     return Path(row["workspace_path"]).expanduser()
+
+
+def _anchor_relative_artifacts(
+    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], caller_cwd: Optional[str] = None,
+) -> Optional[dict]:
+    """``metadata`` with relative ``artifacts`` made absolute under the task's own workspace, whatever
+    directory the completing process runs in. An entry that leaves the workspace (``..``, a symlink)
+    stays as declared, so staging and the notifier refuse it; URLs are not paths.
+
+    ``caller_cwd`` is the folder the worker stands in, when the entry point knows it. Inside the
+    workspace, a file that exists only relative to it is the one meant. If the workspace root holds a
+    different file of that name, raise: cleanup deletes whichever one is not picked."""
+    if not isinstance(metadata, dict):
+        return metadata
+    declared = metadata.get("artifacts")
+    row = conn.execute("SELECT workspace_path FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if not isinstance(declared, (list, tuple)) or not row or not row["workspace_path"]:
+        return metadata
+    workspace = Path(row["workspace_path"]).expanduser()
+    root = workspace.resolve()
+    stands_in = Path(caller_cwd).expanduser().resolve() if caller_cwd else root
+    bases = [workspace]
+    if stands_in != root and stands_in.is_relative_to(root):
+        bases.append(workspace / stands_in.relative_to(root))
+    anchored: dict[Any, Any] = {}  # resolved file -> entry: one file listed under two names is sent once
+    for item in declared:
+        key: Any = str(item)
+        if isinstance(item, str) and item.strip() and "://" not in item:
+            path = Path(item.strip()).expanduser()
+            inside = [p for p in (base / path for base in bases) if p.resolve().is_relative_to(root)]
+            files = {p.resolve(): p for p in inside if p.is_file()}
+            if len(files) > 1:
+                raise _kb.ArtifactPreservationError(
+                    f"{item!r} could be either of two files: {' or '.join(map(str, files.values()))}. "
+                    "List the full path of the one you mean")
+            if inside:
+                chosen = next(iter(files.values()), inside[0])
+                item, key = str(chosen), chosen.resolve()
+        anchored.setdefault(key, item)
+    return {**metadata, "artifacts": list(anchored.values())}
+
+
+def _artifact_event_fields(metadata: Any) -> dict[str, list[str]]:
+    """Handoff event fields for the declared files; ``missing_artifacts`` names those that cannot be
+    delivered because no such file was found, so the notifier and ``kanban show`` can say so."""
+    declared = _kb._cleaned_artifact_paths(metadata)
+    missing = [
+        item for item in declared
+        if "://" not in item and not (Path(item).expanduser().is_absolute() and Path(item).expanduser().is_file())
+    ]
+    fields = {"artifacts": declared, "missing_artifacts": missing}
+    return {key: paths for key, paths in fields.items() if paths}
 
 
 def _is_managed_scratch_path(p: Path) -> bool:

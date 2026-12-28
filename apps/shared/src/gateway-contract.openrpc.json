@@ -34531,7 +34531,7 @@
       },
       "PreviewTabRequestParams": {
         "additionalProperties": false,
-        "description": "``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and\n``profile`` are the member's own, for a relative path and for the machine its files are on.",
+        "description": "``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and\n``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``\nchanges nothing: of the windows showing the group chat, the first to answer it gets the real request.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -34540,7 +34540,8 @@
           "action": {
             "enum": [
               "open",
-              "close"
+              "close",
+              "claim"
             ],
             "title": "Action",
             "type": "string"

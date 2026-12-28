@@ -2,17 +2,21 @@
 
 A member of a gateway-run group chat works in a hidden session no window ever attaches to, so a preview
 event published there reaches nobody. Here the request goes to the owner's connected Desktop / Webapp
-windows with the room's id: the one showing that group chat acts and answers, every other one declines, and
+windows with the room's id: one that shows that group chat acts and answers, every other one declines, and
 when none is left to act the member hears so instead of a success (#172695).
 """
 from __future__ import annotations
 
 import json
+import weakref
 
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence
 
 _TIMEOUT_S = 30
+_CLAIM_TIMEOUT_S = 10
+# (member's profile, its session id) -> the window that holds its page
+_holders: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
 _TITLE = "Group: "  # ``gateway/session_hosted_rpc.py`` labels a member's session with its room
 _NOT_SHOWN = ("no Hermes Desktop window is showing this group chat, so nothing changed on the user's screen. "
               "Ask the user to open the group chat in the Desktop app, or share the file in your reply")
@@ -55,35 +59,51 @@ class RoomWindows:
                 found.append(transport)
         return found
 
-    def _asking(self, timeout: float) -> dict:
-        return {"timeout": timeout, "replay": False, "recipients": self._transports(),
-                "cancelled": lambda: bool(getattr(self._agent, "_interrupt_requested", False))}
-
-    def _stream(self):
+    def _ask(self, method: str, params: dict, timeout: float) -> str:
+        """Ask one window. A click sent to two of them would be made twice, so the windows first claim the
+        request, which changes nothing, and only the first to claim gets it. That window keeps the member's
+        page: later requests go straight there, except an open, which follows the user to another window."""
+        from gateway.session_server_requests import ask_connections
         authority, session_id, _generation = self._turn._approval_owner
-        return authority.sessions[session_id].event_stream, session_id
+        stream, member, windows = authority.sessions[session_id].event_stream, self._params(), self._transports()
+
+        def cancelled():
+            return bool(getattr(self._agent, "_interrupt_requested", False))
+
+        def ask(window):
+            return ask_connections(stream, session_id, method, {**params, **member}, [window], timeout=timeout,
+                                   cancelled=cancelled)
+
+        key = (authority.profile_id, session_id)
+        holder = _holders.get(key)
+        if holder in windows and params.get("action") != "open":
+            answer = ask(holder)
+            if answer is None or answer[1] is not None:  # it answered, or may still be acting: ask nobody else
+                return answer[0] if answer else ""
+            windows.remove(holder)
+        claimed = ask_connections(stream, session_id, "preview.tab", {"action": "claim", **member}, windows,
+                                  timeout=_CLAIM_TIMEOUT_S, cancelled=cancelled)
+        if claimed is None or claimed[1] is None:
+            return ""
+        _holders[key] = claimed[1]
+        answer = ask(claimed[1])
+        return answer[0] if answer else ""
 
     def read(self, params: dict, timeout: float) -> str:
         """The member's page in the window that has the group chat open; "" when none does."""
-        from gateway.session_server_requests import ask_viewer
-        stream, session_id = self._stream()
-        return ask_viewer(stream, session_id, "preview.read", {**params, **self._params()}, **self._asking(timeout))
+        return self._ask("preview.read", params, timeout)
 
     def act(self, payload: dict, timeout: float) -> str:
         """A click, type or scroll in the member's own page; "" when no window has the group chat open."""
-        from gateway.session_server_requests import ask_viewer
-        stream, session_id = self._stream()
-        return ask_viewer(stream, session_id, "preview.act", {**payload, **self._params()}, **self._asking(timeout))
+        return self._ask("preview.act", payload, timeout)
 
     def publish(self, event: str, payload: dict):
         """The turn's ``desktop_ui`` sink: a preview open or close is asked and confirmed."""
-        from gateway.session_server_requests import ask_viewer
         action = {"preview.open": "open", "preview.close": "close"}.get(event)
         if action is None:
             return self._turn._publish_execution(event, payload)
-        stream, session_id = self._stream()
-        params = {**payload, "action": action, "cwd": self._cwd, **self._params()}
-        answer = json.loads(ask_viewer(stream, session_id, "preview.tab", params, **self._asking(_TIMEOUT_S)) or "null")
+        params = {**payload, "action": action, "cwd": self._cwd}
+        answer = json.loads(self._ask("preview.tab", params, _TIMEOUT_S) or "null")
         if not answer:
             raise RuntimeError(_NOT_SHOWN)
         if not answer.get("success"):

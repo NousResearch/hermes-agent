@@ -6567,10 +6567,10 @@ export interface ReadRangeRequestParams {
   room_id?: string | null
   profile?: string | null
 }
-/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. */
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
 export interface PreviewTabRequestParams {
   session_id: string
-  action: 'open' | 'close'
+  action: 'open' | 'close' | 'claim'
   room_id: string
   profile: string
   cwd?: string

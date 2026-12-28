@@ -959,13 +959,13 @@ export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
 /** A group-chat bot's request names its own hidden session, its group chat and its agent: remember them, so
  *  the session counts as open while the group chat is and its files are read from that agent's machine. */
 function noteRoomMember(request: ScopedServerRequest, sessionId: string, roomId: string): void {
-  noteRoomMemberSession(sessionId, roomId)
+  const { connectionId } = request
+  const profile = normalizeProfileKey(str(request.params.profile) || request.profile)
 
-  if (request.connectionId) {
-    setSessionOwnerHint(sessionId, {
-      connectionId: request.connectionId,
-      profile: normalizeProfileKey(str(request.params.profile) || request.profile)
-    })
+  noteRoomMemberSession(sessionId, roomId, profile, connectionId ?? '')
+
+  if (connectionId) {
+    setSessionOwnerHint(sessionId, { connectionId, profile })
   }
 }
 

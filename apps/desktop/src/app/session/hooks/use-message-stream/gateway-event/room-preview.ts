@@ -1,6 +1,6 @@
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
-import { $previewTabs, closeAgentPreview, closeRightRailTab, openPreview, renderedHtmlTarget } from '@/store/preview'
+import { closeAgentPreview, closeRightRailTab, openPreview, previewTabsFor, renderedHtmlTarget } from '@/store/preview'
 import { roomMemberIsInFront } from '@/store/room-views'
 import { previewScopeForRuntime } from '@/store/session-states'
 
@@ -34,7 +34,7 @@ async function openTab(sessionId: string, target: string, cwd: string, label: st
 async function closeTabs(sessionId: string, target: string, cwd: string) {
   if (!target) {
     // Its pages are pinned (openTab), and the plain agent close leaves every pin to the user.
-    for (const tab of $previewTabs.get().filter(tab => tab.sessionId === sessionId)) {
+    for (const tab of previewTabsFor(sessionId)) {
       closeRightRailTab(tab.id)
     }
 
@@ -48,18 +48,33 @@ async function closeTabs(sessionId: string, target: string, cwd: string) {
     candidates.push(await reachablePreviewUrl(resolved.url))
   }
 
-  closeAgentPreview(
-    { ownOnly: true, profile: previewScopeForRuntime(sessionId), runtimeId: null, sessionId },
-    candidates
-  )
+  closeAgentPreview(sessionId, candidates)
 
   return { success: true }
+}
+
+const CLAIM_STEP_MS = 40
+
+/** Several windows can have the group chat open, and the first to claim a bot's request is the only one that
+ *  carries it out. So the one the user is looking at answers at once and the others hold back. */
+function claimDelay(sessionId: string): number {
+  const behind = roomMemberIsInFront(sessionId) ? 0 : 4
+  const unfocused = document.hasFocus() ? 0 : 2
+  const withoutPage = previewTabsFor(sessionId).length > 0 ? 0 : 1
+
+  return (behind + unfocused + withoutPage) * CLAIM_STEP_MS
 }
 
 /** A group-chat member's open_preview / close_preview, answered so the bot knows whether it happened. */
 export const previewTab: Handler = ({ request, sessionId }) => {
   const { action, cwd, label, url } = request.params
   const target = str(url).trim()
+
+  if (action === 'claim') {
+    setTimeout(() => request.respond({ value: 'claimed' }), claimDelay(sessionId))
+
+    return
+  }
 
   const work =
     action === 'close'

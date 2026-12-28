@@ -39,7 +39,8 @@ async def test_route_skill_lookup_runs_off_the_event_loop(monkeypatch):
     }))
     seen = []
 
-    async def _capture(request, route_config, route_name, profile, payload, prompt, event_type, delivery_id, now):
+    async def _capture(request, route_config, route_name, profile, payload, prompt, event_type, delivery_id, now,
+                       pre_upgrade_id=None):
         seen.append(prompt)
         return web.Response(status=202)
 
@@ -72,7 +73,7 @@ async def test_route_skill_credential_files_reach_the_dispatch_context(tmp_path,
     }))
     mounted = []
 
-    async def _capture(*args):
+    async def _capture(*args, pre_upgrade_id=None):
         mounted.extend(m["container_path"] for m in get_credential_file_mounts())
         return web.Response(status=202)
 

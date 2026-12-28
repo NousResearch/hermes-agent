@@ -433,6 +433,14 @@ _LIVE_ATTEMPT = frozenset({'running', 'stopping', 'deferred', 'indeterminate'})
 _STOPPING = frozenset({'stopping', 'deferred'})
 
 
+def _stored_json(text: str, what: str) -> Any:
+    """A stored room record decoded; one that does not decode is the room store's error, not the caller's."""
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise HostedRoomError(f"the stored {what} is unreadable") from exc
+
+
 def _attempt_homes(conn: sqlite3.Connection, room_id: str, member_id: str,
                    statuses: frozenset[str] = _LIVE_ATTEMPT) -> dict[str, tuple[str, bool]]:
     """``{key: (home, live)}`` for every attempt home recorded for this member; live while its task row is still
@@ -441,7 +449,7 @@ def _attempt_homes(conn: sqlite3.Connection, room_id: str, member_id: str,
     tasks = table_exists(conn, 'hosted_room_driver_tasks')
     for key, home in conn.execute('SELECT key, value FROM state_meta WHERE substr(key, 1, length(?))=?',
                                   (prefix, prefix)).fetchall():
-        task_id, generation = json.loads(key[len(MEMBER_HOMES_PREFIX):])[2:]
+        task_id, generation = _stored_json(key[len(MEMBER_HOMES_PREFIX):], "member home key")[2:]
         row = conn.execute('SELECT status, execution_generation FROM hosted_room_driver_tasks '
                            'WHERE room_id=? AND task_id=?', (room_id, task_id)).fetchone() if tasks else None
         found[key] = (home, row is not None and row[0] in statuses and row[1] == generation)
@@ -628,7 +636,7 @@ class SQLiteHostedRoomRepository:
 
         def write(conn: sqlite3.Connection) -> None:
             row = conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()
-            homes = json.loads(row[0]) if row is not None else []
+            homes = _stored_json(row[0], "member homes") if row is not None else []
             if home not in homes:
                 conn.execute('INSERT OR REPLACE INTO state_meta(key,value) VALUES(?,?)',
                              (key, json.dumps([*homes, home])))
@@ -794,7 +802,7 @@ class SQLiteHostedRoomRepository:
 
         def write(conn: sqlite3.Connection) -> dict[str, Any]:
             first = _load_event(conn, room_id, event_id)
-            original = (json.loads(first["payload_json"])
+            original = (_stored_json(first["payload_json"], "room settings")
                         if first is not None and first["kind"] == CONTEXT_EVENT_KIND else None)
             current = ({**_EMPTY_CONTEXT, **original} if original is not None
                        else context_from_payload(_latest_payload(conn, room_id, CONTEXT_EVENT_KIND, None)))
@@ -953,7 +961,7 @@ class SQLiteHostedRoomRepository:
         with translated(), self._store.holder()._read_ctx() as conn:
             row = conn.execute('SELECT value FROM state_meta WHERE key=?',
                                (_member_homes_key(room_id, member_id),)).fetchone()
-        return tuple(json.loads(row[0])) if row is not None else ()
+        return tuple(_stored_json(row[0], "member homes")) if row is not None else ()
 
     # The home recorded for one attempt, or None.
     def attempt_home(self, *, room_id: str, member_id: str, task_id: str, generation: int) -> str | None:

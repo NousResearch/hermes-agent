@@ -13,6 +13,7 @@ import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { extractEmbeddedImages } from '@/lib/embedded-images'
 import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
 import { deferNetworkPreview, gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
+import { sentImagePreview } from '@/lib/sent-image-sources'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
 import { unwrapReferenceValue } from './reference-kinds'
@@ -180,6 +181,9 @@ const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label })
   const [src, setSrc] = useState<string | null>(isUrl ? id : null)
   const [zoomSrc, setZoomSrc] = useState<string | null>(isUrl ? id : null)
   const [failed, setFailed] = useState(false)
+  // A just-sent image: its own preview stands in until the file is read back.
+  const [preview] = useState(() => sentImagePreview(refId))
+  const shown = src ?? preview
 
   useEffect(() => {
     if (isUrl || !id || deferRead) {
@@ -228,12 +232,12 @@ const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label })
     }
   }, [deferRead, id, isUrl])
 
-  if (failed || deferRead) {
+  if (deferRead || (failed && !shown)) {
     // The thumbnail's stand-in: an image ref's path is usually a gateway cache path, so name the file.
     return <FileRefChip id={id} label={mediaName(id)} type="image" />
   }
 
-  if (!src) {
+  if (!shown) {
     return (
       <span
         aria-hidden
@@ -248,7 +252,7 @@ const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label })
       className="max-h-48 max-w-full rounded-lg border border-(--ui-stroke-tertiary) object-contain"
       draggable={false}
       slot="aui_directive-image"
-      src={src}
+      src={shown}
       zoomSrc={zoomSrc ?? undefined}
     />
   )

@@ -846,3 +846,17 @@ def test_dashboard_poller_saves_only_into_the_profile_the_login_started_in(tmp_p
         _web_server_oauth._oauth_sessions.pop(sid, None)
 
     assert saved_into == ([] if event == "cancel" else [str(coder_home)])
+
+
+def _oauth_cards(profile=None):
+    response = client.get("/api/providers/oauth", params={"profile": profile} if profile else {}, headers=HEADERS)
+    assert response.status_code == 200
+    return {card["id"]: card for card in response.json()["providers"]}
+
+
+def test_sign_in_command_names_the_profile_whose_login_it_renews(tmp_path, monkeypatch):
+    """#177252: a bare ``hermes auth add`` signs in the sticky profile, not the agent that expired."""
+    _make_profile_home(tmp_path, monkeypatch, "coder")
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p coder auth add anthropic"
+    assert _oauth_cards()["anthropic"]["cli_command"] == "hermes auth add anthropic"
+    assert _oauth_cards("coder")["qwen-oauth"]["cli_command"].count("-p coder") == 1

@@ -316,6 +316,34 @@ def _tool_turn(backend, scope) -> tuple[MessageId, MessageId]:
     return call, result
 
 
+def test_retire_checkpoint_fences_owner_uid_sidecar_and_generation(backend, scope_a):
+    store = backend.open(scope_a)
+    store.sessions.create(NewSession(session_id=S, source="cli"))
+    repo = store.messages
+    checkpoint = {"type": "compaction", "encrypted_content": "A"}
+    sibling = {"type": "reasoning", "summary": []}
+    items = [sibling, checkpoint]
+    repo.append(S, msg("answer", role="assistant", codex_reasoning_items=items, reasoning="keep"))
+    row = repo.read_conversation(S)[0]
+    revision = repo.conversation_revision(S)
+    assert store.coordination.try_acquire_turn_lease(session_id=S, holder="turn", ttl_seconds=300.0)
+
+    def retire(uid=row.message_uid, expected=items, owner="turn"):
+        return repo.retire_checkpoint(S, uid, expected, revision, turn_lease_holder=owner)
+
+    with pytest.raises(TurnLeaseLost):
+        retire(owner="other")
+    assert not retire(owner="")
+    assert not retire(uid="other")
+    assert not retire(expected=[checkpoint])
+    assert repo.conversation_revision(S) == revision
+    assert retire()
+    saved = repo.read_conversation(S)[0]
+    assert (saved.content, saved.reasoning, saved.codex_reasoning_items) == ("answer", "keep", [sibling])
+    assert repo.conversation_revision(S) != revision
+    assert not retire()
+
+
 def test_rewrite_pruned_rows_rewrites_in_place_and_keeps_the_old_body_archived(backend, scope_a):
     store_a = backend.open(scope_a)
     call, result = _tool_turn(backend, scope_a)

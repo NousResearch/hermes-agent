@@ -3,17 +3,7 @@ title: ProveCart
 repo: https://github.com/provecart/provecart
 sha: f9df77aae237132dce6b4190a162cf35951bb301
 subdir: integrations/hermes
-description: >-
-  User-requested ProveCart pre-payment verification for proposed shopping carts, travel
-  bookings and service reservations. Portable Agent Plugins v1 package with a
-  public workflow skill and three hosted MCP verification tools. Free self-service
-  trial includes 25 lifetime rules-only checks with no automatic charges.
-  Disclosure — enabling connects to api.provecart.com; authorized tool calls
-  send the necessary proposed transaction and confirmed instruction fields and
-  optional API key to ProveCart, which records verification evidence and account
-  usage. Users obtain their own key through the ProveCart website and enter it in Hermes plugin settings. The package has no executable plugin code, background jobs, local
-  dependency installations or telemetry. API keys are stored by Hermes as
-  secrets. No enrollment, purchase, payment capture or paid usage is automatic.
+description: "User-requested ProveCart pre-payment verification for proposed shopping carts, travel bookings and service reservations. Portable Agent Plugins v1 package with a public workflow skill and three hosted MCP verification tools. Free self-service trial includes 25 lifetime rules-only checks with no automatic charges. Disclosure — hosted connector with no local code; needs a ProveCart account and API key, which you get on their website and enter in Hermes plugin settings. The account includes 25 rules-only checks in total; more need a separate paid arrangement. Each check sends the proposed order, booking or reservation and your stated requirements to api.provecart.com, where ProveCart keeps verification records and usage counts. Results also enter your conversation and reach your model provider. The server is marked untrusted, so Hermes asks before each tool call unless you have allowed that tool or turned approvals off. A MATCH result is not permission to pay. The tools are served by ProveCart at run time and are not covered by the pinned commit."
 maintainer: provecart
 tier: community
 category: tools

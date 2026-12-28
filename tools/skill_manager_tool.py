@@ -875,6 +875,11 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
     that publishes the edit: ledger row and curator telemetry (``on_skill_lifecycle`` for plugins).
     ``folder`` is where the write landed: the edit may have changed what ``name`` resolves to."""
     after = None
+    edited = name
+    if len(Path(name).parts) > 1 and folder:
+        # Views and the curator know the skill by its display name. Credited to ``category/name``, an edit
+        # never reached that record, and a skill reviews keep improving aged out as unused.
+        edited = skill_usage.read_skill_name(Path(folder) / "SKILL.md", fallback=Path(name).name)
     with suppress(Exception):
         after = skill_ledger.capture_before(None if action == "delete" else folder)
     with suppress(Exception):
@@ -883,11 +888,11 @@ def _record_success(action, name, result, *, file_path, absorbed_into, task_id,
         clear_skills_system_prompt_cache(clear_snapshot=True)
     return lambda: _publish_success(
         action, name, result, file_path=file_path, absorbed_into=absorbed_into, task_id=task_id,
-        session_id=session_id, before=ledger_before, after=after)
+        session_id=session_id, before=ledger_before, after=after, edited=edited)
 
 
 def _publish_success(action, name, result, *, file_path, absorbed_into, task_id, session_id,
-                     before, after) -> None:
+                     before, after, edited) -> None:
     with suppress(Exception):
         # delete: consolidation vs prune, and whether the recoverable archive handled it
         _evidence = ({"absorbed_into": absorbed_into, "archived": bool(result.get("_archived"))}
@@ -917,7 +922,7 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
             skill_usage.record_created(name, agent_created=skill_provenance.is_background_review(),
                                        task_id=task_id, session_id=session_id)
         elif action in {"patch", "edit", "write_file", "remove_file"}:
-            skill_usage.bump_patch(name, action=action, task_id=task_id, session_id=session_id)
+            skill_usage.bump_patch(edited, action=action, task_id=task_id, session_id=session_id)
         elif action == "delete" and not result.get("_archived"):
             skill_usage.forget(name)
 

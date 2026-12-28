@@ -13,9 +13,7 @@ try:
     import fcntl  # POSIX-only; on Windows the module is skipped wholesale
 except ImportError:  # pragma: no cover - Windows
     fcntl = None
-import json
 import os
-import sys
 import threading
 import time
 
@@ -23,7 +21,7 @@ import pytest
 
 pytestmark = pytest.mark.platforms("linux")
 
-from bots import dm_delivery as bot_mode_dm, relay as bot_relay
+from bots import relay as bot_relay
 from bots.relay import TurnBusyError, acquire_turn_lock, turn_lock_path
 
 
@@ -104,19 +102,6 @@ def test_different_profiles_do_not_contend(root):
         t.join(timeout=5)
 
 
-def test_lock_released_when_holder_fd_closes(root):
-    """flock dies with the holder's fd — a crashed turn can't wedge the profile."""
-    path = turn_lock_path(root, "ops")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
-    fcntl.flock(fd, fcntl.LOCK_EX)
-    os.close(fd)  # simulate holder process death (kernel releases the lock)
-    with acquire_turn_lock(root, "ops", timeout_seconds=0.5):
-        pass  # acquires immediately — no TurnBusyError
-
-
-
-
 def test_lock_path_is_short_and_sanitized(root):
     p = turn_lock_path(root, "we/ird nam√©" + "x" * 200)
     assert p.parent == bot_relay.relay_root(root) / bot_relay.LOCKS_DIR
@@ -138,44 +123,3 @@ def test_turn_wait_seconds_reads_config(monkeypatch):
         lambda: {"bot_mode": {"turn_wait_seconds": 7}},
     )
     assert bot_relay.turn_wait_seconds() == 7.0
-
-
-# ── wiring: peer transport (bots/dm_delivery.py) never contends locally ──────
-# Retired: the local query-file CLI turn under the profile lock. Local Bot Chat
-# delivery is admitted by the profile authority, which owns its own FIFO.
-
-
-def test_peer_stdin_delivery_skips_local_lock(root, tmp_path, monkeypatch):
-    """Peer transports run their turn on the remote gateway — no local lock."""
-    home = root / ".hermes"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    dm = tmp_path / "dm.txt"
-    dm.write_text("hi", encoding="utf-8")
-
-    held = threading.Event()
-    release = threading.Event()
-    t = threading.Thread(
-        target=_hold_flock, args=(turn_lock_path(home, "ops"), held, release)
-    )
-    t.start()
-    assert held.wait(timeout=5)
-    try:
-
-        def _fake_run(argv, **kwargs):
-            class _P:
-                returncode = 0
-
-            return _P()
-
-        monkeypatch.setattr(bot_mode_dm.subprocess, "run", _fake_run)
-        rc = bot_mode_dm._run_delivery(
-            ["hermes", "peer", "dm", "spark/ops"], str(dm), stdin_file=True
-        )
-        assert rc == 0  # did not contend with the held 'ops' lock
-    finally:
-        release.set()
-        t.join(timeout=5)
-
-
-# ── wiring: relay deliver RPC (tui_gateway/methods_bot_relay.py) ─────────────

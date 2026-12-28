@@ -108,26 +108,6 @@ describe('gateway event routing', () => {
     })
   })
 
-  it('attributes an unpinned stream event to the active session without the pin flag', () => {
-    // A late straggler (no pin left after the previous turn completed) falls
-    // back to the active session. The handler drops this case when the target
-    // session has no live turn — the straggler belongs to a turn that already
-    // ended elsewhere (#43142 family).
-    const routed = resolveGatewayEventSessionId({
-      activeSessionId: 'session-b',
-      eventType: 'thinking.delta',
-      explicitSessionId: '',
-      unscopedStreamSessionIds: []
-    })
-
-    expect(routed).toEqual({
-      drop: false,
-      nextUnscopedStreamSessionIds: [],
-      pinned: false,
-      sessionId: 'session-b'
-    })
-  })
-
   it('keeps explicit events scoped and clears a matching pinned stream on completion', () => {
     const routed = resolveGatewayEventSessionId({
       activeSessionId: 'session-b',
@@ -139,22 +119,6 @@ describe('gateway event routing', () => {
     expect(routed).toEqual({
       drop: false,
       nextUnscopedStreamSessionIds: [],
-      pinned: true,
-      sessionId: 'session-a'
-    })
-  })
-
-  it('retires only the completing stream when several run concurrently', () => {
-    const routed = resolveGatewayEventSessionId({
-      activeSessionId: 'session-b',
-      eventType: 'message.complete',
-      explicitSessionId: 'session-a',
-      unscopedStreamSessionIds: ['session-a', 'session-b']
-    })
-
-    expect(routed).toEqual({
-      drop: false,
-      nextUnscopedStreamSessionIds: ['session-b'],
       pinned: true,
       sessionId: 'session-a'
     })

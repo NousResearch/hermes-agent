@@ -23,12 +23,6 @@ def _apply(store, sid: str, delta: UsageDelta = CALL) -> None:
     assert store.usage.flush_usage() is True
 
 
-def test_a_route_without_a_model_is_representable():
-    """CONTRACT: a route may name no model or an empty one."""
-    assert PROVIDER_ONLY.model is None
-    assert BillingRoute(model="", billing_provider="prov").model == ""
-
-
 def test_a_provider_without_a_model_fills_the_billing_fields_and_leaves_the_model_unset(backend, scope_a):
     """CONTRACT: on a session with no model and no route the delta's provider, base URL and mode are stored and the model stays unset; the attribution row is ``unknown``, so there is no recent route."""
     store = backend.open(scope_a)

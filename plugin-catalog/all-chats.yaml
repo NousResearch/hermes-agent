@@ -1,0 +1,26 @@
+name: all-chats
+title: All Chats
+repo: https://github.com/werguit/hermes-all-chats
+sha: "dc862d7caa7c3c91366659d7ad3e8f37dbac30a4"
+description: >-
+  Flat, cross-agent chat list for the Hermes Desktop redesign: every chat from
+  every profile in one list ordered by last activity, with search, day dividers
+  and one-click open on the owning agent.
+maintainer: werguit
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "1.0.0"
+docs_url: https://github.com/werguit/hermes-all-chats#readme
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/werguit/hermes-all-chats/dc862d7caa7c3c91366659d7ad3e8f37dbac30a4/docs/screenshot.png
+  - https://raw.githubusercontent.com/werguit/hermes-all-chats/dc862d7caa7c3c91366659d7ad3e8f37dbac30a4/docs/screenshot-ru.png
+platforms: []
+known_issues:
+  - The SDK page is ordered by creation date; an agent with more than 500 chats can hide an old-but-recently-active chat (the page warns).
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

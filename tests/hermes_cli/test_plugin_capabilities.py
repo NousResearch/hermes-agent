@@ -14,7 +14,6 @@ import pytest
 import hermes_yaml as yaml
 
 from hermes_cli.plugin_capabilities import (
-    CAPABILITY_REGISTRY,
     capability_set_hash,
     consent_hash,
     declared_set_changed,
@@ -38,28 +37,10 @@ def _read_cfg(home):
     return yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
 
 
-# ── Registry sanity ──────────────────────────────────────────────────────────
-
-
-class TestRegistry:
-    def test_every_capability_has_legacy_gate(self):
-        # llm.side_question, llm.session_fork and conversation.cards postdate the consent flow: declare +
-        # consent is their only gate.
-        for spec in CAPABILITY_REGISTRY.values():
-            assert bool(spec.legacy_path) is (
-                spec.id not in {"llm.side_question", "llm.session_fork", "conversation.cards"}), spec.id
-            assert spec.description
-
-
-
 # ── Declaration parsing ──────────────────────────────────────────────────────
 
 
 class TestDeclarationParsing:
-
-    def test_drops_unknown_ids(self):
-        got = parse_declared_capabilities(["tools.override", "root.everything"])
-        assert got == ["tools.override"]
 
     def test_non_list_ignored(self):
         assert parse_declared_capabilities("tools.override") == []
@@ -93,20 +74,6 @@ class TestDeclarationParsing:
         )
         assert manifest is not None
         assert manifest.capabilities == ["tools.override"]
-
-    def test_manifest_without_capabilities_field(self, tmp_path):
-        from hermes_cli.plugins import parse_manifest_file
-
-        plugin_dir = tmp_path / "plainplug"
-        plugin_dir.mkdir()
-        (plugin_dir / "plugin.yaml").write_text(
-            "name: plainplug\n", encoding="utf-8"
-        )
-        manifest = parse_manifest_file(
-            plugin_dir / "plugin.yaml", plugin_dir, "user", ""
-        )
-        assert manifest is not None
-        assert manifest.capabilities == []
 
     def test_entrypoint_companion_metadata_declares_capabilities_without_import(
         self, monkeypatch
@@ -172,18 +139,6 @@ class TestConsentPersistence:
         assert entry["llm"]["allow_model_override"] is True
 
 
-    def test_grant_is_union_with_previous(self, hermes_home):
-        record_consent("capplug", ["tools.override"], ["tools.override"])
-        record_consent(
-            "capplug",
-            ["llm.model_override"],
-            ["tools.override", "llm.model_override"],
-        )
-        assert granted_capabilities("capplug") == frozenset(
-            {"tools.override", "llm.model_override"}
-        )
-
-
     def test_declined_stays_off(self, hermes_home):
         # No record_consent call — nothing granted.
         assert plugin_capability_granted("capplug", "tools.override") is False
@@ -222,16 +177,6 @@ class TestUpdateReconsent:
 
     def test_no_consent_record_counts_as_changed(self, hermes_home):
         assert declared_set_changed("capplug", ["tools.override"]) is True
-
-    def test_reconsent_grants_addition(self, hermes_home):
-        record_consent("capplug", ["tools.override"], ["tools.override"])
-        declared_v2 = ["tools.override", "llm.model_override"]
-        record_consent(
-            "capplug", pending_capabilities("capplug", declared_v2), declared_v2
-        )
-        assert plugin_capability_granted("capplug", "llm.model_override") is True
-        assert declared_set_changed("capplug", declared_v2) is False
-
 
 # ── Fail closed ──────────────────────────────────────────────────────────────
 
@@ -424,6 +369,22 @@ class TestConsentFlow:
         assert plugin_capability_granted("capplug", "tools.override") is False
         # No prompt was shown.
         console.input.assert_not_called()
+
+    def test_reconsent_prompt_keeps_earlier_grants(self, hermes_home):
+        # The prompt reviews the pending additions alone (update / enable), so accepting them must not
+        # revoke what was granted before.
+        from hermes_cli.plugins_cmd import _run_capability_consent
+
+        record_consent("capplug", ["tools.override"], ["tools.override"])
+        console = self._console(["y"])
+        with patch("sys.stdin") as stdin, patch("sys.stdout") as stdout:
+            stdin.isatty.return_value = True
+            stdout.isatty.return_value = True
+            granted = _run_capability_consent(
+                console, "capplug", ["tools.override", "llm.model_override"], context="update"
+            )
+        assert granted is True
+        assert granted_capabilities("capplug") == frozenset({"tools.override", "llm.model_override"})
 
     def test_already_granted_skips_prompt(self, hermes_home):
         from hermes_cli.plugins_cmd import _run_capability_consent

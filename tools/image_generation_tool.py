@@ -14,6 +14,8 @@ import threading
 import uuid
 from typing import Any, Dict, Optional
 
+from terminal_backends.terminal_scope import terminal_env
+
 # Imported lazily by _load_fal_client() (~64 ms on every CLI cold start); a test-monkeypatched
 # value short-circuits the loader.
 fal_client: Any = None
@@ -35,10 +37,11 @@ from tools.fal_common import (
     _normalize_fal_queue_url_format, submit_managed_fal_with_rate_limit_retry, wait_fal_queue_result,
 )
 from tools.image_generation_catalog import (
-    DEFAULT_ASPECT_RATIO, DEFAULT_MODEL, FAL_MODELS, UPSCALER_CREATIVITY, UPSCALER_DEFAULT_PROMPT,
+    DEFAULT_ASPECT_RATIO, DEFAULT_MODEL, FAL_MODELS, UPSCALER_CREATIVITY, UPSCALER_DEFAULT_PROMPT, current_model_id,
     UPSCALER_FACTOR, UPSCALER_GUIDANCE_SCALE, UPSCALER_MODEL, UPSCALER_NEGATIVE_PROMPT,
     UPSCALER_NUM_INFERENCE_STEPS, UPSCALER_RESEMBLANCE, UPSCALER_SAFETY_CHECKER, VALID_ASPECT_RATIOS,
 )
+from tools.fal_media_inputs import prepare_media_inputs
 from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
     NOUS_MANAGED_PROVIDER, fal_key_is_configured, managed_nous_tools_enabled,
@@ -170,8 +173,10 @@ def _read_image_gen_key(key: str) -> Optional[str]:
 
 
 def _read_configured_image_model():
-    """``image_gen.model`` from config.yaml, or None."""
-    return _read_image_gen_key("model")
+    """``image_gen.model`` from config.yaml (a retired FAL id read as its current one), or None."""
+    model_id = _read_image_gen_key("model")
+    current = current_model_id(model_id)
+    return model_id if current != model_id and _plugin_provider_name() else current
 
 
 def _read_configured_image_provider():
@@ -198,7 +203,7 @@ def _plugin_provider_name() -> Optional[str]:
 def _resolve_fal_model() -> tuple:
     """Return ``(model_id, meta)`` for the configured FAL model, falling back to DEFAULT_MODEL (warned) when unknown."""
     # FAL_IMAGE_MODEL is an undocumented escape hatch (backward-compat for tests/scripts).
-    model_id = _read_image_gen_key("model") or os.getenv("FAL_IMAGE_MODEL", "").strip()
+    model_id = current_model_id(_read_image_gen_key("model") or os.getenv("FAL_IMAGE_MODEL"))
     if model_id and model_id not in FAL_MODELS:
         logger.warning("Unknown FAL model '%s' in config; falling back to %s", model_id, DEFAULT_MODEL)
         model_id = None
@@ -206,13 +211,13 @@ def _resolve_fal_model() -> tuple:
     return model_id, FAL_MODELS[model_id]
 
 
-_SIZE_KEY_BY_STYLE = {"image_size_preset": "image_size", "gpt_literal": "image_size",
-                      "aspect_ratio": "aspect_ratio"}
+_SIZE_KEY_BY_STYLE = {"image_size_preset": "image_size", "aspect_ratio": "aspect_ratio"}
 
 
 def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=None) -> dict[str, Any]:
     """Text-to-image / edit payload (``image_urls`` selects edit mode): defaults + native size
-    spec + overrides, filtered to the model whitelist.
+    spec + overrides + ``pinned`` keys (last, so overrides cannot change them), filtered to the
+    model whitelist.
 
     Edit endpoints mostly auto-infer size, so the size key is sent only when ``edit_supports``
     lists it. ``prompt`` (and the source-image key on edits) survive a whitelist gap: every FAL
@@ -240,6 +245,7 @@ def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=N
     if isinstance(seed, int):
         payload["seed"] = seed
     payload.update({k: v for k, v in (overrides or {}).items() if v is not None})
+    payload.update(meta.get("pinned") or {})
     return {k: v for k, v in payload.items() if k in supports or k in required}
 
 
@@ -308,21 +314,11 @@ def _active_terminal_env(task_id: str | None):
 
 def _agent_cache_base_for_env(env: Any) -> str | None:
     if env is not None:
-        # Optional extension hook: an environment may expose its own agent-visible cache root.
-        explicit = getattr(env, "agent_visible_cache_base", None)
-        if callable(explicit):
-            try:
-                value = explicit()
-                if value:
-                    return str(value).rstrip("/")
-            except Exception as exc:
-                logger.debug("active env agent_visible_cache_base failed: %s", exc)
         remote_home = getattr(env, "_remote_home", None)
         if remote_home:
             return f"{str(remote_home).rstrip('/')}/.hermes"
         if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
             return "/root/.hermes"
-    from terminal_backends.terminal_scope import terminal_env
     backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
     return _CACHE_BASE_BY_BACKEND.get(backend)
 
@@ -344,8 +340,9 @@ def _postprocess_image_generate_result(raw: str, task_id: str | None = None) -> 
     if not cache_base:
         return raw
     try:
-        from terminal_backends.credential_files import map_cache_path_to_container
-        agent_path = map_cache_path_to_container(image, container_base=cache_base)
+        from terminal_backends.credential_files import map_cache_path_to_container, to_agent_visible_cache_path  # health: allow PLC0415 -- load terminal registry only for local images
+        agent_path = (to_agent_visible_cache_path(image, task_id=task_id) if terminal_env("TERMINAL_ENV").strip().lower() == "docker"
+                      else map_cache_path_to_container(image, container_base=cache_base))
     except Exception as exc:
         logger.debug("Could not translate image cache path for backend: %s", exc)
         return raw
@@ -381,60 +378,11 @@ def _format_images(images: list, should_upscale: bool, prompt: str) -> list:
     return formatted
 
 
-# The managed FAL gateway answers HTTP 413 above ~4.5 MB of request body (probed: 4.0 MB of base64
-# passes, 4.5 MB fails), so inlined sources share this budget and are downscaled to fit it.
-_FAL_INLINE_BUDGET = 3_500_000
-
-
-def _inline_local_sources(sources: list) -> list:
-    """Local paths become ``data:`` URLs through the guarded resolver (credential-read guard,
-    image sniff) on every terminal backend; URLs and ``data:`` URLs pass through untouched."""
-    from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
-    try:
-        return [run_async(resolve_local_source_to_data_url(s, None)) for s in sources]
-    except ImageResolutionError as exc:
-        raise ValueError(f"Could not read source image: {exc}") from exc
-
-
-def _fit_inline_budget(urls: list, budget: int) -> list:
-    """Downscale the ``data:`` URLs in ``urls`` until together they fit ``budget`` characters."""
-    inline = [u for u in urls if u.startswith("data:")]
-    if sum(map(len, inline)) <= budget:
-        return urls
-    share = budget // len(inline)
-    return [_shrink_data_url(u, share) if u.startswith("data:") and len(u) > share else u for u in urls]
-
-
 def _inline_fal_sources(sources: list) -> list:
-    """FAL only fetches URLs: inline local paths, then fit the managed gateway's body budget."""
-    return _fit_inline_budget(_inline_local_sources(sources), _FAL_INLINE_BUDGET)
-
-
-def _shrink_data_url(url: str, budget: int) -> str:
-    """Re-encode a ``data:`` image (JPEG unless it has alpha), shrinking the long edge until it fits."""
-    import base64
-    import io
-    from PIL import Image, ImageOps
-    try:
-        img = Image.open(io.BytesIO(base64.b64decode(url.partition(",")[2])))
-        img.load()
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return url  # not a raster Pillow reads (e.g. SVG): send as-is and let FAL report it
-    img = ImageOps.exif_transpose(img)  # re-encoding drops EXIF, so bake the orientation into the pixels
-    has_alpha = "A" in img.getbands() or "transparency" in img.info  # palette PNGs carry alpha in info
-    fmt, mime = ("PNG", "image/png") if has_alpha else ("JPEG", "image/jpeg")
-    img = img.convert("RGBA") if has_alpha else img.convert("RGB")
-    side = max(img.size)
-    while True:
-        frame = img.copy()
-        frame.thumbnail((side, side))
-        buf = io.BytesIO()
-        frame.save(buf, fmt, quality=90)
-        out = f"data:{mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
-        if len(out) <= budget or side <= 256:
-            logger.info("Downscaled FAL source image to %s (%d bytes inline)", frame.size, len(out))
-            return out
-        side = int(side * 0.75)
+    """FAL only fetches URLs: make edit sources fetchable for the active route. On the Nous gateway
+    local files go to fal's CDN at full size (no 4.5 MB body cap); direct FAL inlines them, fitted
+    to the body budget (:func:`tools.fal_media_inputs.prepare_media_inputs`)."""
+    return prepare_media_inputs(sources, kind="image", managed=_resolve_managed_fal_gateway() is not None)
 
 
 def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, source_images):
@@ -457,13 +405,18 @@ def _prepare_fal_request(model_id, meta, prompt, aspect_ratio, seed, overrides, 
         logger.warning("Invalid aspect_ratio '%s', defaulting to '%s'", aspect_ratio, DEFAULT_ASPECT_RATIO)
         aspect_lc = DEFAULT_ASPECT_RATIO
     if source_images:
-        # Clamp reference count to the model's declared cap.
+        # The cap counts image_url and the references together; refuse before any inlining/upload
+        # rather than silently dropping the overflow.
         max_refs = int(meta.get("max_reference_images") or 1)
-        clamped_sources = _inline_fal_sources(source_images[:max_refs] if max_refs > 0 else source_images)
+        if max_refs > 0 and len(source_images) > max_refs:
+            raise ValueError(
+                f"Model '{display}' accepts at most {max_refs} images per edit (image_url plus "
+                f"reference_image_urls), but {len(source_images)} were given. Send at most {max_refs} in total.")
+        inlined_sources = _inline_fal_sources(source_images)
         arguments = _build_fal_edit_payload(
-            model_id, prompt, clamped_sources, aspect_lc, seed=seed, overrides=overrides)
+            model_id, prompt, inlined_sources, aspect_lc, seed=seed, overrides=overrides)
         logger.info("Editing image with %s (%s) — %d source image(s), prompt: %s",
-                    display, edit_endpoint, len(clamped_sources), prompt[:80])
+                    display, edit_endpoint, len(inlined_sources), prompt[:80])
         return edit_endpoint, arguments
     arguments = _build_fal_payload(model_id, prompt, aspect_lc, seed=seed, overrides=overrides)
     logger.info("Generating image with %s (%s) — prompt: %s", display, model_id, prompt[:80])
@@ -483,6 +436,7 @@ def image_generate_tool(
     silently so callers survive model switches). Returns JSON ``{"success", "image", "modality",
     "error", "error_type"}``.
     """
+    fal_model = current_model_id(fal_model)
     if fal_model in FAL_MODELS:
         model_id, meta = fal_model, FAL_MODELS[fal_model]
     else:
@@ -581,7 +535,7 @@ def _build_no_backend_setup_message() -> str:
 
 def _get_plugin_provider(name: str, *, force: bool = False):
     """Discover plugins (local import: importing this module must not trigger discovery) and return the named provider."""
-    from agent.image_gen_registry import get_provider
+    from agent.image_gen_registry import get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
     from hermes_cli.plugins import _ensure_plugins_discovered
     if force:
         _ensure_plugins_discovered(force=True)
@@ -610,7 +564,7 @@ def check_image_generation_requirements() -> bool:
 # --- Registry ---
 from tools.registry import registry, tool_error
 
-IMAGE_GENERATE_SCHEMA = {
+IMAGE_GENERATE_SCHEMA: dict[str, Any] = {
     "name": "image_generate",
     # Placeholder: description AND params are rebuilt at get_tool_definitions() time by
     # _build_dynamic_image_schema() from the active backend's capabilities. Edit-only args
@@ -897,14 +851,9 @@ def _active_image_capabilities() -> dict[str, Any]:
     Fail-closed: an undeclared capability is advertised as absent.
     """
     info: dict[str, Any] = dict(_NO_CAPABILITIES)
-    configured_provider = _read_configured_image_provider()
+    # Same selection as _handle_image_generate: a managed FAL model ("nous" + FAL id) is served by FAL.
     managed = _managed_model_plugin()
-    if managed is not None:
-        plugin_name = managed[0]
-    elif configured_provider and configured_provider != "fal":
-        plugin_name = configured_provider
-    else:
-        plugin_name = None
+    plugin_name = managed[0] if managed is not None else _plugin_provider_name()
     if plugin_name:
         try:
             provider = _get_plugin_provider(plugin_name)
@@ -919,6 +868,8 @@ def _active_image_capabilities() -> dict[str, Any]:
                     info["modalities"] = list(caps["modalities"])
                 if caps.get("max_reference_images"):
                     info["max_reference_images"] = int(caps["max_reference_images"])
+                if caps.get("max_source_images"):
+                    info["max_source_images"] = int(caps["max_source_images"])
                 # Plugins opt in explicitly; absent = no upscale param.
                 info["supports_upscale"] = bool(caps.get("supports_upscale"))
                 if caps.get("creative_controls"):
@@ -935,6 +886,8 @@ def _active_image_capabilities() -> dict[str, Any]:
     info["model"] = meta.get("display", model_id)
     info["modalities"] = ["text", "image"] if can_edit else ["text"]
     info["max_reference_images"] = int(meta.get("max_reference_images") or 1) if can_edit else 0
+    # The FAL catalog cap counts image_url too (same meaning as a plugin's ``max_source_images``).
+    info["max_source_images"] = info["max_reference_images"]
     # Clarity is available on request for ANY catalog model (``upscale`` is only the default).
     info["supports_upscale"] = True
     return info
@@ -1018,6 +971,9 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
     )
     info = _active_image_capabilities()
     max_refs = int(info.get("max_reference_images") or 0)
+    # ``max_source_images`` is a combined cap (image_url + references). The array keeps the full
+    # reference cap because references alone may fill it; the handler enforces the combined total.
+    max_total = int(info.get("max_source_images") or 0)
     can_edit = "image" in set(info.get("modalities") or ["text"])
     static_props = IMAGE_GENERATE_SCHEMA["parameters"]["properties"]
     properties: dict[str, Any] = {
@@ -1041,6 +997,9 @@ def _build_dynamic_image_schema() -> dict[str, Any]:
                 "absolute local paths."
             )
         if max_refs > 1:
+            if max_total:
+                refs_desc += (f" At most {max_total} images in total, counting image_url "
+                              f"(without image_url, up to {min(max_refs, max_total)} references).")
             properties["reference_image_urls"] = {
                 "type": "array",
                 "items": {"type": "string"},

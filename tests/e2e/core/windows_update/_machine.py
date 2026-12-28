@@ -63,6 +63,7 @@ from tests.e2e.core.windows._helpers import (
     _decode,
     describe,
     kill_tree,
+    live_processes,
     wait_until,
 )
 from tests.fakes.fake_llm_provider import write_hermes_home
@@ -529,12 +530,9 @@ class Machine:
 
         roots = {os.path.normcase(os.path.normpath(str(p))) for p in (self.root, self.profile)}
         home = os.path.normcase(os.path.normpath(str(self.hermes_home)))
-        me = os.getpid()
         owned = []
-        for proc in psutil.process_iter():
+        for proc in live_processes(since=self.started):  # fresh handles: never a reused PID's cached one
             try:
-                if proc.pid == me or proc.create_time() < self.started - 1.0:
-                    continue
                 env = {k.upper(): v for k, v in proc.environ().items()}
                 hh = os.path.normcase(os.path.normpath(env.get("HERMES_HOME", "") or "-"))
                 blob = os.path.normcase(" ".join([proc.exe() or "", proc.cwd() or "", *proc.cmdline()]))

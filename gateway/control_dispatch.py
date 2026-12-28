@@ -18,6 +18,7 @@ class ControlRequestDispatcher:
             # A cron fire can wait out a cold boot (gateway/cron_fire.py); a burst of them must
             # never hold the workers identify/session-ticket answer on.
             'cron-fire': ThreadPoolExecutor(thread_name_prefix='gateway-cron-fire'),
+            'cron-run-now': ThreadPoolExecutor(thread_name_prefix='gateway-cron-run-now'),
         }
 
     async def dispatch(

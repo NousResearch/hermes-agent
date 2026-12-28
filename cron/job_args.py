@@ -22,6 +22,7 @@ _THREAD_HORIZON_MINUTES = 60
 
 def _first_fire_within_thread_horizon(
     schedule: str | dict[str, Any] | None,
+    timezone: Optional[str] = None,
 ) -> bool:
     """True when the job's first fire is close enough that the creating conversation is still
     alive when it happens. Only near one-shots qualify; recurring jobs and one-shots beyond the
@@ -36,7 +37,7 @@ def _first_fire_within_thread_horizon(
         with contextlib.suppress(Exception):
             from cron.jobs import parse_schedule
 
-            parsed = parse_schedule(schedule)
+            parsed = parse_schedule(schedule, timezone=timezone)
     if not isinstance(parsed, dict) or parsed.get("kind") != "once":
         return False
     run_at = parsed.get("run_at")
@@ -59,7 +60,8 @@ def _first_fire_within_thread_horizon(
 
 def _origin_from_env(
     schedule: str | dict[str, Any] | None = None,
-) -> Optional[dict[str, str]]:
+    timezone: Optional[str] = None,
+) -> Optional[dict[str, Optional[str]]]:
     from gateway.session_context import async_delivery_supported, get_session_env
     origin_platform = get_session_env("HERMES_SESSION_PLATFORM")
     origin_chat_id = get_session_env("HERMES_SESSION_CHAT_ID")
@@ -80,7 +82,7 @@ def _origin_from_env(
     if thread_id and origin_platform == "slack":
         message_id = get_session_env("HERMES_SESSION_MESSAGE_ID") or None
         if message_id and str(thread_id) == str(message_id):
-            if _first_fire_within_thread_horizon(schedule):
+            if _first_fire_within_thread_horizon(schedule, timezone):
                 logger.debug(
                     "Cron origin: keeping synthetic Slack thread_id=%s — first fire is "
                     "within the conversation horizon",

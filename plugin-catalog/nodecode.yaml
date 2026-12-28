@@ -1,0 +1,18 @@
+name: nodecode
+title: Nodecode
+repo: https://github.com/nodecode-ai/hermes-nodecode
+sha: 5e3693e0982051fde726f04d979aa1840f8652a4
+description: "Use Nodecode Cyber v1 (DeepSeek V4.1 Flash 1214 Abliterated) for chat, tool calls and image input. Disclosure — Hermes sends your conversation, including system instructions, attached images, tool definitions and tool results, to https://api.nodecode.ai/v1 with your NODECODE_API_KEY. Calls use paid credits, including auxiliary tasks when they are routed to Nodecode. The model has had its refusal behaviour removed (\"abliterated\"), so it can produce unsafe or incorrect output; review the actions it proposes before approving them. The plugin registers one provider, makes no requests of its own and sends no telemetry."
+maintainer: Nodecode (ThomShark)
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/nodecode-ai/hermes-nodecode#readme
+version: "1.0.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - NODECODE_API_KEY

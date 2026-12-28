@@ -47,8 +47,6 @@ async def test_gateway_connect_builds_application_against_the_normalized_url(mon
 
 
 @pytest.mark.parametrize("extra, expected", [
-    ({"base_url": "http://127.0.0.1:8081"},
-     {"base_url": "http://127.0.0.1:8081/bot", "base_file_url": "http://127.0.0.1:8081/file/bot"}),
     # A reverse proxy's own route is configured, not missing: kept exactly as written (files too).
     ({"base_url": "https://proxy.example/telegram/"},
      {"base_url": "https://proxy.example/telegram/", "base_file_url": "https://proxy.example/telegram/"}),

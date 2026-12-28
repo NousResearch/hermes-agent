@@ -5,7 +5,12 @@ import path from 'node:path'
 
 import { test, type TestContext } from 'vitest'
 
-import { provisionCliLinks, removeBundleCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
+import {
+  provisionCliLinks,
+  removeBundleCliLinks,
+  shouldProvisionBundledCliLinks,
+  wouldReplaceBundledCliLink
+} from './cli-provision'
 
 function fixture(): { root: string; binDir: string; source: string } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-cli-links-'))
@@ -259,3 +264,143 @@ test('links a payload the move prompt flags or a root-owned one, keeps Linux as 
   assert.equal(shouldProvisionBundledCliLinks('C:\\Hermes\\resources\\agent-payload', log, 'win32', writable), false)
   assert.deepEqual(logs, [])
 })
+
+test(
+  'upgrade-only sibling CLI links: replaces an older bundle build, refuses to point backward at an older build',
+  { skip: process.platform === 'win32' },
+  (): void => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-cli-downgrade-'))
+    const binDir = path.join(root, 'bin')
+    const bundles = path.join(root, 'bundles')
+
+    const makeBuild = (key: string, tag: string): string => {
+      const cmd = path.join(bundles, key, 'agent-payload', 'bin', 'hermes')
+      const repoDir = path.join(bundles, key, 'agent-payload', 'hermes-agent')
+
+      fs.mkdirSync(path.dirname(cmd), { recursive: true })
+      fs.mkdirSync(repoDir, { recursive: true })
+      fs.writeFileSync(cmd, `#!/bin/sh\necho ${tag}\n`, { mode: 0o755 })
+      fs.writeFileSync(
+        path.join(repoDir, 'install-stamp.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          distribution: 'desktop-app',
+          payload: 'bundled',
+          source: 'build',
+          tag,
+          commit: 'abc1234',
+          updateMechanism: 'electron-updater'
+        })
+      )
+
+      return cmd
+    }
+
+    try {
+      const older = makeBuild('0.22.0-old', 'v0.22.0')
+      const current = makeBuild('0.24.0-cur', 'v0.24.0')
+      const newer = makeBuild('0.25.0-new', 'v0.25.0')
+      const logs: string[] = []
+
+      fs.mkdirSync(binDir, { recursive: true })
+      fs.symlinkSync(current, path.join(binDir, 'hermes'))
+
+      // Downgrade attempt (0.22.0 < 0.24.0) MUST be refused.
+      provisionCliLinks({ hermes: older }, binDir, line => logs.push(line))
+      assert.equal(fs.readlinkSync(path.join(binDir, 'hermes')), current)
+      assert.ok(logs.some(line => line.includes('refusing to downgrade CLI link')))
+
+      // Upgrade (0.25.0 > 0.24.0) MUST succeed.
+      provisionCliLinks({ hermes: newer }, binDir, line => logs.push(line))
+      assert.equal(fs.readlinkSync(path.join(binDir, 'hermes')), newer)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+)
+
+test(
+  'wouldReplaceBundledCliLink reports true only when a different bundled build symlink would be replaced',
+  { skip: process.platform === 'win32' },
+  () => {
+    const { root, binDir, source } = fixture()
+    const older = path.join(root, 'old', 'agent-payload', 'bin', 'hermes')
+    const foreign = path.join(root, 'custom', 'hermes')
+    fs.mkdirSync(path.dirname(older), { recursive: true })
+    fs.mkdirSync(path.dirname(foreign), { recursive: true })
+    fs.writeFileSync(older, 'old\n')
+    fs.writeFileSync(foreign, 'foreign\n')
+    fs.writeFileSync(path.join(root, 'old', 'agent-payload', 'install-stamp.json'), '{"tag":"v0.24.0"}')
+    fs.writeFileSync(path.join(root, 'new', 'agent-payload', 'install-stamp.json'), '{"tag":"v0.25.0"}')
+
+    try {
+      const link = path.join(binDir, 'hermes')
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), false)
+
+      fs.symlinkSync(source, link)
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), false)
+
+      fs.unlinkSync(link)
+      fs.symlinkSync(foreign, link)
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), false)
+
+      fs.unlinkSync(link)
+      fs.symlinkSync(older, link)
+      assert.equal(wouldReplaceBundledCliLink({ hermes: source }, binDir), true)
+
+      const errWithCode = (code: string): NodeJS.ErrnoException =>
+        Object.assign(new Error(`simulated ${code}`), { code })
+
+      // Non-ENOENT inspection errors fail closed so callers still run compatibility gating.
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          lstatSync: (() => {
+            throw errWithCode('EIO')
+          }) as typeof fs.lstatSync
+        }),
+        true
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          readlinkSync: (() => {
+            throw errWithCode('EACCES')
+          }) as typeof fs.readlinkSync
+        }),
+        true
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          statSync: (() => {
+            throw errWithCode('ELOOP')
+          }) as typeof fs.statSync
+        }),
+        true
+      )
+
+      // ENOENT means no link exists yet and does not force a replacement check.
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          lstatSync: (() => {
+            throw errWithCode('ENOENT')
+          }) as typeof fs.lstatSync
+        }),
+        false
+      )
+      assert.equal(
+        wouldReplaceBundledCliLink({ hermes: source }, binDir, {
+          ...fs,
+          readlinkSync: (() => {
+            throw errWithCode('ENOENT')
+          }) as typeof fs.readlinkSync
+        }),
+        false
+      )
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+)

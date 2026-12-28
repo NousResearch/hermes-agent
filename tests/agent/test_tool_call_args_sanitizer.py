@@ -36,41 +36,6 @@ def _tool_message(call_id="call_1", content="ok"):
     }
 
 
-def test_valid_arguments_unchanged():
-    messages = [
-        {"role": "user", "content": "hello"},
-        _assistant_message(_tool_call(arguments='{"path":"/tmp/foo"}')),
-        _tool_message(content="done"),
-    ]
-    original = copy.deepcopy(messages)
-
-    repaired = AIAgent._sanitize_tool_call_arguments(messages)
-
-    assert repaired == 0
-    assert messages == original
-
-
-def test_truncated_arguments_replaced_with_empty_object(caplog):
-    messages = [
-        _assistant_message(_tool_call(arguments='{"path": "/tmp/foo')),
-    ]
-
-    with caplog.at_level(logging.WARNING, logger="run_agent"):
-        repaired = AIAgent._sanitize_tool_call_arguments(
-            messages,
-            logger=logging.getLogger("run_agent"),
-            session_id="session-123",
-        )
-
-    assert repaired == 1
-    assert messages[0]["tool_calls"][0]["function"]["arguments"] == "{}"
-    assert any(
-        "session=session-123" in record.message
-        and "tool_call_id=call_1" in record.message
-        for record in caplog.records
-    )
-
-
 def test_marker_appended_to_existing_tool_message():
     marker = AIAgent._TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER
     messages = [

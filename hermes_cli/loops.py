@@ -3,7 +3,7 @@
 A loop stops when the agent ends a wakeup reply with ``LOOP_COMPLETE`` on its own line, when
 ``--times N`` ticks have fired, when the ``--until`` judge rules the condition met, or when the
 ``loops.max_ticks`` backstop pauses it. State lives in the session store's ``state_meta`` (same contract as
-``hermes_cli/goals.py``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
+``hermes_cli/goals/``); CLI, gateway, and TUI all drive it through :class:`LoopManager`.
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
+from hermes_cli.goals.rotation import claimed_write, live_session
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
 
@@ -217,7 +218,7 @@ def _get_session_db() -> Optional[Any]:
     write (the /goal bug class, #88965).
     """
     try:
-        from hermes_cli.goals import _get_session_db as _goals_db
+        from hermes_cli.goals.manager import _get_session_db as _goals_db
     except Exception as exc:  # pragma: no cover
         logger.debug("LoopManager: store bootstrap failed (%s)", exc)
         return None
@@ -236,7 +237,7 @@ def _db_op(label: str, fn, default=None):
 def _parse_state(raw: str, session_id: str = "") -> Optional[LoopState]:
     """``LoopState`` from stored JSON; None (warning when *session_id* given) on corrupt data."""
     try:
-        return LoopState.from_json(raw)
+        return cast(LoopState, LoopState.from_json(raw))
     except Exception as exc:
         if session_id:
             logger.warning("LoopManager: could not parse stored loop for %s: %s", session_id, exc)
@@ -263,7 +264,7 @@ def save_loop(session_id: str, state: LoopState) -> None:
         return
     db = _get_session_db()
     if db is None:
-        from hermes_cli.goals import _warn_dropped_write
+        from hermes_cli.goals.manager import _warn_dropped_write
 
         _warn_dropped_write("LoopManager", "loop", session_id)
         return
@@ -375,7 +376,9 @@ class LoopManager:
         return self._state
 
     def refresh(self) -> None:
-        """Re-read state from the DB (cross-process safety for the gateway)."""
+        """Re-read state from the DB (cross-process safety for the gateway); a loop a compression moved
+        on is re-read where it now lives, never as the archived parent's ``cleared`` copy."""
+        self.session_id = live_session(_get_session_db(), self.session_id, _meta_key)
         self._state, self._raw = _load_raw(self.session_id)
 
     def is_active(self) -> bool:
@@ -385,9 +388,11 @@ class LoopManager:
         return self._state is not None and self._state.status in {"active", "paused"}
 
     def _save(self) -> LoopState:
-        save_loop(self.session_id, self._state)
-        self._raw = self._state.to_json()
-        return self._state
+        state = self._state
+        assert state is not None
+        save_loop(self.session_id, state)
+        self._raw = state.to_json()
+        return state
 
     def _save_claimed(self) -> bool:
         """Compare-and-set write for the tick lifecycle (fire, complete, abandon): it lands only while the
@@ -397,8 +402,14 @@ class LoopManager:
         new = self._state.to_json()
         if db is None or self._raw is None:
             return False
-        if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
-            self._raw = new
+        # A manual compress may rotate the conversation while this tick is judged, even between the lookup and
+        # the write: the identical claimed row is followed to the continuation, so the decision lands there
+        # exactly once (or not at all if the row changed).
+        expected = self._raw
+        landed = claimed_write(db, self.session_id, _meta_key, lambda raw: raw == expected, lambda sid, raw: _db_op(
+            "replace_meta", lambda: db.state_meta.replace(_meta_key(sid), raw, new), False))
+        if landed:
+            self.session_id, self._raw = landed, new
             return True
         self.refresh()
         return False
@@ -532,18 +543,24 @@ class LoopManager:
         template = WAKEUP_PROMPT_WITH_UNTIL_TEMPLATE if s.until else WAKEUP_PROMPT_TEMPLATE
         return template.format(tick=s.ticks_fired, cadence=cadence, prompt=s.prompt, until=s.until)
 
-    def abandon_tick(self) -> None:
-        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone."""
+    def abandon_tick(self, *, keep_due: bool = False) -> None:
+        """Roll back a fired tick whose injection failed (nothing ran); a loop changed since is left alone.
+        ``keep_due``: the tick never started (held back by ``hermes pause``), so it stays due instead of
+        waiting out the interval ``fire_tick`` scheduled provisionally."""
         s = self._state
         if s is None or not s.awaiting_response:
             return
         s.awaiting_response, s.queued_turn = False, ""
         s.ticks_fired = max(0, s.ticks_fired - 1)
+        if keep_due:
+            s.next_due_at = s.last_fired_at
         self._save_claimed()
 
     def _stop(self, status: str, reason: str, message: str) -> dict[str, Any]:
         """Persist a terminal (``done``) or recoverable (``paused``) stop and build the result."""
         s = self._state
+        if s is None:
+            return self._claim_lost()
         s.status = status
         if status == "done":
             s.last_stop_reason = reason
@@ -587,8 +604,8 @@ class LoopManager:
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
-            if verdict == "blocked":
-                # Unachievable stop condition: pause so the user can re-scope, don't spin.
+            if verdict in ("blocked", "needs_user", "needs_external"):
+                # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
                 why = f"stop condition judged unachievable: {reason}"
                 return self._stop("paused", why,
                                   f"⏸ Loop paused — {why}. /loop resume to keep going, /loop stop to end it.")

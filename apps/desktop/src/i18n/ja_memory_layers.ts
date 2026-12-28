@@ -28,5 +28,44 @@ export const jaMemoryLayers: MemoryLayersTranslations = {
   off: 'オフ',
   onlyFile: file => `${file} のみ`,
   builtinDesc:
-    'MEMORY.md と USER.md は外部プロバイダーとは別の Hermes 自身のメモリです。どちらも既定でセッションに読み込まれ、設定 › メモリとコンテキストのメモリとユーザープロファイルの切り替えでそれぞれオフにできます。プロバイダーはこのレイヤーに追加されるもので、置き換えることはありません。'
+    'MEMORY.md と USER.md は外部プロバイダーとは別の Hermes 自身のメモリです。どちらも既定でセッションに読み込まれ、設定 › メモリとコンテキストのメモリとユーザープロファイルの切り替えでそれぞれオフにできます。プロバイダーはこのレイヤーに追加されるもので、置き換えることはありません。',
+  pendingMemory: {
+    title: '承認待ちのメモリ変更',
+    description: 'Hermes がメモリに保存しようとしている変更を、反映前に確認します。',
+    loading: '承認待ちのメモリ変更を読み込み中…',
+    emptyTitle: '承認待ちのメモリ変更はありません',
+    emptyDescription:
+      '確認待ちの変更はありません。承認がオンのとき、新しいメモリ書き込みがここに表示されます。',
+    originBackground: 'バックグラウンドレビュー',
+    originForeground: '提案された編集',
+    originUnknown: 'メモリの変更',
+    targetMemory: 'エージェントのメモリ (MEMORY.md)',
+    targetUser: 'あなたのプロフィール (USER.md)',
+    actionAdd: '追加',
+    actionEdit: '編集',
+    actionRemove: '削除',
+    before: '変更前',
+    after: '変更後',
+    stale: '古い内容',
+    unpinned: '確認できません',
+    staleWhy:
+      '提案後にエントリが変わったため、そのままでは適用できません。破棄してから、もう一度 Hermes に依頼してください。',
+    unpinnedWhy:
+      'この変更の元になったエントリが見つかりません。破棄してから、もう一度 Hermes に依頼してください。',
+    approve: '承認',
+    discard: '破棄',
+    approveAll: 'すべて承認',
+    discardAll: 'すべて破棄',
+    done: '完了',
+    retry: '再試行',
+    approvalGateOn: '承認ゲート: オン',
+    approvalGateOff: '承認ゲート: オフ',
+    loadFailed: '承認待ちのメモリ変更を読み込めませんでした。',
+    approveFailed: 'この変更を承認できませんでした。',
+    discardFailed: 'この変更を破棄できませんでした。',
+    partialFailure: count => `${count} 件の変更を適用できず、一覧に残っています。`,
+    pendingRowDesc: count => `${count} 件の変更が確認待ちです。`,
+    pendingRowAction: '確認',
+    reviewChanges: '変更を確認'
+  }
 }

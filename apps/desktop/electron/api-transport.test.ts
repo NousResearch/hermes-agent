@@ -13,17 +13,30 @@
  */
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
+import zlib from 'node:zlib'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import {
+  ACCEPT_ENCODING_JSON,
+  conditionalCacheScope,
+  ConditionalJsonCache,
+  decodeResponseBody,
   destroyKeepaliveAgents,
   htmlResponseError,
   httpStatusError,
   isIdempotentMethod,
   isTransientTransportError,
   jsonAgentFor,
+  type JsonCacheValue,
+  prepareConditionalHeaders,
+  readStatusCode,
+  resolveNotModified,
   shouldRetryRequest,
+  wantsCompressedJson,
+  wireJsonHttpResponse,
+  withConditionalConflictRetry,
+  withRequestDeadline,
   withRetry
 } from './api-transport'
 
@@ -452,5 +465,342 @@ describe('htmlResponseError', () => {
     expect(
       htmlResponseError('https://gateway.example.com/api/profiles', 302, 'https://gateway.example.com/login').message
     ).toMatch(/authentication proxy/)
+  })
+})
+
+describe('withRequestDeadline', () => {
+  it('destroys and rejects a request whose socket never arrives, exactly once', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const destroyed: Error[] = []
+      const request = {
+        destroy(error?: Error) {
+          destroyed.push(error as Error)
+        }
+      }
+      const resolve = vi.fn()
+      const reject = vi.fn()
+      const settle = withRequestDeadline<unknown>(request, 250, resolve, reject)
+
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(249)
+
+      expect(destroyed).toEqual([])
+      expect(reject).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+
+      expect(destroyed).toHaveLength(1)
+      expect(destroyed[0].message).toBe('Timed out connecting to Hermes backend after 250ms')
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(reject).toHaveBeenCalledWith(destroyed[0])
+      // Fired timer is gone, and the loser (a destroyed request's 'error'
+      // event, a late response) cannot settle the promise again.
+      expect(vi.getTimerCount()).toBe(0)
+
+      settle.reject(new Error('socket hang up'))
+      settle.resolve('late response')
+
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(resolve).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the timer when the request settles first', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const destroy = vi.fn()
+      const resolve = vi.fn()
+      const settle = withRequestDeadline<unknown>({ destroy }, 100, resolve, vi.fn())
+
+      settle.resolve('fast')
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(resolve).toHaveBeenCalledWith('fast')
+      expect(destroy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects a request queued behind a stalled socket pool', async () => {
+    // The reported shape: the pool's only socket is held by a stalled read, so
+    // a later request never gets one — `req.setTimeout` never arms — and
+    // pre-fix it waited forever.
+    const server = http.createServer(() => {
+      // Never respond: the first request holds the pool's only socket.
+    })
+    const base = await listen(server)
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const hung = http.request(new URL(`${base}/api/sessions`), { agent, method: 'GET' })
+
+    hung.on('error', () => undefined)
+    hung.end()
+
+    const queued = (): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(new URL(`${base}/api/sessions`), { agent, method: 'GET' })
+        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, 100, resolve, reject)
+
+        req.on('error', fail)
+        req.on('response', res => {
+          res.resume()
+          res.on('end', () => settle('ok'))
+        })
+        req.end()
+      })
+
+    try {
+      await expect(queued()).rejects.toThrow('Timed out connecting to Hermes backend after 100ms')
+      // The deadline dropped the queued request, not the stalled one.
+      expect(hung.destroyed).toBe(false)
+    } finally {
+      hung.destroy()
+      agent.destroy()
+      server.close()
+    }
+  }, 10_000)
+})
+
+describe('wantsCompressedJson', () => {
+  it('skips a local loopback backend but compresses remote backends including SSH port forwards', () => {
+    expect(wantsCompressedJson('http://127.0.0.1:9119/api/sessions')).toBe(false)
+    expect(wantsCompressedJson('http://localhost:9119/api/sessions')).toBe(false)
+    expect(wantsCompressedJson('http://[::1]:9119/api/sessions')).toBe(false)
+    expect(wantsCompressedJson('http://127.0.0.1:9119/api/sessions', true)).toBe(true)
+    expect(wantsCompressedJson('http://192.168.1.20:9119/api/sessions')).toBe(true)
+  })
+})
+
+describe('decodeResponseBody', () => {
+  const sample = JSON.stringify({ sessions: Array.from({ length: 40 }, (_, i) => ({ id: `s-${i}`, title: 'hello world' })) })
+  const sampleBuf = Buffer.from(sample, 'utf8')
+
+  it('decompresses gzip, br, deflate and passes identity through', () => {
+    expect(decodeResponseBody(zlib.gzipSync(sampleBuf), 'gzip').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(zlib.gzipSync(sampleBuf), 'x-gzip').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(zlib.brotliCompressSync(sampleBuf), 'br').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(zlib.deflateSync(sampleBuf), 'deflate').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(sampleBuf, 'identity').toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(sampleBuf, undefined).toString('utf8')).toBe(sample)
+    expect(decodeResponseBody(Buffer.alloc(0), 'gzip').length).toBe(0)
+  })
+
+  it('enforces maxOutputLength with a clear size error to reject decompression bombs', () => {
+    const bomb = zlib.gzipSync(Buffer.alloc(64 * 1024, 'a'))
+
+    expect(() => decodeResponseBody(bomb, 'gzip', 4096)).toThrow(/exceeded maximum JSON size/)
+  })
+})
+
+describe('ConditionalJsonCache and conditional headers', () => {
+  it('isolates cache entries across auth/profile scopes and never leaks mutations', () => {
+    const cache = new ConditionalJsonCache({ maxEntries: 4, maxEntryBytes: 1024, maxTotalBytes: 4096 })
+    const url = 'https://gw.example.com/api/profiles/sessions?profile=all'
+    const scopeA = conditionalCacheScope('json', 'token-a', 'profile-a')
+    const scopeB = conditionalCacheScope('json', 'token-b', 'profile-a')
+
+    expect(scopeA).not.toBe(scopeB)
+    cache.set(scopeA, url, '"etag-a"', JSON.stringify({ items: [1, 2] }))
+
+    expect(cache.get(scopeB, url)).toBeUndefined()
+
+    const first = cache.touch(scopeA, url) as { items: number[] }
+    first.items.push(999)
+
+    const second = cache.touch(scopeA, url) as { items: number[] }
+    expect(second.items).toEqual([1, 2])
+  })
+
+  it('evicts least-recently-used entries by count and byte budget, and honors in-flight 304 fallback', () => {
+    const cache = new ConditionalJsonCache({ maxEntries: 2, maxEntryBytes: 1024, maxTotalBytes: 2048 })
+    const headersA: Record<string, string> = { Authorization: 'Bearer tok' }
+
+    cache.set(conditionalCacheScope('json', 'Bearer tok', '', '', ''), 'http://h/a', '"ea"', '{"id":"a"}')
+    const ctxA = prepareConditionalHeaders('GET', 'http://h/a', headersA, ['json'], { cache })
+    expect(headersA['Accept-Encoding']).toBe(ACCEPT_ENCODING_JSON)
+    expect(headersA['If-None-Match']).toBe('"ea"')
+
+    // Evict /a while its conditional GET is in flight.
+    cache.set(ctxA.scope, 'http://h/b', '"eb"', '{"id":"b"}')
+    cache.set(ctxA.scope, 'http://h/c', '"ec"', '{"id":"c"}')
+    expect(cache.get(ctxA.scope, 'http://h/a')).toBeUndefined()
+
+    // 304 still resolves from the in-flight fallback snapshot and restores the cache entry.
+    const res = resolveNotModified(ctxA, 'http://h/a', '"ea-new"', cache)
+    expect(res).toEqual({ status: 'hit', value: { id: 'a' } })
+    expect(cache.get(ctxA.scope, 'http://h/a')?.etag).toBe('"ea-new"')
+  })
+
+  it('signals conflict and refetches unconditionally when concurrent 304 collides with a changed cache (revert or delayed response)', async () => {
+    const cache = new ConditionalJsonCache()
+    let serverEtag = '"e1"'
+    let serverBody = '{"pinned":false}'
+    let reqCount = 0
+
+    const server = http.createServer((req, res) => {
+      reqCount += 1
+
+      if (req.headers['if-none-match'] === serverEtag) {
+        res.writeHead(304, { 'Cache-Control': 'no-cache', ETag: serverEtag })
+        res.end()
+
+        return
+      }
+
+      res.writeHead(200, { 'Cache-Control': 'no-cache', 'Content-Type': 'application/json', ETag: serverEtag })
+      res.end(serverBody)
+    })
+
+    const base = await listen(server)
+    const url = `${base}/api/sessions`
+    const seedScope = conditionalCacheScope('json', 'Bearer tok', '', '', '')
+    cache.set(seedScope, url, '"e1"', '{"pinned":false}')
+
+    const doGet = (bypassConditional: boolean, preInjectConflict?: () => void): Promise<JsonCacheValue> =>
+      new Promise((resolve, reject) => {
+        const headers: Record<string, string> = { Authorization: 'Bearer tok' }
+        const conditional = prepareConditionalHeaders('GET', url, headers, ['json'], {
+          bypass: bypassConditional,
+          cache
+        })
+        preInjectConflict?.()
+        const req = http.request(new URL(url), { headers, method: 'GET' }, res => {
+          wireJsonHttpResponse(res, { cache, conditional, fail: reject, settle: resolve, url })
+        })
+        req.on('error', reject)
+        req.end()
+      })
+
+    try {
+      // Case 1 (revert e1 -> e2 -> e1): request sends If-None-Match: "e1", overlapping request caches "e2",
+      // server reverts to "e1" and answers 304. Conflict retry refetches without If-None-Match and restores "e1".
+      const reverted = await withConditionalConflictRetry(bypass =>
+        doGet(bypass, () => {
+          if (!bypass) {
+            cache.set(seedScope, url, '"e2"', '{"pinned":true}')
+          }
+        })
+      )
+      expect(reverted).toEqual({ pinned: false })
+      expect(cache.get(seedScope, url)).toEqual({ body: '{"pinned":false}', etag: '"e1"' })
+      expect(reqCount).toBe(2)
+
+      // Case 2 (delayed v1 while server stayed on e2): request sends "e1", server has moved to "e2",
+      // conflict retry refetches unconditionally and resolves {"pinned":true}.
+      const ctx = prepareConditionalHeaders('GET', url, { Authorization: 'Bearer tok' }, ['json'], { cache })
+      cache.set(seedScope, url, '"e2"', '{"pinned":true}')
+      expect(resolveNotModified(ctx, url, '"e1"', cache)).toEqual({ status: 'conflict' })
+      expect(cache.get(seedScope, url)).toEqual({ body: '{"pinned":true}', etag: '"e2"' })
+    } finally {
+      server.close()
+    }
+  })
+
+  it('preserves HTTP status error when a >=400 response has malformed gzip bytes', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(502, { 'Content-Encoding': 'gzip', 'Content-Type': 'text/plain' })
+      res.end(Buffer.from('not-valid-gzip-gateway-error'))
+    })
+    const base = await listen(server)
+    const url = `${base}/api/fail`
+
+    try {
+      const error = await new Promise<Error>((resolve, reject) => {
+        const req = http.request(new URL(url), { method: 'GET' }, res => {
+          wireJsonHttpResponse(res, {
+            conditional: { enabled: false, scope: '' },
+            fail: resolve,
+            settle: () => reject(new Error('expected HTTP 502 error')),
+            url
+          })
+        })
+        req.on('error', reject)
+        req.end()
+      })
+      expect(readStatusCode(error)).toBe(502)
+    } finally {
+      server.close()
+    }
+  })
+  it('skips conditional caching for non-GET methods and caller-supplied If-None-Match', () => {
+    const cache = new ConditionalJsonCache()
+    const postHeaders: Record<string, string> = {}
+    const postCtx = prepareConditionalHeaders('POST', 'http://h/x', postHeaders, ['json'], { cache })
+    expect(postCtx.enabled).toBe(false)
+    expect(postHeaders['Accept-Encoding']).toBe(ACCEPT_ENCODING_JSON)
+
+    const customHeaders: Record<string, string> = { 'If-None-Match': '"manual"' }
+    const customCtx = prepareConditionalHeaders('GET', 'http://h/x', customHeaders, ['json'], {
+      addAcceptEncoding: false,
+      cache
+    })
+    expect(customCtx.enabled).toBe(false)
+    expect(customHeaders['Accept-Encoding']).toBeUndefined()
+  })
+
+  it('round-trips gzipped 200 and conditional 304 against a real HTTP server', async () => {
+    const payload = JSON.stringify({ sessions: Array.from({ length: 50 }, (_, i) => ({ id: `s-${i}`, body: 'x'.repeat(40) })) })
+    const etag = '"srv-etag-1"'
+    let sentBytes = 0
+
+    const server = http.createServer((req, res) => {
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { 'Cache-Control': 'no-cache', ETag: etag })
+        res.end()
+
+        return
+      }
+
+      const acceptsGzip = String(req.headers['accept-encoding'] || '').includes('gzip')
+      const body = acceptsGzip ? zlib.gzipSync(Buffer.from(payload, 'utf8')) : Buffer.from(payload, 'utf8')
+      sentBytes += body.length
+      res.writeHead(200, {
+        'Cache-Control': 'no-cache',
+        ...(acceptsGzip ? { 'Content-Encoding': 'gzip' } : {}),
+        'Content-Type': 'application/json',
+        ETag: etag
+      })
+      res.end(body)
+    })
+
+    const base = await listen(server)
+    const cache = new ConditionalJsonCache()
+    const url = `${base}/api/profiles/sessions?profile=all`
+
+    const doGet = (): Promise<{ status: number; value: JsonCacheValue }> =>
+      new Promise((resolve, reject) => {
+        const headers: Record<string, string> = { 'X-Hermes-Session-Token': 'secret' }
+        const conditional = prepareConditionalHeaders('GET', url, headers, ['json'], { cache })
+        const req = http.request(new URL(url), { headers, method: 'GET' }, res => {
+          wireJsonHttpResponse(res, {
+            cache,
+            conditional,
+            fail: reject,
+            settle: value => resolve({ status: res.statusCode ?? 0, value }),
+            url
+          })
+        })
+        req.on('error', reject)
+        req.end()
+      })
+
+    try {
+      const first = await doGet()
+      expect(first.status).toBe(200)
+      expect(sentBytes).toBeLessThan(payload.length / 4)
+
+      const second = await doGet()
+      expect(second.status).toBe(304)
+      expect(second.value).toEqual(first.value)
+    } finally {
+      server.close()
+    }
   })
 })

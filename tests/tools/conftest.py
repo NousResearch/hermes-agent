@@ -8,6 +8,7 @@ depend on the registry being populated should use it explicitly or via
 ``@pytest.mark.usefixtures("web_registry_populated")``.
 """
 
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -32,6 +33,14 @@ def _no_host_browser_use_cli():
         bu_cli._find_cli_unpatched = bu_cli._find_cli
     with patch.object(bu_cli, "_find_cli", lambda: None):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_refused_bearers_across_tests():
+    """A fake gateway's 401 refuses its fixture bearer for the process; the next test starts clean."""
+    yield
+    if (gateway := sys.modules.get("tools.managed_tool_gateway")) is not None:
+        gateway._REFUSED_BEARERS.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +101,7 @@ def _materialize_mcp_sdk_symbols():
     can never clobber a patched flag mid-test (it no-ops once attempted).
     """
     try:
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
         mcp_tool._ensure_mcp_sdk()
     except Exception:
         pass
@@ -172,3 +181,23 @@ def web_registry_populated():
     yield
     from agent.web_search_registry import _reset_for_tests
     _reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_file_tool_state():
+    """Give each test in tests/tools/ a clean FileLedger, ops cache, and read tracker."""
+    from agent import redact
+    from tools.builtin.files import state as file_state, tool as file_tools, tracking as file_tools_read_tracking
+
+    ledger = file_state.FileLedger()
+    file_tools.clear_file_ops_cache()
+    file_tools_read_tracking.reset_file_dedup()
+    redact._ENV_POLICY_BY_HOME.clear()
+    redact._CONFIG_POLICY_BY_HOME.clear()
+    with file_state.use_ledger(ledger):
+        yield ledger
+    file_tools.clear_file_ops_cache()
+    file_tools_read_tracking.reset_file_dedup()
+    redact._ENV_POLICY_BY_HOME.clear()
+    redact._CONFIG_POLICY_BY_HOME.clear()
+    assert not ledger._path_locks, f"leaked path locks after test: {list(ledger._path_locks)}"

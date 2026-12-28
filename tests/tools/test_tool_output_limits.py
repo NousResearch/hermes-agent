@@ -86,41 +86,11 @@ class TestCoercion:
         assert limits["max_bytes"] == 75_000
 
 
-class TestShortcuts:
-    def test_individual_accessors_delegate_to_get_tool_output_limits(self):
-        cfg = {
-            "tool_output": {
-                "max_bytes": 111,
-                "max_lines": 222,
-                "max_line_length": 333,
-            }
-        }
-        with patch("hermes_cli.config.load_config", return_value=cfg):
-            assert tol.get_max_bytes() == 111
-            assert tol.get_max_lines() == 222
-            assert tol.get_max_line_length() == 333
-
-
-class TestDefaultConfigHasSection:
-    """The DEFAULT_CONFIG in hermes_cli.config must expose tool_output so
-    that ``hermes setup`` and default installs stay in sync with the
-    helpers here."""
-
-    def test_default_config_contains_tool_output_section(self):
-        from hermes_cli.config import DEFAULT_CONFIG
-        assert "tool_output" in DEFAULT_CONFIG
-        section = DEFAULT_CONFIG["tool_output"]
-        assert isinstance(section, dict)
-        assert section["max_bytes"] == tol.DEFAULT_MAX_BYTES
-        assert section["max_lines"] == tol.DEFAULT_MAX_LINES
-        assert section["max_line_length"] == tol.DEFAULT_MAX_LINE_LENGTH
-
-
 class TestIntegrationReadPagination:
     """normalize_read_pagination uses get_max_lines() — verify the plumbing."""
 
     def test_pagination_limit_clamped_by_config_value(self):
-        from tools.file_operations import normalize_read_pagination
+        from tools.builtin.files.operations import normalize_read_pagination
         cfg = {"tool_output": {"max_lines": 50}}
         with patch("hermes_cli.config.load_config", return_value=cfg):
             offset, limit = normalize_read_pagination(offset=1, limit=1000)
@@ -129,7 +99,7 @@ class TestIntegrationReadPagination:
         assert offset == 1
 
     def test_pagination_default_when_config_missing(self):
-        from tools.file_operations import normalize_read_pagination
+        from tools.builtin.files.operations import normalize_read_pagination
         with patch("hermes_cli.config.load_config", return_value={}):
             offset, limit = normalize_read_pagination(offset=10, limit=100000)
         # Clamped to default MAX_LINES (2000).

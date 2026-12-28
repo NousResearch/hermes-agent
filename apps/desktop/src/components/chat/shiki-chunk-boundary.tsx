@@ -1,18 +1,6 @@
 import { Component, type ReactNode } from 'react'
 
-// Chromium/Electron: "TypeError: Failed to fetch dynamically imported
-// module: …". Vite also emits "error loading a dynamically imported module",
-// Safari "a module that couldn't be instantiated" — all three are
-// transport/packaging failures (missing chunk in the bundle, asar/asar.unpacked
-// mismatch, install mid-update), never code bugs. Narrow to every spelling so
-// a genuine render throw is never claimed as a chunk failure.
-const CHUNK_LOAD_ERROR =
-  /Failed to fetch dynamically imported module|error loading a dynamically imported module|Dynamically imported module .*couldn't be instantiated/u
-
-/** A failed lazy-chunk fetch (missing/broken bundle piece), not a code bug. */
-export function isChunkLoadError(error: unknown): boolean {
-  return error instanceof Error && CHUNK_LOAD_ERROR.test(error.message)
-}
+import { isChunkLoadError } from '@/lib/chunk-load-error'
 
 interface ShikiChunkBoundaryProps {
   children: ReactNode

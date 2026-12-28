@@ -6,7 +6,8 @@ export const deInbox: InboxCopy = {
   loading: 'Posteingang wird geladen…',
   loadFailed: 'Posteingang konnte nicht geladen werden',
   emptyTitle: 'Noch keine Ergebnisse',
-  emptyDesc: 'Wenn ein geplanter Job fertig ist, landet sein Ergebnis hier.',
+  emptyDesc:
+    'Dieser Posteingang zeigt Ergebnisse, die die geplanten Jobs dieses Profils hierher senden. Die Zustellungseinstellungen und letzten Läufe eines Jobs finden Sie unter Geplante Jobs.',
   running: 'Läuft',
   unread: 'Ungelesen',
   noPreview: 'Ohne Antwort beendet.',

@@ -109,7 +109,7 @@ def test_hosted_tilde_user_never_consults_the_host_passwd_database(provider, mon
 
 def _record_v4a(monkeypatch) -> list[str]:
     """The V4A text each hosted patch hands the sandbox's file operations."""
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     sent: list[str] = []
     original = ShellFileOperations.patch_v4a
     monkeypatch.setattr(ShellFileOperations, "patch_v4a", lambda self, text: sent.append(text) or original(self, text))
@@ -252,7 +252,7 @@ def test_local_recorded_tilde_cwd_still_anchors_at_the_profile_home(monkeypatch,
 
 
 def test_protected_instruction_check_never_resolves_a_hosted_path_on_the_host(provider, monkeypatch, host_dir):
-    from tools import file_tools_write_guards as guards
+    from tools.builtin.files import guards
     (host_dir / "workspace-link").symlink_to(host_dir.parent, target_is_directory=True)
 
     def unresolvable(*_args, **_kwargs):

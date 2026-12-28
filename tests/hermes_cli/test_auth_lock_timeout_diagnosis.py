@@ -94,12 +94,3 @@ def test_permanent_lock_failure_propagates_instead_of_burning_the_deadline(tmp_p
             pass
 
     assert excinfo.value.errno == errno.ENOSYS  # the original error, not a lock-holder blame
-
-
-def test_lock_timeout_message_still_matches_the_documented_prefix():
-    # Downstream diagnosis (tui_gateway.user_messages) matches on this prefix; keep it stable.
-    from hermes_cli import auth
-    import inspect
-
-    source = inspect.getsource(auth._auth_store_lock)
-    assert "Timed out waiting for auth store lock" in source

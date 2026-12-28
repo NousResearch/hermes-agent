@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -19,6 +20,7 @@ import {
 
 import {
   requestCloseSessionTile,
+  sessionTileContent,
   sessionTileResumeFailure,
   shouldResumeSessionTile,
   startTileBackendIdentityGuard,
@@ -70,6 +72,11 @@ describe('shouldResumeSessionTile', () => {
     expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1' })).toBe(false)
     expect(shouldResumeSessionTile({ ...live, tileError: 'boom' })).toBe(false)
     expect(shouldResumeSessionTile({ ...live, resuming: true })).toBe(false)
+  })
+
+  it('reloads a bound tab on screen whose history was dropped to save memory', () => {
+    expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true })).toBe(true)
+    expect(shouldResumeSessionTile({ ...live, runtimeId: 'rt-1', transcriptReleased: true, resuming: true })).toBe(false)
   })
 })
 
@@ -335,5 +342,51 @@ describe('requestCloseSessionTile', () => {
     requestCloseSessionTile('stored-1')
 
     expect($sessionTiles.get()).toEqual([{ runtimeId: 'rt-1', storedSessionId: 'stored-1' }])
+  })
+})
+
+
+describe('sessionTileContent', () => {
+  it('keeps an already-painted chat mounted after its runtime binding is cleared', () => {
+    // resetTileRuntimeBindings / a dropped secondary clears the binding; the
+    // painted runtime keeps the transcript + composer (and the typed draft)
+    // mounted while the resume effect rebinds.
+    expect(sessionTileContent(null, 'runtime-old', undefined, true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-old'
+    })
+  })
+
+  it('keeps the painted chat behind an inline error instead of a full-pane wall', () => {
+    expect(sessionTileContent(null, 'runtime-old', 'connection lost', true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-old'
+    })
+  })
+
+  it('mounts the chat surface before the first runtime binds, so its backdrop and composer never arrive late', () => {
+    expect(sessionTileContent(null, null, undefined, false)).toEqual({ kind: 'chat', runtimeId: null })
+  })
+
+  it('still shows the full-pane error wall when a first open fails', () => {
+    expect(sessionTileContent(null, null, 'boom', false)).toEqual({ error: 'boom', kind: 'error' })
+  })
+
+  it('prefers a live binding over the held one', () => {
+    expect(sessionTileContent('runtime-new', 'runtime-old', undefined, true)).toEqual({
+      kind: 'chat',
+      runtimeId: 'runtime-new'
+    })
+  })
+
+  it('puts a wrong-backend latch on the full-pane card, not behind a chat', () => {
+    expect(sessionTileContent('runtime-old', 'runtime-old', WRONG_BACKEND_TILE_ERROR, true)).toEqual({
+      error: WRONG_BACKEND_TILE_ERROR,
+      kind: 'error'
+    })
+  })
+
+  it('puts an empty tile error on the full-pane card', () => {
+    expect(sessionTileContent(null, 'runtime-old', 'boom', false)).toEqual({ error: 'boom', kind: 'error' })
   })
 })

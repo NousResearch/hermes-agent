@@ -292,7 +292,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
                 payload["images"] = image_fields
             endpoint_url = f"{base_url}/images/edits"
         else:
-            payload = {
+            payload: dict[str, Any] = {
                 "model": model_id, "prompt": prompt, "aspect_ratio": _XAI_ASPECT_RATIOS.get(aspect, "1:1"),
                 "resolution": xai_res,
             }
@@ -335,8 +335,9 @@ class XAIImageGenProvider(StaticImageGenProvider):
         if public_url:
             extra["public_url"] = public_url
         extra.update({key: file_output[key] for key in _FILE_OUTPUT_EXTRA_KEYS if key in file_output})
-        if result.get("usage"):
-            extra["usage"] = result["usage"]
+        usage = result.get("usage") if isinstance(result, dict) else None
+        if usage:
+            extra["usage"] = usage
         return success_response(
             image=image_ref, model=model_id, prompt=prompt, aspect_ratio=aspect, provider="xai",
             modality="image" if is_edit else "text", extra=extra)

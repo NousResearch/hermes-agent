@@ -7,6 +7,7 @@ import json
 import socket
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -51,7 +52,7 @@ def live_socket(tmp_path, monkeypatch):
     server.listen()
     if pointer is not None:
         pointer.write_text(str(bind), encoding="utf-8")
-    state = {"connections": 0, "reply": None, "held": []}
+    state = {"connections": 0, "reply": None, "held": [], "requests": []}
 
     def serve():
         while True:
@@ -60,7 +61,7 @@ def live_socket(tmp_path, monkeypatch):
             except OSError:
                 return
             state["connections"] += 1
-            peer.recv(65536)
+            state["requests"].append(peer.recv(65536))
             if state["reply"] is None:
                 state["held"].append(peer)
                 continue
@@ -86,9 +87,74 @@ def test_a_key_that_cannot_change_a_platform_never_waits_on_the_gateway(live_soc
 
 
 @pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("as_type", [str, lambda p: p])
+def test_a_plugin_reconciles_a_home_given_as_str_or_path(live_socket, tmp_path, as_type):
+    """The published seam: a plugin passes the profile home as ``str`` or ``Path`` and gets the gateway's
+    answer for that home."""
+    live_socket["reply"] = {"applied": True, "changed": True, "started": ["push"]}
+    answer = gateway_platform_live.reconcile_running_gateway_platforms("default", as_type(tmp_path), timeout=5)
+    assert answer == {"applied": True, "changed": True, "started": ["push"]}
+    (request,) = live_socket["requests"]
+    sent = json.loads(request.decode().splitlines()[0])
+    assert sent["params"] == {"home": str(tmp_path)}
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_a_platform_key_asks_the_gateway_and_says_what_is_still_connecting(live_socket):
     live_socket["reply"] = {"applied": True, "pending": True, "starting": ["telegram"], "restarting": [],
                             "stopping": []}
     note = gateway_platform_live.config_set_live_note("TELEGRAM_BOT_TOKEN")
     assert live_socket["connections"] == 1
     assert note == "  Running gateway is starting telegram (still connecting)"
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_home_with_tilde_reaches_the_profile_socket(live_socket, tmp_path, monkeypatch):
+    live_socket["reply"] = {"applied": True, "changed": False}
+    monkeypatch.setenv("HOME", str(tmp_path.parent))
+    answer = gateway_platform_live.reconcile_running_gateway_platforms("default", f"~/{tmp_path.name}", timeout=5)
+    assert answer == {"applied": True, "changed": False}
+    sent = json.loads(live_socket["requests"][0].decode().splitlines()[0])
+    assert sent["params"] == {"home": str(tmp_path.resolve())}
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_relative_home_is_sent_absolute(live_socket, tmp_path, monkeypatch):
+    live_socket["reply"] = {"applied": True, "changed": False}
+    monkeypatch.chdir(tmp_path.parent)
+    answer = gateway_platform_live.reconcile_running_gateway_platforms("default", tmp_path.name, timeout=5)
+    assert answer == {"applied": True, "changed": False}
+    sent = json.loads(live_socket["requests"][0].decode().splitlines()[0])
+    assert sent["params"] == {"home": str(tmp_path.resolve())}
+    assert Path(sent["params"]["home"]).is_absolute()
+
+
+@pytest.mark.platforms("linux", "macos")
+@pytest.mark.parametrize("profile", ["work", "default", "ops"])
+def test_a_multiplexer_hosted_by_a_named_profile_is_dialed_at_its_home(tmp_path, monkeypatch, profile):
+    """``ops`` hosts the multiplexing gateway serving ops, default and work: every one of them is
+    reconciled through ops's socket, never the default root's (where nothing listens) — even when
+    the caller's ambient ``HERMES_HOME`` belongs to a different tenant root."""
+    from gateway import host_attach
+    from gateway.host_attach import HostGateway
+
+    caller_root = tmp_path / "caller"
+    caller_root.mkdir()
+    target_root = tmp_path / "target"
+    ops_home = target_root / "profiles" / "ops"
+    homes = {"default": target_root, "ops": ops_home, "work": target_root / "profiles" / "work"}
+    for home in homes.values():
+        home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(caller_root))
+    host = HostGateway(pid=12345, home=ops_home, profiles=("ops", "default", "work"))
+    monkeypatch.setattr(host_attach, "host_gateway_serving", lambda profile_name, **kw: host)
+    dialed = []
+
+    def fake_query(home, verb, *, params, timeout):
+        dialed.append((Path(home), verb, params))
+        return {"applied": True, "changed": False}
+
+    monkeypatch.setattr("gateway.control_socket.query_gateway_control", fake_query)
+    answer = gateway_platform_live.reconcile_running_gateway_platforms(profile, homes[profile], timeout=1)
+    assert answer == {"applied": True, "changed": False}
+    assert dialed == [(ops_home, "reconcile-platforms", {"home": str(homes[profile].resolve())})]

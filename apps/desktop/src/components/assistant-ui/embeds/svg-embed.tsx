@@ -1,32 +1,17 @@
 'use client'
 
-import DOMPurify from 'dompurify'
 import { useMemo } from 'react'
+
+import { SvgImage } from '@/components/ui/svg-image'
+import { svgAltText } from '@/lib/svg-image'
 
 import type { RichFenceProps } from './types'
 
-// Lazy chunk (pulls in DOMPurify). Renders a ```svg fence as an image after
-// hard-sanitising it: the svg profile strips scripts, event handlers, and
-// foreignObject, so untrusted model output can't execute.
+// Renders a ```svg fence as an image. Left-aligned, capped on both axes so a
+// large intrinsic SVG scales down (preserving ratio) instead of filling the
+// column or centering. `!` beats the 26px margin the chat prose gives an <img>.
 export default function SvgRenderer({ code }: RichFenceProps) {
-  const clean = useMemo(
-    () =>
-      DOMPurify.sanitize(code, {
-        USE_PROFILES: { svg: true, svgFilters: true }
-      }),
-    [code]
-  )
+  const alt = useMemo(() => svgAltText(code), [code])
 
-  if (!clean.trim()) {
-    return null
-  }
-
-  // Left-aligned, capped on both axes so a large intrinsic SVG scales down
-  // (preserving ratio) instead of filling the column or centering.
-  return (
-    <div
-      className="my-2 [&_svg]:block [&_svg]:h-auto [&_svg]:w-auto [&_svg]:max-h-[33dvh] [&_svg]:max-w-full"
-      dangerouslySetInnerHTML={{ __html: clean }}
-    />
-  )
+  return <SvgImage alt={alt} className="my-2! block h-auto max-h-[33dvh] w-auto max-w-full" svg={code} />
 }

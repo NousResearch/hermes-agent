@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { useCwdActions } from '@/app/session/hooks/use-cwd-actions'
 import { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import type { ClientSessionState } from '@/app/types'
 import * as model from '@/components/pane-shell/tree/model'
@@ -12,6 +13,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, freshDraftScope } from '@/store/composer'
 import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { $pendingPortalProjectForNewChat, armPortalProjectNewChat } from '@/store/portal-projects'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import * as session from '@/store/session'
@@ -19,7 +21,7 @@ import * as states from '@/store/session-states'
 
 import { $workspaceIsPage } from '../routes'
 
-import { openNewSessionTab } from './new-session-tab'
+import { $pendingNewSessionTabs, newSessionTabKey, openNewSessionTab, openNewSessionTabFor } from './new-session-tab'
 
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
@@ -60,16 +62,23 @@ beforeAll(() => {
 const OLD = { connectionId: 'old-host', profile: 'old-profile' }
 const NEW = { connectionId: 'new-host', profile: 'new-profile' }
 
-/** The real hook, with the window's runtime cache backed by the real store. */
+/** The tab-strip "+" (`openNewSessionTab`) over the real hook. */
 function mountPlus() {
+  const openNewSessionTile = mountPlusActions()
+
+  return () => openNewSessionTab(openNewSessionTile)
+}
+
+/** An agent card's "+" while main holds a chat (`onNewSessionSplit('center', target)`). */
+function mountAgentPlus(target: { cwd?: string; profile: string; route: typeof OLD }) {
+  const openNewSessionTile = mountPlusActions()
+
+  return () => openNewSessionTabFor(openNewSessionTile, target)
+}
+
+/** The real hook, with the window's runtime cache backed by the real store. */
+function mountPlusActions() {
   const ref = <T,>(current: T) => ({ current })
-
-  const updateSessionState = (id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
-    const next = updater(states.$sessionStates.get()[id] ?? createClientSessionState())
-    states.$sessionStates.set({ ...states.$sessionStates.get(), [id]: next })
-
-    return next
-  }
 
   const { result } = renderHook(() =>
     useSessionActions({
@@ -89,11 +98,16 @@ function mountPlus() {
       selectedStoredSessionIdRef: ref<string | null>(null),
       sessionStateByRuntimeIdRef: ref(new Map()),
       syncSessionStateToView: vi.fn(),
-      updateSessionState
+      updateSessionState: (id: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.$sessionStates.get()[id] ?? createClientSessionState())
+        states.$sessionStates.set({ ...states.$sessionStates.get(), [id]: next })
+
+        return next
+      }
     })
   )
 
-  return () => openNewSessionTab(result.current.openNewSessionTile)
+  return result.current.openNewSessionTile
 }
 
 /** Each session.create answers only when the test releases it. */
@@ -123,6 +137,7 @@ function reset() {
   session._resetSessionOwnerHintsForTests()
   session.$selectedStoredSessionId.set(null)
   session.setActiveSessionId(null)
+  session.setMessages([])
   session.setSessions([])
   session.setConnection(null)
   clearSessionDraft(freshDraftScope())
@@ -232,5 +247,181 @@ describe('the registered New session "+" action (#145594)', () => {
     plus()
     await flush()
     expect(creates()).toHaveLength(2)
+  })
+})
+
+describe('the tab-strip "+" after the window moved on from a picked agent (#170832)', () => {
+  it('opens on the agent of the chat in main, not the one picked earlier', async () => {
+    // No saved default: only the earlier pick could name another agent.
+    $defaultProfileRoute.set(null)
+    session.$selectedStoredSessionId.set('chat-on-old-host')
+    $newChatProfile.set(NEW.profile)
+    $newChatConnectionId.set(NEW.connectionId)
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({ session_id: 'rt', stored_session_id: 'draft', info: {} })
+
+    mountPlus()()
+    await flush()
+
+    expect(creates()[0].slice(0, 2)).toEqual([OLD.connectionId, OLD.profile])
+  })
+})
+
+describe('an agent card "+" that stacks a tab', () => {
+  it('opens one tab for clicks made while session.create is pending, and shows it working', async () => {
+    const releases = holdCreates()
+    const target = { profile: NEW.profile, route: NEW }
+    const plus = mountAgentPlus(target)
+
+    plus()
+    await flush()
+    plus()
+    await flush()
+
+    expect(creates()).toHaveLength(1)
+    expect($pendingNewSessionTabs.get().has(newSessionTabKey(target))).toBe(true)
+
+    await act(async () => releases.forEach(release => release()))
+    await flush()
+
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-1'])
+    expect($pendingNewSessionTabs.get().size).toBe(0)
+  })
+
+  it('does not hold back a different agent, and a failed create does not latch the "+" shut', async () => {
+    vi.mocked(requestGatewayForAgent).mockRejectedValueOnce(new Error('gateway down'))
+    const plus = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    plus()
+    await flush()
+    vi.mocked(requestGatewayForAgent).mockImplementation(async (_c, profile) => ({
+      session_id: `rt-${profile}`,
+      stored_session_id: `draft-${profile}`,
+      info: {}
+    }))
+    plus()
+    mountAgentPlus({ profile: OLD.profile, route: OLD })()
+    await flush()
+
+    expect(creates().map(call => call[1])).toEqual([NEW.profile, NEW.profile, OLD.profile])
+  })
+
+  it('never latches a project "+" that has no armed claim to hand on', async () => {
+    holdCreates()
+    const openNewSessionTile = mountPlusActions()
+    const project = { claimPendingProject: true, profile: NEW.profile, route: NEW }
+
+    openNewSessionTabFor(openNewSessionTile, project)
+    await flush()
+    openNewSessionTabFor(openNewSessionTile, project)
+    await flush()
+
+    expect(creates()).toHaveLength(2)
+    expect($pendingNewSessionTabs.get().size).toBe(0)
+  })
+
+  it('fronts the blank draft once the create settles instead of stacking a twin (#173782)', async () => {
+    vi.mocked(requestGatewayForAgent).mockResolvedValueOnce({
+      session_id: 'rt-1',
+      stored_session_id: 'draft-1',
+      info: {}
+    })
+    const plus = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    plus()
+    await flush()
+    plus()
+    await flush()
+    plus()
+    await flush()
+
+    expect(creates()).toHaveLength(1)
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-1'])
+  })
+
+  it('goes back only to the blank tab of the same agent and the same folder', async () => {
+    let n = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
+      n += 1
+
+      return { session_id: `rt-${n}`, stored_session_id: `draft-${n}`, info: {} }
+    })
+
+    // Neither folder is in this window's project tree, as on another machine.
+    const atlas = mountAgentPlus({ cwd: '/work/atlas', profile: NEW.profile, route: NEW })
+    const beta = mountAgentPlus({ cwd: '/work/beta', profile: NEW.profile, route: NEW })
+    const oldAtlas = mountAgentPlus({ cwd: '/work/atlas', profile: OLD.profile, route: OLD })
+    const home = mountAgentPlus({ profile: NEW.profile, route: NEW })
+
+    for (const plus of [atlas, beta, oldAtlas, home, atlas, beta, oldAtlas, home]) {
+      plus()
+      await flush()
+    }
+
+    expect(creates()).toHaveLength(4)
+  })
+
+  it("a project's repeated \"+\" goes back to its blank tab and leaves no phantom New chat behind", async () => {
+    const releases = holdCreates()
+    const openNewSessionTile = mountPlusActions()
+    const target = { claimPendingProject: true, profile: NEW.profile, route: NEW }
+
+    const click = async (projectId: string) => {
+      armPortalProjectNewChat(NEW, projectId, [])
+      openNewSessionTabFor(openNewSessionTile, target)
+      await flush()
+    }
+
+    const release = async () => {
+      await act(async () => releases.splice(0).forEach(answer => answer()))
+      await flush()
+    }
+
+    await click('atlas')
+    await click('atlas')
+    expect(creates()).toHaveLength(1)
+    await release()
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+    await click('atlas')
+    expect(creates()).toHaveLength(1)
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+
+    // Another folderless project of the same agent is not the same place.
+    await click('beta')
+    await release()
+    expect(creates()).toHaveLength(2)
+  })
+
+  it("a project's \"+\" opens a new tab once its blank tab was moved to another folder", async () => {
+    let n = 0
+    vi.mocked(requestGatewayForAgent).mockImplementation(async () => {
+      n += 1
+
+      return { session_id: `moved-rt-${n}`, stored_session_id: `moved-draft-${n}`, info: {} }
+    })
+    const openNewSessionTile = mountPlusActions()
+
+    const { result: cwdActions } = renderHook(() =>
+      useCwdActions({
+        activeSessionIdRef: { current: 'existing-runtime' },
+        requestGateway: async <T,>(_method: string, params?: Record<string, unknown>) => ({ cwd: params?.cwd }) as T
+      })
+    )
+
+    const click = async (cwd?: string) => {
+      armPortalProjectNewChat(NEW, 'atlas', [])
+      openNewSessionTabFor(openNewSessionTile, { claimPendingProject: true, cwd, profile: NEW.profile, route: NEW })
+      await flush()
+    }
+
+    await click('/repos/atlas')
+    await click('/repos/atlas')
+    expect(creates()).toHaveLength(1)
+
+    await act(() => cwdActions.current.changeSessionCwd('/repos/beta', 'moved-rt-1'))
+    await click('/repos/atlas')
+    expect(creates()).toHaveLength(2)
+    expect(creates()[1][3]).toMatchObject({ cwd: '/repos/atlas' })
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
   })
 })

@@ -248,7 +248,7 @@ def extract_tar(archive: Path | IO[bytes], dest: Path) -> None:
     real_dest = os.path.realpath(dest)
     opened = tarfile.open(archive) if isinstance(archive, (str, os.PathLike)) else tarfile.open(fileobj=archive)
     with opened as tf:
-        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))
+        tf.extractall(dest, filter=lambda member, path: _tar_filter(member, real_dest))  # noqa: S202 -- callable filter: _tar_filter enforces containment (data_filter plus in-tree links)
 
 
 def extract(archive: Path, dest: Path) -> None:
@@ -353,10 +353,19 @@ def tree_digest(root: Path) -> str:
     return _tree_digest(root, skip_metadata=True)
 
 
+def matching_tree_digest(root: Path, recorded: str | None) -> str | None:
+    """Return the canonical digest if ``root`` matches ``recorded`` (including legacy metadata hashes)."""
+    if recorded is None:
+        return None
+    canonical = tree_digest(root)
+    if canonical == recorded or _tree_digest(root, skip_metadata=False) == recorded:
+        return canonical
+    return None
+
+
 def digest_matches(root: Path, recorded: str | None) -> bool:
     """Facts recorded before desktop metadata was skipped hashed it as payload."""
-    return recorded is not None and (
-        tree_digest(root) == recorded or _tree_digest(root, skip_metadata=False) == recorded)
+    return matching_tree_digest(root, recorded) is not None
 
 
 def _tree_digest(root: Path, *, skip_metadata: bool) -> str:
@@ -446,7 +455,7 @@ class Store:
         Completed archives enter the cache even if a later source pauses.
         The downloader owns partial bytes outside this disposable scratch.
         """
-        from pm.downloader import Download, DownloadPaused
+        from pm.downloader import Download, DownloadPaused, Source
         from pm.artifact_mirror import pinned_source
 
         sources = []
@@ -466,7 +475,11 @@ class Store:
                 if filename in ("", ".", "..") or "\\" in filename or Path(filename).name != filename:
                     raise ValueError(f"artifact url does not end in a file name: {url}")
                 destination = scratch / entry_name / filename
-            sources.append(pinned_source(url, destination, digest))
+            source_url = artifact.get("source_url")
+            if source_url is not None:
+                sources.append(Source(source_url, destination, digest))
+            else:
+                sources.append(pinned_source(url, destination, digest))
 
         # Progress keeps the lockfile URL even when the transport is a mirror (#123132).
         urls = {str(source.dest): artifact["url"] for source, artifact in zip(sources, artifacts)}

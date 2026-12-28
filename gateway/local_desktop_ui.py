@@ -36,6 +36,10 @@ import json
 import logging
 import threading
 import time
+from typing import Any, Callable
+
+from hermes_constants import hermes_home_key
+from home_retirement import on_retire
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +78,7 @@ _TOUR_BRIDGE_UNAVAILABLE = json.dumps({
 
 _lock = threading.Lock()
 # turn key (the turn's bound HERMES_SESSION_ID) -> publish(event_type, payload) of the live turn
-_turns: dict[str, object] = {}
+_turns: dict[str, Callable[[str, dict[str, Any]], None]] = {}
 # canonical session id -> {"state": "answered"|"unanswered", "retry_at": monotonic}
 _preview_bridge: dict[str, dict] = {}
 # canonical session id -> "answered" | "unanswered" (main: the session record's ``tour_bridge``)
@@ -83,6 +87,16 @@ _tour_bridge: dict[str, str] = {}
 _process_routes: dict[str, tuple] = {}
 # turn key (the turn's task id, ``ctx.session_id``) -> (authority, canonical session id, route session key, publish)
 _workspace_routes: dict[str, tuple] = {}
+
+
+@on_retire
+def _forget_process_routes(home_key: str) -> None:
+    """A route holds its chat's whole session owner: a removed profile's go with it."""
+    with _lock:
+        for key in [k for k, (owner, _sid) in _process_routes.items() if hermes_home_key(owner.profile_id) == home_key]:
+            del _process_routes[key]
+
+
 _emitter_installed = False
 _process_sinks_installed = False
 
@@ -145,11 +159,10 @@ def _install_connection_hook() -> None:
         return
 
     def on_change(operation, change, snapshot):
-        from hermes_constants import hermes_home_key
         with _lock:
             route = _process_routes.get(operation.session_key)
         live = route[0].sessions.get(route[1]) if route is not None else None
-        if live is None or hermes_home_key(route[0].profile_id) != operation.profile_key:
+        if route is None or live is None or hermes_home_key(route[0].profile_id) != operation.profile_key:
             if previous is not None:
                 previous(operation, change, snapshot)
             return

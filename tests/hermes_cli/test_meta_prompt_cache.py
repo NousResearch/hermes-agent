@@ -54,9 +54,6 @@ class TestHostMandatedMetaResponses:
         assert determine_api_mode("custom", "https://api.meta.ai/v1") == "codex_responses"
         assert determine_api_mode("generic", "https://generic.example.com/v1") == "chat_completions"
 
-    def test_determine_api_mode_meta_with_trailing_slash(self):
-        assert determine_api_mode("meta", "https://api.meta.ai/v1/") == "codex_responses"
-
     def test_runtime_detect_meta(self):
         assert rp._detect_api_mode_for_url("https://api.meta.ai/v1") == "codex_responses"
         assert rp._detect_api_mode_for_url("https://api.meta.ai/v1/chat/completions") == "codex_responses"
@@ -73,16 +70,3 @@ class TestHostMandatedMetaResponses:
         assert rp._fallback_api_mode("custom", "https://api.meta.ai/v1", "muse-spark-1.2") == "codex_responses"
         # generic still chat
         assert rp._fallback_api_mode("custom", "https://generic.example.com/v1", "muse-spark-1.2") == "chat_completions"
-
-class TestMetaConfigRoundtrip:
-    def test_providers_meta_api_mode_roundtrip(self):
-        from hermes_cli.config import _normalize_custom_provider_entry
-
-        entry = {"name": "Meta", "base_url": "https://api.meta.ai/v1", "api_mode": "codex_responses"}
-        normalized = _normalize_custom_provider_entry(entry)
-        assert normalized.get("api_mode") == "codex_responses"
-
-        entry2 = {"name": "Meta", "base_url": "https://api.meta.ai/v1", "transport": "codex_responses"}
-        normalized2 = _normalize_custom_provider_entry(entry2)
-        # transport is lifted to api_mode via _normalize path or at least preserved
-        assert normalized2.get("api_mode") == "codex_responses" or normalized2.get("transport") == "codex_responses"

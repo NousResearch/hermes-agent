@@ -84,3 +84,54 @@ test('loadRendererLoadErrorPage loads a data: URL and swallows loadURL rejection
 
   await assert.doesNotReject(() => loadRendererLoadErrorPage(rejectingWin))
 })
+
+test('the Reload button reloads the renderer through the main process, again after a failed reload', async () => {
+  // Chromium blocks a data: page's navigation to file: ("Not allowed to load local resource"), so the
+  // page's own location.replace never leaves it on a packaged install. Run the page's real click
+  // handler against a document whose navigation is refused and feed its title changes to the window.
+  const reloadUrl = 'file:///C:/Hermes%20Agent/dist/index.html'
+  const loads: string[] = []
+  const titleListeners: ((event: { preventDefault: () => void }, title: string) => void)[] = []
+
+  const win = {
+    loadURL: async (url: string) => {
+      loads.push(url)
+    },
+    webContents: {
+      on: (_event: 'page-title-updated', listener: (typeof titleListeners)[number]) => titleListeners.push(listener)
+    }
+  }
+
+  await loadRendererLoadErrorPage(win, { title: 'Hermes desktop UI was terminated', reloadUrl })
+  await loadRendererLoadErrorPage(win, { title: 'Hermes desktop UI was terminated', reloadUrl })
+  const html = decodeURIComponent(loads[0].slice('data:text/html;charset=utf-8,'.length))
+  const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]
+  let click = () => {}
+  const document = {
+    title: '',
+    getElementById: () => ({ addEventListener: (_type: string, fn: () => void) => (click = fn) })
+  }
+  new Function('document', 'location', script)(document, { replace: () => undefined, reload: () => undefined })
+
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    let prevented = false
+    click()
+    titleListeners.forEach(listener => listener({ preventDefault: () => (prevented = true) }, document.title))
+    assert.equal(prevented, true)
+    assert.deepEqual(loads.slice(2), Array(attempt).fill(reloadUrl))
+  }
+})
+
+test('a terminated-UI page never recommends a rebuild; a broken-install page names its repair', () => {
+  const terminated = buildRendererLoadErrorPage({
+    title: 'Hermes desktop UI was terminated',
+    errorDescription: 'The desktop UI process was terminated unexpectedly (reason: oom).'
+  })
+
+  assert.doesNotMatch(terminated, /--force-build/)
+  assert.match(terminated, /restart the app/)
+  assert.match(
+    buildRendererLoadErrorPage({ repairHint: 'hermes desktop --force-build' }),
+    /hermes desktop --force-build/
+  )
+})

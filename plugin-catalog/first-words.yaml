@@ -1,0 +1,23 @@
+name: first-words
+title: First Words
+repo: https://github.com/100yenadmin/hermes-plugin-first-words
+sha: 224517625a2f3725a170411376cbb2eda710e9de
+description: "In chat apps, it asks your Hermes agent to say what it is about to do, in one short sentence, before it goes quiet to run tools. On each turn from an eligible chat platform (by default Telegram, Discord, Slack, Matrix, WhatsApp, Signal, Mattermost, Feishu, Teams and WeCom) it adds one fixed reminder to that turn's user message: if the turn needs tools, open with one plain sentence saying what you are about to do, then make the tool calls in the same response; skip it when no tools are needed. Hermes shows that sentence as an interim message, so people see what is happening during a long tool run. Cron, subagents, the CLI and TUI, Desktop, the API server and unknown platforms get nothing unless you add them to the platforms setting (a set list replaces the defaults). Turns whose message starts with a pulse wake marker or carries a Birdie, async-delegation or internal-notification marker are skipped. The reminder never changes between turns and the system prompt is left alone. The plugin only supplies the reminder; it does not check or rewrite replies. Disclosure — it adds the 297-character reminder to the user message of each eligible turn, so it goes to your model provider with that turn. It reads the turn's platform, the incoming message text (only to look for the skip markers) and its own platforms setting on every call. It registers one pre_llm_call hook and no tools, makes no network calls, writes no files, starts no processes, keeps no state between turns and has no telemetry or self-updater."
+maintainer: 100yenadmin
+tier: community
+category: general
+docs_url: https://github.com/100yenadmin/hermes-plugin-first-words/tree/224517625a2f3725a170411376cbb2eda710e9de#readme
+version: "0.1.1"
+image: https://raw.githubusercontent.com/100yenadmin/hermes-plugin-first-words/224517625a2f3725a170411376cbb2eda710e9de/docs/media/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/100yenadmin/hermes-plugin-first-words/224517625a2f3725a170411376cbb2eda710e9de/docs/media/hook-output.png
+readme: true
+platforms: []
+known_issues:
+  - "The model may still skip the sentence or narrate more than asked; the plugin supplies the reminder and does not enforce it."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

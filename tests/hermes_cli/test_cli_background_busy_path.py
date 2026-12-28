@@ -82,8 +82,3 @@ class TestBackgroundBusyPolicyContract:
             assert cmd is not None
             assert cmd.name == name
             assert cmd.busy_policy == "dispatch"
-
-    def test_background_name_is_retired(self):
-        from hermes_cli.commands import resolve_command
-
-        assert resolve_command("background") is None

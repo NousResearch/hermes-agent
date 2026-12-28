@@ -11,6 +11,12 @@ import { restoreUserProxyEnv } from './updater/system-proxy-env'
 import { hasNvidiaProprietaryDriver, wslgLaunchArgs } from './wslg-launch'
 import { spawnWslgLaunch } from './wslg-launch-process'
 
+// Resolve minified dev stack traces back to TypeScript source locations.
+// Packaged builds rely on keepNames without shipping 2+ MB of .map files.
+if (!app.isPackaged && !process.env.HERMES_DESKTOP_IS_PACKAGED) {
+  process.setSourceMapsEnabled?.(true)
+}
+
 // A Desktop relaunched by an update (any rung: hand-off script, staged updater,
 // Start-Process) must not keep the system proxy the update's children were given.
 restoreUserProxyEnv(process.env)
@@ -71,9 +77,12 @@ if (args) {
   })
   child.once('exit', code => app.exit(code ?? 1))
 
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.once(signal, () => child.kill(signal))
-  }
+  // Only once ready: until then Electron still installs its own handlers, which quit this process and leave the app open.
+  void app.whenReady().then(() => {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+      process.on(signal, () => child.kill(signal))
+    }
+  })
 } else {
   await import('./main')
 }

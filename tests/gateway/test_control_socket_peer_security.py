@@ -107,7 +107,6 @@ def test_clients_refuse_a_control_listener_run_by_another_uid(tmp_path, monkeypa
     # lstat validates the path, but connect() follows a symlink swapped in afterwards: the
     # client must authenticate the listening process itself (SO_PEERCRED / getpeereid).
     import asyncio
-    import inspect
     from types import SimpleNamespace
     from gateway import control_socket, session_hosted_transport
     from hermes_cli import gateway_client, webapp_launcher
@@ -132,15 +131,20 @@ def test_clients_refuse_a_control_listener_run_by_another_uid(tmp_path, monkeypa
                 await asyncio.to_thread(gateway_client._session_ticket, home, endpoint)
             with pytest.raises(webapp_launcher.GatewayUnreachable, match="unsafe_control_peer"):
                 await asyncio.to_thread(webapp_launcher._control, home, "identify")
+            with pytest.raises(discovery.DiscoveryError, match="unsafe_control_peer"):
+                await asyncio.to_thread(gateway_client.private_control_query, home, b'{"verb":"identify"}\n', 2)
+            owner_endpoint = SimpleNamespace(profile_id=str(home.resolve()), instance_id="owner", control_home=None)
+            monkeypatch.setattr(
+                "hermes_cli.gateway_runtime.discover_gateway_endpoint",
+                lambda _home, timeout=None: SimpleNamespace(state="ready", endpoint=owner_endpoint),
+            )
+            with pytest.raises(discovery.DiscoveryError, match="unsafe_control_peer"):
+                await asyncio.to_thread(session_hosted_transport.owner_request, home, "identify", {}, timeout=2)
             assert answered == []  # refused before a request reached the listener
         finally:
             monkeypatch.undo()
             await server.stop()
     asyncio.run(run())
-    # Ink's bootstrap and `hermes gateway attach` mint through gateway_client._session_ticket.
-    for client in (gateway_client.private_control_query, session_hosted_transport.owner_request):
-        source = inspect.getsource(client)
-        assert "connect_private(" in source and "AF_UNIX" not in source, client.__qualname__
 
 
 def test_long_home_survives_a_squatted_shared_fallback_directory(tmp_path, monkeypatch):

@@ -1,0 +1,30 @@
+name: mcp-consent-ledger
+repo: https://github.com/devloper961-maker/MCP-Consent-Ledger
+sha: 66cc7fc6623a569e08125c9a977be212d183e2ff
+subdir: plugin
+title: MCP Consent Ledger
+description: "Per-tool, human-readable consent for MCP calls in Hermes, plus a tamper-evident runtime ledger. A pre_tool_call hook matches names of the form mcp__server__tool against an exact rule, then a server wildcard, then the configured default; deny blocks the call with a readable reason, ask escalates to Hermes's existing human-approval gate, allow proceeds. Strict mode (the default) escalates any MCP tool with no explicit rule, and a policy-read error also escalates, so unknown MCP tools never run silently. A post_tool_call hook appends a hash-chained JSONL record containing the tool name, decision, status, duration, conversation id and argument NAMES ONLY — argument values and result text are never stored because they may contain secrets. Three tools expose the state: mcl_inventory writes a readable manifest.md of observed/ruled MCP tools with their rule and reason; mcl_policy_set lets the model tighten a rule to ask/deny only — granting allow is reserved for the user's CLI (hermes mcl allow), so the model cannot approve a tool for itself; mcl_audit_report counts tools and decisions, verifies the chain and shows recent redacted records. CLI: hermes mcl init|report|allow TOOL|ask TOOL|deny TOOL. Disclosure — Python standard library only, no python_dependencies, no network calls, no subprocesses, no background processes, no credentials and no env-var reads. Reads and writes only the profile-scoped plugin data directory (policy.json, ledger.jsonl, seen-tools.json, manifest.md) via the public plugins.plugin_storage.plugin_data_dir helper. Extends Hermes only through ctx.register_tool, ctx.register_hook and ctx.register_cli_command; no core functions, methods or attributes are patched or wrapped. The ledger is hash-chained for tamper EVIDENCE, not access control: someone with filesystem access can rewrite records and hashes. Sees tool calls, not what runs inside a shell command or an MCP server; it does not sandbox tools and does not replace Hermes's per-server trust setting or spend limits. The manifest is built from tools observed in this profile plus explicit policy entries, so a server that has never been called cannot be enumerated."
+maintainer: devloper961-maker
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+version: "0.1.0"
+docs_url: https://github.com/devloper961-maker/MCP-Consent-Ledger
+readme: true
+platforms: []
+known_issues:
+  - "The manifest reflects tools observed in this Hermes profile plus explicit rules; uncalled servers are not enumerated."
+  - "The audit ledger is tamper-evident, not tamper-proof: filesystem access can rewrite both records and hashes."
+  - "Approval prompts require an interactive user; unattended runs fail closed when a tool has no allow rule."
+  - "Argument values and result text are deliberately not recorded, so the ledger cannot show what a tool actually changed."
+  - "No network or credential use by design; the plugin does not verify what an upstream MCP server does internally."
+capabilities:
+  provides_tools:
+    - mcl_inventory
+    - mcl_policy_set
+    - mcl_audit_report
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

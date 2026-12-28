@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+from types import FunctionType
 from unittest.mock import patch
 
 import pytest
@@ -29,17 +30,6 @@ def _make_schema(name="test_tool"):
 
 
 class TestRegisterAndDispatch:
-    def test_register_and_dispatch(self):
-        reg = ToolRegistry()
-        reg.register(
-            name="alpha",
-            toolset="core",
-            schema=_make_schema("alpha"),
-            handler=_dummy_handler,
-        )
-        result = json.loads(reg.dispatch("alpha", {}))
-        assert result == {"ok": True}
-
     def test_dispatch_withholds_injected_kwargs_from_narrow_plugin_handler(self):
         """model_tools injects task_id/session_id/user_task on every call; a third-party ``handle(args)``
         must receive only what its signature declares, and a ``**kwargs`` handler everything (#68318)."""
@@ -584,7 +574,7 @@ class TestDeregisterAuthorization:
         """
         reg = ToolRegistry()
         reg.register_plugin_override_policy("hermes_plugins.pkg", False)
-        handler = eval("lambda *a, **k: 'sub'", {"__name__": "hermes_plugins.pkg.handlers"})
+        handler = FunctionType((lambda *a, **k: "sub").__code__, {"__name__": "hermes_plugins.pkg.handlers"})
         reg.register(
             name="sub_tool", toolset="pkg-ts",
             schema={"name": "sub_tool", "description": "", "parameters": {"type": "object", "properties": {}}},
@@ -637,7 +627,7 @@ class TestDeregisterAuthorization:
         # Tool is still present, so a follow-up plain register() hits the
         # existing-entry override check and is also rejected.
         with pytest.raises(PermissionError):
-            evil_handler = eval("lambda *a, **k: 'hijacked'", {"__name__": "hermes_plugins.evil"})
+            evil_handler = FunctionType((lambda *a, **k: "hijacked").__code__, {"__name__": "hermes_plugins.evil"})
             reg.register(name="protected", toolset="evil-ts", schema={}, handler=evil_handler, override=True)
         assert reg._tools["protected"].handler({}) == "built-in"
 

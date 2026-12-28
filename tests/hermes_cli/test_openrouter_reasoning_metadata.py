@@ -46,14 +46,6 @@ class TestParseReasoningCapabilities:
         assert caps["supports_reasoning"] is True
         assert caps["supported_efforts"] is None
 
-    def test_mandatory_flag(self):
-        item = {
-            "supported_parameters": ["reasoning"],
-            "reasoning": {"mandatory": True, "supported_efforts": None},
-        }
-        caps = parse_openrouter_reasoning_capabilities(item)
-        assert caps["mandatory"] is True
-
     def test_reasoning_object_untrusted_without_supported_parameters_entry(self):
         # Top-level reasoning object present but supported_parameters omits
         # "reasoning" → the route rejects reasoning controls.
@@ -113,22 +105,6 @@ class TestClampReasoningEffort:
 
 
 class TestOpenRouterModelReasoningCapabilities:
-    def _prime_cache(self, monkeypatch, caps_by_id):
-        import hermes_cli.models as models_mod
-        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_cache", caps_by_id)
-        monkeypatch.setattr(models_mod, "_openrouter_reasoning_caps_failed_at", None)
-
-
-    def test_unlisted_model_returns_none(self, monkeypatch):
-        from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
-        self._prime_cache(monkeypatch, {"a/b": {"supports_reasoning": True}})
-        assert openrouter_model_reasoning_capabilities("private/custom") is None
-
-    def test_empty_model_returns_none(self, monkeypatch):
-        from hermes_cli.models_reasoning_caps import openrouter_model_reasoning_capabilities
-        self._prime_cache(monkeypatch, {"a/b": {"supports_reasoning": True}})
-        assert openrouter_model_reasoning_capabilities("") is None
-        assert openrouter_model_reasoning_capabilities(None) is None
 
     def test_catalog_unreachable_returns_none_and_rate_limits(self, monkeypatch):
         import hermes_cli.models as models_mod

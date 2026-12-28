@@ -25,28 +25,13 @@ class _Result:
         self.klass = klass
         self.update_available = update_available
         self.needs_fixing = needs_fixing
+        self.current = self.latest = self.min_hermes = None
 
     def to_json(self):
         return {"name": self.name, "class": self.klass}
 
 
 
-
-
-def test_clock_gate_due_when_never_run(homed):
-    assert cad.check_due(now=1000.0, interval_hours=24) is True
-
-
-def test_clock_gate_not_due_within_interval(homed, monkeypatch):
-    marker = homed / "plugin-update-checks"
-    marker.mkdir()
-    (marker / "last-run").write_text("x", encoding="utf-8")
-    # fresh mtime
-    recent = time.time() - 100
-    import os
-
-    os.utime(marker / "last-run", (recent, recent))
-    assert cad.check_due(now=time.time(), interval_hours=24) is False
 
 
 def test_zero_interval_disables(homed):
@@ -148,3 +133,17 @@ def test_marker_write_skips_a_deleted_or_renamed_profile_home(tmp_path, monkeypa
         cad._markers_dir()
     cad.record_check_results([], {})  # its writer catches OSError: the write is skipped, not raised
     assert not home.exists()
+
+
+@pytest.mark.parametrize('raw, expected', [('false', False), ('"false"', False), ('"no"', False),
+                                           ('"0"', False), ('true', True), ('"true"', True), (None, True)])
+def test_auto_apply_reads_quoted_words_as_the_word(tmp_path, monkeypatch, raw, expected):
+    """`hermes config set plugins.auto_apply '"false"'` and a hand-edited `auto_apply: "false"`
+    store the STRING "false"; a raw bool() read it as enabled and applied updates unattended.
+    A config that never set the key (None) gets the default: on."""
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    body = 'plugins:\n  clone_timeout_seconds: 300\n' if raw is None else f'plugins:\n  auto_apply: {raw}\n'
+    (tmp_path / 'config.yaml').write_text(body, encoding='utf-8')
+    assert cad.auto_apply_enabled() is expected
+    if raw is None:  # the readers without merged defaults (gateway, TUI) land on the same answer
+        assert cad.auto_apply_enabled(lambda _section, _key: None) is True

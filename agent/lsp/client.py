@@ -714,7 +714,7 @@ class LSPClient:
         if not isinstance(result, dict):
             return
         related = result.get("relatedDocuments")
-        reports = [(abs_path, result, sent_version)]
+        reports: list[tuple[str, Any, Optional[int]]] = [(abs_path, result, sent_version)]
         if isinstance(related, dict):
             # Related docs get the same send-anchored tagging: fresh only if unchanged since.
             reports += [(uri_to_path(uri), sub, None) for uri, sub in related.items()]
@@ -845,9 +845,9 @@ def _dedupe(*lists: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _diagnostic_key(d: dict[str, Any]) -> str:
-    """Content-equality key: severity + code + source + message + range.  Shared with the manager's
-    cross-edit delta filter (``_diag_key``) so both layers agree on identity.  Range is included so an
-    identical error at a second site still surfaces as new (the manager line-shifts its baseline first)."""
+    """Content-equality key: severity + code + source + message + range.  Shared with the edit check's
+    cross-edit delta filter (``agent.lsp.edit_check``) so both layers agree on identity.  Range is included
+    so an identical error at a second site still surfaces as new (the check line-shifts its baseline first)."""
     rng = d.get("range") or {}
     start = rng.get("start") or {}
     end = rng.get("end") or {}

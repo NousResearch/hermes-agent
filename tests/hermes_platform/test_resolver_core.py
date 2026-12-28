@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from hermes_platform.resolver import ABSENT, LookupContext, locate_command
+from hermes_platform.resolver import LookupContext, locate_command
 
 
 def _make_exe(path):
@@ -43,8 +43,7 @@ def test_empty_path_is_a_miss_not_ambient(tmp_path):
     assert res.present == ()
 
 
-def test_absent_and_none_both_mean_ambient():
-    assert LookupContext().path is ABSENT
+def test_an_unset_path_and_none_both_mean_ambient():
     assert LookupContext().effective_path() is None
     assert LookupContext(path=None).effective_path() is None
     assert LookupContext(path="/x").effective_path() == "/x"

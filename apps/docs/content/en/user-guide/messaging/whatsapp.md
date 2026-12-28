@@ -242,7 +242,8 @@ defaults to `pairing`, which forwards nothing from groups. `allowlist` plus `WHA
 groups; `open` admits every group the bot is a member of. The sender is then checked like any other gateway
 principal: with `WHATSAPP_ALLOWED_USERS` set, a participant must be on it (or paired) — a sender WhatsApp
 addresses by LID matches through the phone number Baileys supplies alongside it, so a first contact with no
-`lid-mapping` file yet is not dropped; with no sender allowlist,
+`lid-mapping` file yet is not dropped (when no phone number is supplied, the bridge asks WhatsApp for the LIDs of
+the listed numbers, for direct messages too); with no sender allowlist,
 `allowlist` trusts the group-JID list alone and admits every participant of a listed group, while `open` still
 needs the participant paired or `WHATSAPP_ALLOW_ALL_USERS=true`. By default the bot answers every admitted group
 message; set `require_mention: true` / `WHATSAPP_REQUIRE_MENTION=true` to answer only @mentions, replies to the
@@ -511,6 +512,7 @@ platforms:
 | **`bridge.log` says "WhatsApp cannot decrypt incoming messages … (Bad MAC)"** | The socket is up but the paired session no longer decrypts what contacts send (repeated `Bad MAC` / `No session record` with no successful decrypt since). The dashboard and desktop app show WhatsApp as `retrying` with this message, and the bridge's `/health` reports `healthy: false` with a `decrypt` block. Re-pair from the dashboard or run `hermes whatsapp`; the warning clears by itself if a message decrypts again. |
 | **macOS: "Node.js not installed" but node works in terminal** | launchd services don't inherit your shell PATH. Run `hermes gateway install` to re-snapshot your current PATH into the plist, then `hermes gateway start`. See the [Gateway Service docs](./index.md#macos-launchd) for details. |
 | **Messages not being received** | Verify `WHATSAPP_ALLOWED_USERS` includes the sender's number (with country code, no `+` or spaces), or set it to `*` to allow everyone. Set `WHATSAPP_DEBUG=true` in `.env` and restart the gateway to see raw message events in `bridge.log`. |
+| **`bridge.log` says "wrote with a hidden WhatsApp ID and no phone number"** | WhatsApp sent only the sender's LID, and it is not the LID of any number in `WHATSAPP_ALLOWED_USERS`, or WhatsApp could not be asked (the line says which). A failed lookup is retried after a minute. For someone who should have access, check that their number is listed. |
 | **Bot replies to strangers with a pairing code** | Set `whatsapp.unauthorized_dm_behavior: ignore` in `~/.hermes/config.yaml` if you want unauthorized DMs to be silently ignored instead. |
 
 ---

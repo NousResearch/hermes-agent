@@ -32,7 +32,8 @@ import { tmpdir } from 'os';
 import qrcode from 'qrcode-terminal';
 import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
-import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
+import { matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
+import { createLidSenderCheck } from './lid_sender.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
@@ -289,6 +290,9 @@ function buildLidMap() {
   return map;
 }
 let lidToPhone = buildLidMap();
+const checkSender = createLidSenderCheck({
+  allowedUsers: ALLOWED_USERS, sessionDir: SESSION_DIR, getLidMapping: () => sock.signalRepository.lidMapping,
+});
 
 const logger = pino({ level: 'warn' });
 
@@ -682,10 +686,8 @@ async function startSocket() {
       // DM: key.remoteJidAlt). A LID sender's phone twin makes a phone allowlist match with no
       // lid-mapping file yet (#63415, #72529) and is the identity Python sees, so first
       // contacts key the same session they will once the mapping exists.
-      const senderAltId = normalizeWhatsAppId(msg.key.participantAlt || msg.key.remoteJidAlt || '');
-      const resolvedSenderId = senderAltId.endsWith('@s.whatsapp.net') ? senderAltId : senderId;
+      let senderAltId = normalizeWhatsAppId(msg.key.participantAlt || msg.key.remoteJidAlt || '');
       const isGroup = chatId.endsWith('@g.us');
-      const senderNumber = resolvedSenderId.replace(/@.*/, '');
       emitDebugEvent({
         stage: 'upsert',
         type,
@@ -788,15 +790,19 @@ async function startSocket() {
           } catch {}
           continue;
         }
-        const intakeAllowed = isGroup
+        let intakeAllowed = isGroup
           ? matchesInboundWhatsAppGroup({
               chatId,
               groupPolicy: WHATSAPP_GROUP_POLICY,
               groupAllowedUsers: GROUP_ALLOWED_USERS,
               sessionDir: SESSION_DIR,
             })
-          : WHATSAPP_DM_POLICY === 'pairing'
-            || matchesAllowedSender(senderId, senderAltId, ALLOWED_USERS, SESSION_DIR);
+          : true;
+        if (intakeAllowed) {
+          const sender = await checkSender(senderId, senderAltId);
+          senderAltId ||= sender.phoneJid;
+          intakeAllowed = isGroup || WHATSAPP_DM_POLICY === 'pairing' || sender.allowed;
+        }
         if (!intakeAllowed) {
           try {
             writeJsonLine({
@@ -810,6 +816,9 @@ async function startSocket() {
           continue;
         }
       }
+
+      const resolvedSenderId = senderAltId.endsWith('@s.whatsapp.net') ? senderAltId : senderId;
+      const senderNumber = resolvedSenderId.replace(/@.*/, '');
 
       const messageContent = getMessageContent(msg);
       if (messageContent.pollUpdateMessage) {

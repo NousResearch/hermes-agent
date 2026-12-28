@@ -33,6 +33,10 @@ function readMappingFile(sessionDir, identifier, suffix = '') {
   }
 }
 
+/** The phone number behind a LID, or the LID of a phone number, as WhatsApp last told Baileys; null when unknown. */
+export const storedPhoneForLid = (lid, sessionDir) => readMappingFile(sessionDir, normalizeWhatsAppIdentifier(lid), '_reverse');
+export const storedLidForPhone = (phone, sessionDir) => readMappingFile(sessionDir, normalizeWhatsAppIdentifier(phone));
+
 export function expandWhatsAppIdentifiers(identifier, sessionDir) {
   const normalized = normalizeWhatsAppIdentifier(identifier);
   if (!normalized) {

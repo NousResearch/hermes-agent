@@ -10,6 +10,8 @@ supervisor (SIGUSR1 drain), and success is a fresh supervised PID — never the 
 
 from __future__ import annotations
 
+import os
+import signal
 import sys
 from pathlib import Path
 
@@ -105,6 +107,50 @@ def restart_externally_supervised_gateway(supervised_pid: int) -> None:
         "  then rerun once it is healthy: hermes gateway restart",
     )
     sys.exit(1)
+
+
+def _relaunch_is_armed(pid: int, home: Path) -> bool:
+    """Whether something starts the gateway of ``home`` again once ``pid`` exits: the supervisor it declares,
+    else the updater's detached watcher, armed here (or by the earlier request the gateway still holds)."""
+    from gateway.control_socket import identify_gateway, launch_supervisor
+    from gateway.status import read_runtime_status
+    from hermes_cli.gateway import _capture_gateway_argv, _prepare_profile_gateway_update_restart
+    from hermes_constants import profile_name_for_home
+
+    if (launch_supervisor(identify_gateway(home) or {}) in {"systemd", "launchd", "external"}
+            or "--external-supervisor" in (_capture_gateway_argv(pid) or ())):
+        return True
+    record = read_runtime_status(home / "gateway_state.json") or {}
+    if record.get("pid") == pid and record.get("restart_requested"):
+        return True
+    profile = profile_name_for_home(home)
+    return profile is not None and _prepare_profile_gateway_update_restart(profile, pid) is not None
+
+
+def request_restart_once_idle(home: Path) -> bool:
+    """Ask the busy gateway of ``home`` to finish its work, then restart. True once it holds the request.
+
+    SIGUSR1 is that request (``gateway/restart_when_idle.py``). Gateways already in the field understand
+    it, so one that outlived an update can be asked too. It keeps serving and exits at its first idle
+    moment. The relaunch is armed before the signal, because a gateway that just went idle exits at once.
+    False leaves the gateway as it was: Windows has no such signal, a wedged loop never handles it, and
+    under s6 the slot's own restart applies."""
+    from gateway.control_socket import identify_gateway
+    from hermes_cli.gateway import GATEWAY_LOOP_WEDGED, probe_gateway_loop_liveness
+    from hermes_cli.service_manager import detect_service_manager
+
+    pid = (identify_gateway(home) or {}).get("pid")
+    if not hasattr(signal, "SIGUSR1") or not isinstance(pid, int) or pid <= 1:
+        return False
+    if (detect_service_manager() == "s6" or probe_gateway_loop_liveness(pid, home=home) == GATEWAY_LOOP_WEDGED
+            or not _relaunch_is_armed(pid, home)):
+        return False
+    try:
+        os.kill(pid, signal.SIGUSR1)  # windows-footgun: ok — POSIX signal, guarded by hasattr(signal, 'SIGUSR1') above
+    except OSError:
+        return False
+    print(f"✓ Gateway (PID {pid}) finishes its live work, then restarts")
+    return True
 
 
 def refuse_restart_of_service_managed_gateway(pid: int | None) -> None:

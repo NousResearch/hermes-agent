@@ -157,6 +157,38 @@ def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monk
     assert "1 active agent run(s)" in capsys.readouterr().out
 
 
+@pytest.mark.platforms("posix")
+def test_restart_when_idle_hands_a_busy_gateway_the_restart_instead_of_refusing(monkeypatch, recorded, capsys):
+    """#171355: with live work and no terminal the restart was refused, so an old gateway outlived every
+    update. The busy gateway gets the graceful request once its relaunch is armed; nothing is stopped."""
+    import signal
+    from gateway import control_socket
+    from hermes_cli import gateway_supervised_restart as supervised, service_manager
+    _live_gateway(monkeypatch, _WORK)
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda home, **kw: {"pid": 4242, "launch_supervisor": "manual"})
+    monkeypatch.setattr(service_manager, "detect_service_manager", lambda: "none")
+    monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda force=False: None)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda *a, **k: "alive")
+    monkeypatch.setattr(gw, "_capture_gateway_argv", lambda pid: ["hermes", "gateway", "run"])
+    monkeypatch.setattr(gw, "_prepare_profile_gateway_update_restart",
+                        lambda profile, pid: recorded.append(("relaunch armed", profile, pid)) or "detached")
+    monkeypatch.setattr(supervised.os, "kill", lambda pid, sig: recorded.append(("signal", pid, sig)))
+    args = SimpleNamespace(all=False, system=False, force=False, interrupt=False, detach=True, when_idle=True)
+
+    with pytest.raises(SystemExit) as exc:
+        gw._cmd_restart(args)
+
+    assert exc.value.code == 0, capsys.readouterr().out
+    assert recorded == [("relaunch armed", "default", 4242), ("signal", 4242, signal.SIGUSR1)]  # windows-footgun: ok — posix-only test
+
+    # Nothing would start it again: the running gateway is left alone and the restart is refused.
+    recorded.clear()
+    monkeypatch.setattr(gw, "_prepare_profile_gateway_update_restart", lambda profile, pid: None)
+    with pytest.raises(SystemExit) as exc:
+        gw._cmd_restart(args)
+    assert exc.value.code == 1 and recorded == []
+
+
 def test_stop_all_leaves_another_homes_gateway_process_alone(monkeypatch, recorded, tmp_path):
     """``kill_gateway_processes(all_profiles=True)`` scans every gateway of this account; a scratch-home
     ``stop --all`` must not SIGTERM a gateway running on another Hermes home."""

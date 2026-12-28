@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import type { ProfileScope } from '@/api/client'
 import { StatusLabel } from '@/app/redesign/status-label'
@@ -20,7 +20,7 @@ import { engineShortName } from '@/lib/voice-live-copy'
 import { activeGatewayProfileKey } from '@/store/gateway'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { requestRoute } from '@/store/recovery-requests'
-import { signInForLiveEngine } from '@/store/voice-live'
+import { autoFallbackMode, signInForLiveEngine } from '@/store/voice-live'
 
 import { settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
 import { useVoiceKindsCopy } from './voice-kinds-copy'
@@ -71,6 +71,8 @@ interface LiveVoiceAccessProps {
   /** The page's draft value of each engine's `voice.<engine>.auth`. */
   authFor: (key: string) => unknown
   onAuthChange: (key: string, value: LiveAuthMode) => void
+  /** Share this agent's resolved engine with the Advanced fields. */
+  onAutoModeChange?: (mode: VoiceLiveStatus['mode']) => void
   profile?: string
 }
 
@@ -92,31 +94,38 @@ export function callButtonSummary(
  * this agent has, a sign-in / add-key action for the missing one, and which of the two the engine
  * runs on (`voice.<engine>.auth`: subscription first by default, then the key).
  */
-export function LiveVoiceAccess({ authFor, onAuthChange, profile }: LiveVoiceAccessProps) {
+export function LiveVoiceAccess({ authFor, onAuthChange, onAutoModeChange, profile }: LiveVoiceAccessProps) {
   const { t } = useI18n()
   const c = t.composer
   const kinds = useVoiceKindsCopy()
   const scope = useSettingsRequestScope(profile)
   const [status, setStatus] = useState<null | VoiceLiveStatus>(null)
-  // Only the newest read may land: one begun before a sign-in must not undo its "connected".
-  const generation = useRef(0)
-
-  const reload = useCallback(() => {
-    const mine = ++generation.current
-    void fetchVoiceLiveStatus(scope).then(next => mine === generation.current && setStatus(next))
-  }, [scope])
 
   useEffect(() => {
+    // Only the newest read may land. A read begun before sign-in can still be in flight.
+    let generation = 0
+    const reload = () => {
+      const mine = ++generation
+      void fetchVoiceLiveStatus(scope).then(next => {
+        if (mine === generation) {
+          setStatus(next)
+          // The draft can switch back to Auto before the saved mode catches up.
+          onAutoModeChange?.(next?.selected === 'auto' ? next.mode : autoFallbackMode(next, []))
+        }
+      })
+    }
+
     reload()
     // A sign-in finishes in the onboarding flow (or another window): re-read when it closes.
     const stop = $desktopOnboarding.listen(state => !state.requested && reload())
     window.addEventListener('focus', reload)
 
     return () => {
+      generation++
       stop()
       window.removeEventListener('focus', reload)
     }
-  }, [reload])
+  }, [scope, onAutoModeChange])
 
   if (!status) {
     return null

@@ -10,7 +10,7 @@ import { hermesConfigCacheWriter, hermesConfigKey } from '../hooks/use-config-re
 
 import { type ConfigSettingsDraft, importedOwnedWrites, withOwnedFrom, withWritten } from './config-draft'
 import { clearsEnabledToolsets, setNested } from './helpers'
-import { STT_TOOLSET_QUERY_PREFIX } from './stt-provider-field'
+import { STT_TOOLSET_QUERY_PREFIX } from './stt-toolset'
 
 interface OwnedConfigWritesDeps {
   draft: RefObject<ConfigSettingsDraft | null>

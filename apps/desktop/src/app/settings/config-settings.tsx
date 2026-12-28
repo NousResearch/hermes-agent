@@ -58,6 +58,7 @@ import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation
 import { DelegationRoutingSlot } from './delegation/routing-section'
 import { SubagentModelGate } from './delegation/subagent-model-gate'
 import {
+  type AutoVoiceProviders,
   clearsEnabledToolsets,
   configFieldValue,
   enumOptionsFor,
@@ -94,6 +95,7 @@ import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
 import { SttProviderField } from './stt-provider-field'
+import { useSttToolset } from './stt-toolset'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -295,9 +297,11 @@ function filterConfigVisibleFields(
   fields: [string, ConfigFieldSchema][],
   config: HermesConfigRecord,
   agentModel: boolean | undefined,
-  unifiedGlobalModel: boolean
+  unifiedGlobalModel: boolean,
+  auto: AutoVoiceProviders
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered =
+    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config, auto)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -776,6 +780,14 @@ function ConfigSettingsInner({
       : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
   )
 
+  // The agent whose backend answers what a row can do (host probes, removals).
+  const hostScope = () => writeScope ?? requestScope
+  const [autoLive, setAutoLive] = useState<AutoVoiceProviders['live']>()
+  const stt = useSttToolset(
+    hostScope(),
+    fields.some(([key]) => key === 'stt.provider')
+  )
+
   const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
@@ -903,7 +915,10 @@ function ConfigSettingsInner({
     )
   }
 
-  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel)
+  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel, {
+    live: autoLive,
+    stt: stt.autoProvider
+  })
   if (portalSafety) {
     return renderPage(
       <PortalSafetySettings
@@ -920,9 +935,6 @@ function ConfigSettingsInner({
     (subpage === undefined
       ? activeSectionId !== 'chat'
       : !showModelSettings && !showDesktopSettings && !showAttachments && !showSharedMetrics)
-
-  // The agent whose backend answers what a row can do (host probes, removals).
-  const hostScope = () => writeScope ?? requestScope
 
   // An agent page names its primary rows the way its design draws them.
   const agentRowCopy = (key: string) =>
@@ -945,6 +957,7 @@ function ConfigSettingsInner({
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
           profile={hostScope()}
           schema={field}
+          toolset={stt.toolset}
         />
       ) : key === 'display.personality' ? (
         <PersonalityField
@@ -996,6 +1009,7 @@ function ConfigSettingsInner({
         <LiveVoiceAccess
           authFor={authKey => getNested(config, authKey)}
           onAuthChange={(authKey, value) => updateConfig(setConfigField(config, authKey, value))}
+          onAutoModeChange={setAutoLive}
           profile={scopeProfile}
         />
       ) : null}

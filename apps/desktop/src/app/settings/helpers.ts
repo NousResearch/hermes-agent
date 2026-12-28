@@ -1,6 +1,6 @@
 import { foldPersonalityName } from '@/lib/personalities'
 import { asText, normalize } from '@/lib/text'
-import { LIVE_ENGINE_SIGN_IN } from '@/lib/voice-live'
+import { LIVE_ENGINE_SIGN_IN, type VoiceLiveStatus } from '@/lib/voice-live'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
@@ -179,10 +179,26 @@ export function clearsEnabledToolsets(prev: HermesConfigRecord, next: HermesConf
 // page share this rule so every indexed field can actually mount when opened.
 const LIVE_AUTH_KEYS = new Set(Object.values(LIVE_ENGINE_SIGN_IN).map(signIn => signIn.authKey))
 
-export function voiceFieldVisible(key: string, config: HermesConfigRecord): boolean {
+export interface AutoVoiceProviders {
+  stt?: string | null
+  live?: VoiceLiveStatus['mode']
+}
+
+export function voiceFieldVisible(key: string, config: HermesConfigRecord, auto?: AutoVoiceProviders): boolean {
   // `voice.<engine>.auth` is drawn by the live voice accounts panel under the engine picker.
   if (LIVE_AUTH_KEYS.has(key)) {
     return false
+  }
+
+  // Advanced combines live conversation, transcription and speech. Each has its own picker.
+  const live = /^voice\.([^.]+_live)\./.exec(key)
+
+  if (live) {
+    const mode = normalize(getNested(config, 'voice.voice_chat_mode')).replace('_', '-')
+
+    const effective = !mode || mode === 'auto' ? auto?.live : mode
+
+    return effective === live[1].replace('_', '-')
   }
 
   const match = /^(tts|stt)\.([^.]+)\./.exec(key)
@@ -197,12 +213,10 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const selected = String(getNested(config, `${domain}.provider`) ?? '')
-    .trim()
-    .toLowerCase()
-  // Backend defaults when the key is unset: TTS → edge, STT → local.
-  // An empty string used to hide every nested model field.
-  const fallback = domain === 'tts' ? 'edge' : 'local'
+  // The picker shows the backend's autodetected provider when no STT override is saved.
+  // Older backends omit it and the picker falls back to Local Whisper.
+  const fallback = domain === 'tts' ? 'edge' : auto?.stt || 'local'
+  const selected = normalize(getNested(config, `${domain}.provider`)) || fallback
   // The Nous subscription is served by the OpenAI audio path
   // (`tools/tts_tool.py:_get_provider` and
   // `speech/transcription/transcriber.py:_get_provider` both map ``nous`` to
@@ -214,7 +228,7 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
     return false
   }
 
-  const effective = selected === 'nous' ? 'openai' : selected || fallback
+  const effective = selected === 'nous' ? 'openai' : selected
 
   return provider === effective
 }

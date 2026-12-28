@@ -5,7 +5,7 @@ import type { ConfigFieldSchema, EnvVarInfo, HermesConfigRecord } from '@/types/
 import { FIELD_LABELS, SECTIONS } from './constants'
 import { credentialRowLabel } from './credential-key-ui'
 import { fieldCopyForSchemaKey } from './field-copy'
-import { prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
+import { type AutoVoiceProviders, prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
 import { settingsSubpageForTarget } from './subpages'
 import type { DesktopConfigSection, SettingsView } from './types'
 
@@ -79,7 +79,8 @@ export function buildConfigSearchEntries(
   schema: Record<string, ConfigFieldSchema> | null | undefined,
   config: HermesConfigRecord | null | undefined,
   copy: ConfigSearchCopy,
-  sections: DesktopConfigSection[] = SECTIONS
+  sections: DesktopConfigSection[] = SECTIONS,
+  auto?: AutoVoiceProviders
 ): SettingsSearchEntry[] {
   if (!schema || !config) {
     return []
@@ -90,7 +91,8 @@ export function buildConfigSearchEntries(
   return sections.flatMap(section => {
     const context = copy.sections[section.id] ?? section.label
     const fields = sectionFields.get(section.id) ?? []
-    const visibleFields = section.id === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+    const visibleFields =
+      section.id === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config, auto)) : fields
 
     return visibleFields.map(([key, field]) => ({
       context,

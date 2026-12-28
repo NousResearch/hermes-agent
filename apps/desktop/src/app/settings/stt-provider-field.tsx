@@ -1,14 +1,8 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import {
-  getToolsetConfig,
-  type ProfileScope,
-  profileScopeKey,
-  selectToolsetProvider,
-  type SelectToolsetProviderResponse
-} from '@/hermes'
+import { type ProfileScope, selectToolsetProvider, type SelectToolsetProviderResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 import { asText } from '@/lib/text'
@@ -26,6 +20,7 @@ import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 
 import { ConfigField } from './config-field'
 import { commandProviderNames, enumOptionsFor, getNested } from './helpers'
+import { sttToolsetQueryKey, type useSttToolset } from './stt-toolset'
 import { EnvVarField, PostSetupRunner } from './toolset-config-panel'
 import { type OAuthPendingState, ToolsetPostSetupAction, useToolsetOAuth } from './toolset-oauth'
 
@@ -51,11 +46,6 @@ export function selectedSttRow(rows: readonly ToolProvider[], value: string): To
 export function autoSttRow(rows: readonly ToolProvider[], auto: string): ToolProvider | undefined {
   return rows.find(row => sttSelectionValue(row) === auto)
 }
-
-/** Every agent's STT readiness query (autodetect, readiness and the off state read stt.*). */
-export const STT_TOOLSET_QUERY_PREFIX = ['toolset-config', 'stt'] as const
-
-export const sttToolsetQueryKey = (profile: ProfileScope) => [...STT_TOOLSET_QUERY_PREFIX, profileScopeKey(profile)]
 
 interface SttPickerInput {
   rows: readonly ToolProvider[]
@@ -116,6 +106,7 @@ function sttPicker({ rows, value, auto, commands, statusLabel, notInPlanLabel, a
 }
 
 interface SttProviderFieldProps {
+  toolset: ReturnType<typeof useSttToolset>['toolset']
   config: HermesConfigRecord
   schema: ConfigFieldSchema
   profile: ProfileScope
@@ -138,6 +129,7 @@ interface SttProviderFieldProps {
  * missing key, install or sign-in right below.
  */
 export function SttProviderField({
+  toolset,
   config,
   schema,
   profile,
@@ -151,14 +143,9 @@ export function SttProviderField({
   const copy = t.settings.toolsets
   const agentCopy = useAgentSettingsEditorCopy()
   const queryClient = useQueryClient()
-  const queryKey = sttToolsetQueryKey(profile)
   const [selecting, setSelecting] = useState(false)
 
-  const { data, isError, refetch } = useQuery({
-    queryKey,
-    queryFn: () => getToolsetConfig('stt', profile),
-    staleTime: 30_000
-  })
+  const { data, isError, refetch } = toolset
 
   // Older backends name no keys: the pick's own key is still the backend's.
   const ownedKeys = data ? (data.selection_keys ?? LEGACY_OWNED_KEYS) : undefined
@@ -229,7 +216,7 @@ export function SttProviderField({
 
     try {
       await onSelect(next, () => selectToolsetProvider('stt', row.name, undefined, profile))
-      await queryClient.invalidateQueries({ queryKey })
+      await queryClient.invalidateQueries({ queryKey: sttToolsetQueryKey(profile) })
     } catch (err) {
       notifyError(err, copy.failedSelect(row.name))
     } finally {

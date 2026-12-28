@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { $desktopBoot } from '@/store/boot'
-import { setPreviewDirty } from '@/store/preview-edit'
+import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -257,7 +257,7 @@ describe('persistent browser terminals', () => {
     const session = await api.start({ cwd: '/original', restoreKey: 'tab-one' })
     const state = vi.fn()
     api.onState!(session.id, state)
-    setPreviewDirty('file:///repo/notes.md', true)
+    $dirtyPreviewUrls.set({ 'file:///repo/notes.md': true })
 
     try {
       expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
@@ -265,7 +265,7 @@ describe('persistent browser terminals', () => {
       window.dispatchEvent(new PageTransitionEvent('pagehide'))
       expect(state).toHaveBeenLastCalledWith('reconnecting')
     } finally {
-      setPreviewDirty('file:///repo/notes.md', false)
+      $dirtyPreviewUrls.set({})
     }
   })
 

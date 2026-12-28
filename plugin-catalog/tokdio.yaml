@@ -2,18 +2,7 @@ name: tokdio
 title: tokdio
 repo: https://github.com/tokdio/hermes-plugin
 sha: 464199165a0df7961b07e2af09ecaeac863ecd22
-description: >-
-  Audits your own repository for security problems and writes one report to your disk: vulnerable
-  packages, leaked keys (also in the git history), missing checks, open data rules, copied code, and a
-  reading of the code by your Hermes model. It never runs the code it audits.
-  Disclosure: starts git, gitleaks, Trivy and, when installed, zizmor, bandit, jscpd and bubblewrap;
-  Trivy downloads its vulnerability database before a scan; with a model, the findings and selected source files go to your
-  model provider, with lines where a secret was found blanked. Optional and off by default: asking public
-  package registries about your packages; a Kata server of your own, which gets findings but no code and
-  no found secret, and for whose advice before a merge the source of up to three npm packages is
-  downloaded and read, never run; a customer's message that you hand it, which goes to your model
-  provider without email addresses and long numbers, and of which only a short brief goes to that Kata server; and a policy repository on your own Forgejo, which the tick reads and, when a level is asked for in Kata, force-pushes a branch to your Forgejo copy and opens or updates a pull request there, never merging it.
-  A private repository on github.com is cloned with the sign-in your git already has. No telemetry.
+description: "Audits your own repository for security problems and writes one report to your disk: vulnerable packages, leaked keys (also in the git history), missing checks, open data rules, copied code, and a reading of the code by your Hermes model. It never runs the code it audits. Disclosure — Starts git, gitleaks, Trivy and, when installed, zizmor, bandit, oxlint, jscpd and bubblewrap; downloads Trivy's database and, when files name versions, the endoflife.date list; with a model, sends findings and selected source files to your model provider with found secrets blanked; if you connect Kata and a policy repository, force-pushes a branch to your Forgejo copy and opens or updates a pull request, never merging it. Optional: registry lookups of package names, npm source downloads, scrubbed customer messages to your model, and a recurring Hermes job you create with `hermes tokdio schedule`."
 maintainer: tokdio
 tier: community
 category: tools

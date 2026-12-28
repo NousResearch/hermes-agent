@@ -3,11 +3,15 @@
 Desktop calls a remote update failed after six minutes without new output (#137848).
 """
 
+import re
+import threading
 import zipfile
+from pathlib import Path
 
 import pytest
 
 from hermes_cli import backup, backup_staging, update_cmd_maint
+from hermes_cli.sizefmt import format_bytes
 from tests.waiting import wait_until
 
 PROGRESS = "still backing up"
@@ -47,16 +51,41 @@ def test_a_long_backup_reports_what_it_has_saved_before_it_finishes(home, monkey
     assert "big.bin" in zipfile.ZipFile(archive).namelist()
 
 
-def test_a_backup_that_stops_growing_goes_quiet(monkeypatch, capsys):
-    polls = []
+def test_only_growth_counts_as_progress(monkeypatch, capsys):
+    archive, large_db, small_db = Path("a/archive.partial"), Path("b/snapshot.db"), Path("c/snapshot.db")
+    samples = iter([
+        {archive: 100},
+        {archive: 100},
+        {archive: 300},
+        {archive: 300, large_db: 90},
+        {archive: 300},  # its snapshot was removed
+        {archive: 300, small_db: 10},
+        {archive: 200},  # a member that failed was dropped
+        {},  # published
+    ])
+    exhausted = threading.Event()
 
-    def stuck():
-        polls.append(None)
-        return {"archive.partial": 1024}
+    def next_sizes():
+        sizes = next(samples, None)
+        if sizes is None:
+            exhausted.set()
+        return sizes or {}
 
     monkeypatch.setattr(update_cmd_maint, "_BACKUP_PROGRESS_SECONDS", 0.01)
-    monkeypatch.setattr(backup_staging, "active_staging_sizes", stuck)
+    monkeypatch.setattr(backup_staging, "active_staging_sizes", next_sizes)
     with update_cmd_maint._backup_progress():
-        wait_until(lambda: len(polls) >= 5, what="several checks of a stuck backup")
+        assert exhausted.wait(10)
 
-    assert capsys.readouterr().out.count(PROGRESS) == 1
+    shown = re.findall(r"\((.+) saved so far\)", capsys.readouterr().out)
+    assert shown == [format_bytes(size) for size in (100, 300, 300, 300)]
+
+
+def test_the_backup_still_runs_when_no_thread_can_start(home, monkeypatch, capsys):
+    def no_threads(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", no_threads)
+    update_cmd_maint._run_full_backup()
+
+    assert "Saved:" in capsys.readouterr().out
+    assert list((home / "backups").glob("pre-update-*.zip"))

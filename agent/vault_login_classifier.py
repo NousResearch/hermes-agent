@@ -54,11 +54,12 @@ _CHECKOUT_HEURISTICS = (
 # right beside it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
 # one). Only the words beside the match count, and only within one attribute: a gift-card ORDER
 # names "gift" in every real card field's id, and an id ending in "gift" says nothing about the label.
-_OTHER_CARD = r"e?(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
+# "e" and "my" belong to the name, and like "MasterCard" and "AmEx" they may stand apart once camelCase is split.
+_OTHER_CARD = r"(?:(?:e|my)\s*)?(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
 _CARDS = r"card(?:s|\s+s\b)?\s*"  # "card", "cards", "card(s)"
 _RE_OTHER_CARD_QUALIFIER = re.compile(
     rf"\b{_OTHER_CARD}(?:{_CARDS}(?:\d+\b\s*)?)?(?:optional\s*)?"
-    r"(?:pin\s*(?:(?:or|and)\s*)?|(?:or|and)\s*store\s*credit\s*)?$")
+    r"(?:pin\s*|(?:or|and)\s*store\s*credit\s*)?(?:(?:or|and)\s*)*$")
 # An attribute that names the box itself another card ("Gift card (optional)", "txtGiftCardNumber", "Gift
 # card or voucher") rules out every card value, whatever the other attributes say. After the name and words
 # that only describe the box, it has to end or go on with a card value: an id such as "gift-card-order-cvv"
@@ -68,20 +69,22 @@ _RE_OTHER_CARD_NAME = re.compile(
     r"|(?:or|and|input|field|box|entry|id|\d+)\b\s*){0,8}"
     r"(?:(?:details?\s*)?(?:$|optional\b)|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
 _RE_PAYMENT_CARD_ALTERNATIVE = re.compile(
-    r"(?<!store )\b(?:credit|debit|visa|mastercard|amex|(?:payment|bank)(?=\s*card))\s*"
-    r"(?:cards?\s*(?:(?:number|no)\s*)?)?(?:(?:or|and)\s*)*$")
-# A visible wording that offers a payment card or another card. It outranks a field name or id that mentions
+    r"(?<!store )\b(?:credit|debit|visa|master\s*card|am\s*ex|(?:payment|bank)(?=\s*card))\s*"
+    r"(?:cards?\s*)?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+$")
+# A wording that offers a payment card or another card. It outranks a one-word name or id that mentions
 # only the other card, so it has to name the payment card in full: "credit" alone may be a shop credit, and a
 # "Visa gift card" is a gift card.
-_PAYMENT_CARD = r"(?<!store )\b(?:(?:credit|payment|bank)\s*cards?|(?:debit|visa|mastercard|amex)(?:\s*cards?)?)"
+_PAYMENT_CARD = (r"(?<!store )\b(?:(?:credit|payment|bank)\s*(?:(?:or|and)\s*debit\s*)?cards?"
+                 r"|(?:debit|visa|master\s*card|am\s*ex)(?:\s*cards?)?)")
 _RE_PAYMENT_CARD_OFFERED = re.compile(
     rf"{_PAYMENT_CARD}\s*(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_OTHER_CARD}"
     rf"|\b{_OTHER_CARD}(?:{_CARDS})?(?:(?:number|no)\s*)?(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
-# The same offer right after the gift-card wording ("Gift card number or credit card number"). The conjunction
-# may have been a slash, so "card" has to follow: "Gift card number (Visa or Mastercard)" is a gift card.
+# The same offer right after the gift-card wording ("Gift card number or credit card number").
 _RE_PAYMENT_CARD_NEXT = re.compile(
-    rf"{_OTHER_CARD}{_CARDS}(?:number|no)\s*(?:(?:or|and)\s*)*"
-    r"(?:credit|debit|payment|bank|visa|mastercard|amex)\s*cards?\b")
+    rf"{_OTHER_CARD}{_CARDS}(?:number|no)\s*(?:(?:or|and)\s*)+{_PAYMENT_CARD}")
+# Signs that stand for "or" between two kinds of card, but not the slash of "MM/YY". An alternative needs one of
+# them or the word: a "Visa gift card" is a gift card.
+_RE_OR_SIGN = re.compile(r"[&,|]|/(?!\s*yy)", re.IGNORECASE)
 # How much text around a match can qualify it. The page chooses the text, and rescanning all of it for every
 # match would take quadratic time.
 _WORDING_REACH = 160
@@ -256,13 +259,14 @@ def _is_for_another_card(attributes: list[str], pattern: re.Pattern[str], token:
     one of them names the box such a card, or qualifies the wording that way."""
     # The other card's name may sit inside a camelCase word ("txtGiftCardNumber", "eGift"); the payment
     # wording is also read unsplit, as the heuristics spell it ("ccnumber").
-    split = [_normalize_text(_RE_CAMEL_CASE.sub(" ", text)) for text in attributes]
+    whole = [_normalize_text(_RE_OR_SIGN.sub(" or ", text)) for text in attributes]
+    split = [_normalize_text(_RE_CAMEL_CASE.sub(" ", _RE_OR_SIGN.sub(" or ", text))) for text in attributes]
     # A label offering both cards makes the box a card number field whatever its name or id says.
-    offered = token == "cc-number" and any(map(_offers_a_payment_card, attributes))
-    counts = [not (offered and _is_identifier(text)) for text in attributes]
+    offered = token == "cc-number" and any(map(_RE_PAYMENT_CARD_OFFERED.search, whole))
+    counts = [not offered or len(text.split()) > 1 for text in attributes]
     if any(_names_another_card(text, _RE_OTHER_CARD_NAME, token) for text in itertools.compress(split, counts)):
         return True
-    for texts in (split, [_normalize_text(text) for text in attributes]):
+    for texts in (split, whole):
         joined = " ".join(texts)
         starts = list(itertools.accumulate((len(text) + 1 for text in texts[:-1]), initial=0))
         for match in pattern.finditer(joined):
@@ -273,15 +277,6 @@ def _is_for_another_card(attributes: list[str], pattern: re.Pattern[str], token:
             if count and _names_another_card(nearby, _RE_OTHER_CARD_QUALIFIER, token, match.start() - start):
                 return True
     return False
-
-
-def _is_identifier(text: str) -> bool:
-    return len(text.split()) == 1
-
-
-def _offers_a_payment_card(text: str) -> bool:
-    return not _is_identifier(text) and bool(
-        _RE_PAYMENT_CARD_OFFERED.search(_normalize_text(re.sub(r"[/&,|]", " or ", text))))
 
 
 def _names_another_card(text: str, pattern: re.Pattern[str], token: str, end: Optional[int] = None) -> bool:

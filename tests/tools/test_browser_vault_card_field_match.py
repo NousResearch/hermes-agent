@@ -279,6 +279,17 @@ def test_an_id_naming_the_gift_card_page_or_a_label_offering_both_cards_still_fi
     {"label": "Debit card no. / gift card number"},
     {"label": "Gift card number or credit card number"},
     {"name": "giftCardNumber", "label": "Gift card number / debit card number"},
+    {"label": "MasterCard or gift card number"},
+    {"label": "AmEx / gift card number"},
+    {"label": "Gift card number or MasterCard"},
+    {"label": "Credit/Debit/Gift Card Number"},
+    {"label": "MasterCard number / gift card number"},
+    {"label": "Gift card number or credit/debit card number"},
+    {"label": "Credit, debit & gift card number"},
+    {"label": "Credit card or eGift card number"},
+    {"label": "Credit card or MyRewards card number"},
+    {"name": "giftCardNumber", "label": "MasterCard or eGift card", "placeholder": "Card number"},
+    {"name": "credit_card_or_gift_card", "id": "gift_card", "label": "Card number"},
 ])
 def test_a_label_that_offers_a_payment_card_outranks_a_gift_card_name_or_id(fill_card, attributes):
     """One box for both kinds of card: the shop's own name for it may mention only the gift card."""
@@ -296,6 +307,10 @@ def test_a_label_that_offers_a_payment_card_outranks_a_gift_card_name_or_id(fill
     {"label": "Gift card no. or credit card", "placeholder": "CVV"},
     {"label": "Gift card number or store credit"},
     {"label": "Gift card number (Visa or Mastercard)"},
+    {"label": "Gift card number (Visa card)"},
+    {"label": "Visa gift card number"},
+    {"label": "MasterCard Gift Card", "placeholder": "Card number"},
+    {"label": "AmEx eGift Card", "placeholder": "CVV"},
 ])
 def test_an_offer_of_a_payment_card_lifts_only_the_name_and_only_for_the_card_number(fill_card, attributes):
     """The security code stays out of a box named a gift card, a shop credit or a branded gift card is no
@@ -326,7 +341,7 @@ def test_a_gift_card_name_is_read_inside_an_id_and_with_ordinary_words_after_it(
 @pytest.mark.parametrize("label", [
     "eGift card number", "eGift card security code", "MyRewards card number", "Gift card(s) security code",
     "Gift card (optional) security code", "Gift (optional) security code", "Gift card #1 card number",
-    "Gift ccNumber",
+    "Gift ccNumber", "Gift / CVV", "Gift (optional), security code", "Gift card MM/YY", "Gift card - MM / YYYY",
 ])
 def test_a_single_gift_card_label_is_recognised_in_its_usual_spellings(fill_card, label):
     out, page, backend = fill_card([_input(0, label=label)])
@@ -355,7 +370,7 @@ def test_ids_that_name_the_gift_card_details_page_still_fill(fill_card):
     assert page.writes == [{0: _CARD["card_number"], 1: "07/29", 2: _CARD["cvc"]}]
 
 
-@pytest.mark.parametrize("wording", ["Card number ", "Credit gift card number "])
+@pytest.mark.parametrize("wording", ["Card number ", "Credit or gift card number "])
 def test_a_very_long_label_is_classified_without_rescanning_it_for_every_match(wording):
     """The page chooses the text. Eight times the text may not cost anything near 64 times the time."""
     def seconds(repeats):

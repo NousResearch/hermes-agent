@@ -6,6 +6,7 @@
     "tips",
     "secure-hermes-on-a-work-machine",
     "local-llm-on-mac",
+    "hermes-vllm-spark-mlx-fallback",
     "daily-briefing-bot",
     "team-telegram-assistant",
     "python-library",

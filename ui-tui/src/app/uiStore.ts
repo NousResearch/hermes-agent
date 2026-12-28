@@ -57,7 +57,34 @@ export const getUiState = () => $uiState.get()
 // launched from. Never this process's cwd (the ui-tui install) or the shared gateway's.
 export const sessionCwd = (): string | undefined => $uiState.get().info?.cwd || process.env.HERMES_CWD || undefined
 
-export const patchUiState = (next: Partial<UiState> | ((state: UiState) => UiState)) =>
-  $uiState.set(typeof next === 'function' ? next($uiState.get()) : { ...$uiState.get(), ...next })
+// The `!cmd` / `{!cmd}` line that made an idle chat busy, while nothing else has claimed it.
+let shellHold: null | object = null
 
-export const resetUiState = () => $uiState.set(buildUiState())
+export const patchUiState = (next: Partial<UiState> | ((state: UiState) => UiState)) => {
+  if (typeof next !== 'function' && 'busy' in next) {
+    shellHold = null
+  }
+
+  $uiState.set(typeof next === 'function' ? next($uiState.get()) : { ...$uiState.get(), ...next })
+}
+
+/**
+ * Keep the chat busy while a shell line runs. The returned release is a no-op once any later `busy`
+ * write took over (a turn started or settled, another chat opened): that state belongs to its writer.
+ */
+export const holdBusyForShell = (status = 'running…') => {
+  const hold = {}
+  patchUiState({ busy: true, status })
+  shellHold = hold
+
+  return () => {
+    if (shellHold === hold) {
+      patchUiState({ busy: false, status: 'ready' })
+    }
+  }
+}
+
+export const resetUiState = () => {
+  shellHold = null
+  $uiState.set(buildUiState())
+}

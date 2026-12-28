@@ -17,13 +17,14 @@ import { reportSlashCommand } from './createSlashHandler.js'
 import type { BusyInputMode, ComposerActions, ComposerRefs, ComposerState, ComposerToken, SlashHandler } from './interfaces.js'
 import { stagePastes } from './pasteStore.js'
 import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
+import { restoreShellLines, trackShellLine } from './shellLines.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
 import { isRegistrySlashCommand } from './slashOffer.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
-import { getUiState, patchUiState } from './uiStore.js'
+import { $uiSessionId, getUiState, holdBusyForShell, patchUiState } from './uiStore.js'
 import { describeShellExecError } from './userMessages.js'
 
 const DOUBLE_ENTER_MS = 450
@@ -161,47 +162,36 @@ export function useSubmission(opts: UseSubmissionOptions) {
     [appendMessage, composerActions, composerRefs, gw, setLastUserMsg, sys]
   )
 
+  // Reopening a chat rebuilds its transcript from history, then sets `sid`.
+  useEffect(() => $uiSessionId.listen(sid => sid && restoreShellLines(appendMessage)), [appendMessage])
+
   const shellExec = useCallback(
     (cmd: string, destination = captureDestination(), item?: QueueItem) => {
-      const focused = () => isCurrentDestination(destination)
-      appendMessage({ role: 'user', text: `!${cmd}`, userSource: 'shell' })
-      patchUiState({ busy: true, status: 'running…' })
+      const command: Msg = { role: 'user', text: `!${cmd}`, userSource: 'shell' }
+      appendMessage(command)
+      const finish = trackShellLine(command, destination, sys)
+      // Typed beside a running turn, the line leaves busy to that turn. A drained row found the
+      // chat idle; the drain marked it busy on the row's behalf.
+      const release = item || !getUiState().busy ? holdBusyForShell() : undefined
 
       gw.request<ShellExecResponse>('shell.exec', { command: cmd, session_id: destination.sid })
         .then(raw => {
           const r = asRpcResult<ShellExecResponse>(raw)
           item?.settle?.(Boolean(r))
 
-          if (!focused()) {
-            return
-          }
-
           if (!r) {
-            return sys('error: invalid response: shell.exec')
+            return finish(['error: invalid response: shell.exec'])
           }
 
           const out = [r.stdout, r.stderr].filter(Boolean).join('\n').trim()
 
-          if (out) {
-            sys(out)
-          }
-
-          if (r.code !== 0 || !out) {
-            sys(`exit ${r.code}`)
-          }
+          finish([...(out ? [out] : []), ...(r.code !== 0 || !out ? [`exit ${r.code}`] : [])])
         })
         .catch((e: Error) => {
           item?.settle?.(false)
-
-          if (focused()) {
-            sys(`error: ${describeShellExecError(e)}`)
-          }
+          finish([`error: ${describeShellExecError(e)}`])
         })
-        .finally(() => {
-          if (focused()) {
-            patchUiState({ busy: false, status: 'ready' })
-          }
-        })
+        .finally(() => release?.())
     },
     [appendMessage, gw, sys]
   )
@@ -211,7 +201,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
   // staged row settles as not accepted, so the input stays retained for Alt+K / an edit.
   const interpolate = useCallback(
     (text: string, then: (result: string) => void, destination = captureDestination(), item?: QueueItem) => {
-      patchUiState({ status: 'interpolating…' })
+      const release = holdBusyForShell('interpolating…')
       const matches = [...text.matchAll(new RegExp(INTERPOLATION_RE.source, 'g'))]
 
       Promise.all(
@@ -235,7 +225,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
           if (isCurrentDestination(destination)) {
             sys(t('session.common.interpolationFailed', describeShellExecError(error)))
-            patchUiState({ busy: false, status: 'ready' })
+            release()
           }
         }
       )
@@ -258,8 +248,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
       }
 
       if (hasInterpolation(text)) {
-        patchUiState({ busy: true })
-
         return interpolate(
           text,
           result => send(result, true, undefined, value => value, { destination, queueItem: item }),
@@ -503,7 +491,6 @@ export function useSubmission(opts: UseSubmissionOptions) {
         const staged = journaled(() => composerActions.stage?.(submission.text, submission.display, destination, submission.attachments))
 
         if (!staged) { return }
-        patchUiState({ busy: true })
         const item = staged.value
 
         return interpolate(

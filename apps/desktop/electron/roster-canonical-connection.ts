@@ -34,29 +34,27 @@ function pickCanonicalConnection(candidates: RosterCandidate[], primaryConnectio
 }
 
 /**
- * One row per collapsed group, every agent of one backend on ONE of its connections: an agent only
- * another connection has listed (created after an ssh source's inventory was cached) is served by
- * the same backend, so it joins the others instead of starting a second machine section (#169316).
- * A connection pinned to one remote profile serves nothing else, so it neither takes nor gives rows.
+ * One row per collapsed group. An ssh source's agent list is a cached one, so an agent created later
+ * is missing from it and split its machine into two sections (#169316). When that happens, the
+ * machine's agents go to a connection that lists every one of them. No agent moves to a connection
+ * that did not list it: that may be an idle ssh host, which search skips and a click has to dial.
+ * The window's own connection, and one pinned to a single remote profile, keep their rows.
  */
-export function onOneConnectionPerBackend(
-  groups: RosterCandidate[][],
-  primaryConnectionId?: string
-): RosterCandidate[] {
-  const unpinned = groups.flat().filter(row => row.installId && !row.connection.remoteProfile)
-
+export function onOneConnectionPerBackend(groups: RosterCandidate[][], primaryConnectionId?: string): RosterCandidate[] {
   return groups.map(group => {
     const picked = pickCanonicalConnection(group, primaryConnectionId)
+    const { id, kind, remoteProfile } = picked.connection
 
-    if (!picked.installId || picked.connection.remoteProfile) {
+    if (!picked.installId || kind !== 'ssh' || remoteProfile || id === primaryConnectionId) {
       return picked
     }
 
-    const { connection } = pickCanonicalConnection(
-      unpinned.filter(row => row.installId === picked.installId),
-      primaryConnectionId
+    const siblings = groups.filter(other => other[0].installId === picked.installId)
+
+    const complete = group.filter(row =>
+      siblings.every(other => other.some(({ connection }) => connection.id === row.connection.id))
     )
 
-    return group.find(row => row.connection === connection) ?? { ...picked, connection }
+    return complete.length ? pickCanonicalConnection(complete) : picked
   })
 }

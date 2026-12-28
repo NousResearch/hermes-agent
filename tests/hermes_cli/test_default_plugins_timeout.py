@@ -14,6 +14,7 @@ import textwrap
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,7 +65,6 @@ def _child_script(tmp_path: Path, args: tuple[str, ...], *, sleep: float = 0.0, 
         c = sub.add_parser("_child")
         c.add_argument("--run-id", required=True)
         c.add_argument("--home", default="")
-        c.add_argument("--dependencies", action="store_true")
         ns = p.parse_args(sys.argv[1:])
         with open({str(starts)!r}, "a", encoding="utf-8") as fh:
             fh.write(ns.run_id + " " + (ns.home or "-") + "\\n")
@@ -179,6 +179,39 @@ def test_a_dependency_rebuild_after_an_update_is_not_cut_off_by_the_plugin_timeo
     finally:
         release.cancel()
         built.touch()
+
+
+def test_the_start_goes_on_after_the_rebuild_while_the_same_child_downloads_the_catalog(home, monkeypatch):
+    """The enabled plugins' dependencies are synced before the start is answered; the catalog download is not."""
+    (home / "config.yaml").write_text("_default_plugins_installed: [langfuse]\n", encoding="utf-8")
+    monkeypatch.setattr(pc, "load_catalog", list)
+    monkeypatch.setattr(ensure_module, "_desktop_dependencies_pending", lambda *_a: True)
+    order: list[str] = []
+    monkeypatch.setattr("pm.client.sync_venv", lambda: order.append("synced"))
+    answered, children = threading.Event(), []
+
+    def download(**_k):
+        order.append("answered first" if answered.wait(30) else "start held by the download")
+        return {"entries": []}
+
+    def launch(run_id, target):
+        child = threading.Thread(target=default_plugins._ensure_child_work, args=(run_id, target),
+                                 kwargs={"say": lambda _m: None})
+        child.start()
+        children.append(child)
+        return SimpleNamespace(pid=0, returncode=None, poll=lambda: None if child.is_alive() else 0)
+
+    monkeypatch.setattr(default_plugins, "default_entries", default_plugins._UNPATCHED_DEFAULT_ENTRIES)
+    monkeypatch.setattr(pc, "fetch_live_catalog", download)
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child", launch)
+    monkeypatch.setattr(default_plugins, "install_and_record", lambda **_k: {"installed": [], "owed": []})
+    monkeypatch.setattr(default_plugins, "_live_catalog_unreachable", lambda: False)
+    code, payload = default_plugins.ensure_defaults(timeout=20, say=lambda _m: None)
+    answered.set()
+    for child in children:
+        child.join(30)
+    assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OK, "nothing-pending")
+    assert order == ["synced", "answered first"]
 
 
 def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, monkeypatch):

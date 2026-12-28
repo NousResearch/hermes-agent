@@ -646,7 +646,7 @@ def _is_settled_for(root: Path, entries: list) -> bool:
     return saved_hash is not None and saved_id == _identity() and saved_hash == _defaults_hash(entries)
 
 
-def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optional[float] = None) -> bool:
+def _fast_settled_hit(root: Path, allowed_homes: list[Path], max_age: Optional[float] = None) -> bool:
     """True when the settled marker proves the install identity, the live catalog cache (younger than
     *max_age*, default the TTL), and every allowed home's recorded defaults are unchanged — avoiding
     parsing all in-tree catalog YAML files."""
@@ -689,7 +689,7 @@ def _pending_without_live_catalog(root: Path, allowed_homes: list[Path]) -> Opti
     default promoted since is unknown to both, so nothing this home uses needs it yet: the background pass
     (:func:`refresh_in_background`) installs it. A home that never got its defaults waits for the live list."""
     from hermes_cli.plugin_catalog import load_catalog
-    if _fast_settled_hit(root, allowed_homes, max_age=math.inf):
+    if _fast_settled_hit(root, allowed_homes, math.inf):
         return []
     if not all(_recorded(home, own_only=True) for home in allowed_homes):
         return None

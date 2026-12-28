@@ -130,8 +130,10 @@ def _run_fresh_recovery_process(
         # restart + settle budget — don't kill a recovery that was working.
         "timeout": max(180, 30 + 90 * len(profiles) + (150 if recover_serve else 0))}
     if sys.platform == "win32":
+        # A hidden console, not none: under DETACHED_PROCESS every console program the recovery runs
+        # opens its own visible window (hermes_cli/_subprocess_compat.py, #54220/#56747).
         kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "DETACHED_PROCESS", 0))
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0))
     else:
         # detached-spawn: ok — awaited with a timeout; the gateway restart it runs must not share the updater's group
         kwargs["start_new_session"] = True

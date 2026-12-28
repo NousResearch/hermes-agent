@@ -145,9 +145,19 @@ async def test_busy_inline_command_through_handle_message_acks_once(tmp_path, mo
         assert (refused.gateway_status, refused.gateway_drop_reason) == ('DROP', 'unauthorized')
         adapter.set_message_handler(real_handler)
 
+        # A handler that raises leaves the input retryable: nothing is presented as handled.
+        async def broken_handler(event):
+            raise RuntimeError('boom')
+
+        adapter.set_message_handler(broken_handler)
+        broken = MessageEvent(text='/mute 1m', source=source, message_id='mute-3')
+        await adapter.handle_message(broken)
+        assert (broken.gateway_status, broken.gateway_drop_reason) == ('RETRY', None)
+        adapter.set_message_handler(real_handler)
+
         # A missing handler is genuine unavailability: the event stays retryable.
         adapter.set_message_handler(None)
-        orphan = MessageEvent(text='/mute 1m', source=source, message_id='mute-3')
+        orphan = MessageEvent(text='/mute 1m', source=source, message_id='mute-4')
         await adapter.handle_message(orphan)
         assert (orphan.gateway_status, orphan.gateway_drop_reason) == ('RETRY', None)
     finally:
@@ -224,17 +234,204 @@ async def test_stop_discarding_a_held_burst_drops_every_waiter(tmp_path, monkeyp
 
 def test_disposition_reaches_the_transport_through_a_plugin_rewrite():
     """A ``pre_gateway_dispatch`` rewrite is a ``dataclasses.replace`` copy (``_rewritten_from``):
-    a verdict recorded on the copy must reach the event the transport handed to ``handle_message``."""
+    a verdict recorded on the copy (even a second copy of it) must reach the event the transport
+    handed to ``handle_message``."""
     source = SessionSource(platform=Platform.TELEGRAM, chat_id='c1', chat_type='dm', user_id=SOURCE_USER)
 
     accepted = MessageEvent(text='hi', source=source, message_id='m1')
-    copy = dataclasses.replace(accepted, text='rewritten')
-    copy._rewritten_from = accepted
-    copy._gateway_accept()
+    copy_a = dataclasses.replace(accepted, text='rewritten once')
+    copy_a._rewritten_from = accepted
+    copy_b = dataclasses.replace(copy_a, text='rewritten twice')
+    copy_b._rewritten_from = copy_a
+    copy_b._gateway_accept()
     assert (accepted.gateway_status, accepted.gateway_drop_reason) == ('ACK', None)
 
     dropped = MessageEvent(text='hi', source=source, message_id='m2')
-    copy = dataclasses.replace(dropped, text='rewritten')
-    copy._rewritten_from = dropped
-    copy._gateway_drop('unauthorized')
+    copy_a = dataclasses.replace(dropped, text='rewritten once')
+    copy_a._rewritten_from = dropped
+    copy_b = dataclasses.replace(copy_a, text='rewritten twice')
+    copy_b._rewritten_from = copy_a
+    copy_b._gateway_drop('unauthorized')
     assert (dropped.gateway_status, dropped.gateway_drop_reason) == ('DROP', 'unauthorized')
+
+def _hold_capture(monkeypatch):
+    """The real media capture, held on an Event: an earlier same-route admission still capturing."""
+    import threading
+    import gateway.session_envelope as envelope
+    import gateway.session_ingress_media as media
+    entered, release = threading.Event(), threading.Event()
+    real_capture = media.capture_native_media
+
+    def held(paths):
+        entered.set()
+        release.wait(15.0)
+        return real_capture(paths)
+    monkeypatch.setattr(envelope, 'capture_native_media', held)
+    return entered, release
+
+
+@pytest.mark.asyncio
+async def test_idle_admission_settles_on_the_verdict_not_on_its_route_position(tmp_path, monkeypatch):
+    """Finding A: the acceptance future also resolves on a position release (``queued()``) while
+    another admission of the same route still holds the lock — before the authority decided. The
+    idle wait must not turn that into ACK: a stop fenced while the input queues still drops it."""
+    from gateway import session_finite
+
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    executed = []
+
+    async def execute(auth, ref, row):
+        executed.append(row['request_id'])
+        return 'ok'
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+    entered, release = _hold_capture(monkeypatch)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='idle-verdict')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='verdict-chat', chat_type='dm', user_id=SOURCE_USER)
+    key = runner._session_key_for_source(source)
+    clip = tmp_path / 'clip.mp4'
+    clip.write_bytes(b'video-bytes' * 100)
+    first = second = None
+    try:
+        warm = MessageEvent(text='warm', source=source, message_id='w0')
+        await adapter.handle_message(warm)
+        assert warm.gateway_status == 'ACK'
+        await async_wait_until(lambda: 'w0' in executed and key not in adapter._active_sessions, timeout=15,
+                               what='the route committed and the adapter guard released')
+
+        video = MessageEvent(text='', message_type=MessageType.VIDEO, source=source, message_id='v1',
+                             media_urls=[str(clip)], media_types=['video/mp4'])
+        first = asyncio.create_task(authority.admit_native(video))
+        assert await asyncio.to_thread(entered.wait, 5)
+        queued_event = MessageEvent(text='queued behind the capture', source=source, message_id='t1')
+        second = asyncio.create_task(adapter.handle_message(queued_event))
+        await async_wait_until(lambda: authority._route_turns.get(key, (None, 0))[1] >= 2, timeout=5,
+                               what='the idle input queued behind the capture')
+        assert not second.done(), 'the idle wait returned on the route position, before any verdict'
+
+        await runner._hm_stop_owner_turn(key)  # an accepted /stop fences the route
+        release.set()
+        await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), 15)
+        assert (queued_event.gateway_status, queued_event.gateway_drop_reason) == ('DROP', 'stale_generation')
+        assert 't1' not in [row['request_id'] for row in _rows(authority)], _rows(authority)
+        await async_wait_until(lambda: all(row['status'] == 'terminal' for row in _rows(authority)), timeout=15,
+                               what='the admitted rows to settle')
+    finally:
+        release.set()
+        for task in (first, second):
+            if task is not None and not task.done():
+                task.cancel()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_internal_wake_stays_scheduled_on_an_opted_in_adapter(tmp_path, monkeypatch):
+    """An internal wake for a chat with no committed route falls back to adapter.handle_message
+    (``admit_route_wake`` returns False). It has no FIFO admission: the opt-in wait must not hold
+    it for the whole turn nor lose its ACK (``deliver_wake`` raises when it was not accepted)."""
+    from gateway.wake import deliver_wake
+
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='wake-optin')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='wake-chat', chat_type='dm', user_id=SOURCE_USER)
+    started, finish = asyncio.Event(), asyncio.Event()
+
+    async def turn(event, source, quick_key, run_generation):
+        started.set()
+        await finish.wait()
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    try:
+        wake = asyncio.create_task(deliver_wake(adapter, source=source, text='[Kanban task completed] x'))
+        await asyncio.wait_for(started.wait(), 10)
+        done, _ = await asyncio.wait({wake}, timeout=2.0)
+        assert wake in done, 'the wake waited for the whole turn instead of being scheduled'
+        wake.result()
+    finally:
+        finish.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_cancelling_the_admission_wait_never_cancels_or_loses_the_input(tmp_path, monkeypatch):
+    """Finding D: cancelling the adapter's wait (transport timeout, shutdown) leaves the spawned
+    task independent: the input is still admitted once, and the wait never turns into ACK."""
+    from gateway import session_finite
+
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    executed = []
+
+    async def execute(auth, ref, row):
+        executed.append(row['request_id'])
+        return 'ok'
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+
+    entered, release = _hold_capture(monkeypatch)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='idle-cancel')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='cancel-chat', chat_type='dm', user_id=SOURCE_USER)
+    clip = tmp_path / 'clip.mp4'
+    clip.write_bytes(b'video-bytes' * 100)
+    try:
+        video = MessageEvent(text='', message_type=MessageType.VIDEO, source=source, message_id='c1',
+                             media_urls=[str(clip)], media_types=['video/mp4'])
+        waiting = asyncio.create_task(adapter.handle_message(video))
+        assert await asyncio.to_thread(entered.wait, 5)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+        release.set()
+        await async_wait_until(lambda: executed.count('c1') == 1, timeout=15, what='the input still runs once')
+        await async_wait_until(lambda: video.gateway_status == 'ACK', timeout=15,
+                               what='the verdict settles outside the cancelled wait')
+        assert executed == ['c1']
+    finally:
+        release.set()
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_idle_command_on_an_opted_in_adapter_acks_scheduling_and_runs_once(tmp_path, monkeypatch):
+    """Finding: an idle bypass command has no FIFO admission. Its ACK follows the scheduling of its
+    task (busy inline ACKs once it ran); the command runs exactly once and is not left RETRY."""
+    monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', SOURCE_USER)
+    monkeypatch.setattr(chat_mute, 'get_process_hermes_home', lambda: tmp_path)
+    runner = GatewayRunner(GatewayConfig())
+    adapter = Adapter()
+    adapter.wait_for_gateway_admission = True
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    authority = await initialize_session_authority(runner, profile_id='default', instance_id='idle-cmd')
+    runner._wire_adapter_handlers(adapter)
+    source = adapter.build_source(chat_id='idle-cmd-chat', chat_type='dm', user_id=SOURCE_USER)
+    try:
+        mute = MessageEvent(text='/mute 1m', source=source, message_id='m1')
+        await adapter.handle_message(mute)
+        assert (mute.gateway_status, mute.gateway_drop_reason) == ('ACK', None)
+        await async_wait_until(lambda: chat_mute.is_muted(runner._voice_key_for_source(source)), timeout=10,
+                               what='the scheduled command to run')
+        confirmations = [text for text in adapter.sent if text]
+        assert len(confirmations) == 1, adapter.sent
+    finally:
+        await adapter.cancel_background_tasks()
+        close_stores_under(authority.persistence.scope.profile_dir)

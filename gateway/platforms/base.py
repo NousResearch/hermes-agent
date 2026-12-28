@@ -3790,7 +3790,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._handle_message_while_active(event, session_key)
             return
         # Guard installed synchronously BEFORE the task spawns so a second message can't race in.
-        if getattr(self, "wait_for_gateway_admission", False) is True and self._shared_runtime_owns_input(event):
+        if getattr(self, "wait_for_gateway_admission", False) is True and not event.internal and self._shared_runtime_owns_input(event):
             from gateway.platforms.base_admission import await_idle_admission
             return await await_idle_admission(self, event, session_key)
         event._gateway_accepted = self._start_session_processing(event, session_key)

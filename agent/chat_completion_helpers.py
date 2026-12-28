@@ -1509,7 +1509,7 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
         kwargs,
         getattr(agent, "provider", None),
         getattr(agent, "base_url", None),
-        getattr(agent, "session_id", None),
+        getattr(agent, "session_id", None), getattr(agent, "requested_provider", None), getattr(agent, "api_key", None),
     )
 
 

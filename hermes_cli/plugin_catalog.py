@@ -709,11 +709,11 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
         return _stale_live_cache(cache)
 
 
-@cache
 def _commit_time(root: Path, *pathspec: str) -> Optional[float]:
     """When the last commit touching *pathspec* landed on the branch checked out at *root* (epoch), or ``None``:
     no git checkout, or no such history without network. First parents only: a merged pull request counts
-    from its merge, not from the older commits it brought in."""
+    from its merge, not from the older commits it brought in. Asked every time, as ``hermes update`` in
+    another process can move the checkout under a running one."""
     if not (root / ".git").exists():
         return None
     from hermes_cli._subprocess_compat import bounded_git_probe
@@ -721,8 +721,9 @@ def _commit_time(root: Path, *pathspec: str) -> Optional[float]:
     # Path history needs missing trees on tree:0 clones. The shared probe disables
     # lazy fetch only for its child and bounds timeout cleanup on every platform.
     out = bounded_git_probe(
-        ["git", "-C", str(root), "log", "-1", "--first-parent", "--format=%ct", "--", *pathspec], timeout=10)
-    return float(out) if out else None
+        ["git", "-C", str(root), "log", "-1", "--no-show-signature", "--first-parent", "--format=%ct", "--", *pathspec],
+        timeout=10)
+    return float(out) if out.isdigit() else None
 
 
 _in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no usable in-tree time

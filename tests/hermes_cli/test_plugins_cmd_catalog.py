@@ -152,7 +152,14 @@ def test_a_late_site_build_of_an_older_catalog_never_moves_a_plugin_back(world, 
     published = {"generated_at": _iso(checkout_changed + 7200), "source_date": _iso(source), "removed": [],
                  "entries": [{"name": "cat-plugin", "repo": world["repo"].as_uri(), "sha": world["sha1"]}]}
     monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: published)
-    monkeypatch.setattr(pc_cat, "_commit_time", lambda *_a: checkout_changed)
+    checkout = tmp_path / "checkout"
+    (checkout / "plugin-catalog").mkdir(parents=True)
+    (checkout / "plugin-catalog" / "cat-plugin.yaml").write_text("name: cat-plugin\n")
+    dated = {**os.environ, "GIT_AUTHOR_DATE": f"{checkout_changed} +0000", "GIT_COMMITTER_DATE": f"{checkout_changed} +0000"}
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "pin"]):
+        sp.run(["git", *args], cwd=checkout, check=True, env=dated)
+    monkeypatch.setattr(pc_cat, "get_catalog_dir", lambda: checkout / "plugin-catalog")
+    monkeypatch.setattr(pc_cat, "in_tree_catalog_time", lambda: checkout_changed)  # undo the fixture's "always newer"
     monkeypatch.setattr(pc_cat, "entry_from_mapping", lambda raw, _where: pc_cat.PluginCatalogEntry(
         name=raw["name"], repo=raw["repo"], sha=raw["sha"], description="d", maintainer="t"))  # file:// repo
 

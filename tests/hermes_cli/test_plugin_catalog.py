@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -356,41 +357,81 @@ def test_treeless_checkout_still_outranks_a_doc_fetched_before_the_bump(tmp_path
         assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == wins
 
 
-def test_a_merged_catalog_change_counts_from_its_merge(tmp_path, monkeypatch):
-    """A plugin pull request merged an hour ago can hold commits from last week. Dated by those, the checkout
-    that has it looked older than a doc built before the merge, and the doc's older pin won."""
-    import shutil
-    import subprocess as sp
-    if shutil.which("git") is None:
-        pytest.skip("git not available")
-    root = tmp_path / "checkout"
-    (root / "plugin-catalog").mkdir(parents=True)
+class _DatedCheckout:
+    """A real git checkout whose commits carry chosen dates."""
 
-    def git(*args, at="2026-09-01T00:00:00Z"):
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        (root / "plugin-catalog").mkdir(parents=True)
+        self.git("init", "-q", "-b", "main")
+
+    def git(self, *args: str, at: str = "2026-09-01T00:00:00Z", stdin: str | None = None) -> str:
+        import subprocess as sp
         env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                "GIT_COMMITTER_EMAIL": "t@t", "GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at}
-        sp.run(["git", *args], cwd=root, check=True, env=env)
+        return sp.run(["git", *args], cwd=self.root, check=True, env=env, input=stdin, capture_output=True, text=True).stdout
 
-    def commit(name, at):
-        (root / name).write_text(at)
-        git("add", "-A")
-        git("commit", "-qm", name, at=at)
+    def commit(self, name: str, at: str) -> None:
+        (self.root / name).write_text(at)
+        self.git("add", "-A")
+        self.git("commit", "-qm", name, at=at)
 
-    git("init", "-q", "-b", "main")
-    commit("plugin-catalog/a.yaml", "2026-09-01T00:00:00Z")
-    git("checkout", "-q", "-b", "pr")
-    commit("plugin-catalog/shared.yaml", "2026-09-02T00:00:00Z")
-    git("checkout", "-q", "main")
-    commit("unrelated.txt", "2026-09-10T00:00:00Z")
-    git("merge", "-q", "--no-ff", "-m", "merge", "pr", at="2026-09-11T00:00:00Z")
 
-    old, new = SHA, "a" * 40
-    monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: [pc.entry_from_mapping(_entry("shared", sha=new), "t")])
-    monkeypatch.setattr(pc, "get_catalog_dir", lambda: root / "plugin-catalog")
-    for source_date, wins in (("2026-09-10T00:00:00Z", new), ("2026-09-12T00:00:00Z", old)):
+@pytest.fixture
+def checkout_pin(tmp_path, monkeypatch):
+    """``(checkout, pin)``: *pin* says whose pin wins, "ours" or "theirs", against a published catalog with that date."""
+    import shutil
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    checkout = _DatedCheckout(tmp_path / "checkout")
+    ours = [pc.entry_from_mapping(_entry("shared", sha="a" * 40), "t")]
+    monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: ours)
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: checkout.root / "plugin-catalog")
+
+    def pin(source_date: str) -> str:
         _fresh_cache(tmp_path, monkeypatch, {"generated_at": "2026-09-20T00:00:00Z", "source_date": source_date,
-                                             "entries": [_entry("shared", sha=old)], "removed": []})
-        assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == wins
+                                             "entries": [_entry("shared", sha=SHA)], "removed": []})
+        return {SHA: "theirs", "a" * 40: "ours"}[{e.name: e.sha for e in pc.load_catalog_live()}["shared"]]
+
+    return checkout, pin
+
+
+def test_a_merged_catalog_change_counts_from_its_merge(checkout_pin):
+    """A plugin pull request merged an hour ago can hold commits from last week. Dated by those, the checkout
+    that has it looked older than a doc built before the merge, and the doc's older pin won."""
+    checkout, pin = checkout_pin
+    checkout.commit("plugin-catalog/a.yaml", "2026-09-01T00:00:00Z")
+    checkout.git("checkout", "-q", "-b", "pr")
+    checkout.commit("plugin-catalog/shared.yaml", "2026-09-02T00:00:00Z")
+    checkout.git("checkout", "-q", "main")
+    checkout.commit("unrelated.txt", "2026-09-10T00:00:00Z")
+    checkout.git("merge", "-q", "--no-ff", "-m", "merge", "pr", at="2026-09-11T00:00:00Z")
+
+    assert pin("2026-09-10T00:00:00Z") == "ours"
+    assert pin("2026-09-12T00:00:00Z") == "theirs"
+
+
+def test_a_checkout_updated_while_this_process_runs_counts_at_once(checkout_pin):
+    """`hermes update` in one terminal, `/plugins update` in a chat that was already open."""
+    checkout, pin = checkout_pin
+    checkout.commit("plugin-catalog/shared.yaml", "2026-09-01T00:00:00Z")
+    assert pin("2026-09-10T00:00:00Z") == "theirs"
+    checkout.commit("plugin-catalog/shared.yaml", "2026-09-11T00:00:00Z")
+    assert pin("2026-09-10T00:00:00Z") == "ours"
+
+
+def test_a_signed_commit_is_dated_when_git_is_set_to_show_signatures(checkout_pin):
+    """``log.showSignature`` puts the signature check on the same output as the date."""
+    checkout, pin = checkout_pin
+    checkout.commit("plugin-catalog/shared.yaml", "2026-09-11T00:00:00Z")
+    headers, message = checkout.git("cat-file", "commit", "HEAD").split("\n\n", 1)
+    signature = "gpgsig -----BEGIN SSH SIGNATURE-----\n U1NIU0lH\n -----END SSH SIGNATURE-----"
+    signed = checkout.git("hash-object", "-t", "commit", "-w", "--stdin", stdin=f"{headers}\n{signature}\n\n{message}")
+    checkout.git("reset", "-q", "--hard", signed.strip())
+    checkout.git("config", "log.showSignature", "true")
+    assert not checkout.git("log", "-1", "--format=%ct").strip().isdigit()  # git really does mix the two here
+
+    assert pin("2026-09-10T00:00:00Z") == "ours"
 
 
 def _redirecting_to(target: str, doc: dict):

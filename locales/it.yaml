@@ -154,7 +154,6 @@ gateway:
     branched_thread_many: "⑂ Ramificato in **{title}** in un nuovo thread ({count} messaggi copiati)\nThread: {thread}\nOriginale: `{parent}` — questa chat resta su di esso\nRamo: `{new}`\nUsa `/branch --here` per ramificare in questa chat."
     thread_fallback: "Non è stato possibile creare un thread qui, quindi il ramo ha sostituito la sessione di questa chat."
   commands:
-    usage: "Uso: `/help [page]`"
     skill_header: "⚡ **Comandi skill**:"
     default_desc: "Comando skill"
     none: "Nessun comando disponibile."

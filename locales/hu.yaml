@@ -157,7 +157,6 @@ gateway:
     branched_thread_many: "⑂ Elágazás **{title}** néven új szálban ({count} üzenet másolva)\nSzál: {thread}\nEredeti: `{parent}` — ez a csevegés rajta marad\nÁg: `{new}`\nA `/branch --here` ebben a csevegésben ágaztat el."
     thread_fallback: "Itt nem sikerült szálat létrehozni, így az ág e csevegés munkamenetét váltotta le."
   commands:
-    usage: "Használat: `/help [page]`"
     skill_header: "⚡ **Készségparancsok**:"
     default_desc: "Készségparancs"
     none: "Nincsenek elérhető parancsok."

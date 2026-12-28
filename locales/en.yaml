@@ -157,7 +157,6 @@ gateway:
     branched_thread_many: "⑂ Branched to **{title}** in a new thread ({count} messages copied)\nThread: {thread}\nOriginal: `{parent}` — this chat stays on it\nBranch: `{new}`\nUse `/branch --here` to branch in this chat instead."
     thread_fallback: "No thread could be created here, so the branch replaced this chat's session."
   commands:
-    usage: "Usage: `/help [page]`"
     skill_header: "⚡ **Skill Commands**:"
     default_desc: "Skill command"
     none: "No commands available."

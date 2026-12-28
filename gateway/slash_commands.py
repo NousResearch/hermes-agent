@@ -872,14 +872,16 @@ class GatewaySlashCommandsMixin(
         return {}
 
     async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+        """Handle /help — list available commands; ``/help <page>`` is the paginated full list,
+        ``/help skills`` / ``/help <text>`` the matching part of it."""
         args = event.get_command_args().strip()
         # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
-        paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
+        if args.isdigit() and self._check_slash_access(event.source, "help-pages"):
+            args = ""
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter
         options = {"page_size": page_size, **self._catalog_options(event)}
         return self._telegramized_command_reply(
-            event, _execute("help", args=args if paged else "", options=options).text)
+            event, _execute("help", args=args, options=options).text)
 
     async def _handle_set_home_command(self, event: MessageEvent) -> str:
         """Handle /sethome command -- set the current chat as the platform's home channel."""

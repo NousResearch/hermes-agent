@@ -154,7 +154,6 @@ gateway:
     branched_thread_many: "⑂ Brainseáilte go **{title}** i snáithe nua ({count} teachtaireacht cóipeáilte)\nSnáithe: {thread}\nBunleagan: `{parent}` — fanann an comhrá seo air\nBrainse: `{new}`\nÚsáid `/branch --here` le brainseáil sa chomhrá seo."
     thread_fallback: "Níorbh fhéidir snáithe a chruthú anseo, mar sin ghlac an brainse ionad sheisiún an chomhrá seo."
   commands:
-    usage: "Úsáid: `/help [page]`"
     skill_header: "⚡ **Orduithe Scileanna**:"
     default_desc: "Ordú scile"
     none: "Níl aon ordú ar fáil."

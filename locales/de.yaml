@@ -154,7 +154,6 @@ gateway:
     branched_thread_many: "⑂ Verzweigt zu **{title}** in einem neuen Thread ({count} Nachrichten kopiert)\nThread: {thread}\nOriginal: `{parent}` — dieser Chat bleibt darauf\nZweig: `{new}`\nMit `/branch --here` stattdessen in diesem Chat verzweigen."
     thread_fallback: "Hier konnte kein Thread erstellt werden, daher hat der Zweig die Sitzung dieses Chats ersetzt."
   commands:
-    usage: "Verwendung: `/help [page]`"
     skill_header: "⚡ **Skill-Befehle**:"
     default_desc: "Skill-Befehl"
     none: "Keine Befehle verfügbar."

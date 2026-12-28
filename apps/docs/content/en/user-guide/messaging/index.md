@@ -322,7 +322,7 @@ progress is still killed.
 | `/btw <question>` | Ask a side question about the current conversation without interrupting it |
 | `/reload mcp` | Reload MCP servers from config |
 | `/update` | Update Hermes Agent to the latest version |
-| `/help` | Show available commands |
+| `/help` | Show available commands (`/help <text>` filters them, `/help skills` lists skills) |
 | `/<skill-name>` | Invoke any installed skill |
 
 ## Session Management

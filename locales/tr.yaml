@@ -154,7 +154,6 @@ gateway:
     branched_thread_many: "⑂ **{title}** yeni bir konuya dallandı ({count} mesaj kopyalandı)\nKonu: {thread}\nOrijinal: `{parent}` — bu sohbet onda kalır\nDal: `{new}`\nBu sohbette dallanmak için `/branch --here` kullanın."
     thread_fallback: "Burada konu oluşturulamadı, bu yüzden dal bu sohbetin oturumunun yerini aldı."
   commands:
-    usage: "Kullanım: `/help [page]`"
     skill_header: "⚡ **Skill Komutları**:"
     default_desc: "Skill komutu"
     none: "Kullanılabilir komut yok."

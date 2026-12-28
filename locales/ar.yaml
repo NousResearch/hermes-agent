@@ -154,7 +154,6 @@ gateway:
     branched_thread_many: "⑂ تم التفريع إلى **{title}** في سلسلة جديدة (تم نسخ {count} رسائل)\nالسلسلة: {thread}\nالأصل: `{parent}` — تبقى هذه المحادثة عليه\nالفرع: `{new}`\nاستخدم `/branch --here` للتفريع في هذه المحادثة."
     thread_fallback: "تعذر إنشاء سلسلة هنا، لذا حل الفرع محل جلسة هذه المحادثة."
   commands:
-    usage: "الاستخدام: `/help [page]`"
     skill_header: "⚡ **أوامر المهارات**:"
     default_desc: "أمر مهارة"
     none: "لا توجد أوامر متاحة."

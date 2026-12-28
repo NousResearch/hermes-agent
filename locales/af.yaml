@@ -154,7 +154,6 @@ gateway:
     branched_thread_many: "⑂ Vertak na **{title}** in 'n nuwe draad ({count} boodskappe gekopieer)\nDraad: {thread}\nOorspronklik: `{parent}` — hierdie klets bly daarop\nTak: `{new}`\nGebruik `/branch --here` om in hierdie klets te vertak."
     thread_fallback: "Geen draad kon hier geskep word nie, so die tak het hierdie klets se sessie vervang."
   commands:
-    usage: "Gebruik: `/help [page]`"
     skill_header: "⚡ **Vaardigheidsopdragte**:"
     default_desc: "Vaardigheidsopdrag"
     none: "Geen opdragte beskikbaar nie."

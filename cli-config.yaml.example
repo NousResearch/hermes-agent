@@ -1337,6 +1337,11 @@ agent:
   # Set false to always send plain JSON.
   # codex_request_compression: true
 
+  # With a ChatGPT login (provider openai-codex), keep one WebSocket per session and
+  # send only what is new at each step instead of the whole conversation. Falls back
+  # to ordinary HTTP requests when the WebSocket fails. Set false to always use HTTP.
+  # codex_websocket: true
+
   # Once api_max_retries AND the fallback chain are spent on a transient outage
   # (5xx, overloaded/529, connect/read timeouts) and nothing has been delivered
   # yet, Hermes waits and retries this many more cycles (jittered 15/30/60/60/60s;

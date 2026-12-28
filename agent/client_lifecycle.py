@@ -506,6 +506,8 @@ class ClientLifecycleMixin:
                 client.cancel()
                 return
             shutdown_count = self._force_close_tcp_sockets(client)
+            if codex_socket := vars(self).get("_codex_socket"):
+                shutdown_count += codex_socket.abort(client, reason)
             # Zero sockets shut down means the worker stays blocked — WARN, not success.
             # tcp_force_closed=0 means the stranger-thread abort found no sockets to shut down — the worker
             # stays blocked in recv and the provider keeps the slot (#72975). Surface that as WARNING so it
@@ -553,7 +555,9 @@ class ClientLifecycleMixin:
             self._close_openai_client(client, reason=reason, shared=False)
 
     def _close_cached_request_openai_client(self, *, reason: str) -> None:
-        """Teardown hook: really close the cached per-request wire client."""
+        """Teardown hook: really close the cached per-request wire client (and the Codex WebSocket)."""
+        if codex_socket := vars(self).get("_codex_socket"):
+            codex_socket.close()
         client, in_use = self._take_request_slot(_OPENAI_SLOT)
         if client is None:
             return

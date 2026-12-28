@@ -26,6 +26,7 @@ from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
 from cron.monitor import commit_staged_monitor_state, job_has_monitor
 from cron import scheduler_authority as authority
 from cron.scheduler_authority import journal_path
+from cron.script_pin import hold_reason
 from hermes_constants import get_hermes_home
 
 def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Optional[str], cancel_event,
@@ -48,6 +49,8 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     # Legacy / hand-edited job with nothing to run: pause it instead of waking the LLM every fire.
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
+    if held := hold_reason(job):
+        return s._block_and_pause_job(job_id, job_name, held), None, None
     script_path = job.get("script")
     to_commit = None
     if prepared is not None and prepared["monitor_ok"]:
@@ -73,6 +76,8 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     # The script runs once; its result feeds _build_job_prompt. The session store opens only after
     # every early return here (#96290).
     if prerun_script is None and script_path:
+        if held := hold_reason(job):
+            return s._block_and_pause_job(job_id, job_name, held), None, None
         prerun_script = s._run_job_script_with_claim_heartbeat(
             job, script_path, workdir=s._resolve_job_workdir(job, job_id), cancel_event=cancel_event)
     if prerun_script is not None and script_path:

@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any, Optional, TypedDict
+
+from hermes_constants import get_hermes_home
+
+APPROVED_SCRIPTS = "approved_scripts"
+SCRIPT_FIELDS = ("script", "monitor_script")
+_HELD = "Held for approval: "
+
+ScriptSeen = tuple[str, str, Optional[str]]
+
+
+class ScriptPin(TypedDict):
+    name: str
+    sha256: Optional[str]
+
+
+def script_path(script: str) -> Path:
+    path = Path(script).expanduser()
+    return path if path.is_absolute() else get_hermes_home() / "scripts" / path
+
+
+def scripts_seen(job: dict[str, Any]) -> tuple[ScriptSeen, ...]:
+    seen: list[ScriptSeen] = []
+    for key in SCRIPT_FIELDS:
+        if not job.get(key):
+            continue
+        try:
+            path = script_path(job[key])
+            with path.open("rb") as handle:
+                digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        except (OSError, ValueError):
+            path, digest = job[key], None
+        seen.append((key, str(path), digest))
+    return tuple(seen)
+
+
+def _same_file(one: str, other: str) -> bool:
+    try:
+        return one == other or script_path(one).resolve() == script_path(other).resolve()
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _pins(job: dict[str, Any]) -> dict[str, ScriptPin]:
+    pins = job.get(APPROVED_SCRIPTS) or {}
+    return {key: pin for key, pin in pins.items() if job.get(key) and _same_file(pin["name"], job[key])}
+
+
+def pins_for(job: dict[str, Any], seen: Iterable[ScriptSeen], keys: Iterable[str] = SCRIPT_FIELDS,
+             ) -> dict[str, ScriptPin]:
+    wanted = set(keys)
+    return {key: {"name": job[key], "sha256": digest} for key, _path, digest in seen if key in wanted}
+
+
+def pins_after_edit(before: dict[str, Any], after: dict[str, Any], seen: Iterable[ScriptSeen],
+                    ) -> dict[str, ScriptPin]:
+    replaced = {key for key in SCRIPT_FIELDS if after.get(key) != before.get(key)}
+    return pins_for(after, seen, replaced | _pins(before).keys())
+
+
+def moved_pins(before: dict[str, Any], after: dict[str, Any]) -> dict[str, ScriptPin]:
+    return {key: {**pin, "name": after[key]} for key, pin in _pins({**after, APPROVED_SCRIPTS: _pins(before)}).items()}
+
+
+def renewed_pins(job: dict[str, Any]) -> dict[str, ScriptPin]:
+    pinned = _pins(job)
+    return pins_for(job, scripts_seen(job), pinned) if pinned else {}
+
+
+def _on_disk(script: str) -> bool:
+    try:
+        return script_path(script).exists()
+    except (OSError, ValueError):
+        return False
+
+
+def changed_since_approval(job: dict[str, Any]) -> tuple[str, ...]:
+    pinned = _pins(job)
+    if not pinned:
+        return ()
+    return tuple(key for key, _path, digest in scripts_seen(job)
+                 if key in pinned and digest != pinned[key]["sha256"]
+                 and (digest is not None or _on_disk(job[key])))
+
+
+def hold_reason(job: dict[str, Any]) -> Optional[str]:
+    changed = changed_since_approval(job)
+    if not changed:
+        return None
+    names = " and ".join(dict.fromkeys(job[key] for key in changed))
+    command = f"hermes cron resume {job['id']}"
+    how = (f"approve it and run the job: `{command} --run-now`." if job["schedule"]["kind"] == "once"
+           else f"resume the job to approve it: `{command}`, or ask Hermes to resume it.")
+    return f"{_HELD}{names} changed after you approved this job, so it did not run. Read the new version, then {how}"
+
+
+def last_run_was_held(job: dict[str, Any]) -> bool:
+    return (job.get("last_error") or "").startswith(_HELD)

@@ -547,6 +547,7 @@ from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_resul
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
                                clear_cancel, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
+from cron.script_pin import hold_reason
 from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
 
 # Response marker that suppresses delivery (output is still saved locally for audit).
@@ -1460,6 +1461,8 @@ def _run_no_agent_job(
         from cron.jobs_invariants import NO_AGENT_WITHOUT_SCRIPT_ERROR
 
         return _block_and_pause_job(job_id, job_name, NO_AGENT_WITHOUT_SCRIPT_ERROR)
+    if held := hold_reason(job):
+        return _block_and_pause_job(job_id, job_name, held)
 
     # Pass workdir as subprocess cwd; never os.chdir() (leaks into concurrent gateway sessions).
     _job_workdir = _resolve_job_workdir(job, job_id)
@@ -2670,9 +2673,9 @@ def run_one_job(
                     False,
                     error,
                     delivery_error=delivery_error,
-                    **({"expected_fire_owner": owner} if owner else {}),
+                    expected_fire_owner=owner or None,
                     # A ladder re-run's occurrence already counted toward repeat.
-                    **({"ladder_rung": True} if is_retry_run(job) else {}),
+                    ladder_rung=is_retry_run(job),
                 )
             finally:
                 finish_execution(
@@ -3274,7 +3277,7 @@ def _run_one_job_body(
                 not _consume_interrupted_flag(job["id"], execution_token)
                 and not self_removal_delivery_allowed(job["id"])  # no record left to mark
             ):
-                mark_kwargs = {}
+                mark_kwargs: dict = {}
                 if fire_owner is not None:
                     mark_kwargs["expected_fire_owner"] = fire_owner
                 if contained:

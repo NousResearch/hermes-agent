@@ -21,13 +21,10 @@ from __future__ import annotations
 
 import contextlib
 import copy
-import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
-
-from pathlib import Path
 
 from agent.subagent_lifecycle import get_active_subagent_parent
 from approval import context as approval_context, gate, schedule_card, smart
@@ -35,9 +32,10 @@ from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
 from cron.routine_offer import offering
+from cron.script_pin import (
+    APPROVED_SCRIPTS, changed_since_approval, pins_after_edit, pins_for, script_path, scripts_seen)
 from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
-from hermes_constants import get_hermes_home
 from hermes_time import now as hermes_now
 from tools import cronjob_turn_proposals as turn_proposals
 from tools.registry import tool_error
@@ -119,29 +117,6 @@ def approval_ends(job: dict[str, Any]) -> str:
 _PREVIEW_BYTES = 16 * 1024
 
 
-def _script_path(script: str) -> Path:
-    path = Path(script).expanduser()
-    return path if path.is_absolute() else get_hermes_home() / "scripts" / path
-
-
-def scripts_seen(job: dict[str, Any]) -> tuple:
-    """Which code the job would run, by content: ``(key, path, sha256 or None)`` for its script and monitor
-    script. Taken when a card is rendered and taken again at save; a file replaced while the card waited
-    (``print(1)`` shown, ``print(2)`` saved) is a different job from the one approved."""
-    seen = []
-    for key in ("script", "monitor_script"):
-        if not job.get(key):
-            continue
-        try:  # streamed: a large file is hashed in chunks, never held whole
-            path = _script_path(job[key])
-            with path.open("rb") as handle:
-                digest = hashlib.file_digest(handle, "sha256").hexdigest()
-        except (OSError, ValueError):
-            path, digest = job[key], None
-        seen.append((key, str(path), digest))
-    return tuple(seen)
-
-
 SCRIPT_CHANGED = ("A script this job runs was changed after its card was shown; nothing was saved. Offer it "
                   "again so the user sees the code it would run now.")
 
@@ -172,11 +147,16 @@ def _require_as_shown(job: dict[str, Any], scripts: tuple) -> None:
         raise _declined(changed)
 
 
+def _pin_scripts(job: dict[str, Any], seen: tuple) -> None:
+    if pins := pins_for(job, seen):
+        job[APPROVED_SCRIPTS] = pins
+
+
 def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     """The script a job runs, with its first lines when it can be read: a card never hides code."""
     script = job.get(key) or ""
     try:  # a bounded read: a huge monitor file costs a preview, never its whole size in memory
-        with _script_path(script).open("rb") as handle:
+        with script_path(script).open("rb") as handle:
             head = handle.read(_PREVIEW_BYTES + 1)
     except (OSError, ValueError):
         return f"script {script}"
@@ -551,6 +531,7 @@ class NewJobConsent:
                 raise _declined("Nobody could answer the card; nothing was saved.")
             raise ScheduleDeferred(turn_proposals.proposed_result(job))
         if shown is not None and shown.get(turn_proposals.OFFER) and outward == shown.get(turn_proposals.REACH):
+            _pin_scripts(job, shown.get(turn_proposals.SCRIPTS_SEEN, ()))
             return None  # its card already said what it can reach
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
@@ -580,6 +561,7 @@ class NewJobConsent:
             raise _stale()
         if shown is not None:
             _require_as_shown(job, seen)
+            _pin_scripts(job, seen)
 
     def _proposal_card(self, job: dict[str, Any], request: Optional[str]) -> None:
         """A proposed job outside a turn (no turn-end card to join): its own card, now."""
@@ -701,10 +683,15 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resu
         return None, changed
     if shown_next_run and (_passed_while_waiting(shown_next_run) or _ran_since(job, current)):
         shown_next_run = None
+    pins = {}
+    if shown_inputs is not None:
+        kept = pins_after_edit(current, merged_edit(current, updates), shown_inputs[0])
+        if kept or current.get(APPROVED_SCRIPTS):
+            pins = {APPROVED_SCRIPTS: kept}
     if resume:
-        return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run), None
+        return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run, approved=pins), None
     # One write: a recomputed time must never reach disk, not even until a second write corrects it.
-    return cron_jobs.update_job(job["id"], updates, shown_next_run=shown_next_run), None
+    return cron_jobs.update_job(job["id"], {**updates, **pins}, shown_next_run=shown_next_run), None
 
 
 @dataclass(frozen=True)
@@ -749,6 +736,7 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     card waited (a decline, never an error after consent)."""
     changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
                for key, label, show in EDIT_CARD_FIELDS if _edit_changed(key, show, job, after)]
+    changes += [f"changed since you approved it: {_script_shown(after, key)}" for key in changed_since_approval(after)]
     done = (job.get("repeat") or {}).get("completed") or 0
     if "repeat" in updates and done:  # "runs: 5 -> 2" with 3 done leaves none: say so
         changes.append(f"{done} runs already done")

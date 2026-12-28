@@ -43,6 +43,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
+from cron.script_pin import APPROVED_SCRIPTS, last_run_was_held, moved_pins, renewed_pins
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
@@ -2108,6 +2109,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     _normalize_job_updates(job, updates)
     _apply_pin_update(job, updates)
     updated = _apply_skill_fields({**job, **updates})
+    if job.get(APPROVED_SCRIPTS) and APPROVED_SCRIPTS not in updates:
+        updated[APPROVED_SCRIPTS] = moved_pins(job, updated)
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
     # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
@@ -2221,13 +2224,14 @@ def _already_due(instant: Optional[str]) -> bool:
     return at is not None and _instant_at_or_before(at, _hermes_now())
 
 
-def resume_job(job_id: str, *, next_run_at: Optional[str] = None) -> Optional[dict[str, Any]]:
+def resume_job(job_id: str, *, next_run_at: Optional[str] = None,
+               approved: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
     """Resume a paused job (``plan_resume``). Accepts a job ID or name. ``next_run_at`` is a next run
     already shown to the user, saved in place of the planned one."""
     job = resolve_job_ref(job_id)
     if not job:
         return None
-    updates = plan_resume(job)
+    updates = {**plan_resume(job), **(approved or {})}
     if next_run_at:
         updates["next_run_at"] = next_run_at
     if job["schedule"].get("kind") in {"cron", "interval"} and _already_due(updates["next_run_at"]):
@@ -2236,6 +2240,14 @@ def resume_job(job_id: str, *, next_run_at: Optional[str] = None) -> Optional[di
             "tick fires it (late/catch-up) or logs the skip.",
             job.get("name", job["id"]), updates["next_run_at"])
     return update_job(job["id"], updates)
+
+
+def resume_job_by_person(job_id: str) -> Optional[dict[str, Any]]:
+    job = resolve_job_ref(job_id)
+    if not job:
+        return None
+    pins = renewed_pins(job)
+    return resume_job(job["id"], approved={APPROVED_SCRIPTS: pins} if pins else None)
 
 
 def trigger_job(job_id: str, extra_prompt: Optional[str] = None) -> Optional[dict[str, Any]]:
@@ -2313,6 +2325,8 @@ def rearm_oneshot(job_id: str, run_at: Any) -> Optional[dict[str, Any]]:
             repeat=repeat, run_claim=None, fire_claim=None)
         _activate_job_record(job)
         job["next_run_at"] = next_run_at
+        if pins := renewed_pins(job):
+            job[APPROVED_SCRIPTS] = pins
         save_jobs(jobs)
         return _normalize_job_record(job)
 
@@ -2450,7 +2464,8 @@ def _record_run_outcome(
         job["run_claim"] = None
 
 
-def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = False) -> None:
+def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = False,
+                       agent_declared: bool = False) -> None:
     """Bump ``repeat.completed`` and recompute ``next_run_at``; retire the record as a terminal
     completion when the repeat limit is reached or a one-shot has no further run.
 
@@ -2465,7 +2480,12 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
     # tick died before mark_job_run could remove it will have completed >= times while still looking due
     # (last_run_at was never written, so the recovery helper re-armed it). Remove it instead of re-firing.
     repeat = job.get("repeat")
-    if repeat:
+    held = not agent_declared and last_run_was_held(job)
+    if held and kind == "once":
+        if repeat and repeat.get("completed"):
+            repeat["completed"] -= 1
+        return
+    if repeat and not held:
         times = repeat.get("times")
         finite = times is not None and times > 0
         completed = repeat.get("completed", 0)
@@ -2517,6 +2537,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    agent_declared: bool = False,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2561,7 +2582,7 @@ def mark_job_run(
         if extra:  # a manual run: repeat budget and pending occurrence untouched
             extra_fire.settle(job, now)
         else:
-            _advance_after_run(job, now, ladder_rung=ladder_rung)
+            _advance_after_run(job, now, ladder_rung=ladder_rung, agent_declared=agent_declared)
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
 

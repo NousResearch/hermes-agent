@@ -41,6 +41,7 @@ from cron.jobs import (
     remove_job,
     resolve_job_ref,
     resume_job,
+    resume_job_by_person,
     trigger_job,
     update_job)
 from cron import jobs as cron_jobs
@@ -1141,7 +1142,10 @@ def _job_state_result_or_missing(job_id: str, updated: Optional[dict[str, Any]])
 
 def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
     """Resume; a model resuming a job the user paused asks first (pause and remove stay unasked)."""
-    if not a["approve"] or cron_jobs.effective_job_state(job) != "paused":
+    if not a["approve"]:
+        resume = resume_job if a["_owner_plugin"] else resume_job_by_person
+        return _job_state_result_or_missing(job["id"], resume(job["id"]))
+    if cron_jobs.effective_job_state(job) != "paused":
         return _job_state_result_or_missing(job["id"], resume_job(job["id"]))
     preview = consent.preview_resume(job)  # raises before asking when resume would refuse (an expired one-shot)
     try:

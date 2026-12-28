@@ -8,6 +8,7 @@ test patches on ``update_cmd`` stay effective).
 import logging
 from contextlib import contextmanager, suppress
 import os
+import select
 import shutil
 import subprocess
 import sys
@@ -900,6 +901,14 @@ def _run_quick_snapshots() -> Optional[str]:
 _BACKUP_PROGRESS_SECONDS = 60.0
 
 
+def _stdout_accepts_output() -> bool:
+    """False when a print would block: the terminal is paused, or a pipe's reader stopped reading."""
+    try:
+        return bool(select.select([], [sys.stdout.fileno()], [], 0)[1])
+    except (OSError, ValueError):  # no real descriptor, or Windows, which can only ask about sockets
+        return True
+
+
 @contextmanager
 def _backup_progress():
     """Print how much a long full backup has written, once a minute.
@@ -918,7 +927,7 @@ def _backup_progress():
             sizes = active_staging_sizes()
             grew = any(size > seen.get(path, 0) for path, size in sizes.items())
             seen.update(sizes)
-            if not grew:
+            if not grew or not _stdout_accepts_output():
                 continue
             saved = sum(size for path, size in sizes.items() if path.name == "archive.partial")
             minutes, seconds = divmod(int(_time.monotonic() - started), 60)

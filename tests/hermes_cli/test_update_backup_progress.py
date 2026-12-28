@@ -3,9 +3,12 @@
 Desktop calls a remote update failed after six minutes without new output (#137848).
 """
 
+import os
 import re
+import sys
 import threading
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -89,3 +92,36 @@ def test_the_backup_still_runs_when_no_thread_can_start(home, monkeypatch, capsy
 
     assert "Saved:" in capsys.readouterr().out
     assert list((home / "backups").glob("pre-update-*.zip"))
+
+
+@pytest.mark.platforms("posix")
+def test_output_nobody_reads_does_not_hold_up_the_end_of_the_backup(monkeypatch):
+    read_end, write_end = os.pipe()
+    os.set_blocking(write_end, False)
+    with suppress(BlockingIOError):
+        while True:
+            os.write(write_end, b"x" * 65536)
+    os.set_blocking(write_end, True)
+    checked = threading.Event()
+
+    def growing():
+        checked.set()
+        return {Path("a/archive.partial"): 100}
+
+    def backup_with_progress():
+        with update_cmd_maint._backup_progress():
+            checked.wait(10)
+
+    monkeypatch.setattr(update_cmd_maint, "_BACKUP_PROGRESS_SECONDS", 0.01)
+    monkeypatch.setattr(backup_staging, "active_staging_sizes", growing)
+    with monkeypatch.context() as patched:
+        patched.setattr(sys, "stdout", os.fdopen(write_end, "w"))
+        running = threading.Thread(target=backup_with_progress, daemon=True)
+        running.start()
+        running.join(5)
+        held_up = running.is_alive()
+        os.close(read_end)  # frees a blocked write, so a failure cannot hang the run
+        running.join(10)
+        with suppress(BrokenPipeError):
+            sys.stdout.close()
+    assert not held_up

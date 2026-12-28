@@ -571,6 +571,7 @@ def record_response_usage(
 
         # Stash canonical usage for on_turn_complete(); keep the latest call's.
         agent._last_turn_usage = dict(usage_dict)
+        agent._overflow_deferral_streak = 0  # an answered request ends any run of overflow deferrals
         # The parent's CURRENT prompt size for headroom math (delegate summary budgets): the
         # aggregator's own prompt, never the MoA-folded total (advisor prompts are not in this context).
         agent._last_prompt_size_tokens = int(context_prompt_tokens or aggregator_usage.prompt_tokens or 0)

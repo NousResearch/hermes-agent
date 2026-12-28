@@ -982,10 +982,11 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     published, or the one admission declined with. A held lock or a latch that lapses on its own clock is
     never proof the request cannot shrink, so it must not end the turn as ``compression_exhausted`` (the
     gateway resets the session on that); a block that can be re-armed every turn (``unread_rows``) defers
-    a bounded number of consecutive overflow turns, counted here and cleared by a committed pass."""
+    a bounded number of consecutive overflow turns. Only those deferrals count; a lock wait, a self-clearing
+    pause, a committed pass or an answered turn clears the streak."""
     if not signal:
         return None
-    from agent.compaction.decision import CompactionSnapshot
+    from agent.compaction.decision import CompactionSnapshot, self_clearing
     from agent.compaction.policy import CompactionPolicy
     from agent.compaction.session import CompactionSession
     from agent.context_engine.contract import ContextEngine
@@ -997,7 +998,8 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
         CompactionPolicy.from_config(None, int(engine.context_length or 0)),
     )
     lock = signal == "lock"
-    streak = int(vars(agent).get("_overflow_deferral_streak") or 0)
+    storage_block = not lock and not self_clearing(signal)  # re-armed every turn while rows cannot be read
+    streak = int(vars(agent).get("_overflow_deferral_streak") or 0) if storage_block else 0
     decision = session.evaluate(
         CompactionSnapshot(
             prompt_tokens=request_tokens, threshold_tokens=session.policy.threshold,
@@ -1009,7 +1011,7 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     )
     if not decision.is_benign_deferral:
         return None
-    agent._overflow_deferral_streak = streak + 1
+    agent._overflow_deferral_streak = streak + 1 if storage_block else 0
     return "lock" if decision.action == "defer_lock" else "transient_block"
 
 

@@ -70,7 +70,7 @@ class CompactionSnapshot:
     is_overflow: bool  # the provider already rejected this request as too long
     new_messages_since_last_compaction: int
     post_truncation_tokens: int | None = None  # the rebuilt request's size after overflow recovery
-    overflow_deferrals: int = 0  # consecutive overflow turns already deferred with no committed pass
+    overflow_deferrals: int = 0  # consecutive overflow turns already deferred on a block that does not lapse
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +102,8 @@ class CompactionDecision:
     counts_as_exhaustion: bool = False
 
 
-def _self_clearing(reason: str) -> bool:
+def self_clearing(reason: str) -> bool:
+    """Whether block *reason* lapses on its own clock (and so may defer an overflow without limit)."""
     return reason.split(":", 1)[0] in _SELF_CLEARING_PREFIXES
 
 
@@ -134,7 +135,7 @@ def evaluate_compaction_decision(snapshot: CompactionSnapshot, guard: Compaction
     if reason:
         if block_kind(reason) == "fatal":
             return verdict("skip_guard", reason, exhausts=overflow and not s.turn_fits_window)
-        if overflow and not _self_clearing(reason) and s.overflow_deferrals >= OVERFLOW_DEFERRAL_CAP:
+        if overflow and not self_clearing(reason) and s.overflow_deferrals >= OVERFLOW_DEFERRAL_CAP:
             return verdict("skip_guard", f"{reason}:deferral_cap", exhausts=not s.turn_fits_window)
         action: CompactionAction = "skip_cooldown" if _elective_only(reason) else "skip_guard"
         return verdict(action, reason, benign=True)

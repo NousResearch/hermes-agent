@@ -985,6 +985,41 @@ def test_real_lock_api_internal_errors_fail_closed_skips_compression(
     # forever (only a lock another path really holds defers without limit).
     assert agent._compression_skipped_due_to_lock is None
 
+def test_overflow_defers_if_winner_releases_before_holder_lookup(tmp_path: Path, monkeypatch) -> None:
+    """Healthy contention: the winner releases between our lost claim and the holder lookup. That is still a
+    lock wait (the overflow turn defers), not a broken lock table (which would exhaust and reset the session)."""
+    db = storage_handle(tmp_path)
+    sid = "lock_release_during_overflow"
+    seed_session(db, sid, "discord")
+    agent = _build_agent_with_db(db, sid, stub_compressor=False)
+    agent._compression_feasibility_checked = True
+    agent.client = MagicMock()
+
+    class PayloadTooLarge(Exception):
+        status_code = 413
+
+    agent.client.chat.completions.create.side_effect = PayloadTooLarge("Request entity too large")
+    locks = db.coordination
+    assert locks.try_acquire_compression_lock(session_id=sid, holder="winner")
+    acquire = locks.try_acquire_compression_lock
+    losses = []
+
+    def lose_then_release(**kwargs):
+        won = acquire(**kwargs)
+        if not won:
+            losses.append(kwargs["session_id"])
+            locks.release_compression_lock(session_id=sid, holder="winner")
+        return won
+
+    monkeypatch.setattr(locks, "try_acquire_compression_lock", lose_then_release)
+    history = [{"role": "user", "content": "question"}, {"role": "assistant", "content": "answer"}]
+    result = agent.run_conversation("hello", conversation_history=history)
+    assert losses == [sid]
+    assert not result.get("compression_exhausted")
+    assert result.get("compression_deferred") is True
+    assert locks.get_compression_lock_holder(session_id=sid) is None  # the re-claim did not keep the lock
+
+
 def test_review_fork_compacts_oversized_snapshot_in_memory(tmp_path: Path) -> None:
     """An oversized review snapshot replays warm on the first request, then
     compacts in memory before further requests — without mutating the parent.

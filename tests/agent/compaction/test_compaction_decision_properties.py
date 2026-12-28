@@ -487,6 +487,34 @@ def test_persistent_unread_rows_defers_overflow_turns_only_up_to_the_cap(window:
     assert _exhausted(_overflow_turn(agent, window + over, "unread_rows"))
 
 
+_STREAK_SIGNALS = st.sampled_from(["lock", "unread_rows", "structural_backoff:30", "cooldown:60"])
+
+
+@_CONSUMER_SETTINGS
+@given(window=st.integers(min_value=8_000, max_value=1_000_000), signals=st.lists(_STREAK_SIGNALS, min_size=1, max_size=7))
+def test_only_consecutive_unread_rows_deferrals_spend_the_cap(window: int, signals: list[str]) -> None:
+    """A lock wait or a self-clearing pause is not a storage failure: it defers and clears the streak, so only an
+    unbroken run of more than ``OVERFLOW_DEFERRAL_CAP`` ``unread_rows`` turns exhausts."""
+    agent = _overflow_agent(window)
+    run = 0
+    for signal in signals:
+        run = run + 1 if signal == "unread_rows" else 0
+        verdict = _overflow_turn(agent, window + 1, signal)
+        if run > OVERFLOW_DEFERRAL_CAP:
+            assert _exhausted(verdict), (signals, verdict.result)
+            return
+        assert _deferred(verdict), (signals, verdict.result)
+
+
+def test_lock_waits_before_an_unread_rows_turn_do_not_exhaust_it() -> None:
+    agent = _overflow_agent(40_960)
+    assert [_deferred(_overflow_turn(agent, 50_000, s)) for s in ("lock", "lock", "unread_rows")] == [True] * 3
+    control = _overflow_agent(40_960)
+    outcomes = [_overflow_turn(control, 50_000, "unread_rows") for _ in range(OVERFLOW_DEFERRAL_CAP + 1)]
+    assert [_deferred(v) for v in outcomes[:-1]] == [True] * OVERFLOW_DEFERRAL_CAP
+    assert _exhausted(outcomes[-1])
+
+
 def _real_compressor(window: int) -> Any:
     from agent.context_compressor import ContextCompressor
 

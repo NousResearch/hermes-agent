@@ -122,6 +122,8 @@ def _fallback_start_route(monkeypatch, row: dict) -> tuple:
     _write_pool(_home(monkeypatch, CHATGPT))
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
+    # HOME is the host's own: a Claude Code login there would give the primary credentials.
+    monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
     entry = {"provider": "openai-codex", "model": "gpt-5.5", **row}
     runtime, used = resolve_runtime_with_fallback({"fallback_providers": [entry]}, requested="anthropic")
     assert used is not None and runtime["provider"] == "openai-codex"

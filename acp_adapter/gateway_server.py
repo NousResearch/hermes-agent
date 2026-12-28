@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
+import json
 from contextlib import suppress
 import logging
 import os
@@ -32,14 +34,27 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 logger = logging.getLogger(__name__)
 
 
+# ACP's quota-exceeded error: a client shows the message as a usage limit, with ``data.resetsAt``.
+_QUOTA_EXCEEDED = -32003
+
+
 def _turn_failed(terminal):
     """The failed prompt's error, with the turn's ``error_surface`` (layer, code such as ``usage_window``
     or ``model_not_found``, ``retryable``, ``resets_at``) in ``error.data`` beside the same
     ``details: admitted_turn_failed``, so an editor can tell a plan limit from a crash and fail over or
-    wait without parsing the reply text. The SDK turns a JSON ``str(exc)`` into ``error.data``."""
-    import json
+    wait without parsing the reply text. A spent balance or plan limit is ACP's own quota error.
+    The SDK turns a JSON ``str(exc)`` into ``error.data``."""
     surface = terminal.get("error_surface")
-    data = {"details": "admitted_turn_failed", **({"error_surface": surface} if isinstance(surface, dict) else {})}
+    if not isinstance(surface, dict):
+        surface = {}
+    data = {"details": "admitted_turn_failed", **({"error_surface": surface} if surface else {})}
+    resets_at = surface.get("resets_at")
+    if (surface.get("layer") == "billing" or surface.get("code") == "free_plan_limit"
+            or (surface.get("code") == "rate_limit" and resets_at)):
+        if resets_at:
+            data["resetsAt"] = datetime.fromtimestamp(resets_at, UTC).isoformat(timespec="seconds")
+        text = str(surface.get("message") or terminal.get("text") or "").strip()
+        return acp.RequestError(_QUOTA_EXCEEDED, text.partition("\n")[0] or "Usage limit reached", data)
     return GatewayClientError(json.dumps(data, default=str))
 
 

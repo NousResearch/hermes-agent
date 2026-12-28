@@ -3,6 +3,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock
 
+import acp
 import pytest
 from acp.schema import TextContentBlock
 
@@ -85,3 +86,19 @@ async def test_failed_turn_error_names_the_turns_failure():
     with pytest.raises(GatewayClientError) as raised:
         await agent.prompt([TextContentBlock(type='text', text='hello')], 's')
     assert json.loads(str(raised.value)) == {'details': 'admitted_turn_failed', 'error_surface': surface}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('surface,resets', [
+    ({'layer': 'billing', 'code': 'billing'}, {}),
+    ({'layer': 'provider', 'code': 'rate_limit', 'resets_at': 1893456000.0}, {'resetsAt': '2030-01-01T00:00:00+00:00'}),
+])
+async def test_a_spent_quota_is_the_protocols_quota_error(surface, resets):
+    """Editors show ACP's -32003 as a usage limit with its reset time, not as an internal error."""
+    agent = agent_with_admission()
+    await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': 'current', 'payload': {
+        'outcome': 'failed', 'text': 'Out of credits.\n\nAdd some.', 'error_surface': surface}})
+    with pytest.raises(acp.RequestError) as raised:
+        await agent.prompt([TextContentBlock(type='text', text='hello')], 's')
+    assert (raised.value.code, str(raised.value)) == (-32003, 'Out of credits.')
+    assert raised.value.data == {'details': 'admitted_turn_failed', 'error_surface': surface, **resets}

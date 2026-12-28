@@ -217,7 +217,7 @@ def _prepend_corruption_marker(tool_msg: dict, marker: str) -> None:
             existing = str(existing)
     tool_msg["content"] = f"{marker}\n{existing}" if existing else marker
     # The tool result was rewritten in place; a stamped dict's persisted row is now stale.
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     tool_msg.pop(_DB_PERSISTED_MARKER, None)
 
 
@@ -260,7 +260,7 @@ def sanitize_tool_call_arguments(
     log = logger or logging.getLogger(__name__)
     if not isinstance(messages, list):
         return 0
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     repaired = 0
     marker = _ra().AIAgent._TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER
     message_index = _cursor_skip_prefix(messages, cursor)
@@ -389,7 +389,7 @@ def repair_message_sequence_with_cursor(agent, messages: list[dict]) -> int:
     """Run :func:`repair_message_sequence` and keep ``_last_flushed_db_idx`` consistent. Repair
     shrinks the list in place; counting identity-preserved survivors of the flushed prefix gives
     the exact new cursor, whereas a ``min()`` clamp would skip unflushed rows (used only without a snapshot)."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     flush_cursor = getattr(agent, "_last_flushed_db_idx", None)
     flushed_ids = {id(m) for m in messages[:flush_cursor]} if isinstance(flush_cursor, int) and flush_cursor > 0 else None

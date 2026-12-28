@@ -46,7 +46,7 @@ def engine_policy(engine: Any) -> CompactionPolicy:
 
 
 def agent_compaction_session(agent: Any) -> CompactionSession:
-    """The session that decides for ``agent.context_compressor``, synced to its current window.
+    """The session that decides for ``agent.compaction.context_compressor``, synced to its current window.
 
     An engine outside the ``ContextEngine`` contract has nowhere to keep latches, so it gets a
     one-shot session over its declared window (enough for stateless window clamping)."""
@@ -197,7 +197,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
     Matched by scoped identity; timestamp-less repeated content is ambiguous, so every scoped match is
     stamped. Imported UNCONDITIONALLY: a silent fallback literal would split the stamping key from the flush's
     and resurrect the duplicate-row bug."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.compaction.conversation_compression import _stamp_scoped_twins
     if not isinstance(target_messages, list) or not isinstance(source_messages, list):
         return

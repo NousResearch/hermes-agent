@@ -24,7 +24,7 @@ from hypothesis import strategies as st
 
 from agent.compaction.stubs import _skill_pruned_marker
 from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, MODEL_ONLY_DISPLAY_METADATA_KEY, TODO_INJECTION_HEADER
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prompt_builder import steer_user_row
 from session_rules.turns import _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER, COMPRESSED_SUMMARY_METADATA_KEY

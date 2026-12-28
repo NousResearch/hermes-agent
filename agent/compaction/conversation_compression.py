@@ -123,7 +123,7 @@ def _strip_marker_for_comparison(msgs: Any) -> Any:
     """Copy ``msgs`` with the ``_db_persisted`` marker removed for no-op comparison.
     Live dicts carry the marker while ``compress()`` output is swept, so a raw ``==`` would misclassify an
     identical no-op copy as progress. Non-list inputs and non-dict entries pass through unchanged."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     if not isinstance(msgs, list):
         return msgs
     return [{k: v for k, v in m.items() if k != _DB_PERSISTED_MARKER} if isinstance(m, dict) else m for m in msgs]
@@ -774,7 +774,7 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
         # handoff, a bare stale snapshot row) must never absorb the snapshot: merging would upgrade them to
         # "real user" evidence and break zero-user provenance (#69292), so those keep the flagged standalone
         # append and the real-user preservation pass continues to see todo scaffolding, not human intent.
-        from agent.context_compressor import _append_text_to_content
+        from agent.compaction.context_compressor import _append_text_to_content
         merged = False
         _tail = compressed[-1] if compressed and isinstance(compressed[-1], dict) else None
         if _tail is not None and _tail.get("role") == "user":
@@ -878,7 +878,7 @@ def _salvage_or_refuse_grown_transcript(
             if not agent._session_db and _rough_out < agent.context_compressor.threshold_tokens:
                 return compressed, tail_tagged_ids  # nothing is stored, and no chat this small is lost to growth
             # Todo refresh and user-turn anchoring can tip a break-even result after the compressor checks it.
-            from agent.context_compressor import salvage_grown_transcript
+            from agent.compaction.context_compressor import salvage_grown_transcript
             _salvaged = salvage_grown_transcript(original_messages, compressed, budget=_rough_in)
             if _salvaged is not None:
                 _salv_est = estimate_messages_tokens_rough(_salvaged)
@@ -1153,7 +1153,7 @@ def _commit_compaction(
             # still needs (#118580), so hold it across the call.
             with _hold_attempt_telemetry(agent.context_compressor):
                 agent.commit_memory_session(original_messages)
-            from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
+            from agent.compaction.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             # In-place compaction: same session_id; soft-archive old turns (active=0, still
             # searchable) + insert `compressed` atomically; no pre-flush (tail already in).
@@ -1169,7 +1169,7 @@ def _commit_compaction(
             _turn_idx = getattr(agent, "_persist_user_message_idx", None)
             if (getattr(agent, "_active_session_turn_lease_holder", None) is not None
                     and isinstance(_turn_idx, int) and 0 <= _turn_idx < len(messages)):
-                from agent.context_compressor import _DB_PERSISTED_MARKER
+                from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
                 tail_count -= sum(
                     1 for m in messages[max(_turn_idx, len(messages) - tail_count):]
                     if isinstance(m, dict) and not m.get(_DB_PERSISTED_MARKER)

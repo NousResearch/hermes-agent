@@ -300,7 +300,7 @@ def _record_hygiene_cooldown(
     ``error`` must be forwarded: the recorder writes compression_failure_error UNCONDITIONALLY (NULL clobber).
 
     Records the same compression-failure cooldown the in-conversation compression path
-    (``agent/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
+    (``agent/compaction/context_compressor.py``) records, so the cooldown survives gateway restarts (#74136).
     """
     store = getattr(gateway, "persistence", None)
     if store is None:

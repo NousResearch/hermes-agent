@@ -233,14 +233,14 @@ import {
   shouldDeferLocalEnumeration,
   shouldRetrySshInventory,
   sshReuseTokenEnvelope,
-  updateEligibility,
-  upsertConnection
+  updateEligibility
 } from './connection-registry'
 import type { RegistryConnection } from './connection-registry'
 import { profileMetadataFromApiProfiles } from './connection-registry-profile-metadata'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
 import { buildRemoteBlock } from './connection-remote-block'
+import { dialUrlRoute, followEditedGateway, saveGatewayEdit } from './connection-route-follow'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
@@ -7707,17 +7707,19 @@ function readAvailableConnections(): any {
   return availableConnections(readDesktopConnectionsRegistry())
 }
 
+const globalRouteIo = {
+  readConfig: readDesktopConnectionConfig,
+  writeConfig: writeDesktopConnectionConfig,
+  encode: (secret, options = {}) => encryptDesktopSecret(decryptDesktopSecret(secret), options),
+  log: rememberLog
+}
+
 // connection.json's app-global route (and, on Light, the saved default profile
 // route) outranks the list's primary at boot, so drop it when removed.
 function forgetDesktopGlobalRouteIfRemoved() {
   try {
     // Strict: an unreadable store must not read as "every gateway was removed".
-    forgetRemovedGlobalRoute(gatewayConnectionsStore.readStrict(), {
-      readConfig: readDesktopConnectionConfig,
-      writeConfig: writeDesktopConnectionConfig,
-      profiles: desktopProfilePreferences,
-      log: rememberLog
-    })
+    forgetRemovedGlobalRoute(gatewayConnectionsStore.readStrict(), { ...globalRouteIo, profiles: desktopProfilePreferences })
   } catch (error) {
     rememberLog(`[connections] could not reset a removed gateway's route: ${(error as Error).message}`)
   }
@@ -7827,7 +7829,8 @@ async function saveRegistryConnection(input: any = {}) {
     managedConnectionUpdateGate.assertCanMutate(entry.id)
   }
 
-  writeDesktopConnectionsRegistry(upsertConnection(registry, entry))
+  const encode = secret => globalRouteIo.encode(secret, { allowPlainText: input.allowPlainTextToken === true })
+  await saveGatewayEdit(entry, registry, { ...globalRouteIo, encode, writeRegistry: writeDesktopConnectionsRegistry })
   machineNotes.saved(input, entry)
   await publishRegistrySave({ connectionId: entry.id, reason: updated ? 'updated' : 'saved' })
 
@@ -8978,19 +8981,14 @@ async function resolveRemoteBackend(
       }
     )
   } else {
-    const token =
-      route.authMode === 'oauth' ? null : route.source === 'env' ? route.token : decryptDesktopSecret(route.token)
+    const tokenOf = to => (to.authMode === 'oauth' ? null : to.source === 'env' ? to.token : decryptDesktopSecret(to.token))
 
-    connection = await buildRemoteConnection(
-      route.url,
-      route.authMode,
-      token,
-      route.source,
-      undefined,
-      route.kind === 'cloud' ? 'cloud' : 'url',
-      undefined,
-      route.headers
-    )
+    connection = await dialUrlRoute<any>(route, registry, {
+      dial: to => buildRemoteConnection(to.url, to.authMode, tokenOf(to), to.source, undefined, to.kind === 'cloud' ? 'cloud' : 'url', undefined, to.headers),
+      hasSignIn: url => _nativeTokenCache.urls().includes(normalizeRemoteBaseUrl(url)),
+      verify: dialed => fetchJsonForBackend(dialed, '/api/config', { timeoutMs: DEFAULT_FETCH_TIMEOUT_MS }),
+      log: rememberLog
+    })
     // A plugin's launcher serves this route: the renderer lists the host's profiles, not its own.
     connection.launcher = route.launcher
   }
@@ -15868,6 +15866,7 @@ gatewayConnectionsStore.watch({
         if (isLightVariant()) { desktopProfilePreferences.connectionRemoved(change.connectionId) }
       }
 
+      if (change.reason === 'updated') { followEditedGateway(before, after, change.connectionId, globalRouteIo) }
       if (change.reason !== 'saved') {
         void stopRegistryConnectionBackends(change.connectionId)
         evictConnectionCaches(change.connectionId)

@@ -6,13 +6,21 @@ import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/
 import { $connection, $currentCwd, $selectedStoredSessionId, setSessions } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
-import { InlinePreviewDirective, MAX_FRAME_WIDTH } from './inline-preview-directive'
+import { InlinePreviewDirective, MAX_FRAME_WIDTH, wheelScript } from './inline-preview-directive'
+import type * as ResizePinModule from './thread/use-thread-resize-pin'
 
 const submit = vi.hoisted(() => vi.fn(() => true))
 
 vi.mock('@/app/chat/composer/focus', async importOriginal => ({
   ...(await importOriginal<typeof FocusModule>()),
   requestComposerSubmit: submit
+}))
+
+const markReaderInput = vi.hoisted(() => vi.fn())
+
+vi.mock('./thread/use-thread-resize-pin', async importOriginal => ({
+  ...(await importOriginal<typeof ResizePinModule>()),
+  markReaderInput
 }))
 
 const original = window.hermesDesktop
@@ -26,6 +34,7 @@ const readFileText = vi.fn(async (path: string) => ({
 // from a session whose workspace is /work.
 beforeEach(() => {
   submit.mockClear()
+  markReaderInput.mockClear()
   readFileText.mockClear()
   $currentCwd.set('/work')
   window.hermesDesktop = { ...original, readFileText }
@@ -196,6 +205,36 @@ describe('inline preview of a chat on another machine (#170987)', () => {
 
     expect(readFileText).not.toHaveBeenCalled()
     expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual([reads])
+  })
+})
+
+describe('inline preview mouse wheel (#176426)', () => {
+  it("reports the frame's wheel to the chat it sits in as the reader's own scroll", async () => {
+    const { container } = render(
+      <div data-slot="aui_thread-viewport">
+        <InlinePreviewDirective attrs={{ file: '/work/card.html' }} streaming={false} />
+      </div>
+    )
+    const iframe = await waitFor(() => container.querySelector('iframe') ?? Promise.reject(new Error('no frame yet')))
+    const srcdoc = iframe.getAttribute('srcdoc') ?? ''
+    const token = /var t="([^"]+)"/.exec(srcdoc)![1]!
+    expect(srcdoc).toContain(wheelScript(token))
+
+    // Run the injected listener as the frame does and hand its reports to the app.
+    const listen = vi.fn()
+    new Function('addEventListener', 'parent', wheelScript(token).replace(/<\/?script>/g, ''))(listen, {
+      postMessage: (data: unknown) =>
+        window.dispatchEvent(new MessageEvent('message', { data, source: iframe.contentWindow }))
+    })
+    const wheel = listen.mock.calls[0]![1] as (event: { deltaY: number; isTrusted: boolean }) => void
+    wheel({ deltaY: -120, isTrusted: true })
+    wheel({ deltaY: 120, isTrusted: true })
+    wheel({ deltaY: -120, isTrusted: false })
+
+    expect(markReaderInput.mock.calls).toEqual([
+      [container.firstElementChild, 'up'],
+      [container.firstElementChild, 'down']
+    ])
   })
 })
 

@@ -16,6 +16,8 @@ import { localPreviewTarget } from '@/lib/local-preview'
 import { deferNetworkPreview } from '@/lib/media'
 import { isContainedPath } from '@/lib/path-compare'
 
+import { markReaderInput } from './thread/use-thread-resize-pin'
+
 /**
  * `::preview{file="…"}` — a workspace HTML file rendered LIVE inside the
  * assistant message. A sandboxed iframe with an opaque origin
@@ -85,6 +87,7 @@ export function directiveFrameHeight(raw: string | undefined): number | null {
 const SIZE_MESSAGE_TYPE = 'hermes-inline-preview-size'
 const INTENT_MESSAGE_TYPE = 'hermes-inline-preview-intent'
 const INTENT_ACK_MESSAGE_TYPE = 'hermes-inline-preview-intent-ack'
+const WHEEL_MESSAGE_TYPE = 'hermes-inline-preview-wheel'
 
 /** Prompt length cap for a widget intent — a sentence, not a payload dump.
  *  Over-length intents are REJECTED back to the widget, never truncated: a
@@ -292,11 +295,32 @@ export function measurementScript(token: string): string {
   )
 }
 
+/** The script that tells the transcript which way the reader wheels over the frame. The browser
+ *  scrolls the chat for a wheel the page does not use, but the event itself stays in the frame, so
+ *  a chat parked at its end took that scroll for a layout change and jumped back (#176426). Not
+ *  passive: the browser then scrolls only after this ran, so the report arrives before the scroll. */
+export function wheelScript(token: string): string {
+  return (
+    '<script>addEventListener("wheel",function(e){if(e.isTrusted&&e.deltaY)parent.postMessage({type:' +
+    JSON.stringify(WHEEL_MESSAGE_TYPE) +
+    ',token:' +
+    JSON.stringify(token) +
+    ',up:e.deltaY<0},"*")},{capture:true,passive:false})</script>'
+  )
+}
+
+/** Which way a wheel report scrolls, or null unless it is our type with our token. */
+export function wheelDirectionFromMessage(data: unknown, token: string): 'down' | 'up' | null {
+  const message = (typeof data === 'object' ? data : null) as { token?: unknown; type?: unknown; up?: unknown } | null
+
+  return message?.type === WHEEL_MESSAGE_TYPE && message.token === token ? (message.up === true ? 'up' : 'down') : null
+}
+
 /** Assemble the srcdoc: theme prelude first (so the page's own styles win),
- *  then the measuring + intent scripts before `</body>` when present so they
+ *  then the measuring, intent and wheel scripts before `</body>` when present so they
  *  run after the page's own markup, appended otherwise. */
 export function withInlineChrome(doc: string, token: string, prelude: string): string {
-  const script = measurementScript(token) + intentScript(token)
+  const script = measurementScript(token) + intentScript(token) + wheelScript(token)
   const bodyClose = /<\/body\s*>/i.exec(doc)
   const framed = bodyClose ? doc.slice(0, bodyClose.index) + script + doc.slice(bodyClose.index) : doc + script
 
@@ -464,6 +488,14 @@ function InlineHtmlFrame({
       const source = frame.current?.contentWindow
 
       if (!source || event.source !== source) {
+        return
+      }
+
+      const wheel = wheelDirectionFromMessage(event.data, token)
+
+      if (wheel) {
+        markReaderInput(frame.current?.closest('[data-slot="aui_thread-viewport"]'), wheel)
+
         return
       }
 

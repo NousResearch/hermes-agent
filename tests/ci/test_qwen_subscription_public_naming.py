@@ -27,7 +27,7 @@ LABEL = "Qwen Plus/Pro"
 DOC_SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     f"{EN}/integrations/providers.md": (
         (f"### {LABEL} (Qwen CLI login)", f"| **{LABEL}** |", "qwen-pro",
-         "HERMES_QWEN_SUBSCRIPTION_BASE_URL", "aliases `qwen-plus`"),
+         "QWEN_SUBSCRIPTION_BASE_URL", "aliases `qwen-plus`"),
         ("Qwen Plus (Qwen CLI login)",),
     ),
     f"{EN}/getting-started/quickstart.mdx": ((f"| **{LABEL}** |", "qwen-pro"), ()),
@@ -35,19 +35,19 @@ DOC_SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (f"| {LABEL} subscription |", "qwen-pro"), ()),
     f"{EN}/reference/cli-commands.md": (("qwen-subscription", "qwen-pro"), ()),
     f"{EN}/reference/environment-variables.md": (
-        ("HERMES_QWEN_SUBSCRIPTION_BASE_URL", LABEL), ()),
+        ("QWEN_SUBSCRIPTION_BASE_URL", LABEL), ()),
     f"{EN}/developer-guide/provider-runtime.md": (("Qwen Plus/Pro (`qwen-subscription`)",), ()),
     f"{EN}/developer-guide/model-provider-plugin.md": (
         ("plugins/model-providers/qwen-subscription/",), ()),
     f"{ZH}/integrations/providers.md": (
         (f"### {LABEL}（Qwen CLI 登录）", "`qwen-subscription`", "qwen-pro",
-         "HERMES_QWEN_SUBSCRIPTION_BASE_URL"),
+         "QWEN_SUBSCRIPTION_BASE_URL"),
         ("暂不支持",),
     ),
     f"{ZH}/getting-started/quickstart.mdx": ((f"| **{LABEL}** |",), ()),
     f"{ZH}/user-guide/features/fallback-providers.md": ((f"| {LABEL} 订阅 |",), ()),
     f"{ZH}/reference/cli-commands.md": (("qwen-subscription",), ()),
-    f"{ZH}/reference/environment-variables.md": (("HERMES_QWEN_SUBSCRIPTION_BASE_URL",), ()),
+    f"{ZH}/reference/environment-variables.md": (("QWEN_SUBSCRIPTION_BASE_URL",), ()),
     f"{ZH}/developer-guide/model-provider-plugin.md": (
         ("plugins/model-providers/qwen-subscription/",), ()),
     f"{ZH}/developer-guide/provider-runtime.md": ((f"- {LABEL}（`qwen-subscription`）",), ()),
@@ -165,13 +165,13 @@ def test_registry_catalog_and_plugin_rows_name_both_tiers() -> None:
     assert row is not None and row.label == expected
     # The endpoint override the runtime honors (providers.py's overlay) must be reachable from
     # the dashboard's Keys/Env page too, or the setting exists with no UI to set it.
-    assert row.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+    assert row.base_url_env_var == "QWEN_SUBSCRIPTION_BASE_URL"
 
 
 def test_dashboard_env_page_lists_the_subscription_base_url() -> None:
     from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
 
-    assert "HERMES_QWEN_SUBSCRIPTION_BASE_URL" in OPTIONAL_ENV_VARS
+    assert "QWEN_SUBSCRIPTION_BASE_URL" in OPTIONAL_ENV_VARS
 
 
 def test_logout_accepts_the_provider_and_rejects_an_unknown_one() -> None:

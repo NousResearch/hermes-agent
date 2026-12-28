@@ -261,3 +261,9 @@ with a name allows that one name only.
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
 | `agent.estop` | `check_paused` | plugins/index.md § Hold new work while Hermes is paused |
+| `hermes_cli.auth` | `_qwen_subscription_auth_path` | model-provider-plugin.md § Public helpers for Qwen subscription credentials |
+| `hermes_cli.auth_constants` | `QWEN_SUBSCRIPTION_BASE_URL` | model-provider-plugin.md § Public helpers for Qwen subscription credentials |
+| `hermes_cli.auth_qwen_subscription` | `_JS_TRIM_CHARS` | model-provider-plugin.md § Public helpers for Qwen subscription credentials |
+| `hermes_cli.auth_qwen_subscription` | `qwen_subscription_cached_models` | model-provider-plugin.md § Public helpers for Qwen subscription credentials |
+| `hermes_cli.auth_qwen_subscription` | `qwen_subscription_refresh_cooldown_seconds` | model-provider-plugin.md § Public helpers for Qwen subscription credentials |
+| `hermes_cli.auth_qwen_subscription` | `resolve_qwen_subscription_runtime_credentials` | model-provider-plugin.md § Public helpers for Qwen subscription credentials |

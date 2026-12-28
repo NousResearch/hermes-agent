@@ -371,7 +371,7 @@ model:
 
 模型列表实时来自订阅端点的 `/models` 目录，若不可用则回退到 CLI 缓存在凭证文件中的 id。两者都没有时，
 选择器提供精选的静态列表（`qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`）；`hermes model` 设置流程提供
-`qwen3.8-max`。仅在推理端点迁移时设置 `HERMES_QWEN_SUBSCRIPTION_BASE_URL`（默认：
+`qwen3.8-max`。仅在推理端点迁移时设置 `QWEN_SUBSCRIPTION_BASE_URL`（默认：
 `https://api.qwen.ai/compatible-mode/v1`）。推理控制（`/reasoning`、`agent.reasoning_effort`）尚未接入
 该提供商；把它们映射到端点的 `enable_thinking` 字段是后续工作。
 

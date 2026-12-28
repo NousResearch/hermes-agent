@@ -458,6 +458,7 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
         _prompt_model_selection, _login_qwen_subscription, qwen_subscription_cached_models,
         PROVIDER_REGISTRY, QWEN_SUBSCRIPTION_BASE_URL)
     from hermes_cli.auth_constants import QWEN_SUBSCRIPTION_DEFAULT_MODEL
+    from hermes_cli.auth_qwen_subscription import NO_LOGIN_CODES
     from hermes_cli.models import fetch_api_models
     login_args = argparse.Namespace(no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None))
     if not _oauth_gate(
@@ -469,9 +470,20 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     try:
         creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=True)
     except AuthError as exc:
-        _say("Qwen Plus/Pro subscription credentials unavailable.", f"Error: {exc}")
-        _note_setup_failure("auth")
-        return
+        creds = None
+        if exc.code in NO_LOGIN_CODES:
+            # Independent accounts (`hermes auth add qwen-subscription`) exist only in the pool;
+            # resolve through the pool-aware runtime resolution when the CLI file has no login.
+            try:
+                from hermes_cli.runtime_provider import resolve_runtime_provider
+                runtime = resolve_runtime_provider(requested="qwen-subscription")
+                creds = {"api_key": runtime.get("api_key", ""), "base_url": runtime.get("base_url", "")}
+            except AuthError:
+                creds = None
+        if not creds or not creds.get("api_key"):
+            _say("Qwen Plus/Pro subscription credentials unavailable.", f"Error: {exc}")
+            _note_setup_failure("auth")
+            return
 
     models = None
     with contextlib.suppress(Exception):

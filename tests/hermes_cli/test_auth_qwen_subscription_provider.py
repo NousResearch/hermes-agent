@@ -314,7 +314,7 @@ def test_resolve_force_refresh(sub_env):
 
 def test_resolve_base_url_env_override(sub_env, monkeypatch):
     _write_subscription_creds(sub_env)
-    monkeypatch.setenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", "https://qwen-sub-proxy.example.test/v1/")
+    monkeypatch.setenv("QWEN_SUBSCRIPTION_BASE_URL", "https://qwen-sub-proxy.example.test/v1/")
     creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=False)
     assert creds["base_url"] == "https://qwen-sub-proxy.example.test/v1"
 

@@ -341,7 +341,7 @@ def test_models_dev_mapping():
 
 def test_kanban_preflight_base_url_env():
     from hermes_cli.kanban_worker_preflight import _RUNTIME_BASE_URL_ENV
-    assert _RUNTIME_BASE_URL_ENV["qwen-subscription"] == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+    assert _RUNTIME_BASE_URL_ENV["qwen-subscription"] == "QWEN_SUBSCRIPTION_BASE_URL"
 
 
 def test_picker_catalog_row():
@@ -357,7 +357,7 @@ def test_providers_overlay():
     assert p is not None
     assert p.auth_type == "oauth_external"
     assert p.base_url == "https://api.qwen.ai/compatible-mode/v1"
-    assert p.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+    assert p.base_url_env_var == "QWEN_SUBSCRIPTION_BASE_URL"
     assert p.source == "hermes"
 
 
@@ -372,7 +372,7 @@ def test_providers_overlay_wins_over_catalog(monkeypatch):
     assert p is not None
     assert p.auth_type == "oauth_external"
     assert p.base_url == "https://api.qwen.ai/compatible-mode/v1"
-    assert p.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+    assert p.base_url_env_var == "QWEN_SUBSCRIPTION_BASE_URL"
 
 
 def test_prefix_strip():
@@ -535,7 +535,7 @@ def test_static_catalog_row_registered():
 
 def test_picker_catalog_live_ids(sub_path, monkeypatch):
     _write_creds(sub_path.parent.parent)
-    monkeypatch.delenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", raising=False)
+    monkeypatch.delenv("QWEN_SUBSCRIPTION_BASE_URL", raising=False)
     from providers import get_provider_profile
     prof = get_provider_profile("qwen-subscription")
     seen = {}

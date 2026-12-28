@@ -192,7 +192,7 @@ OAUTH_BASE_URL_ENV_VARS: dict[str, str] = {
     "openai-codex": "HERMES_CODEX_BASE_URL",
     "nous": "NOUS_INFERENCE_BASE_URL",
     "qwen-oauth": "HERMES_QWEN_BASE_URL",
-    "qwen-subscription": "HERMES_QWEN_SUBSCRIPTION_BASE_URL",
+    "qwen-subscription": "QWEN_SUBSCRIPTION_BASE_URL",
 }
 
 

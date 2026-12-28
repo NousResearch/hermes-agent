@@ -26,9 +26,9 @@ def _write_creds(tmp_path, access_token="runtime-at"):
 
 
 def test_supplied_token_keeps_the_base_url_override(monkeypatch):
-    """A supplied token replaces the CLI login, not the HERMES_QWEN_SUBSCRIPTION_BASE_URL endpoint."""
+    """A supplied token replaces the CLI login, not the QWEN_SUBSCRIPTION_BASE_URL endpoint."""
     monkeypatch.setattr(rp, "_get_model_config", dict)
-    monkeypatch.setenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", "https://qwen-sub-proxy.example.test/v1/")
+    monkeypatch.setenv("QWEN_SUBSCRIPTION_BASE_URL", "https://qwen-sub-proxy.example.test/v1/")
 
     resolved = rp.resolve_runtime_provider(requested="qwen-subscription", explicit_api_key="fake-sub-token")
 

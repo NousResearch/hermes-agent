@@ -15,10 +15,12 @@ Split out of ``hermes_cli/auth.py``; origin helpers are imported lazily per func
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import math
 import os
+import stat
 import time
 import unicodedata
 import uuid
@@ -94,18 +96,39 @@ def _is_finite_number(value: Any) -> bool:
         return False
 
 
+def _read_subscription_text(path: Path) -> str:
+    """Read a Qwen credential file with O_NOFOLLOW and an inode check against the path.
+
+    The open itself refuses a symlink (ELOOP); the fstat/lstat comparison also catches a link
+    swapped in on platforms without O_NOFOLLOW. Only regular files are read.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(path))
+        lst = os.lstat(path)
+        if stat.S_ISLNK(lst.st_mode) or (st.st_dev, st.st_ino) != (lst.st_dev, lst.st_ino):
+            raise OSError(errno.ELOOP, "symlink", str(path))
+        handle = os.fdopen(fd, "r", encoding="utf-8-sig", newline="")
+    except BaseException:
+        os.close(fd)
+        raise
+    with handle:
+        return handle.read()
+
+
 def _read_shared_subscription_file() -> dict[str, Any] | None:
     """Raw best-effort read of the shared CLI login file.
 
-    Refuses symlinked paths: the CLI opens O_NOFOLLOW, and a planted link must not
+    Refuses symlinked paths: the file is opened O_NOFOLLOW, and a planted link must not
     redirect token reads (the 0700 parent dir is the first line of defense).
     """
     from hermes_cli.auth import _qwen_subscription_auth_path
     auth_path = _qwen_subscription_auth_path()
-    if auth_path.is_symlink():
-        return None
     try:
-        data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+        data = json.loads(_read_subscription_text(auth_path))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -121,16 +144,24 @@ def _invalid_credentials_error(auth_path: Path, cause: str) -> AuthError:
 def _read_qwen_subscription_credentials() -> dict[str, Any]:
     from hermes_cli.auth import _qwen_subscription_auth_path
     auth_path = _qwen_subscription_auth_path()
-    if auth_path.is_symlink():
-        raise _qwen_sub_err(
-            f"Refusing symlinked Qwen Plus/Pro subscription credentials at {auth_path}. {_SIGN_IN_HINT}",
-            "qwen_subscription_auth_invalid")
-    if not auth_path.exists():
-        raise _qwen_sub_err(
-            f"Qwen Plus/Pro subscription credentials not found. {_SIGN_IN_HINT}", "qwen_subscription_auth_missing")
     try:
-        data = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
+        raw = _read_subscription_text(auth_path)
+    except FileNotFoundError as exc:
+        raise _qwen_sub_err(
+            f"Qwen Plus/Pro subscription credentials not found. {_SIGN_IN_HINT}", "qwen_subscription_auth_missing") from exc
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _qwen_sub_err(
+                f"Refusing symlinked Qwen Plus/Pro subscription credentials at {auth_path}. {_SIGN_IN_HINT}",
+                "qwen_subscription_auth_invalid") from exc
+        raise _qwen_sub_err(
+            f"Failed to read Qwen Plus/Pro subscription credentials from {auth_path}: {exc}. "
+            f"Check that the file is readable and retry. {_SIGN_IN_HINT}",
+            "qwen_subscription_auth_read_failed",
+        ) from exc
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
         raise _qwen_sub_err(
             f"Failed to read Qwen Plus/Pro subscription credentials from {auth_path}: {exc}. "
             f"Check that the file is readable and retry. {_SIGN_IN_HINT}",
@@ -565,12 +596,11 @@ def refresh_qwen_subscription_oauth_pure(
 
 
 def _qwen_subscription_base_url() -> str:
-    # health: allow HX002 -- inference-endpoint override mirroring HERMES_QWEN_BASE_URL / HERMES_XAI_BASE_URL; an endpoint locator, not a behavioural setting.
-    return os.getenv("HERMES_QWEN_SUBSCRIPTION_BASE_URL", "").strip().rstrip("/") or QWEN_SUBSCRIPTION_BASE_URL
+    return os.getenv("QWEN_SUBSCRIPTION_BASE_URL", "").strip().rstrip("/") or QWEN_SUBSCRIPTION_BASE_URL
 
 
 def _mark_qwen_subscription_active(creds: dict[str, Any]) -> None:
-    """Set active_provider to qwen-subscription (tokens stay in the Qwen CLI file)."""
+    """Set active_provider to qwen-subscription (tokens live in the shared CLI file or the pool)."""
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store, _save_provider_state
     with _auth_store_lock():
         auth_store = _load_auth_store()
@@ -631,6 +661,38 @@ def qwen_subscription_pool_seed() -> tuple[str, dict[str, Any]] | None:
     }
 
 
+def _qwen_subscription_pool_status() -> dict[str, Any] | None:
+    """Status snapshot from independent credential-pool accounts, or None when none is usable.
+
+    ``hermes auth add qwen-subscription`` stores tokens only as pool rows in auth.json (the shared
+    CLI file is left untouched), so the CLI-file read alone reports those accounts signed out.
+    ``peek`` observes the selected row without refreshing or mutating a single-use token (#68004).
+    """
+    try:
+        from agent.credential_pool import STATUS_DEAD, load_pool
+        from hermes_cli.auth import _auth_file_path
+        pool = load_pool("qwen-subscription")
+        if not (pool and pool.has_credentials()):
+            return None
+        entry = pool.peek()
+        if entry is None:
+            return None
+        api_key = str(getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "") or "")
+        if not api_key.strip() or _qwen_subscription_token_is_expiring(getattr(entry, "expires_at_ms", None), 0):
+            has_refresh = bool(str(getattr(entry, "refresh_token", "") or "").strip())
+            if not (has_refresh and getattr(entry, "last_status", None) != STATUS_DEAD):
+                return None
+        return {
+            "logged_in": True, "auth_file": str(_auth_file_path()),
+            "source": f"pool:{getattr(entry, 'label', 'unknown')}", "api_key": api_key,
+            "base_url": str(getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or "").rstrip("/"),
+            "expires_at_ms": getattr(entry, "expires_at_ms", None),
+            "has_refresh_token": bool(str(getattr(entry, "refresh_token", "") or "").strip()),
+        }
+    except Exception:  # health: allow BLE001 -- an unreadable pool leaves the caller's shared-file error intact
+        return None
+
+
 def get_qwen_subscription_auth_status(*, refresh: bool = True) -> dict[str, Any]:
     from hermes_cli.auth import _qwen_subscription_auth_path, resolve_qwen_subscription_runtime_credentials
     auth_path = _qwen_subscription_auth_path()
@@ -645,6 +707,9 @@ def get_qwen_subscription_auth_status(*, refresh: bool = True) -> dict[str, Any]
             "has_refresh_token": True,
         }
     except AuthError as exc:
+        pool_status = _qwen_subscription_pool_status()
+        if pool_status is not None:
+            return pool_status
         return {"logged_in": False, "auth_file": str(auth_path), "error": str(exc)}
 
 

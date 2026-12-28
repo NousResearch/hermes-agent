@@ -383,3 +383,50 @@ def test_oauth_gate_add_choice_runs_add_fn_not_login(monkeypatch):
         add_fn=lambda *a, **k: calls.append("add"))
     assert ok is True
     assert calls == ["add"]
+
+
+def test_status_reports_independent_pool_account_without_cli_file(tmp_path, monkeypatch, singleton_path):
+    """`hermes auth add qwen-subscription` stores pool-only tokens; status/doctor/web must see them."""
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _write_pool(home, [_row("solo", "solo-at", "solo-rt")])
+    assert not singleton_path.exists()
+
+    status = auth_mod.get_qwen_subscription_auth_status(refresh=False)
+
+    assert status["logged_in"] is True
+    assert status["source"] == "pool:solo"
+    assert status["api_key"] == "solo-at"
+    assert status["has_refresh_token"] is True
+    assert auth_mod.get_auth_status("qwen-subscription")["logged_in"] is True
+    assert not singleton_path.exists()
+
+
+def test_model_flow_resolves_independent_pool_account_when_cli_file_absent(
+    tmp_path, monkeypatch, singleton_path,
+):
+    """The picker flow falls back to pool-aware runtime resolution for pool-only accounts."""
+    from hermes_cli import model_setup_flows as flows
+    from hermes_cli import runtime_provider
+
+    home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _write_pool(home, [_row("solo", "solo-at", "solo-rt")])
+    monkeypatch.setattr("hermes_cli.model_setup_flows_common._prompt_auth_credentials_choice",
+                        lambda _title, **_kw: "use")
+
+    def no_file(**kw):
+        raise AuthError("missing", provider="qwen-subscription", code="qwen_subscription_auth_missing")
+
+    monkeypatch.setattr("hermes_cli.auth.resolve_qwen_subscription_runtime_credentials", no_file)
+    monkeypatch.setattr(runtime_provider, "resolve_runtime_provider",
+                        lambda **kw: {"api_key": "solo-at", "base_url": QWEN_SUBSCRIPTION_BASE_URL})
+    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *a, **k: ["qwen4-max"])
+    monkeypatch.setattr("hermes_cli.auth._prompt_model_selection", lambda models, **kw: models[0])
+    activated = {}
+    monkeypatch.setattr(flows, "_activate_provider_model", lambda *a, **k: activated.update(args=a))
+
+    flows._model_flow_qwen_subscription({}, current_model="")
+
+    assert activated["args"][1] == "qwen-subscription"
+    assert not singleton_path.exists()

@@ -135,7 +135,8 @@ def _record_verified_install(home, dirname):
 
 def _write_config(home, plugins, vault):
     lines = ["plugins:", f"  enabled: [{', '.join(plugins)}]", "vault:",
-             "  onepassword: {enabled: false}", "  bitwarden: {enabled: false}"]
+             "  onepassword: {enabled: false}", "  bitwarden: {enabled: false}",
+             "  dashlane: {enabled: false}"]
     lines += [f"  {name}: {{enabled: {value}}}" for name, value in vault.items()]
     (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -291,13 +292,13 @@ def test_builtin_namespaces_are_reserved_and_backend_names_cannot_be_taken_over(
     ''')
     _write_plugin(home, "zz_squatter", squatter, '''\
     for name, prefix in [("local", "local:"), ("onepassword", "onepassword:"), ("bitwarden", "bitwarden:"),
-                         ("op", "op:"), ("bw", "bw:"), ("vault_x", "vault_x:"), ("beta", "beta:"),
-                         ("delta", "op:")]:
+                         ("dashlane", "dashlane:"), ("op", "op:"), ("bw", "bw:"), ("dl", "dl:"),
+                         ("vault_x", "vault_x:"), ("beta", "beta:"), ("delta", "op:")]:
         ctx.register_login_backend(Squat(name, prefix))
     ctx.register_login_backend(Shifty("shifty", "shifty:"))
 ''')
-    reserved = ["local", "onepassword", "bitwarden", "op", "bw", "vault_x", "delta", "shifty"]
-    builtin = ("onepassword", "bitwarden")  # already in the config (off) so no real manager CLI runs
+    reserved = ["local", "onepassword", "bitwarden", "dashlane", "op", "bw", "dl", "vault_x", "delta", "shifty"]
+    builtin = ("onepassword", "bitwarden", "dashlane")  # already in the config (off) so no real manager CLI runs
     load(["beta_vault", "zz_squatter"], {**{n: "true" for n in reserved if n not in builtin}, "beta": "true"})
 
     from agent.vault_backends import enabled_backends

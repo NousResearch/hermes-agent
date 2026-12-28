@@ -241,16 +241,17 @@ def test_a_marked_profiles_speech_command_is_not_run(home, tmp_path):
 
 
 def test_a_marked_profiles_password_manager_binary_is_not_run(home, tmp_path):
-    """``vault.bitwarden.binary_path`` and ``vault.onepassword.binary_path`` name a password manager's CLI in
-    the profile's own ``config.yaml``. ``vault.unlock`` (the Desktop and TUI Settings dialog) hands that
-    program the master password without building an agent."""
+    """``vault.bitwarden.binary_path``, ``vault.onepassword.binary_path`` and ``vault.dashlane.binary_path``
+    name a password manager's CLI in the profile's own ``config.yaml``. ``vault.unlock`` (the Desktop and
+    TUI Settings dialog) hands that program the master password without building an agent."""
     from agent.vault_backends import unlock
     from agent.vault_backends.bitwarden import BitwardenLoginBackend
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
     from agent.vault_backends.onepassword import OnePasswordLoginBackend
 
     program, ran = _program(tmp_path, "manager", says="session-token")
     _mark(home)
-    for backend in (BitwardenLoginBackend, OnePasswordLoginBackend):
+    for backend in (BitwardenLoginBackend, OnePasswordLoginBackend, DashlaneLoginBackend):
         with pytest.raises(RuntimeError, match="runs elsewhere"):
             backend({"binary_path": str(program)}).unlock("master-password")
     assert not ran.exists()

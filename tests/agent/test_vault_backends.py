@@ -324,3 +324,191 @@ def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_servic
     assert all(json.loads(a)[:2] != ["item", "get"] for a in log.read_text(encoding="utf-8-sig").splitlines())
     with pytest.raises(RuntimeError, match="DecodeSACredentials"):
         new_backend().resolve_password("op:item-c")
+
+
+# A stand-in `dcli` holding the release CLI's contract: locked vaults read the master password from
+# DASHLANE_MASTER_PASSWORD (never a prompt here), non-interactive devices from
+# DASHLANE_SERVICE_DEVICE_KEYS, `password --output json` prints the matching credentials.
+_FAKE_DCLI = r'''#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dcli.log"), "a") as log:
+    log.write(json.dumps({"argv": argv, "master": os.environ.get("DASHLANE_MASTER_PASSWORD"),
+                          "service": os.environ.get("DASHLANE_SERVICE_DEVICE_KEYS")}) + "\n")
+if argv[:1] == ["status"]:
+    print("Logged in: Yes"); print("Login: jane@example.com"); print("Locked: Yes"); sys.exit(0)
+if os.environ.get("DASHLANE_SERVICE_DEVICE_KEYS") != "dls_device_access_payload":
+    if os.environ.get("DASHLANE_MASTER_PASSWORD") != "correct horse":
+        sys.stderr.write("error: mismatching signatures\n"); sys.exit(1)
+if argv[:1] == ["password"]:
+    items = [
+        {"id": "abc", "title": "Example", "url": "https://example.com/login", "login": "jane",
+         "email": "jane@example.com", "password": "plain sentence nobody would flag 7",
+         "otpSecret": "***", "modificationDatetime": "1700000000"},
+        {"id": "bare", "title": "Bare host", "url": "amazon.fr/signin", "login": "jane", "password": "***"},
+        {"id": "nourl", "title": "No website", "url": "", "password": "***"},
+    ]
+    for arg in argv:
+        if arg.startswith("id="):
+            want = arg.split("=", 1)[1]
+            items = [item for item in items if want in item["id"]]
+    if "--field" in argv and argv[argv.index("--field") + 1] == "otp":
+        if items and items[0]["id"] == "abc":
+            print("123456"); sys.exit(0)
+        sys.stderr.write("No credential found with OTP.\n"); sys.exit(1)
+    print(json.dumps(items)); sys.exit(0)
+sys.exit(2)
+'''
+
+
+@pytest.fixture
+def fake_dcli(tmp_path, monkeypatch):
+    exe = tmp_path / "dcli"
+    exe.write_text(_FAKE_DCLI, encoding="utf-8")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    log = tmp_path / "dcli.log"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.delenv("DASHLANE_SERVICE_DEVICE_KEYS", raising=False)
+    monkeypatch.delenv("DASHLANE_MASTER_PASSWORD", raising=False)
+    unlock_mod.lock()
+    yield exe, log
+    unlock_mod.lock()
+
+
+def _dashlane_calls(log):
+    return [json.loads(line) for line in log.read_text(encoding="utf-8-sig").splitlines()]
+
+
+def test_dashlane_unlock_uses_child_env_then_fill_routes_by_prefix(fake_dcli):
+    """Unlock proves the master password through DASHLANE_MASTER_PASSWORD on the child env only,
+    then a fill routes the dl: handle through list + id filter; the password never appears in a
+    listing, an argv or Hermes' own environment."""
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+    from tools.browser_vault_tool import browser_vault_fill, browser_vault_list
+
+    exe, log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    prompts = []
+    unlock_mod.set_unlock_prompt_callback(lambda name, display: prompts.append((name, display)) or "correct horse")
+    try:
+        with patch("agent.vault_backends.base.enabled_backends", return_value=[backend]), \
+             patch("agent.vault_backends.enabled_backends", return_value=[backend]), \
+             patch("tools.browser_vault_tool._current_page_origin", return_value="https://example.com"), \
+             patch("tools.browser_vault_tool._eval_js", return_value={"success": True, "result": json.dumps([
+                 {"tag": "input", "type": "password", "name": "password", "id": "pw",
+                  "autocomplete": "current-password", "visible": True}])}), \
+             patch("tools.browser_vault_tool._eval_js_secret", side_effect=lambda task_id, expr: {
+                 "success": True, "result": json.dumps(
+                     {"landed": 1, "reverted": 0, "missing": []} if "reverted" in expr else {"filled": 1})}) as secret_eval:
+            out = json.loads(browser_vault_fill("dl:abc", task_id="t"))
+            out.pop("next")
+            assert out == {"success": True, "filled_fields": 1, "backend": "dashlane", "kind": "login",
+                           "origin": "https://example.com", "identifier_filled": False}
+            assert prompts == [("dashlane", "Dashlane")]
+            listed = json.loads(browser_vault_list())
+            by_handle = {item["handle"]: item for item in listed["items"]}
+            assert sorted(by_handle) == ["dl:abc", "dl:bare"]
+            assert by_handle["dl:abc"]["identifier"] == "jane@example.com"
+            assert by_handle["dl:abc"]["two_factor"] == "automatic"
+            assert by_handle["dl:bare"]["origin"] == "https://amazon.fr"
+            assert "plain sentence nobody would flag 7" not in json.dumps(listed)
+            assert "plain sentence nobody would flag 7" in secret_eval.call_args_list[0].args[1]
+    finally:
+        unlock_mod.set_unlock_prompt_callback(None)
+
+    calls = _dashlane_calls(log)
+    assert calls[0]["argv"][:1] == ["status"]  # login proven before asking dcli for secrets
+    unlock_calls = [c for c in calls if c["argv"][:3] == ["password", "--output", "json"]]
+    assert unlock_calls and all(c["master"] == "correct horse" for c in unlock_calls)
+    assert all("correct horse" not in " ".join(c["argv"]) for c in calls), "master password must never be argv"
+    assert "DASHLANE_MASTER_PASSWORD" not in os.environ, "master password env var is child-only"
+    assert "DASHLANE_SERVICE_DEVICE_KEYS" not in os.environ
+
+
+def test_dashlane_unlock_rejects_wrong_master_password_without_unlocking(fake_dcli):
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    with pytest.raises(RuntimeError, match="Dashlane unlock failed: .*mismatching signatures"):
+        backend.unlock("wrong horse")
+    assert not backend.is_unlocked()
+    assert all(c["master"] != "correct horse" for c in _dashlane_calls(log))
+
+
+def test_dashlane_not_logged_in_is_reported_before_any_secret_read(fake_dcli, monkeypatch):
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, _log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    monkeypatch.setattr(backend, "_logged_in", lambda: False)
+    with pytest.raises(RuntimeError, match="not logged in"):
+        backend.unlock("correct horse")
+    assert not backend.is_unlocked()
+
+
+def test_dashlane_resolves_password_and_otp_by_handle(fake_dcli):
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, _log = fake_dcli
+    backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    backend.unlock("correct horse")
+    metas = {m.id: m for m in backend.list_items()}
+    assert metas["dl:abc"].origin == "https://example.com"
+    assert list(metas["dl:abc"].allowed_origins) == ["https://example.com"]
+    assert metas["dl:abc"].has_otp is True
+    assert metas["dl:bare"].has_otp is False
+    assert backend.resolve_password("dl:abc") == "plain sentence nobody would flag 7"
+    assert backend.resolve_otp("dl:abc") == "123456"
+    assert backend.resolve_otp("dl:bare") is None  # no OTP seed stored
+    with pytest.raises(RuntimeError, match="not found"):
+        backend.resolve_password("dl:ghost")
+
+
+def test_dashlane_service_device_keys_skip_unlock(fake_dcli):
+    """A non-interactive device (dcli devices register) needs no prompt, like a 1Password service account."""
+    from agent.vault_backends.dashlane import DashlaneLoginBackend
+
+    exe, log = fake_dcli
+    with patch("agent.secret_scope.get_secret",
+               side_effect=lambda name, default="": "dls_device_access_payload"
+               if name == "DASHLANE_SERVICE_DEVICE_KEYS" else default):
+        backend = DashlaneLoginBackend({"enabled": True, "binary_path": str(exe)})
+    assert backend.is_unlocked()
+    assert [m.id for m in backend.list_items()] == ["dl:abc", "dl:bare"]
+    calls = _dashlane_calls(log)
+    assert calls and all(c["service"] == "dls_device_access_payload" for c in calls)
+    assert all(c["master"] is None for c in calls)
+
+
+def test_dashlane_origin_accepts_bare_host_and_skips_junk():
+    from agent.vault_backends.dashlane import _origins, _web_origins
+
+    assert _origins(["amazon.fr/signin"]) == ["https://amazon.fr"]
+    assert _origins(["https://www.amazon.co.uk/path", "amazon.fr/signin"]) == [
+        "https://www.amazon.co.uk", "https://amazon.fr"]
+    assert _origins(["not a url"]) == []
+    assert _origins([""]) == []
+    assert _web_origins(["androidapp://com.amazon.shopping"]) == ("androidapp://com.amazon.shopping",)
+
+
+def test_dashlane_json_payload_tolerates_leading_log_lines():
+    from agent.vault_backends.dashlane import _json_payload
+
+    assert _json_payload('[{"id": "a"}]') == [{"id": "a"}]
+    assert _json_payload('warn: Unable to reach OS keychain\n[{"id": "a"}]') == [{"id": "a"}]
+    assert _json_payload("") == []
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        _json_payload("not json")
+
+
+def test_dashlane_detection_looks_for_dcli_on_path(monkeypatch):
+    from agent.vault_backends import base
+
+    with patch.object(base, "_cfg", return_value={}), \
+         patch("shutil.which", side_effect=lambda name: "/usr/bin/dcli" if name == "dcli" else None):
+        assert base.is_installed("dashlane") is True
+        assert base.is_installed("bitwarden") is False
+    with patch.object(base, "_cfg", return_value={"dashlane": {"binary_path": "/opt/dcli"}}), \
+         patch("pathlib.Path.is_file", return_value=True):
+        assert base.is_installed("dashlane") is True

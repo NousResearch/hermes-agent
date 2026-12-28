@@ -242,6 +242,81 @@ def test_a_broken_config_does_not_turn_sharing_back_on(root, work, text, inherit
     assert bool(load_pool("openai-codex").entries()) is inherits
 
 
+def test_an_own_login_is_not_moved_into_the_default_profile(root, work):
+    """With the key on, the default profile's pool row can carry this profile's tokens for a while, so equal
+    tokens do not prove a copy: consolidating would sign this profile out and the default one in to its account."""
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    _write_store(root, pool={"openai-codex": [{**_codex_row("work"), "id": "row-root"}]})
+    _write_store(work, pool={"openai-codex": [_codex_row("work")]})
+    before = (root / "auth.json").read_bytes()
+
+    assert [e.access_token for e in load_pool("openai-codex").entries()] == ["tok-work"]
+    assert (root / "auth.json").read_bytes() == before
+
+
+def test_a_grant_the_default_profile_still_holds_is_published_beside_another_account(root, work):
+    """The store holds another account only: the default profile must still get the rotated token."""
+    auth_nous._write_shared_nous_state(_nous("ref-other", sid="other-grant", sub="other-account"), renewal=False)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+
+    auth_nous._write_shared_nous_state(_nous("ref-2", sid="root-grant"), renewal=True)
+
+    shared = _shared_file(root)
+    assert (shared["refresh_token"], shared["renewal"]["refresh_token"]) == ("ref-other", "ref-2")
+
+
+def test_a_profile_sharing_a_grant_does_not_take_a_newer_sign_in_to_the_account(root, work):
+    auth_nous._write_shared_nous_state(_nous("ref-new-sign-in", sid="new-grant", issued=50), renewal=False)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    own = _nous("ref-nous", sid="root-grant")
+
+    assert auth_nous._merge_shared_nous_oauth_state(own) is False
+    assert own["refresh_token"] == "ref-nous"
+
+
+def _reject(state: dict) -> None:
+    error = auth_mod.AuthError("revoked", provider="nous", code="invalid_grant", relogin_required=True)
+    auth_nous._quarantine_nous_oauth_state(state, error, reason="test")
+
+
+def test_a_rejected_nous_grant_leaves_the_shared_store_without_other_logins(root, work):
+    dead, other = _nous("ref-1", sid="root-grant"), _nous("ref-other", sid="other-grant", sub="other-account")
+    path = root.parent / "shared" / "nous_auth.json"
+
+    def shared_after(rejected: dict, first: dict, *renewals: dict) -> dict | None:
+        path.unlink(missing_ok=True)
+        (work / "config.yaml").write_text("", encoding="utf-8")
+        auth_nous._write_shared_nous_state(first, renewal=False)
+        for state in renewals:
+            auth_nous._write_shared_nous_state(state, renewal=True)
+        (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+        _reject(dict(rejected))
+        return _shared_file(root) if path.exists() else None
+
+    assert shared_after(dead, dead) is None
+    alone = shared_after(dead, dead, other)
+    assert alone and alone["refresh_token"] == "ref-other" and "renewal" not in alone
+    kept = shared_after(dead, other, dead)
+    assert kept and kept["refresh_token"] == "ref-other" and "renewal" not in kept
+    newer = shared_after(_nous("ref-0", sid="root-grant", issued=-100), dead)
+    assert newer and newer["refresh_token"] == "ref-1"
+    unrelated = shared_after(dead, other)
+    assert unrelated and unrelated["refresh_token"] == "ref-other"
+
+
+def test_setting_up_the_portal_identity_keeps_a_newer_shared_token(root, work):
+    from hermes_cli.anon_auth import _reconcile_and_provision
+
+    auth_nous._write_shared_nous_state(_nous("ref-new", sid="root-grant"), renewal=False)
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    _write_store(work, providers={"nous": _nous("ref-old", sid="root-grant", issued=-100)})
+
+    state = _reconcile_and_provision(timeout_seconds=1.0)
+
+    assert state is not None and state["refresh_token"] == "ref-old"
+    assert _shared_file(root)["refresh_token"] == "ref-new"
+
+
 def test_the_sign_in_command_names_the_profile_once_it_is_on_its_own(root, work):
     from hermes_cli.web_server_oauth import _profile_cli_command
 

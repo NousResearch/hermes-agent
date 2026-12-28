@@ -3,13 +3,16 @@ root fallback (``auth.read_credential_pool`` / ``auth._load_provider_state``).""
 from __future__ import annotations
 
 import contextlib
+import json
 import re
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Optional
 
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.auth_store_paths import same_dir
+from hermes_cli.auth_store_read import read_store_text
 
 # Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
 _SHARED_RENEWAL_KEY = "renewal"
@@ -74,6 +77,17 @@ def _broken_config_may_opt_out() -> bool:
     return any(not is_truthy_value(value) for value in values)
 
 
+def root_auth_file_path() -> Optional[Path]:
+    """The default profile's auth.json, None in the default profile itself. It ignores
+    ``auth.inherit_default_logins``: to read or borrow a login, ask ``auth._global_auth_file_path``."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    try:
+        root = get_default_hermes_root()
+    except (OSError, RuntimeError):  # no home directory can be determined
+        return None
+    return None if same_dir(get_hermes_home(), root) else root / "auth.json"
+
+
 def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """True when *a* and *b* are provably rotations of one Portal grant: the access token's ``sid``
     (the refresh session, stable across rotation, new on every approval) is known and equal."""
@@ -87,8 +101,55 @@ def may_use_shared_nous_login(shared: dict[str, Any], own: Optional[dict[str, An
     from there earlier: refresh tokens are single-use, so rotating that grant apart signs both out.
     *publishing*: to put *own* beside what the store holds, also while the default profile holds that grant."""
     copies = (shared, shared.get(_SHARED_RENEWAL_KEY))
-    return inherits_default_logins() or any(
-        own is not None and isinstance(copy, dict) and same_nous_grant(copy, own) for copy in copies)
+    return inherits_default_logins() or (own is not None and (any(
+        isinstance(copy, dict) and same_nous_grant(copy, own) for copy in copies) or (
+            publishing and _default_profile_holds(own))))
+
+
+def may_publish_nous_login(own: dict[str, Any]) -> bool:
+    """Whether this profile may put *own* in a shared Nous store that holds no login it may use."""
+    return inherits_default_logins() or _default_profile_holds(own)
+
+
+def _default_profile_holds(own: dict[str, Any]) -> bool:
+    """Whether the default profile is signed in to Nous with the same grant as *own*."""
+    from hermes_cli.auth import _provider_state_in
+    path = root_auth_file_path()
+    try:
+        store = json.loads(read_store_text(path)) if path is not None and path.is_file() else {}
+    except (OSError, ValueError):
+        return False
+    state = _provider_state_in(store, "nous") if isinstance(store, dict) else None
+    return state is not None and same_nous_grant(state, own)
+
+
+def clear_shared_nous_login(path: Path, rejected: Optional[dict[str, Any]]) -> None:
+    """Remove the shared Nous store at *path*. A profile on its own logins takes only *rejected* out, a grant the
+    Portal refused, and leaves every other login and a newer rotation of that grant. Caller holds the shared lock."""
+    from hermes_cli.auth import _save_private_json
+    if inherits_default_logins():
+        path.unlink(missing_ok=True)
+        return
+    if rejected is None or not path.is_file():
+        return
+    shared = json.loads(read_store_text(path))
+
+    def dead(copy: Any) -> bool:
+        return (isinstance(copy, dict) and same_nous_grant(copy, rejected)
+                and copy.get("refresh_token") == rejected.get("refresh_token"))
+    renewal = shared.get(_SHARED_RENEWAL_KEY)
+    if dead(shared):
+        # An account kept beside it takes its place, as that account's next refresh would do in an empty store.
+        kept = {**renewal, "_schema": 1, "updated_at": shared.get("updated_at")} if isinstance(
+            renewal, dict) and not dead(renewal) else None
+    elif dead(renewal):
+        kept = {key: value for key, value in shared.items() if key != _SHARED_RENEWAL_KEY}
+    else:
+        return
+    if kept is None:
+        path.unlink(missing_ok=True)
+    else:
+        _save_private_json(path, kept, sort_keys=True)
 
 
 def store_holds_login(store: dict[str, Any], provider_id: str, *, pool: bool = True) -> bool:

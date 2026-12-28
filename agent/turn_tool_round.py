@@ -44,6 +44,8 @@ class ToolRoundVerdict:
     _turn_exit_reason: Any
     truncated_tool_call_retries: Any
     current_turn_user_idx: Any
+    truncated_response_parts: Any = None
+    length_continue_retries: Any = 0
     result: Optional[dict[str, Any]] = None
 
 
@@ -54,12 +56,28 @@ def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: 
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
+def _reset_continuation_after_tool_recovery(
+    messages: Any, truncated_response_parts: Any, length_continue_retries: Any,
+) -> tuple[Any, Any]:
+    """Clear accumulated continuation fragments and unmark the continuation trail once
+    valid tool calls proceed to execution so a stale pre-tool preamble is never prepended
+    to the post-tool final answer (#177235)."""
+    if not (truncated_response_parts or length_continue_retries):
+        return truncated_response_parts, length_continue_retries
+    for frag in messages:
+        if isinstance(frag, dict):
+            frag.pop("_length_continuation_fragment", None)
+            frag.pop("_length_continuation_nudge", None)
+    return [], 0
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
     system_message: Any, active_system_prompt: Any, compression_attempts: Any,
     max_compression_attempts: Any, final_response: Any, failed: Any, _turn_exit_reason: Any,
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, turn_compaction_guard: Any,
+    truncated_response_parts: Any = None, length_continue_retries: Any = 0,
     _plugin_user_context: Any = "", _ext_prefetch_cache: Any = "",
 ) -> ToolRoundVerdict:
     """Execute one tool round in the exact original order. Persist-before-execute is a
@@ -74,7 +92,10 @@ def run_tool_round(
             active_system_prompt=active_system_prompt, compression_attempts=compression_attempts,
             final_response=final_response, failed=failed, _turn_exit_reason=_turn_exit_reason,
             truncated_tool_call_retries=truncated_tool_call_retries,
-            current_turn_user_idx=current_turn_user_idx, result=result,
+            current_turn_user_idx=current_turn_user_idx,
+            truncated_response_parts=truncated_response_parts,
+            length_continue_retries=length_continue_retries,
+            result=result,
         )
 
     if not agent.quiet_mode:
@@ -95,6 +116,10 @@ def run_tool_round(
         return _verdict("return", _tvv.result)
     if _tvv.action == "continue":
         return _verdict("continue")
+
+    truncated_response_parts, length_continue_retries = _reset_continuation_after_tool_recovery(
+        messages, truncated_response_parts, length_continue_retries
+    )
 
     # Normalize only this unpersisted turn. Each local bridge entry must pass
     # through the same scope, approvals, state and scheduling as a singleton.

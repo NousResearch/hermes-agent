@@ -317,6 +317,9 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     st.length_continue_retries += 1
     n = st.length_continue_retries
     _interim_content = getattr(assistant_message, "content", None)
+    _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
+    filled = st.window_filled
+    _will_continue = n < 4 and filled is None
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
@@ -324,15 +327,22 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
         append_message(messages, interim_msg)
-        st.truncated_response_parts.append((_interim_content, st.is_stub))
+        _part_content = _interim_content
+        if _will_continue and st.is_stub and _dropped_tools:
+            _stall_warn = getattr(st.response, "_stalled_tool_warning", None)
+            if isinstance(_stall_warn, str) and _stall_warn:
+                if _part_content.endswith(_stall_warn):
+                    _part_content = _part_content[: -len(_stall_warn)].strip()
+                elif _stall_warn in _part_content:
+                    _part_content = _part_content.replace(_stall_warn, "").strip()
+        if _part_content:
+            st.truncated_response_parts.append((_part_content, st.is_stub))
         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
             # This path skips the response intake: a real partial reply is the response boundary for
             # every correction its request carried, even if the continuation then stalls (EDGE-031).
             note_model_response(agent)
 
-    filled = st.window_filled
-    if n < 4 and filled is None:
-        _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
+    if _will_continue:
         if st.is_stub and _dropped_tools:
             agent._vprint(
                 f"{agent.log_prefix}↻ Stream interrupted mid "

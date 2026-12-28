@@ -423,12 +423,12 @@ function MarkdownImage({ alt, src, ...rest }: ComponentProps<'img'>) {
   )
 }
 
-const PreviewNoteContext = createContext<string | undefined>(undefined)
+const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string }>({})
 
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
 
-async function openLinkedNote(target: string, filePath?: string) {
-  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath))
+async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
+  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
 
   if (preview) {
     openPreview(preview)
@@ -439,7 +439,7 @@ async function openLinkedNote(target: string, filePath?: string) {
 // native; a blank window is denied by Electron), `#preview/…` → the preview
 // rail, `#fragment` → scroll this note (the hash must never reach the router).
 function MarkdownLink({ children, className, href, node: _node, ...rest }: ComponentProps<'a'> & { node?: unknown }) {
-  const filePath = useContext(PreviewNoteContext)
+  const { filePath, sessionId } = useContext(PreviewNoteContext)
   const raw = href?.trim() ?? ''
   const fileTarget = previewTargetFromMarkdownHref(raw)
   const linkClass = cn(MARKDOWN_LINK_CLASS, className)
@@ -467,7 +467,7 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
         event.stopPropagation()
 
         if (fileTarget) {
-          void openLinkedNote(fileTarget, filePath)
+          void openLinkedNote(fileTarget, filePath, sessionId)
 
           return
         }
@@ -509,11 +509,13 @@ const MARKDOWN_COMPONENTS = {
 const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPreviewFileLinks]
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
 
-export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
+export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
 
+  const note = useMemo(() => ({ filePath, sessionId }), [filePath, sessionId])
+
   return (
-    <PreviewNoteContext.Provider value={filePath}>
+    <PreviewNoteContext.Provider value={note}>
       <div
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
         data-preview-markdown=""
@@ -1674,7 +1676,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         {/* Find scope for ⌘F while this preview has focus (#174650). */}
         {mode === 'rendered' ? (
           <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
-            <MarkdownPreview filePath={filePath} text={state.text} />
+            <MarkdownPreview filePath={filePath} sessionId={sessionId} text={state.text} />
           </PreviewSelectAllScroller>
         ) : (
           // Source owns its select-all (with the full windowed buffer); diff

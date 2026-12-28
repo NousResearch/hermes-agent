@@ -67,16 +67,22 @@ def _withdraw_abandoned_prompts(session_key: str, cause: str) -> None:
     would drop them); a dispatch-owned background wait whose lease can still deliver prompts is not this
     turn's and stays, matching ``unregister_gateway_notify``."""
     from approval import clarify_gateway, gate
+    from approval.schedule_card import is_optional_card
     with gate._lock:
         # Retire ownership before the slot reopens. A plugin can ask a new question
         # without registering a replacement notifier, so the late worker must not clear it.
         gate._gateway_notify_cbs.pop(session_key, None)
         with suppress(Exception):
             clarify_gateway.clear_session(session_key)
+        withdrawn_required = False
         for entry in list(gate._gateway_queues.get(session_key, ())):
             request_id = entry.data.get("request_id")
             if request_id and (entry.owner is None or entry.owner.callback is None):
-                gate.withdraw_gateway_approval(session_key, request_id, cause)
+                withdrawn_required |= gate.withdraw_gateway_approval(session_key, request_id, cause) \
+                    and not is_optional_card(entry.data)
+        # The person may have meant the stopped request: ask which card before allowing a suggestion.
+        for entry in gate._gateway_queues.get(session_key, ()) if withdrawn_required else ():
+            entry.name_required = is_optional_card(entry.data)
 
 
 def _cancel_abandoned_tasks(owner, tasks, turn_ctx, runner) -> None:

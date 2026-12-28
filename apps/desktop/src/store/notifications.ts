@@ -513,6 +513,22 @@ export function notify(input: NotificationInput): string {
   return showNotification(input, input.kind === 'error' ? 'other' : null)
 }
 
+export function notifyAnsweredApproval(permanent: boolean) {
+  notify({
+    kind: 'info',
+    message: translateNow(permanent ? 'assistant.approval.permanentUnconfirmed' : 'assistant.approval.alreadyAnswered')
+  })
+}
+
+/** The question closed before the answer reached it; one notice per question, however many answers it held. */
+export function notifyClosedQuestion(requestId: string) {
+  notify({
+    id: `closed-question:${requestId}`,
+    kind: 'warning',
+    message: translateNow('assistant.clarify.alreadyClosed')
+  })
+}
+
 function showNotification(input: NotificationInput, errorCategory: ErrorToastCategory | null): string {
   const kind = input.kind ?? 'info'
 

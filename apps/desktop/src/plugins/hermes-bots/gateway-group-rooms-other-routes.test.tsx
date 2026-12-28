@@ -97,6 +97,25 @@ it('lists another gateway\'s rooms beside the active one\'s, same-name rooms as 
   ])
 })
 
+it('a relayed Webapp pop-out asks only its pinned gateway, never the hub it is served from', async () => {
+  const { host } = await import('@hermes/plugin-sdk')
+  const active = host.state.connectionId as ReturnType<typeof atom<null | string>>
+  active.set('studio')
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  window.history.replaceState(null, '', '?win=secondary&connectionId=studio&profile=default')
+
+  try {
+    renderGatewayRooms(() => {})
+    await screen.findByRole('button', { name: 'Studio, Garage' })
+    expect(profileRoutes).not.toHaveBeenCalled()
+    expect([...new Set(requestProfile.mock.calls.map(([target]) => target.connectionId))]).toEqual(['studio'])
+  } finally {
+    active.set('local')
+    delete window.document.documentElement.dataset.hermesDesktopHost
+    window.history.replaceState(null, '', window.location.pathname)
+  }
+})
+
 it('an unreachable gateway hides no other gateway\'s rooms and keeps its own last good list', async () => {
   renderGatewayRooms()
   await screen.findByRole('button', { name: 'Studio, Garage' })

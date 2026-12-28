@@ -1,6 +1,8 @@
-import { atom, computed } from 'nanostores'
-import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { atom, computed } from 'nanostores'
+
+import { settleLaunch } from './lib/launch'
 
 /*
  * Bootstrap state store — single source of truth for installer screens.
@@ -76,15 +78,37 @@ export const $mode = atom<AppMode>('install')
 export const $bootstrap = atom<BootstrapStateModel>(INITIAL)
 export const $logPath = atom<string | null>(null)
 export const $hermesHome = atom<string | null>(null)
+/// Welcome screen's "Run Hermes in the background at login" box; checked by default.
+export const $installGatewayService = atom<boolean>(true)
+
+/** What the gateway stage actually did with that box, for the success screen. */
+export type GatewayServiceOutcome = 'installed' | 'failed' | 'declined' | null
+export const $gatewayServiceOutcome = atom<GatewayServiceOutcome>(null)
+
+/** A gateway frame with a reason (install.sh/install.ps1: "gateway service not enabled") or a
+ * non-succeeded state means login start did not turn on, even though the install went on. */
+export function gatewayServiceOutcome(
+  wanted: boolean,
+  state: StageState,
+  reason?: string | null
+): GatewayServiceOutcome {
+  if (!wanted) {return 'declined'}
+
+  return state === 'succeeded' && !reason ? 'installed' : 'failed'
+}
 
 export const $progress = computed($bootstrap, (b) => {
   const total = b.stageOrder.length
-  if (total === 0) return { done: 0, total: 0, fraction: 0 }
+
+  if (total === 0) {return { done: 0, total: 0, fraction: 0 }}
   let done = 0
+
   for (const name of b.stageOrder) {
     const s = b.stages[name]?.state
-    if (s === 'succeeded' || s === 'skipped' || s === 'failed') done += 1
+
+    if (s === 'succeeded' || s === 'skipped' || s === 'failed') {done += 1}
   }
+
   return { done, total, fraction: done / total }
 })
 
@@ -99,7 +123,9 @@ function withStageState(
   error?: string
 ): BootstrapStateModel {
   const existing = cur.stages[name]
-  if (!existing) return cur
+
+  if (!existing) {return cur}
+
   return {
     ...cur,
     stages: {
@@ -131,6 +157,8 @@ interface BootstrapStageEvent {
   name: string
   state: StageState
   durationMs?: number
+  /** The stage's JSON frame, on terminal states (src-tauri/src/events.rs StageResultPayload). */
+  result?: { ok: boolean; skipped?: boolean; reason?: string | null } | null
   error?: string
 }
 
@@ -163,18 +191,21 @@ type BootstrapEvent =
 let unlisten: UnlistenFn | null = null
 
 export async function initialize(): Promise<void> {
-  if (unlisten) return
+  if (unlisten) {return}
 
   // Dev-only isolated preview (see runFakeBoot): drive the screens in a plain
   // browser, no Tauri backend, no real install.
   const fake = fakeMode()
+
   if (fake) {
     unlisten = () => {}
     $logPath.set('~/.hermes/logs/bootstrap-installer.log')
     $hermesHome.set('~/.hermes')
     $mode.set(fake === 'update' ? 'update' : 'install')
+
     // Update auto-runs (it's a hand-off); install/failure wait for the welcome click.
-    if (fake === 'update') void runFakeBoot('update')
+    if (fake === 'update') {void runFakeBoot('update')}
+
     return
   }
 
@@ -185,6 +216,7 @@ export async function initialize(): Promise<void> {
       invoke<string>('get_hermes_home'),
       invoke<AppMode>('get_mode')
     ])
+
     $logPath.set(logPath)
     $hermesHome.set(hermesHome)
     $mode.set(mode)
@@ -195,14 +227,17 @@ export async function initialize(): Promise<void> {
   unlisten = await listen<BootstrapEvent>('bootstrap', (event) => {
     const payload = event.payload
     const cur = $bootstrap.get()
+
     switch (payload.type) {
       case 'manifest': {
         const stages: Record<string, StageRecord> = {}
         const order: string[] = []
+
         for (const s of payload.stages) {
           stages[s.name] = { info: s, state: null }
           order.push(s.name)
         }
+
         $bootstrap.set({
           ...cur,
           status: 'running',
@@ -214,27 +249,42 @@ export async function initialize(): Promise<void> {
           error: null,
           logs: []
         })
+        $gatewayServiceOutcome.set(null)
         $route.set('progress')
+
         break
       }
+
       case 'stage': {
         if (!cur.stages[payload.name]) {
           console.warn('stage event for unknown stage', payload.name)
+
           break
         }
+
         $bootstrap.set(
           withStageState(cur, payload.name, payload.state, payload.durationMs, payload.error)
         )
+
+        if (payload.name === 'gateway' && payload.state !== 'running') {
+          $gatewayServiceOutcome.set(
+            gatewayServiceOutcome($installGatewayService.get(), payload.state, payload.result?.reason)
+          )
+        }
+
         break
       }
+
       case 'log': {
         const logs = [...cur.logs, { stage: payload.stage, line: payload.line, stream: payload.stream }]
         // Keep the rolling buffer bounded so the UI doesn't get OOM'd
         // during a long install (playwright chromium download is ~10k lines).
         const trimmed = logs.length > 2000 ? logs.slice(-2000) : logs
         $bootstrap.set({ ...cur, logs: trimmed })
+
         break
       }
+
       case 'complete':
         $bootstrap.set({
           ...cur,
@@ -242,6 +292,7 @@ export async function initialize(): Promise<void> {
           installRoot: payload.installRoot,
           currentStage: null
         })
+
         // Install: show the "launch Hermes" success screen. Update: this is a
         // hand-off — the installer relaunches the desktop and exits within a
         // few hundred ms, so routing to success just flashes that screen
@@ -249,7 +300,9 @@ export async function initialize(): Promise<void> {
         if ($mode.get() !== 'update') {
           $route.set('success')
         }
+
         break
+
       case 'failed':
         $bootstrap.set({
           ...cur,
@@ -258,6 +311,7 @@ export async function initialize(): Promise<void> {
           currentStage: null
         })
         $route.set('failure')
+
         break
     }
   })
@@ -276,10 +330,13 @@ export async function initialize(): Promise<void> {
 
 export async function startInstall(opts?: { branch?: string }): Promise<void> {
   const fake = fakeMode()
+
   if (fake) {
     void runFakeBoot(fake === 'failure' ? 'failure' : 'install')
+
     return
   }
+
   // Reset before kicking off so a retry from the failure screen clears
   // the previous run's state.
   $bootstrap.set(INITIAL)
@@ -289,7 +346,8 @@ export async function startInstall(opts?: { branch?: string }): Promise<void> {
       commit: null,
       branch: opts?.branch ?? null,
       include_desktop: true,
-      hermes_home: null
+      hermes_home: null,
+      install_gateway_service: $installGatewayService.get()
     }
   })
 }
@@ -297,8 +355,10 @@ export async function startInstall(opts?: { branch?: string }): Promise<void> {
 export async function startUpdate(): Promise<void> {
   if (fakeMode()) {
     void runFakeBoot('update')
+
     return
   }
+
   // Update is driven by the desktop handing off (Hermes-Setup.exe --update);
   // there's no welcome click. Reset + jump straight to progress, then let the
   // Rust side stream the synthetic update manifest.
@@ -310,20 +370,25 @@ export async function startUpdate(): Promise<void> {
 export async function cancelInstall(): Promise<void> {
   if (fakeMode()) {
     fakeCancelled = true
+
     return
   }
+
   await invoke('cancel_bootstrap')
 }
 
 export async function launchHermesDesktop(): Promise<void> {
-  if (fakeMode()) throw new Error('Preview mode — launching is disabled.')
+  if (fakeMode()) {throw new Error('Preview mode — launching is disabled.')}
   const installRoot = $bootstrap.get().installRoot
-  if (!installRoot) throw new Error('no install root')
-  await invoke('launch_hermes_desktop', { installRoot })
+
+  if (!installRoot) {throw new Error('no install root')}
+
+  // Bounded so the Launch button always settles: see lib/launch.ts.
+  await settleLaunch(() => invoke('launch_hermes_desktop', { installRoot }))
 }
 
 export async function openLogDir(): Promise<void> {
-  if (fakeMode()) return
+  if (fakeMode()) {return}
   await invoke('open_log_dir')
 }
 
@@ -331,7 +396,7 @@ export async function openLogDir(): Promise<void> {
 // Dev-only isolated preview ("fake boot")
 //
 // Synthesises the manifest + stage/log events Rust normally streams, so the
-// whole reskin can be reviewed in a plain browser (`npm run dev`):
+// whole reskin can be reviewed in a plain browser (`pnpm run dev`):
 //   ?fake=install   welcome → [ INSTALL ] → success
 //   ?fake=update    auto-runs the granular update flow
 //   ?fake=failure   install that fails partway
@@ -341,8 +406,9 @@ export async function openLogDir(): Promise<void> {
 type FakeMode = 'install' | 'update' | 'failure'
 
 function fakeMode(): FakeMode | null {
-  if (!import.meta.env.DEV || typeof window === 'undefined') return null
+  if (!import.meta.env.DEV || typeof window === 'undefined') {return null}
   const v = new URLSearchParams(window.location.search).get('fake')
+
   return v === 'install' || v === 'update' || v === 'failure' ? v : null
 }
 
@@ -383,15 +449,18 @@ const fakeFail = (error: string) =>
   $bootstrap.set({ ...$bootstrap.get(), status: 'failed', error, currentStage: null })
 
 async function runFakeBoot(kind: FakeMode): Promise<void> {
-  if (fakeRunning) return
+  if (fakeRunning) {return}
   fakeRunning = true
   fakeCancelled = false
+
   try {
     const stages = kind === 'update' ? FAKE_UPDATE_STAGES : FAKE_INSTALL_STAGES
+
     const cancelled = () => {
-      if (!fakeCancelled) return false
+      if (!fakeCancelled) {return false}
       fakeFail(kind === 'update' ? 'Update cancelled.' : 'Install cancelled.')
       $route.set('failure')
+
       return true
     }
 
@@ -412,14 +481,16 @@ async function runFakeBoot(kind: FakeMode): Promise<void> {
     const failAt = kind === 'failure' ? stages[Math.floor(stages.length / 2)]?.name : null
 
     for (const s of stages) {
-      if (cancelled()) return
+      if (cancelled()) {return}
       fakeStage(s.name, 'running')
 
       const durationMs = 700 + Math.floor(Math.random() * 2200)
       const lines = Math.max(2, Math.round(durationMs / 450))
+
       for (let l = 0; l < lines; l++) {
         await sleep(durationMs / lines)
-        if (cancelled()) return
+
+        if (cancelled()) {return}
         fakeLog(s.name, `[${s.name}] ${s.title.toLowerCase()} — step ${l + 1}/${lines}…`)
       }
 
@@ -427,15 +498,19 @@ async function runFakeBoot(kind: FakeMode): Promise<void> {
         fakeStage(s.name, 'failed', durationMs, 'Simulated failure for preview.')
         fakeFail('Simulated failure for preview (fake boot).')
         $route.set('failure')
+
         return
       }
+
       fakeStage(s.name, 'succeeded', durationMs)
     }
 
     $bootstrap.set({ ...$bootstrap.get(), status: 'completed', currentStage: null })
+    $gatewayServiceOutcome.set($installGatewayService.get() ? 'installed' : 'declined')
+
     // Install lands on success; update stays on progress (the real updater
     // relaunches the desktop and exits from there).
-    if (kind !== 'update') $route.set('success')
+    if (kind !== 'update') {$route.set('success')}
   } finally {
     fakeRunning = false
   }

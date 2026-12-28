@@ -1,0 +1,35 @@
+name: Set up native Windows ARM64 build dependencies
+description: Prepare MSVC, SDK, Clang, Rust and static OpenSSL through the shared PowerShell installer.
+inputs:
+  save-cache:
+    description: Save the OpenSSL cache on a miss. setup-pm passes its save-python-cache, so pull requests only restore.
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Restore ARM64 OpenSSL development files
+      id: openssl
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Cache libraries and headers only, not a vcpkg checkout or machine state.
+        path: C:\vcpkg\installed\arm64-windows-static-md
+        key: windows-build-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/windows-build-deps.ps1', 'scripts/build/windows-deps.ps1') }}
+
+    - name: Initialize the native build environment
+      shell: powershell
+      env:
+        _WINDOWS_BUILD_ACTION: ${{ github.action_path }}
+      run: |
+        & "$env:_WINDOWS_BUILD_ACTION/../../../scripts/build/windows-deps.ps1" `
+          -StateRoot "$env:RUNNER_TEMP/windows-build-deps" `
+          -OpenSSLRoot 'C:\vcpkg' `
+          -GithubEnv $env:GITHUB_ENV -GithubPath $env:GITHUB_PATH
+
+    # Saved as soon as the installer has filled it, before any caller step can write there.
+    - name: Save ARM64 OpenSSL development files
+      if: inputs.save-cache == 'true' && steps.openssl.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: C:\vcpkg\installed\arm64-windows-static-md
+        key: ${{ steps.openssl.outputs.cache-primary-key }}

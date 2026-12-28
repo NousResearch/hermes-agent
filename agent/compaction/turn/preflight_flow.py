@@ -645,6 +645,9 @@ def _run_preflight_passes(
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent import turn_context as _tc
 
+    from agent.compaction.turn.grace import proposal
+    if proposal(agent, _preflight_tokens, out.messages):
+        return
     if defer_for_running_prepared(agent, out.messages, _preflight_tokens):
         _turn_context_logger.info(
             "Preflight compression deferred: matching prepared pass still running and request fits "
@@ -1241,6 +1244,9 @@ def compress_after_tool_results(
         and not turn_compaction_guard.admits_skip(agent, _real_tokens)
         and _compressor.should_compress(_real_tokens)
     ):
+        from agent.compaction.turn.grace import proposal
+        if proposal(agent, _real_tokens, messages):
+            return _verdict(False)
         if defer_for_running_prepared(agent, messages, _real_tokens):
             return _verdict(False)
         _projected = _project_instead_of_summary(
@@ -1668,13 +1674,16 @@ def run_preflight_gate(
             f"{_last_preflight_pressure:,}",
             f"{request_pressure_tokens:,}",
         )
+    from agent.compaction.turn.grace import admit, spent
+    if admit(agent, replay_guard, v, request_pressure_tokens, recovering or _provider_overflow_preflight):
+        return v
     verdict = run_preflight_compression(
         agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
         provider_overflow_preflight=_provider_overflow_preflight,
         # An anchored figure is real usage + delta: never deferred. Only a whole-context rough
         # estimate waits for the provider's count.
         defer_preflight=(
-            (lambda _t: False) if getattr(agent, "_request_pressure_anchored", False) or recovering
+            (lambda _t: False) if getattr(agent, "_request_pressure_anchored", False) or recovering or spent(agent)
             else getattr(_compressor, "should_defer_preflight_to_real_usage", lambda _t: False)
         ),
         moa_prepared_request=_moa_prepared_request, system_message=system_message,

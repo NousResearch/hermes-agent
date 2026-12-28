@@ -215,7 +215,7 @@ def test_installer_and_cli_preserve_the_three_native_modes(tmp_path, monkeypatch
         assert config.load_config()["compression"][key] == expected
 
 
-def _offline_responses(monkeypatch, *, reject=False):
+def _offline_responses(monkeypatch, *, reject=False, on_request=None):
     import httpx
     import json
 
@@ -225,6 +225,10 @@ def _offline_responses(monkeypatch, *, reject=False):
         assert request.url.path.endswith("/responses")
         body = json.loads(request.content)
         requests.append(body)
+        outcome = on_request(body) if on_request else None
+        if isinstance(outcome, httpx.Response):
+            outcome.request = request
+            return outcome
         if reject == "encrypted" and len(requests) == 1:
             return httpx.Response(400, request=request, json={"error": {
                 "type": "invalid_request_error", "code": "invalid_encrypted_content",
@@ -236,13 +240,14 @@ def _offline_responses(monkeypatch, *, reject=False):
                    "content": [{"type": "output_text", "text": "OK", "annotations": []}]}]
         event = {"type": "response.completed", "sequence_number": 1, "response": {
             "id": "resp_1", "object": "response", "created_at": 1, "status": "completed",
-            "output": output, "model": body["model"]}}
+            "output": output, "model": body["model"], **(outcome or {})}}
         return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
                               content="".join("data: " + json.dumps(e) + "\n\n" for e in [
                                   {"type": "response.output_text.delta", "delta": "OK", "item_id": "msg_1",
                                    "output_index": 0, "content_index": 0, "sequence_number": 0},
-                                  {"type": "response.output_item.done", "item": output[0], "output_index": 0,
-                                   "sequence_number": 1}, {**event, "sequence_number": 2}]))
+                                  *({"type": "response.output_item.done", "item": item, "output_index": i,
+                                     "sequence_number": i + 1} for i, item in enumerate(event["response"]["output"])),
+                                  {**event, "sequence_number": len(event["response"]["output"]) + 1}]))
 
     monkeypatch.setattr(httpx.Client, "send", send)
     return requests
@@ -386,3 +391,114 @@ def test_recovery_warning_allows_a_new_turn_in_the_same_session(tmp_path, monkey
     wire = requests[0]["input"]
     assert str(wire).count("CLARIFIED_ASK") == 1 and "CLARIFIED_ASK" in str(wire[-1])
     assert str(wire).count("BLOCKED_ASK") <= 1
+
+
+@pytest.mark.parametrize("outcome", ["absent", "reject", "checkpoint", "timeout"])
+def test_automatic_native_gets_one_wire_attempt_before_local(tmp_path, monkeypatch, outcome):
+    import httpx
+    from agent import context_compressor
+    from run_agent import AIAgent
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("compression:\n  threshold: 0.5\n", encoding="utf-8")
+    agent = AIAgent(
+        model="gpt-6.3-astra", provider="openai-codex", api_mode="codex_responses",
+        base_url=_CODEX, api_key="test-key", quiet_mode=True, skip_context_files=True,
+        skip_memory=True, enabled_toolsets=[],
+    )
+    agent.context_compressor.context_length = 128000
+    threshold = agent.context_compressor.threshold_tokens
+    events = []
+
+    def summarize(**kwargs):
+        events.append("local")
+        msg = SimpleNamespace(content="## Completed Actions\nArchived the earlier review. " * 10)
+        return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")])
+
+    def respond(body):
+        events.append("wire")
+        if len(events) == 2 and outcome == "timeout":
+            raise httpx.ReadTimeout("provider timed out")
+        if len(events) == 2 and outcome == "reject":
+            return httpx.Response(400, json={"error": {
+                "type": "invalid_request_error", "message": "Unknown parameter: 'context_management'"}})
+        prompt = threshold - 500 if len(events) == 1 else threshold + 1000
+        if len(events) > 2:
+            prompt = 18000
+        result = {"usage": {"input_tokens": prompt, "output_tokens": 2, "total_tokens": prompt + 2}}
+        if len(events) == 2 and outcome == "checkpoint":
+            result["output"] = [{"type": "compaction", "id": "cmp_new", "encrypted_content": "sealed"},
+                                {"type": "message", "role": "assistant", "id": "msg_1", "status": "completed",
+                                 "content": [{"type": "output_text", "text": "OK", "annotations": []}]}]
+        return result
+
+    monkeypatch.setattr(context_compressor, "call_llm", summarize)
+    requests = _offline_responses(monkeypatch, on_request=respond)
+    history = [m for i in range(30) for m in (
+        {"role": "user", "content": f"review {i}"},
+        {"role": "assistant", "content": f"report {i}" + " abc" * 900},
+    )]
+    first = agent.run_conversation("SEED", conversation_history=history)
+    assert events == ["wire"] and agent.context_compressor.last_real_prompt_tokens == threshold - 500
+    second = agent.run_conversation("NEW_ASK" + " abc" * 1500, conversation_history=first["messages"])
+    assert events[:2] == ["wire", "wire"]
+    assert requests[1]["context_management"] == requests[0]["context_management"]
+    assert str(requests[1]["input"]).count("NEW_ASK") == 1
+    assert second["final_response"] == "OK"
+    if outcome not in ("reject", "timeout"):
+        if outcome == "checkpoint":
+            assert "sealed" in str(second["messages"])
+        third = agent.run_conversation("FOLLOW_UP", conversation_history=second["messages"])
+        assert third["final_response"] == "OK"
+    if outcome == "checkpoint":
+        assert events == ["wire"] * 3
+        assert requests[-1]["input"][0]["type"] == "compaction"
+    else:
+        assert events == ["wire", "wire", "local", "wire"]
+        assert ("context_management" in requests[-1]) == (outcome != "reject")
+
+
+def test_native_grace_requires_real_growth_and_final_wire_room(tmp_path, monkeypatch):
+    from agent.compaction.context_accounting import capture_usage_anchor
+    from agent.compaction.turn.grace import proposal
+    from agent.compaction.modes.native import resolve_compact_threshold
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    cc = agent.context_compressor
+    cc.context_length = 900000
+    cc.threshold_tokens = 540000
+    assert proposal(agent, 540001, []) is None  # explicit native threshold
+    agent.codex_responses_compact_threshold = None
+    assert proposal(agent, 539999, []) is None
+    offer = proposal(agent, 540000, [])
+    assert offer.limit == 594000
+    assert offer.server_trigger == resolve_compact_threshold(None, 540000) == 531808
+    assert proposal(agent, offer.limit, [])
+    assert proposal(agent, offer.limit + 1, []) is None
+    body = {"model": agent.model, "input": [{"role": "user", "content": "small"}],
+            "context_management": [{"type": "compaction", "compact_threshold": offer.server_trigger}]}
+    assert offer.admits(agent, body, 358976)
+    assert not offer.admits(agent, body, 358977)
+    assert not offer.admits(agent, {**body, "tools": [{"description": "中" * 800000}]}, 4096)
+    assert not offer.admits(agent, {**body, "context_management": None}, 4096)
+    assert not offer.admits(agent, {**body, "model": "different"}, 4096)
+    rows = [{"role": "user", "content": "inspect"}]
+    agent._usage_anchor = capture_usage_anchor(535000, 70000, rows)
+    rows.extend([{"role": "assistant", "content": "working"}, {"role": "tool", "content": "large" * 50000}])
+    from agent.compaction.context_accounting import anchored_context_tokens
+    pressure = anchored_context_tokens(rows, agent._usage_anchor)
+    assert pressure > offer.limit and proposal(agent, pressure, rows)
+    assert proposal(agent, pressure, rows[:-1]) is None
+    cc.threshold_tokens_cap = 540000
+    assert proposal(agent, 540000, []) is None
+    cc.threshold_tokens_cap = None
+    agent.compression_checkpoint_required = True
+    assert proposal(agent, 540000, []) is None
+    agent.compression_checkpoint_required = False
+    agent._interrupt_requested = True
+    assert proposal(agent, 540000, []) is None
+    agent._interrupt_requested = False
+    cc.context_length = 0
+    assert not offer.admits(agent, body, 4096)
+    agent.api_mode = "codex_app_server"
+    assert proposal(agent, 540000, []) is None

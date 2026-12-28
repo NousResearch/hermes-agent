@@ -281,7 +281,8 @@ def defer_for_running_prepared(
     and the request fits the model window (reusing ``request_exceeds_model_window`` and
     arming ``_deferred_prepared_pass`` so ``build_request_payload`` re-validates the full
     assembled wire request via ``deferred_request_fits`` before any send side effect)."""
-    if provider_overflow:
+    from agent.compaction.turn.grace import spent
+    if provider_overflow or spent(agent):
         return False
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "prepared_compaction", None)

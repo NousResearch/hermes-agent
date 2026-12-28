@@ -15,7 +15,7 @@ from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
 from agent.compaction import replay
-from agent.compaction.turn.replay import ReplayGuard, original_rows
+from agent.compaction.turn.replay import PlaintextPressure, ReplayGuard, original_rows
 from agent.compaction.modes.prepared import has_deferred_prepared_guard, note_output_reserve
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
@@ -210,6 +210,13 @@ def build_request_payload(
             note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
         if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
             raise RequestDeferred(agent.session_id)
+    from agent.compaction.turn.grace import spent
+    if replay_guard is not None and (replay_guard.grace is not None or spent(agent)):
+        try:
+            replay_guard.check_grace(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs))
+        except PlaintextPressure:
+            agent._ephemeral_max_output_tokens = one_shot_cap
+            raise
     if replay_guard is not None and replay_guard.tracked:
         replay_guard.check(agent, sent_body(api_kwargs), _output_reserve(agent, api_kwargs))
     from agent.prompt_cache_clock import record_attempt_sent

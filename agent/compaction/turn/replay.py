@@ -6,6 +6,7 @@ import logging
 
 from agent.compaction import replay
 from agent.i18n import t
+from agent.compaction.turn.grace import NativeGrace
 from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction.persistence.locks import request_exceeds_model_window
 from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index
@@ -67,6 +68,7 @@ def restore_user_after_reference_handoff(messages: list[dict], staged) -> bool:
 class ReplayGuard:
     # Remember a checkpoint across error recovery, which may remove the last
     # sidecar before the inner retry loop builds the new route's payload.
+    grace: NativeGrace | None = None
     tracked: bool = False
     plaintext: bool = False
     pressure: int = 0
@@ -89,6 +91,18 @@ class ReplayGuard:
             for row in messages[root + 1:]
         ):
             raise replay.ReferenceOnly("notice without continuation")
+
+    def check_grace(self, agent, body: dict, reserve: int) -> None:
+        from agent.compaction.turn.grace import fits, spent, wire_tokens
+
+        if self.grace is not None:
+            if not self.grace.admits(agent, body, reserve):
+                raise PlaintextPressure(max(self.grace.pressure, wire_tokens(body)))
+        elif spent(agent) and agent.api_mode == "codex_responses":
+            # A local no-op must not turn a failed fit check into an unsafe send.
+            tokens = wire_tokens(body)
+            if not fits(agent, tokens, reserve):
+                raise PlaintextPressure(tokens + max(reserve, 4096) + 1024)
 
     def check(self, agent, body: dict, reserve: int) -> None:
         from agent.model_metadata import estimate_request_tokens_rough, estimate_tokens_rough

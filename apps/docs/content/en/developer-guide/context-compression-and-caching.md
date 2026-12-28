@@ -566,6 +566,21 @@ usable local trigger exists, automatic mode uses 200,000. The provider minimum
 is 1,024 tokens, so an unusually small local trigger at or below that floor
 cannot preserve strict native first ordering.
 
+With an automatic native threshold, the stock compressor can let one ordinary
+Responses request cross the local trigger. The allowance is 10% of that trigger
+(54,000 at 60% of a 900,000-token input window). If a larger batch of messages
+or tool results crosses the trigger from a verified usage anchor, that batch
+can qualify too. Neither trigger moves. The final request must still carry the
+expected `context_management` on the same route and fit the known window,
+including instructions, tools, media, at least 4,096 output tokens and a
+1,024-token margin. These are estimates, not a provider token count.
+
+This is a one-attempt allowance on the live agent, not a timer or an extra
+call. Hermes reprices checkpoint replay; persistent pressure and retries go
+back through local preflight. Explicit token caps, an explicit native threshold,
+manual compression, provider overflow recovery and app-server threads do not
+use this allowance.
+
 ### Computed Values (for a 200K context model at defaults)
 
 ```

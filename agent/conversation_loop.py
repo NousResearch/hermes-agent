@@ -1565,7 +1565,14 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
+    attempted_grace = False
     while s.retry_count < s.max_retries:
+        if attempted_grace:
+            # A provider retry normally reuses assembled messages. Return to
+            # the local gate first; this session has spent its native chance.
+            s._retry.restart_with_rebuilt_messages = True
+            return None
+        attempted_grace = s.replay_guard.grace is not None
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
             return _ng.result
@@ -1573,8 +1580,12 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return None
         try:
             _run_phase(build_api_request, agent, s)
-            if _run_phase(perform_api_call, agent, s).action == "break":
-                return None
+            agent._native_grace_in_flight = attempted_grace
+            try:
+                if _run_phase(perform_api_call, agent, s).action == "break":
+                    return None
+            finally:
+                agent._native_grace_in_flight = False
             _rc = _run_phase(check_api_response, agent, s)
             if _rc.action == "return":
                 return _rc.result

@@ -703,7 +703,8 @@ def replace_messages_in_transaction(holder: StoreHolder, conn, session_id: str, 
         kept_tool_calls = sum(_tool_calls_len(row[4], scalar=1) for row in live[:kept])
         if kept < len(live):
             anchor_id = live[kept][0]
-            retire_pre_compaction_rows(conn, session_id, anchor_id)
+            if len(messages) <= kept + 1:  # an edited prompt at most: no later turn comes back
+                retire_pre_compaction_rows(conn, session_id, anchor_id)
             # FTS triggers don't fire on `active`: replaced turns stay searchable (include_inactive=True).
             conn.execute("UPDATE messages SET active = 0 WHERE session_id = ? AND active = 1 AND id >= ?",
                          (session_id, anchor_id))

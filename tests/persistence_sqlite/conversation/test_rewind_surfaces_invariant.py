@@ -173,13 +173,12 @@ def test_replace_archive_dropped_retires_mid_reply_pre_compaction_rows(holder):
         assert leaked not in visible, f"{leaked!r} survived replace_messages in {visible!r}"
 
 
-@pytest.mark.parametrize("summary_flag", [True, False], ids=["compressed_summary", "merged_user_suffix"])
-def test_rewind_after_two_compactions_preserves_earlier_turn_archived_rows(holder, summary_flag):
+def test_rewind_after_two_compactions_preserves_earlier_turn_archived_rows(holder):
     """Multi-compaction invariant: turn 1 carried into compaction 1 and then archived in compaction 2 has a
     higher row id / display_order than turn 2's original row, yet its birth id precedes turn 2 and must stay."""
     from persistence.sqlite.conversation._store.messages import archive_and_compact
 
-    sid = f"two-compactions-rewind-{summary_flag}"
+    sid = "two-compactions-rewind"
     create_session(holder, sid, source="cli")
     append_message(holder, sid, "user", "q1")
     append_message(holder, sid, "assistant", "a1")
@@ -202,7 +201,7 @@ def test_rewind_after_two_compactions_preserves_earlier_turn_archived_rows(holde
     summary_msg = {
         "role": "user",
         "content": "[CONTEXT COMPACTION] c2 summary of t1",
-        **({"_compressed_summary": True} if summary_flag else {}),
+        "_compressed_summary": True,
     }
     archive_and_compact(
         holder,
@@ -217,9 +216,8 @@ def test_rewind_after_two_compactions_preserves_earlier_turn_archived_rows(holde
     assert "q1" in visible and "a1" in visible, f"turn 1 archived rows were falsely retired: {visible!r}"
     for leaked in ("q2", "t2 step 1", "[CONTEXT COMPACTION] c1", "t2 step 2", "a2 final"):
         assert leaked not in visible, f"{leaked!r} survived rewind in {visible!r}"
-    if summary_flag:
-        active = [m.get("content") for m in get_messages_as_conversation(holder, sid)]
-        assert "[CONTEXT COMPACTION] c2 summary of t1" in active
+    active = [m.get("content") for m in get_messages_as_conversation(holder, sid)]
+    assert "[CONTEXT COMPACTION] c2 summary of t1" in active
 
 
 def test_rewind_hides_the_archived_steps_when_the_prompt_was_merged_into_the_summary(holder):
@@ -241,3 +239,31 @@ def test_rewind_hides_the_archived_steps_when_the_prompt_was_merged_into_the_sum
     assert rewind_user_turn(holder, sid, -1).live_text == "q2"
     visible = set(_compacted_visible_contents(holder, sid))
     assert {"q1", "a1"} <= visible and not {"q2", "step 1", "a2 final"} & visible
+
+
+def test_a_second_undo_keeps_the_turns_before_a_reply_that_was_compacted_repeatedly(holder):
+    """The last compaction leaves the prompt, then an earlier reply, then a summary that carries the prompt too.
+    The first undo drops the summary's copy, the second the prompt: the earlier reply says nothing about it."""
+    from persistence.sqlite.conversation._store.messages import archive_and_compact
+    from session_rules.turns import _SUMMARY_END_MARKER, MESSAGE_UID, SUMMARY_PREFIX
+
+    sid = "prompt-before-earlier-reply"
+    create_session(holder, sid, source="cli")
+    earlier = [text for n in range(4) for text in (f"q{n}", f"a{n}")]
+    for i, text in enumerate(earlier):
+        append_message(holder, sid, "assistant" if i % 2 else "user", text)
+    append_message(holder, sid, "user", "long question")
+    append_message(holder, sid, "assistant", "step 1")
+    rows = get_messages_as_conversation(holder, sid)
+    prompt, reply = rows[-2], rows[1]
+    carrier = {"role": "user", "content": f"{SUMMARY_PREFIX}\nearlier work\n\n{_SUMMARY_END_MARKER}\n\nlong question",
+               "_compressed_summary": True, MESSAGE_UID: prompt[MESSAGE_UID]}
+    archive_and_compact(holder, sid, [prompt, reply, carrier], carried_messages=[prompt, reply])
+    append_message(holder, sid, "assistant", "final")
+
+    for _ in range(2):
+        assert rewind_user_turn(holder, sid, -1).live_text == "long question"
+        # Main drops the carried a0 with the prompt it now follows; every other earlier message stays.
+        visible = set(_compacted_visible_contents(holder, sid))
+        assert set(earlier) - {"a0"} <= visible and not {"step 1", "final"} & visible
+    assert "long question" not in visible

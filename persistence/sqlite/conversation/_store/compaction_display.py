@@ -195,33 +195,32 @@ def rewind_repaired_replies(conn, session_id: str, target_id: int) -> None:
 
 
 def retire_pre_compaction_rows(conn, session_id: str, target_row_id: int) -> None:
-    """Hide the archived rows of a turn that is about to be dropped from *target_row_id* on, and of later turns.
+    """Hide the archived rows of the turn that is about to be dropped from *target_row_id* on, and of later turns.
 
-    A mid-reply compaction archives the reply's first steps and carries the prompt forward at a higher row id,
-    on its own or merged into the summary. A row belongs where its message was first stored (the lowest id of
-    its uid): an earlier turn can be archived again after the dropped prompt. Call before the suffix goes inactive.
+    A mid-reply compaction archives the reply's first steps and carries the prompt forward at a higher row id, on
+    its own or merged into the summary. Only that prompt says where the turn began, by the lowest id of its uid:
+    compaction can also carry an earlier turn's message to a place after it. Without one, nothing is hidden: a
+    leftover step is better than a lost turn. Call before the suffix goes inactive.
     """
-    uids: list[str] = []
-    first_id = target_row_id
-    for row in conn.execute(
-            "SELECT id, display_order, message_uid, absorbed_message_uids, _compressed_summary FROM messages "
-            "WHERE session_id = ? AND active = 1 AND id >= ?", (session_id, target_row_id)):
-        own, *absorbed = _reply_uids(row)
-        uids += absorbed
-        # A summary's own place is that of the text it replaced; only the prompt merged into it is dropped.
-        if not row["_compressed_summary"]:
-            uids.append(own)
-            first_id = min(first_id, row["display_order"] or row["id"])
-    earliest = conn.execute(
-        "SELECT MIN(id) FROM messages WHERE session_id = ? AND message_uid IN (SELECT value FROM json_each(?))",
-        (session_id, json.dumps([uid for uid in uids if uid]))).fetchone()[0]
+    target = conn.execute("SELECT message_uid, absorbed_message_uids, _compressed_summary FROM messages "
+                          "WHERE id = ? AND role = 'user'", (target_row_id,)).fetchone()
+    if target is None:
+        return
+    prompts = [row[0] for row in conn.execute(
+        "SELECT MIN(id) FROM messages WHERE session_id = ? AND role = 'user' AND _compressed_summary = 0 "
+        "AND message_uid IN (SELECT value FROM json_each(?)) GROUP BY message_uid",
+        (session_id, json.dumps([uid for uid in _reply_uids(target) if uid])))]
+    if not prompts:
+        return
+    # A row joined from several unanswered prompts goes whole; a summary can name an earlier turn's prompt too.
+    began = max(prompts) if target["_compressed_summary"] else min(prompts)
     conn.execute(
         "UPDATE messages SET compacted = 0 WHERE session_id = ? AND active = 0 AND compacted = 1 "
         "AND NOT EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = messages.session_id "
         "AND kept.active = 1 AND kept.id < ? AND kept.message_uid = messages.message_uid) "
-        "AND COALESCE((SELECT MIN(first.id) FROM messages first WHERE first.session_id = messages.session_id "
-        "AND first.message_uid = messages.message_uid), display_order, id) >= ?",
-        (session_id, target_row_id, min(first_id, earliest or first_id)))
+        "AND (SELECT MIN(first.id) FROM messages first WHERE first.session_id = messages.session_id "
+        "AND first.message_uid = messages.message_uid AND first.message_uid != '') >= ?",
+        (session_id, target_row_id, began))
 
 
 def joined_replies(conn, session_id: str) -> dict[int, list[int]]:

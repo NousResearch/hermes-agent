@@ -18,7 +18,7 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
-import { $connection, setMessages } from '@/store/session'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { useComposerActions } from '../../hooks/use-composer-actions'
@@ -969,26 +969,6 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     expect(globalThis.document.activeElement).not.toBe(draft.editorRef.current)
     act(() => draft.focusInput())
     expect(globalThis.document.activeElement).toBe(draft.editorRef.current)
-  })
-
-  it('focuses a fresh draft on touch only when there is no transcript to read', () => {
-    const { rerender } = render(<TouchDraft sessionId="touch-focus" />)
-    const workingKey = rotateFreshDraftKey()
-    const emptyKey = rotateFreshDraftKey()
-    try {
-      setMessages([{ id: 'first', parts: [{ type: 'text', text: 'first message' }], role: 'user' }])
-      rerender(<TouchDraft sessionId={workingKey} />)
-      expect.soft(globalThis.document.activeElement).not.toBe(draft.editorRef.current)
-
-      draft.editorRef.current?.blur()
-      setMessages([])
-      rerender(<TouchDraft sessionId={emptyKey} />)
-      expect(globalThis.document.activeElement).toBe(draft.editorRef.current)
-    } finally {
-      setMessages([])
-      clearSessionDraft(workingKey)
-      clearSessionDraft(emptyKey)
-    }
   })
 
   it('restores a switched chat draft on touch without moving selection into the unfocused composer', () => {

@@ -82,6 +82,7 @@ interface SavedDraft {
   text: string
 }
 
+/** Placing a caret focuses the editor, and on a phone raises the keyboard: touch keeps it only if focused. */
 const canPlaceDraftCaret = (editor: HTMLElement) => !isTouchInteraction() || editor.contains(document.activeElement)
 
 const attachmentOccurrence = (attachment: ComposerAttachment) => attachment.occurrenceId ?? attachment.id
@@ -142,7 +143,7 @@ export function useComposerDraft({
   visibleRef.current = paneVisible
   const floating = useStoreSelector($composerPopout, state => state.poppedOut)
   // Which composer this is on the focus bus + which attachment set it owns.
-  const { $messages, attachments: attachmentScope, target, sessionKey } = useComposerScope()
+  const { attachments: attachmentScope, target, sessionKey } = useComposerScope()
 
   // Coarse edges only — these flip rarely (empty↔non-empty, the `?` help sigil,
   // steerable-vs-slash), so typing within a line costs no render.
@@ -537,12 +538,7 @@ export function useComposerDraft({
     }
 
     attachmentScope.$attachments.set(cloneAttachments(attachments))
-    const focusFreshDraft =
-      preserveFocusedCaret &&
-      isFreshDraftScope(draftScopeRef.current) &&
-      isTouchInteraction() &&
-      !$messages.get().length
-    paintDraft(text, focusFreshDraft, preserveFocusedCaret)
+    paintDraft(text, false, preserveFocusedCaret)
   }
 
   const clearDraft = useCallback(() => {
@@ -552,13 +548,12 @@ export function useComposerDraft({
     if (editorRef.current) {
       renderComposerContents(editorRef.current, '')
 
-      // A caret placed inside a send tap focuses the editor, and on a phone
-      // raises the keyboard the user put away. Touch keeps it only if focused.
+      // Inside a send tap this must not bring back a keyboard the user put away.
       if (
         visibleRef.current &&
         getActiveComposer('caret') === target &&
         !isElementInHiddenPane(editorRef.current) &&
-        (!isTouchInteraction() || editorRef.current.contains(document.activeElement))
+        canPlaceDraftCaret(editorRef.current)
       ) {
         placeCaretEnd(editorRef.current)
       }

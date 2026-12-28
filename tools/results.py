@@ -803,9 +803,16 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
-# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
+# Hard cap on one appended list (heading and overflow line included). A tool-heavy window can replace
+# hundreds of results; listing every path grew committed summaries to 40-75KB of file names.
+ARCHIVE_LIST_MAX_CHARS = 4_000
+_ARCHIVE_LIST_OVERFLOW = "- ... {count:,} older archived output(s) not listed; their originals stay in session history"
+# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines,
+# then at most one overflow line.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
-    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)")
+    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
+    + r"(?:\n" + re.escape(_ARCHIVE_LIST_OVERFLOW.split("{", 1)[0]) + r"\d[\d,]* older archived output\(s\) not listed"
+    + r"[^\n]*)?(?=\n|$)")
 
 
 def strip_archive_list(summary: str) -> str:
@@ -843,11 +850,36 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
     return paths
 
 
+def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
+    """The appended list block for *paths* (oldest first), never longer than *max_chars* (default
+    ``ARCHIVE_LIST_MAX_CHARS``): the newest paths that fit, then one line counting the older ones left out.
+    An unlisted archive loses only its file pointer (the retention sweep may reclaim it); the row it came
+    from stays in session history."""
+    if not paths:
+        return ""
+    max_chars = ARCHIVE_LIST_MAX_CHARS if max_chars is None else max_chars
+    lead = "\n\n" + ARCHIVE_LIST_HEADING
+    lines = [f"\n- {path}" for path in paths]
+    if len(lead) + sum(map(len, lines)) <= max_chars:
+        return lead + "".join(lines)
+    kept: list[str] = []
+    size = len(lead)
+    for line in reversed(lines):
+        overflow = "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept) - 1)
+        if size + len(line) + len(overflow) > max_chars:
+            break
+        kept.append(line)
+        size += len(line)
+    if not kept:  # not even one path fits beside the count: say nothing rather than overrun the cap
+        return ""
+    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept))
+
+
 def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
-    whatever the summarizer wrote."""
+    whatever the summarizer wrote. Bounded by ``bounded_archive_list``."""
 
     missing = named - pruned_archive_refs(kept)
     if not missing:
@@ -858,7 +890,7 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
         paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
     else:
         paths = _sandbox_archive_paths(home, sorted(missing))
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
+    return bounded_archive_list(paths)
 
 
 def discard_archives(paths: list[str]) -> None:

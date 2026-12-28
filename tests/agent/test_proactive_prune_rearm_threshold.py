@@ -26,7 +26,7 @@ def _compressor(**kw: Any) -> ContextCompressor:
         model="test",
         quiet_mode=True,
         threshold_percent=0.50,
-        protect_first_n=2,
+        protect_first_n=0,  # the fixtures put large results right after the system row; head protection is pinned elsewhere
         protect_last_n=4,
         proactive_prune_tokens=48_000,
         proactive_prune_min_result_chars=8_000,

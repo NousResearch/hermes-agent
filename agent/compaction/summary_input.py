@@ -45,7 +45,13 @@ _FEASIBILITY_SKIP_MIDDLE_FRACTION = 0.10
 _RECORD_SEPARATOR = "\n\n"
 # One wording for every elided run of records, in the flattened transcript and in typed input,
 # so logs and tests read one format. ``first``/``last`` are 1-based and inclusive.
-_RECORDS_ELIDED = "...[records {first:,}-{last:,}: {elided:,} chars elided — recover via session_search]..."
+_RECORDS_ELIDED = "...[records {first:,}-{last:,}: {elided:,} chars elided{hint}]..."
+_RECOVERY_HINT = " — recover via session_search"
+
+
+def records_elided_marker(first: int, last: int, elided: int, recovery_hint: bool = True) -> str:
+    """The marker for an elided run of records; names ``session_search`` only when the session has it."""
+    return _RECORDS_ELIDED.format(first=first, last=last, elided=elided, hint=_RECOVERY_HINT if recovery_hint else "")
 _SUMMARY_INPUT_TRUNCATED = (
     "\n\n...[summary input truncated: omitted "
     "{omitted:,} chars from the middle to keep compression prompt bounded]...\n\n"
@@ -183,9 +189,11 @@ class SummaryInputSamplingMixin:
     _SAMPLED_INPUT_SLICES: int = 8
 
     @classmethod
-    def _bound_summary_input(cls, content: str) -> str:
-        """Cap total summarizer input, keeping head and tail and marking the omitted middle."""
-        if len(content) <= cls._SUMMARY_INPUT_MAX_CHARS:
+    def _bound_summary_input(cls, content: str, max_chars: Optional[int] = None) -> str:
+        """Cap summarizer input at *max_chars* (default ``_SUMMARY_INPUT_MAX_CHARS``), keeping head and tail
+        and marking the omitted middle."""
+        cap = cls._SUMMARY_INPUT_MAX_CHARS if max_chars is None else max(0, max_chars)
+        if len(content) <= cap:
             return content
         # Marker width can change with the omitted count; estimate, then rebuild once.
         omitted = len(content)
@@ -193,7 +201,9 @@ class SummaryInputSamplingMixin:
         marker = ""
         for _ in range(2):
             marker = _SUMMARY_INPUT_TRUNCATED.format(omitted=omitted)
-            remaining = max(cls._SUMMARY_INPUT_MAX_CHARS - len(marker), 0)
+            if len(marker) >= cap:  # no room for the marker: a plain head cut still keeps the bound
+                return content[:cap]
+            remaining = max(cap - len(marker), 0)
             head_chars = int(remaining * 0.45)
             tail_chars = remaining - head_chars
             omitted = max(len(content) - head_chars - tail_chars, 0)
@@ -214,9 +224,11 @@ class SummaryInputSamplingMixin:
     @classmethod
     def _sample_summary_records(
         cls, records: Sequence[str], slices_out: Optional[list[SampledSlice]] = None,
+        max_chars: Optional[int] = None, recovery_hint: bool = True,
     ) -> tuple[str, dict[str, int]]:
-        """Sample complete serialized records while retaining the character bound.
-        ``slices_out`` receives the kept ``(start, display_records)`` runs for typed input.
+        """Sample complete serialized records while retaining the character bound (*max_chars*, default
+        ``_SUMMARY_INPUT_MAX_CHARS``). ``slices_out`` receives the kept ``(start, display_records)`` runs for
+        typed input; ``recovery_hint`` says whether elision markers may name ``session_search``.
 
         Returns the bounded transcript and record-level coverage counters for compression
         telemetry. `input_chars` counts raw serialized record content; `sampled_chars` counts the
@@ -225,6 +237,7 @@ class SummaryInputSamplingMixin:
         `omitted_chars = input_chars - sampled_chars` also covers truncated-away bytes.
         """
         separator = _RECORD_SEPARATOR
+        cap = cls._SUMMARY_INPUT_MAX_CHARS if max_chars is None else max(1, max_chars)
         input_chars = sum(len(r) for r in records)
 
         def _coverage(sampled_chars: int, sampled_record_count: int) -> dict[str, int]:
@@ -239,15 +252,17 @@ class SummaryInputSamplingMixin:
             return "", _coverage(0, 0)
 
         total_len = input_chars + len(separator) * (len(records) - 1)
-        if total_len <= cls._SUMMARY_INPUT_MAX_CHARS:
+        if total_len <= cap:
             if slices_out is not None:
                 slices_out.append((0, list(records)))
             return separator.join(records), _coverage(input_chars, len(records))
 
         n = max(1, min(cls._SAMPLED_INPUT_SLICES, len(records)))
-        marker_template = separator + _RECORDS_ELIDED + separator
-        marker_len = len(marker_template.format(first=len(records), last=len(records), elided=total_len))
-        budget = max(cls._SUMMARY_INPUT_MAX_CHARS - marker_len * (n - 1), 1)
+        def _marker(first: int, last: int, elided: int) -> str:
+            return separator + records_elided_marker(first, last, elided, recovery_hint) + separator
+
+        marker_len = len(_marker(len(records), len(records), total_len))
+        budget = max(cap - marker_len * (n - 1), 1)
         target = max(1, budget // n)
 
         # Oversized records are bounded to slice target with explicit intra-record truncation markers
@@ -282,7 +297,7 @@ class SummaryInputSamplingMixin:
                 if s > cursor:
                     sep_count = (s - cursor) if cursor == 0 else (s - cursor + 1)
                     elided = sum(len(records[i]) for i in range(cursor, s)) + len(separator) * sep_count
-                    parts.append(marker_template.format(first=cursor + 1, last=s, elided=elided))
+                    parts.append(_marker(cursor + 1, s, elided))
                 parts.append(separator.join(display_records[s:e]))
                 cursor = e
             return "".join(parts)
@@ -291,7 +306,6 @@ class SummaryInputSamplingMixin:
         # (5-43% of the cap unused for 8-20K records). Spend the headroom on whole neighbouring
         # records, round-robin one record per slice per round so every region keeps an even share
         # (the newest slice grows backward, older slices grow forward) — never past cap.
-        cap = cls._SUMMARY_INPUT_MAX_CHARS
         rendered_len = len(_render(selected))
         grew = True
         while grew:
@@ -322,8 +336,8 @@ class SummaryInputSamplingMixin:
 
         # No overflow trim is needed: every slice holds <= `target` display chars (records are
         # pre-bounded to `target`), there are <= n-1 markers each <= `marker_len` (widths computed
-        # at their maxima), and n*target + (n-1)*marker_len <= _SUMMARY_INPUT_MAX_CHARS by
-        # construction; the extension pass above only adds a record when the result stays <= cap.
+        # at their maxima), and n*target + (n-1)*marker_len <= cap by construction; the extension pass above
+        # only adds a record when the result stays <= cap.
         shown = [i for s, e in selected for i in range(s, e)]
         if slices_out is not None:
             slices_out.extend((s, display_records[s:e]) for s, e in selected)
@@ -351,6 +365,7 @@ def typed_summary_messages(
     slices: Sequence[SampledSlice],
     is_real_user: Callable[[dict[str, Any]], bool],
     render_args: Callable[[str], str],
+    recovery_hint: bool = True,
 ) -> list[dict[str, Any]]:
     """OpenAI-shape messages for the sampled ``slices`` (start index, display records) of ``turns``.
 
@@ -376,7 +391,7 @@ def typed_summary_messages(
 
     def _gap(first: int, last: int) -> None:
         elided = sum(len(r) for r in records[first:last])
-        _text("assistant", _RECORDS_ELIDED.format(first=first + 1, last=last, elided=elided))
+        _text("assistant", records_elided_marker(first + 1, last, elided, recovery_hint))
 
     cursor = 0
     for start, shown in slices:

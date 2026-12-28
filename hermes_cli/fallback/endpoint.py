@@ -7,13 +7,13 @@ import logging
 from typing import Any
 
 from agent.model_metadata import _infer_provider_from_url
-from hermes_cli.auth import PROVIDER_REGISTRY
+from agent.secret_scope import UnscopedSecretError
+from hermes_cli.auth import PROVIDER_REGISTRY, _plugin_aliases
 from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
 from hermes_cli.models import normalize_provider
 from hermes_cli.models_catalog_static import provider_group_for_slug
-from hermes_cli.route_identity import provider_owns_route
-from hermes_cli.runtime_provider import _is_other_provider_inference_host
-from hermes_cli.runtime_provider_custom import expand_direct_api_alias
+from hermes_cli.runtime_provider import _loopback_hostname
+from hermes_cli.runtime_provider_custom import _get_named_custom_provider
 from hermes_constants import hermes_home_key
 from providers import list_providers
 from utils import base_url_hostname
@@ -26,33 +26,63 @@ _ADVICE = ("it is another provider's endpoint and the entry has no key of its ow
            "provider's own endpoint. Remove base_url, or add key_env to the entry to use that endpoint.")
 
 
-def _same_vendor(provider: str, url: str, host: str) -> bool:
-    """Whether ``host`` is served by ``provider``'s own vendor: one registered domain, or one picker group
-    (Kimi global/China, MiniMax global/China/OAuth, the DashScope plans, xAI key/OAuth). Those endpoints
-    share accounts or keys, so a URL that crosses them can be deliberate."""
-    slug = normalize_provider(provider)
-    rows = [(pc.id, base_url_hostname(pc.inference_base_url or "")) for pc in PROVIDER_REGISTRY.values()]
-    rows += [(p.name, h) for p in list_providers() for h in (p.get_hostname(), base_url_hostname(p.base_url or ""))]
-    domain = host.split(".")[-2:]
-    if any(row_host and row_host.split(".")[-2:] == domain for name, row_host in rows if name == slug):
+def _host(url: Any) -> str:
+    """``url``'s host; "" for a malformed URL, which the resolver refuses for that entry alone."""
+    try:
+        return base_url_hostname(str(url or "").strip())
+    except ValueError:
+        return ""
+
+
+def _stock_hosts() -> set[tuple[str, str]]:
+    """``(registered provider, its stock host)``; the host is "" for a provider with no fixed one."""
+    rows = {(pc.id, _host(pc.inference_base_url)) for pc in PROVIDER_REGISTRY.values()}
+    return rows | {(p.name, host) for p in list_providers() for host in (p.get_hostname(), _host(p.base_url))}
+
+
+def _serving(url: str, stock: set[tuple[str, str]]) -> set[str]:
+    """The registered providers that serve ``url``'s host, regional hosts included; none for a proxy or this machine."""
+    host = _host(url)
+    if not host or _loopback_hostname(host):
+        return set()
+    known = _infer_provider_from_url(url, metadata=False)
+    return {name for name, stock_host in stock if stock_host == host} | ({known} if known else set())
+
+
+def _same_vendor(names: set[str], hosts: set[str], owners: set[str], host: str) -> bool:
+    """Whether ``host`` (served by ``owners``) and the entry's provider belong to one vendor: the same provider, one
+    registered domain, or one picker group (Kimi and MiniMax global/China, the DashScope plans, xAI key/OAuth).
+    Those endpoints share accounts or keys, so a URL that crosses them can be deliberate."""
+    groups = {provider_group_for_slug(name) for name in names} - {""}
+    return bool(names & owners or groups & {provider_group_for_slug(owner) for owner in owners}
+                or host.split(".")[-2:] in [own.split(".")[-2:] for own in hosts if own])
+
+
+def _names_own_key(entry: dict[str, Any]) -> bool:
+    try:
+        return bool(resolve_entry_api_key(entry))
+    except UnscopedSecretError:  # it names a key; resolving the entry reports the missing scope
         return True
-    owners = {name for name, row_host in rows if row_host == host} | {_infer_provider_from_url(url, metadata=False)}
-    group = provider_group_for_slug(slug)
-    return bool(group) and any(provider_group_for_slug(owner or "") == group for owner in owners)
 
 
 def _other_provider_host(entry: dict[str, Any]) -> str:
     """The host of ``entry``'s ``base_url`` when the entry has no key of its own and the host is a registered
     provider's of another vendor, else "". A proxy, relay or local server is never judged, nor is an entry whose
-    provider is only a name for its URL (``custom``, ``local``, a bare ``openai``)."""
-    provider = str(entry.get("provider") or "").strip().lower().removeprefix("custom:")
-    url = str(entry.get("base_url") or "").strip()
-    if not url or expand_direct_api_alias(provider, url)[0] == "custom":
+    provider is only a name for its URL (``custom``, a local server, a bare ``openai``)."""
+    provider, url = str(entry.get("provider") or "").strip().lower(), str(entry.get("base_url") or "").strip()
+    stock = _stock_hosts()
+    owners = _serving(url, stock)
+    if not owners:
         return ""
-    if not _is_other_provider_inference_host(provider, url) or provider_owns_route(provider, url, metadata=False) is not False:
-        return ""
-    host = base_url_hostname(url).lower()
-    return "" if _same_vendor(provider, url, host) or resolve_entry_api_key(entry) else host
+    if named := _get_named_custom_provider(provider, resolve_credentials=False):
+        names, hosts = _serving(named["base_url"], stock), {_host(named["base_url"])}
+    else:
+        name = _plugin_aliases().get(provider) or normalize_provider(provider)
+        names, hosts = {name}, {stock_host for stock_name, stock_host in stock if stock_name == name}
+        if name == "custom" or not hosts:
+            return ""
+    host = _host(url)
+    return "" if _same_vendor(names, hosts, owners, host) or _names_own_key(entry) else host
 
 
 @functools.lru_cache(maxsize=256)

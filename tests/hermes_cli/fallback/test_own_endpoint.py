@@ -35,6 +35,9 @@ LEFTOVER = [
     ("xai", "https://eu.openrouter.ai/api/v1", "tok-TEST-xai", XAI),
     ("relay", OPENROUTER, "tok-TEST-relay", RELAY),
     ("custom:relay", OPENROUTER, "tok-TEST-relay", RELAY),
+    ("custom:team-gateway", OPENROUTER, "tok-TEST-relay", RELAY),  # the slug of the entry's display name
+    ("or", DEEPSEEK, "tok-TEST-openrouter", OPENROUTER),
+    ("glm", OPENROUTER, "tok-TEST-glm", "https://api.z.ai/api/paas/v4"),
 ]
 # Endpoints the entry's provider may be used on: its own regions and plans, a proxy, a local server.
 KEPT = [
@@ -50,6 +53,9 @@ KEPT = [
     ("deepseek", "https://llm-proxy.example.test/v1"),
     ("deepseek", "http://127.0.0.1:4000/v1"),
     ("relay", "https://llm-proxy.example.test/v1"),
+    ("work-kimi", "https://api.moonshot.cn/v1"),
+    ("or", "https://eu.openrouter.ai/api/v1"),
+    ("mini-max", "https://api.minimaxi.com/anthropic"),
     ("custom", OPENROUTER),
     ("openai", DEEPSEEK),
 ]
@@ -66,7 +72,8 @@ def _home(monkeypatch):
 
     def write(chain=()):
         (home / "config.yaml").write_text(yaml.safe_dump({
-            "providers": {"relay": {"base_url": RELAY, "api_key": "tok-TEST-relay"}},
+            "providers": {"relay": {"base_url": RELAY, "api_key": "tok-TEST-relay", "name": "Team Gateway"},
+                          "work-kimi": {"base_url": "https://api.moonshot.ai/v1", "api_key": "tok-TEST-work-kimi"}},
             "fallback_providers": list(chain)}), encoding="utf-8")
         return home / "config.yaml"
     write()
@@ -83,12 +90,12 @@ def _session_start(entry):
     return runtime["api_key"], runtime["base_url"].rstrip("/")
 
 
-def _mid_turn(entry):
+def _mid_turn(*chain):
     """What ``try_activate_fallback`` binds: a primary failed and the chain is walked."""
     from agent.chat_completion_helpers import try_activate_fallback
     agent = MagicMock(provider="nvidia", model="primary", base_url="https://integrate.api.nvidia.com/v1",
                       api_mode="chat_completions", api_key="tok-TEST-primary", _fallback_activated=False, _fallback_index=0,
-                      _fallback_chain=[entry], _unavailable_fallback_keys=None, _rate_limited_until=0, _transport_cache={},
+                      _fallback_chain=list(chain), _unavailable_fallback_keys=None, _rate_limited_until=0, _transport_cache={},
                       _credential_pool=None, _config_context_length=None, context_compressor=None, request_overrides={},
                       _entitlement_rejected_routes=None, _cached_system_prompt="")
     agent._anthropic_prompt_cache_policy.return_value = (False, False)
@@ -105,9 +112,9 @@ def _agent_init(entry):
     return client.api_key, str(client.base_url).rstrip("/")
 
 
-def _auxiliary(entry, write):
+def _auxiliary(write, *chain):
     from agent.auxiliary_client import _try_main_fallback_chain
-    write([entry])
+    write(chain)
     client, _model, _label = _try_main_fallback_chain("title_generation", "nvidia")
     client = getattr(client, "_real_client", client)
     return client.api_key, str(client.base_url).rstrip("/")
@@ -119,7 +126,7 @@ def test_keyless_entry_runs_on_its_providers_own_endpoint(provider, url, key, ow
     assert _session_start(entry) == (key, own)
     assert _mid_turn(entry) == (key, own)
     assert _agent_init(entry) == (key, own)
-    assert _auxiliary(entry, _home) == (key, own)
+    assert _auxiliary(_home, entry) == (key, own)
 
 
 def test_the_wire_saved_for_the_other_endpoint_goes_with_it():
@@ -146,12 +153,33 @@ def test_the_providers_own_endpoints_and_proxies_are_kept(provider, url):
     assert fallback_entry_runtime_kwargs(_entry(provider, url))["explicit_base_url"] == url
 
 
-def test_every_registered_provider_keeps_its_stock_endpoint():
+def test_every_registered_provider_keeps_its_stock_endpoint_under_every_alias():
     """Providers share hosts (plans, regions, wires): none may lose its own URL to a sibling's claim."""
-    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth import PROVIDER_REGISTRY, _plugin_aliases
     stock = {name: pc.inference_base_url for name, pc in PROVIDER_REGISTRY.items() if pc.inference_base_url}
+    stock |= {alias: stock[name] for alias, name in _plugin_aliases().items() if name in stock}
     used = {name: fallback_entry_runtime_kwargs(_entry(name, url)).get("explicit_base_url") for name, url in stock.items()}
     assert stock and used == stock
+
+
+def test_an_unusable_entry_is_passed_over_not_the_chain(_home, capsys):
+    """A malformed URL, or a ``key_env`` that cannot be read here, fails that entry alone."""
+    from hermes_cli.fallback_check import run_checks
+    good, malformed = _entry("deepseek", DEEPSEEK), _entry("deepseek", "http://[::1:8080/v1")
+    assert _mid_turn(malformed, good) == ("tok-TEST-deepseek", DEEPSEEK)
+    assert _auxiliary(_home, malformed, good) == ("tok-TEST-deepseek", DEEPSEEK)
+    assert [result.status for result in run_checks([malformed, good], live=False)] == ["config", "ready (static)"]
+
+    from agent import secret_scope
+    named = _entry("xai", OPENROUTER, key_env="ENTRY_KEY")
+    real = secret_scope.get_secret
+
+    def unscoped(name, *args, **kwargs):
+        if name == "ENTRY_KEY":
+            raise secret_scope.UnscopedSecretError(name)
+        return real(name, *args, **kwargs)
+    with patch.object(secret_scope, "get_secret", unscoped):
+        assert _mid_turn(named, good) == ("tok-TEST-deepseek", DEEPSEEK)
 
 
 def test_warned_once_per_entry_endpoint_without_the_url(caplog):

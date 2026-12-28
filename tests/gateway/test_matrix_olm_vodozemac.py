@@ -94,6 +94,73 @@ def test_new_contact_session_checks_who_sent_it():
                 bot.new_inbound_session(claimed.identity_key, message.body)
 
 
+@pytest.mark.parametrize("field", ["body", "sender_key"])
+def test_a_strangers_number_is_refused_not_allocated(field):
+    """Any Matrix user can put a JSON number where to-device events carry text. bytes(n) allocated n
+    bytes on the event loop, before the allowlist. Later events must still be handled."""
+    pytest.importorskip("mautrix")
+    import tracemalloc
+
+    vz.install()
+    from mautrix.client import Client
+    from mautrix.client.state_store import MemoryStateStore
+    from mautrix.crypto import MemoryCryptoStore, OlmMachine
+
+    async def receive():
+        client = Client(mxid="@hermes:example.org", device_id="HERMESDEV", base_url="http://127.0.0.1:9",
+                        state_store=MemoryStateStore())
+        try:
+            bot = OlmMachine(client, MemoryCryptoStore("@hermes:example.org", "key"), MemoryStateStore())
+            await bot.load()
+            stranger = vz.Account()
+
+            def event(**changes):
+                body = vz.OutboundSession(stranger, bot.account.identity_key, _otk(bot.account)).encrypt("{}").ciphertext
+                sent = {"body": body, "sender_key": stranger.identity_keys["curve25519"], **changes}
+                return {
+                    "type": "m.room.encrypted", "sender": "@stranger:example.org", "content": {
+                        "algorithm": "m.olm.v1.curve25519-aes-sha2", "sender_key": sent["sender_key"],
+                        "ciphertext": {bot.account.identity_key: {"type": 0, "body": sent["body"]}}}}
+
+            async def sync(sent):
+                await asyncio.gather(*client.handle_sync({"next_batch": "1", "to_device": {"events": [sent]}}))
+
+            hostile, ordinary = event(**{field: 50_000_000}), event()
+            tracemalloc.start()
+            try:
+                await sync(hostile)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+            assert peak < 5_000_000
+            assert not bot.crypto_store._olm_sessions
+            await sync(ordinary)
+            assert list(bot.crypto_store._olm_sessions) == [stranger.identity_keys["curve25519"]]
+        finally:
+            await client.api.session.close()
+
+    asyncio.run(receive())
+
+
+def test_an_empty_sender_key_does_not_skip_the_sender_check():
+    bot, alice = vz.Account(), vz.Account()
+    message = vz.OutboundSession(alice, bot.identity_keys["curve25519"], _otk(bot)).encrypt("room key")
+    received = vz.OlmPreKeyMessage(message.ciphertext)
+    session = vz.InboundSession(bot, received)
+    assert session.matches(received, alice.identity_keys["curve25519"])
+    assert not session.matches(received, "")
+
+
+@pytest.mark.parametrize("value", [50_000_000, True, [1, 2, 3], {"a": 1}, 1.5])
+def test_only_text_or_bytes_reach_the_crypto_library(value):
+    inbound = vz.InboundGroupSession(vz.OutboundGroupSession().session_key)
+    for call in (vz.OlmPreKeyMessage, vz.OlmMessage, inbound.decrypt, vz.InboundGroupSession,
+                 vz.InboundGroupSession.import_session, lambda v: vz.ed25519_verify(v, "message", "signature"),
+                 lambda v: vz.ed25519_verify(vz.Account().identity_keys["ed25519"], "message", v)):
+        with pytest.raises((ValueError, vz.OlmGroupSessionError, vz.OlmVerifyError), match="expected text or bytes"):
+            call(value)
+
+
 def test_megolm_round_trip_padding_and_tamper():
     out = vz.OutboundGroupSession()
     inbound = vz.InboundGroupSession(out.session_key)

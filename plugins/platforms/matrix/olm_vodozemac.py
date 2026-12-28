@@ -128,15 +128,19 @@ _VZ_ERRORS: tuple[type[Exception], ...] = tuple(
 
 
 def _to_bytes(value: _BytesLike) -> bytes:
+    """Anyone can send these values and mautrix does not check their type: ``bytes(n)`` would
+    allocate as many bytes as a stranger's number says."""
     if isinstance(value, str):
         return value.encode("utf-8")
+    if not isinstance(value, (bytes, bytearray, memoryview)):
+        raise ValueError(f"expected text or bytes, got {type(value).__name__}")
     return bytes(value)
 
 
 def _to_text(value: _BytesLike) -> str:
     if isinstance(value, str):
         return value
-    return bytes(value).decode("utf-8")
+    return _to_bytes(value).decode("utf-8")
 
 
 def _b64decode(value: _BytesLike) -> bytes:
@@ -411,7 +415,7 @@ class Session:
             pre_key = _vz.AnyOlmMessage.pre_key(raw).to_pre_key()
             # session_matches() ignores who sent it: without this check a device could have its
             # message accepted under another device's key.
-            if identity_key and _pre_key_sender(raw) != _to_text(identity_key).rstrip("="):
+            if identity_key is not None and _pre_key_sender(raw) != _to_text(identity_key).rstrip("="):
                 return False
         except _VZ_ERRORS as exc:
             raise OlmSessionError(str(exc)) from exc

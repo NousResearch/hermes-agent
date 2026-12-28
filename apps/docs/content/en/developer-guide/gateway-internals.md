@@ -493,24 +493,21 @@ a Microsoft Store update. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
 
 An older Hermes's gateway on the agent's own home is stopped the way `hermes gateway stop`
-does it, and the current one is started, with its bots and cron even for a client that asks for
-a sessions-only gateway. One that is working is left alone: `ensure` answers `incompatible` with
-that reason, and replaces it on a later call. A release before v0.23.0 cannot be asked what it
-runs, so its records answer: the count of chat turns in `gateway_state.json`, the open rows in
-`cron/executions.db`, and before v2026.7.20 the open session of a cron job in `state.db`.
+does it, and the current one is started. One that is working is left alone: `ensure` answers
+`incompatible` with that reason, and replaces it on a later call. Releases before v0.23.0 cannot
+be asked, so `ensure` looks at the chat-turn count in `gateway_state.json`, the open rows in
+`cron/executions.db` and the clients connected to the gateway's own ports.
 
-A gateway from a release up to v2026.8.19 has no control socket, so it holds the reservation
-but never becomes ready. `ensure` recognises it by the records beside that lock. It keeps
-running when nothing would take over from it, and `detail` names the command to run:
+A gateway from a release up to v2026.8.19 has no control socket. `ensure` recognises it by the
+records beside its lock and never stops it: an asynchronous `/v1/runs` run or a `/background` task
+shows nowhere outside that process. `ensure` answers `incompatible`, and `detail` names the command
+to run once its work is done: `hermes gateway stop`, `hermes gateway uninstall` when a login service
+runs it, or `hermes gateway migrate --multiplex` when it serves one named agent only.
 
-- a named agent's own gateway: `hermes gateway migrate --multiplex`;
-- one whose installed service starts the same old release again: `hermes gateway uninstall`.
-
-On macOS the LaunchAgent that installers before v2026.8.31 wrote (`gateway run --replace`
-without `HERMES_SUPERVISED_CHILD`) is neither started nor a refusal. `ensure` unloads its job,
-because launchd would bring the older gateway back, and leaves the plist in place. The older
-gateway therefore starts again at the next login, until a client calls `ensure`. Run the current
-version's `hermes gateway install --no-start-now` to move login startup to it.
+On macOS `ensure` also unloads the LaunchAgent job that installers before v2026.8.31 wrote
+(`gateway run --replace`) before it starts or replaces a gateway, because launchd would bring the
+older one back. The plist stays; the current version's `hermes gateway install --no-start-now`
+renews it.
 
 Before requesting a service start, `ensure` checks its canonical agent directory
 and execution account, not just its unit/task name. Linux uses the manager's

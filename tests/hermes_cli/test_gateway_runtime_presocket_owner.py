@@ -1,15 +1,17 @@
-"""A gateway older than the control socket (releases up to v2026.8.19) is replaced, not waited for.
+"""A gateway older than the control socket (releases up to v2026.8.19) is named to the user, not waited for.
 
 It holds the runtime lock like a gateway that is still booting, but its socket never comes: ensure read
-it as ``starting`` and gave up at the deadline, on every launch of a Desktop installed over it.
+it as ``starting`` and gave up at the deadline, on every launch of a Desktop installed over it. It is not
+ended either: an asynchronous API run or a background task it is in shows nowhere. An older gateway that has
+the socket is replaced when it is idle.
 """
 from __future__ import annotations
 
-from contextlib import closing
 import json
 import os
 from pathlib import Path
 import plistlib
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -21,16 +23,14 @@ import pytest
 from hermes_cli import gateway_runtime as runtime
 from hermes_cli import gateway_runtime_replace as replace
 from hermes_cli import gateway_runtime_service as service
-from hermes_cli.gateway_runtime_service_identity import SYSTEMD_IDENTITY_PROPERTIES
 from tests.waiting import wait_until
 
 pytestmark = pytest.mark.spawns_gateway_lookalike  # a stub that only holds the lock; reaped by its fixture
 
 # The lifecycle of v2026.6.19: the lock, no socket, and exit 0 only for a planned stop. The first SIGTERM
-# takes the marker, so a second one reads as unplanned. Its reading of its own start time has moved since
-# it wrote its records (macOS, after a wall clock step).
+# takes the marker, so a second one reads as unplanned.
 _OLD_GATEWAY = """
-import fcntl, json, os, pathlib, signal, sys, time
+import fcntl, json, os, pathlib, signal, socket, sys, threading, time
 home = pathlib.Path(os.environ["HERMES_HOME"])
 lock = open(home / "gateway.lock", "a+")
 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -41,12 +41,16 @@ def stop(signum, frame):
         os._exit(1)
     marker = json.loads(path.read_text())
     path.unlink()
-    own_start = json.loads((home / "gateway.pid").read_text())["start_time"] + 300
-    planned = marker["target_pid"] == os.getpid() and marker["target_start_time"] in (None, own_start)
+    own_start = json.loads((home / "gateway.pid").read_text())["start_time"]
+    planned = marker["target_pid"] == os.getpid() and marker["target_start_time"] == own_start
     time.sleep(0.3)
     os._exit(0 if planned else 1)
 
 signal.signal(signal.SIGTERM, stop)
+api = socket.create_server(("127.0.0.1", 0))
+(home / "port").write_text(str(api.getsockname()[1]))
+clients = []
+threading.Thread(target=lambda: clients.append(api.accept()), daemon=True).start()
 (home / "argv.tmp").write_text(json.dumps(sys.argv))
 (home / "argv.tmp").rename(home / "argv")
 time.sleep(60)
@@ -112,18 +116,17 @@ def old_gateway(home, run_old_gateway):
     return run_old_gateway(home)
 
 
-def _publish(home: Path, owner: subprocess.Popen, later: tuple[str, ...] = (), **status) -> None:
-    """The records v2026.6.19 leaves beside its lock once it runs, with the *later* releases' fields."""
+def _publish(home: Path, owner: subprocess.Popen, *, pidns: bool = False, **status) -> None:
+    """The records v2026.6.19 leaves beside its lock once it runs (*pidns*: a current release's lock record)."""
     from gateway.status import get_process_start_time
     record = {"pid": owner.pid, "kind": "hermes-gateway", "start_time": get_process_start_time(owner.pid),
-              "argv": json.loads((home / "argv").read_text(encoding="utf-8")),
-              **{key: value for key, value in {"hermes_home": str(home), "pidns": None}.items() if key in later}}
+              "argv": json.loads((home / "argv").read_text(encoding="utf-8-sig")), **({"pidns": None} if pidns else {})}
     (home / "gateway.pid").write_text(json.dumps(record), encoding="utf-8")
     (home / "gateway_state.json").write_text(
         json.dumps({**record, "gateway_state": "running", "platforms": {}, **status}), encoding="utf-8")
 
 
-def _installed(monkeypatch, found) -> None:
+def _installed(monkeypatch, found=None) -> None:
     """The home's installed service as discovery reports it: *found*, or the refusal it raises."""
     def discover(home, deadline):
         if isinstance(found, Exception):
@@ -132,201 +135,78 @@ def _installed(monkeypatch, found) -> None:
     monkeypatch.setattr(service, "discover_existing_gateway_service", discover)
 
 
-def _table(db: Path, name: str, columns: str, *rows: tuple) -> None:
-    db.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute(f"CREATE TABLE {name} ({columns})")
-        conn.executemany(f"INSERT INTO {name} VALUES ({', '.join('?' * len(rows[0]))})", rows)
-
-
-def _cron_ledger(home: Path, *runs: tuple) -> None:
-    """Each run is its status and pid, and for one that is over the two times too."""
-    _table(home / "cron/executions.db", "executions", "status, pid, claimed_at, finished_at",
-           *((*run, None, None)[:4] for run in runs))
-
-
-def _sessions(home: Path, *sessions: tuple[str, float, float | None, str | None]) -> None:
-    _table(home / "state.db", "sessions", "id, started_at, ended_at, title", *sessions)
-
-
-# What a newer gateway that ran on this home leaves in the status record an older one then merges into.
-_NEWER_RAN_HERE = {"session_store": {"status": "ok"}, "code_version": "1.0.3"}
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("profile, records", [
-    pytest.param(None, {}, id="root"),
-    pytest.param("coder", {}, id="agent-it-serves"),
-    # Its LaunchAgent started it again at the next login.
-    pytest.param(None, _NEWER_RAN_HERE, id="after-a-newer-gateway"),
-    pytest.param(None, {**_NEWER_RAN_HERE, "later": ("hermes_home",)}, id="v2026.8.18-after-a-newer-gateway"),
-    pytest.param(None, {**_NEWER_RAN_HERE, "code_version": "0.20.5", "later": ("hermes_home",)},
-                 id="v2026.8.19-after-a-newer-gateway"),
-])
-def test_ensure_stops_it_as_planned_and_starts_this_version(profile, records, home, old_gateway, started, monkeypatch):
-    client = home / "profiles" / profile if profile else home
-    client.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _publish(home, old_gateway, **records)
-    _installed(monkeypatch, None)
-
-    runtime.ensure_gateway_runtime(client, timeout=8)
-
-    assert [target for target, _mode in started] == [home]
-    assert old_gateway.wait(5) == 0
-
-
-@pytest.mark.platforms("posix")
-def test_a_sessions_only_client_does_not_turn_off_the_bots_and_cron_it_ran(home, old_gateway, started, monkeypatch):
-    """``hermes dashboard`` asks for a sessions-only gateway when none runs. One this old is always a full one."""
-    _publish(home, old_gateway)
-    _installed(monkeypatch, None)
-    runtime.ensure_gateway_runtime(home, timeout=8, idle_exit=True, sessions_only=True)
-    assert started == [(home, {"idle_exit": True})]
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("updated, older", [
-    pytest.param(True, True, id="its-checkout-was-updated"),  # in place, without restarting it
-    pytest.param(False, False, id="a-later-install-wrote-it"),
-])
-def test_a_service_that_starts_a_newer_release_takes_over(updated, older, home, old_gateway, started, tmp_path,
-                                                          monkeypatch):
-    if updated:
-        (tmp_path / "old-checkout/gateway").mkdir()
-        (tmp_path / "old-checkout/gateway/control_socket.py").touch()
-    _publish(home, old_gateway)
-    installed = service.ExistingService("systemd", ("true",), older=older)
-    _installed(monkeypatch, installed)
-    runtime.ensure_gateway_runtime(home, timeout=8)
-    assert started == [installed]
-    assert old_gateway.wait(5) == 0
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("profile, installed, reason", [
-    pytest.param(None, service.RuntimeStartError("service_masked"), "service_masked", id="service-refuses"),
-    pytest.param(None, service.RuntimeStartError("service_identity_unverified"), "gateway uninstall",
-                 id="service-is-too-old-to-verify"),
-    pytest.param("coder", None, "gateway migrate --multiplex", id="an-agents-own-gateway"),
-])
-def test_it_keeps_serving_when_nothing_would_take_over(profile, installed, reason, home, run_old_gateway, started,
-                                                       monkeypatch):
-    """The reason names what to do. A stop would only end its bots, again on every retry of a client."""
-    client = home / "profiles" / profile if profile else home
-    client.mkdir(mode=0o700, parents=True, exist_ok=True)
-    owner = run_old_gateway(client, *(("-p", profile) if profile else ()))
-    _publish(client, owner)
-    _installed(monkeypatch, installed)
-
-    result = runtime.ensure_gateway_runtime(client, timeout=8)
-
-    assert reason in f"{result.reason_code} {result.detail}"
-    assert (owner.poll(), started) == (None, [])
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("status", [
-    pytest.param({"gateway_state": "starting"}, id="still-booting"),
-    pytest.param({"pid": 1}, id="status-left-by-another-gateway"),
-    # The first status update of a boot merges into the record a gateway left on an unclean exit.
-    pytest.param({"later": ("hermes_home", "pidns")}, id="this-version-booting"),
-    pytest.param({"later": ("hermes_home",), "code_version": "0.20.6"}, id="first-release-with-a-socket-booting"),
-    pytest.param({"later": ("hermes_home",), "code_version": "0.23.1"}, id="v0.23.1-booting"),
-    pytest.param({"later": ("hermes_home",), "session_store": {"status": "unknown"}}, id="release-unknown"),
-])
-def test_a_gateway_that_may_still_open_its_socket_is_waited_for(status, home, old_gateway):
-    _publish(home, old_gateway, **status)
-    found = runtime.discover_gateway_endpoint(home)
-    assert (found.state, found.reason_code) == ("starting", None)
-
-
-@pytest.mark.platforms("linux")
-@pytest.mark.parametrize("command, environment, refusal", [
-    pytest.param("gateway run --replace", "", "owner_service_older", id="up-to-v2026.6.5"),
-    pytest.param("gateway run", "", "owner_service_older", id="up-to-v2026.8.27"),
-    pytest.param("gateway run", " HERMES_SUPERVISED_CHILD=1", None, id="since-v2026.8.31"),
-])
-def test_a_stopped_unit_shows_which_release_it_would_start(command, environment, refusal, home, old_gateway,
-                                                          tmp_path, monkeypatch):
-    """The old gateway was started by hand beside it. ``ensure`` starts the unit once that one is gone."""
-    _publish(home, old_gateway)
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    suffix = service.service_suffix(home)
-    definition = tmp_path / ".config/systemd/user" / f"hermes-gateway{'-' + suffix if suffix else ''}.service"
-    definition.parent.mkdir(parents=True)
-    definition.touch()
-    unit = {"LoadState": "loaded", "ActiveState": "inactive", "SubState": "dead", "UnitFileState": "enabled",
-            **dict.fromkeys(SYSTEMD_IDENTITY_PROPERTIES, ""), "DynamicUser": "no",
-            "Environment": f"HERMES_HOME={home}{environment}",
-            "ExecStart": f"{{ path={sys.executable} ; argv[]={sys.executable} -m hermes_cli.main {command} ; "
-                         "ignore_errors=no ; }"}
-
-    def systemctl(argv, deadline, **kwargs):
-        shown = unit if "--user" in argv else {"LoadState": "not-found"}
-        text = "" if "show-environment" in argv else "\n".join(f"{key}={value}" for key, value in shown.items())
-        return subprocess.CompletedProcess(argv, 0, text, "")
-
-    monkeypatch.setattr(service, "_run", systemctl)
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 8) == refusal
-    assert (old_gateway.poll() is None) == bool(refusal)
-
-
-# A cron job of ten minutes, and the moment in it when a chat turn started or ended and the count was written.
-_JOB, _COUNTED = ("2026-08-19T12:00:00+02:00", "2026-08-19T12:10:00+02:00"), "2026-08-19T10:05:00+00:00"
-
-# What a gateway of an old release leaves on disk while it works.
-_WORK = {
-    "a-chat-turn": lambda home, pid: {"active_agents": 1, "updated_at": _COUNTED},
-    "a-chat-turn-longer-than-a-cron-job": lambda home, pid: (
-        _cron_ledger(home, ("completed", pid, *_JOB)) or {"active_agents": 2, "updated_at": _COUNTED}),
-    "a-cron-job": lambda home, pid: _cron_ledger(home, ("completed", pid), ("running", pid)),
-    "a-cron-job-of-an-agent-it-serves": lambda home, pid: _cron_ledger(home / "profiles/coder", ("claimed", pid)),
-    "a-cron-job-before-the-ledger": lambda home, pid: _sessions(home, ("cron_1_20260619", time.time() + 1, None, None)),
-}
-
-
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("has_socket", [False, True])
-@pytest.mark.parametrize("work", _WORK)
-def test_an_older_gateway_is_not_stopped_while_it_works(work, has_socket, home, old_gateway, monkeypatch):
-    """Nobody can be asked here, and ``hermes gateway stop`` asks before it ends a running task. Releases
-    before v0.23.0 do not say what they run: they record a count of chat turns, as old as the start of the turn."""
+def _answers_on_a_socket(home: Path, owner: subprocess.Popen, monkeypatch) -> None:
+    """Make *owner* one from v2026.8.27 or later: it says who it is, so a planned stop may end it."""
     from gateway.status import get_process_start_time
-    _publish(home, old_gateway, **(_WORK[work](home, old_gateway.pid) or {}))
-    if has_socket:
-        answer = {"kind": "hermes-gateway", "pid": old_gateway.pid, "hermes_home": str(home),
-                  "start_time": get_process_start_time(old_gateway.pid)}
-        monkeypatch.setattr(replace, "_identify", lambda h, timeout: (h, answer))
-
-    refusal = replace.replace_incompatible_owner(home, deadline=time.monotonic() + 8)
-
-    assert old_gateway.poll() is None
-    assert "still working" in replace.REFUSAL_DETAIL[refusal or "owner_unreachable"]
+    answer = {"kind": "hermes-gateway", "pid": owner.pid, "hermes_home": str(home),
+              "start_time": get_process_start_time(owner.pid)}
+    monkeypatch.setattr(replace, "_identify", lambda h, timeout: (home, answer))
 
 
 @pytest.mark.platforms("posix")
-def test_cron_jobs_that_ended_do_not_keep_it_running(home, old_gateway, monkeypatch):
-    _publish(home, old_gateway, active_agents=1, updated_at=_COUNTED)  # the job was running then
-    _installed(monkeypatch, None)
-    _cron_ledger(home, ("completed", old_gateway.pid, *_JOB), ("running", os.getpid()))  # and one of `hermes cron run`
-    soon = time.time() + 1
-    _sessions(home, ("cron_1_done", soon, soon + 1, "report"), ("cron_2_continued_in_a_chat", soon, None, "report"),
-              ("cron_3_cut_by_a_crash_before_it_started", 1.0, None, None), ("20260619_a_chat", soon, None, None))
+def test_an_idle_one_with_a_socket_is_replaced_by_a_full_gateway(home, old_gateway, started, monkeypatch):
+    """Even when `hermes dashboard` asks for a sessions-only one: the bots and cron it ran must not end with it."""
+    _publish(home, old_gateway)
+    _answers_on_a_socket(home, old_gateway, monkeypatch)
+    _installed(monkeypatch)
 
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 8) is None
+    runtime.ensure_gateway_runtime(home, timeout=8, idle_exit=True, sessions_only=True)
+
+    assert started == [(home, {"idle_exit": True})]
     assert old_gateway.wait(5) == 0
 
 
-@pytest.mark.platforms("posix")
-def test_a_gateway_that_says_it_is_idle_is_believed(home, old_gateway, monkeypatch):
-    """Releases since v0.23.0 answer for themselves: a ledger row left open does not keep one running."""
-    _publish(home, old_gateway)
-    _installed(monkeypatch, None)
-    _cron_ledger(home, ("running", old_gateway.pid))
-    monkeypatch.setattr("gateway.control_socket.query_gateway_control",
-                        lambda *a, **k: {"active_agents": 0, "active_work": []})
+def _row(db: Path, table: str, **row) -> None:
+    db.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db)
+    conn.execute(f"CREATE TABLE {table} ({', '.join(row)})")
+    conn.execute(f"INSERT INTO {table} VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+    conn.commit()
+    conn.close()
 
-    assert replace.replace_incompatible_owner(home, deadline=time.monotonic() + 8) is None
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("case", ["chat-turn", "cron-run", "api-client"])
+def test_one_with_a_socket_is_not_stopped_while_it_works(case, home, old_gateway, started, monkeypatch, request):
+    """Releases before v0.23.0 cannot be asked what they run."""
+    _publish(home, old_gateway, active_agents=int(case == "chat-turn"))
+    _answers_on_a_socket(home, old_gateway, monkeypatch)
+    if case == "cron-run":
+        _row(home / "profiles/coder/cron/executions.db", "executions", status="running", pid=old_gateway.pid)
+    if case == "api-client":
+        port = int((home / "port").read_text(encoding="utf-8-sig"))
+        request.addfinalizer(socket.create_connection(("127.0.0.1", port)).close)
+
+    result = runtime.ensure_gateway_runtime(home, timeout=8)
+
+    assert "still working" in (result.detail or "")
+    assert (old_gateway.poll(), started) == (None, [])
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("case, verdict", [
+    ("looks-idle", "hermes gateway stop"),  # also what an API run looks like once its client has disconnected
+    ("serves-the-agent", "hermes gateway stop"), ("service-refuses", "hermes gateway stop"),
+    ("older-service", "hermes gateway uninstall"), ("own-agent-gateway", "hermes gateway migrate --multiplex"),
+    ("booting", "deadline"), ("current-release-booting", "deadline"),
+])
+def test_one_without_a_socket_keeps_running_and_the_detail_names_the_way_out(case, verdict, home, run_old_gateway,
+                                                                             started, monkeypatch):
+    client = home / "profiles/coder" if case in {"own-agent-gateway", "serves-the-agent"} else home
+    client.mkdir(mode=0o700, parents=True, exist_ok=True)
+    own = case == "own-agent-gateway"
+    owner = run_old_gateway(client if own else home, *(("-p", "coder") if own else ()))
+    _publish(client if own else home, owner, pidns=case == "current-release-booting",
+             gateway_state="starting" if case == "booting" else "running")
+    _installed(monkeypatch, {"service-refuses": service.RuntimeStartError("service_masked"),
+                             "older-service": service.ExistingService("systemd", ("true",), older=True)}.get(case))
+
+    result = runtime.ensure_gateway_runtime(client, timeout=2)
+
+    assert verdict in f"{result.reason_code} {result.detail}"
+    if verdict != "deadline":
+        assert "older Hermes gateway" in (result.detail or "")
+    assert (owner.poll(), started) == (None, [])
 
 
 # The LaunchAgent installers before v2026.8.31 wrote: bare, or (from v2026.8.16) behind the stderr-timestamp wrapper.
@@ -335,7 +215,7 @@ _WRAPPED = [sys.executable, "-m", "hermes_cli.stderr_timestamp", "--error-log", 
             *_BARE, "--external-supervisor"]
 
 
-@pytest.mark.platforms("macos")
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("gateway, command, plist", [
     pytest.param("run-by-the-job", _BARE, "deleted", id="run-by-the-job"),
     pytest.param("started-by-hand", _WRAPPED, "installed", id="started-by-hand"),
@@ -346,7 +226,7 @@ def test_its_launchd_job_is_unloaded_before_it_exits(gateway, command, plist, ho
     """launchd would start it again a tenth of a second later, and its ``--replace`` would kill the gateway
     started here. ``bootout`` signals the job's own process only, and returns at once."""
     label = f"ai.hermes.gateway-{service.service_suffix(home)}"
-    job = f"gui/{os.getuid()}/{label}"
+    job = f"gui/{os.getuid()}/{label}"  # windows-footgun: ok
     definition = tmp_path / f"account/Library/LaunchAgents/{label}.plist"
     definition.parent.mkdir(parents=True)
     if plist == "installed":
@@ -377,6 +257,13 @@ def test_its_launchd_job_is_unloaded_before_it_exits(gateway, command, plist, ho
     else:
         _publish(home, old_gateway)
     monkeypatch.setattr(subprocess, "run", launchctl)
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    if gateway != "failing-to-boot":  # without a socket it is left to the user, job and all
+        kept = runtime.ensure_gateway_runtime(home, timeout=8)
+        assert "hermes gateway uninstall" in (kept.detail or "")
+        assert (old_gateway.poll(), started, alive_at_bootout) == (None, [], [])
+        _answers_on_a_socket(home, old_gateway, monkeypatch)
 
     runtime.ensure_gateway_runtime(home, timeout=8)
 

@@ -18,7 +18,8 @@ Refused, never stopped:
   own process, not a gateway);
 - a gateway that is working: ``hermes gateway stop`` asks before it ends live work, and nobody can be
   asked here;
-- one without a control socket that nothing of this version would replace (``presocket_refusal``).
+- one without a control socket (``presocket_refusal``): it runs work that shows nowhere outside its process
+  (an asynchronous API run, a ``/background`` task), so only the user can say that it may end.
 """
 from __future__ import annotations
 
@@ -43,7 +44,10 @@ REFUSAL_DETAIL = {
     "owner_working": "an older Hermes gateway is still working; retry once it is done, or run: hermes gateway stop",
     "owner_not_folded": "an older Hermes gateway serves only this profile; update Hermes and run: "
                         "hermes gateway migrate --multiplex",
-    "owner_service_older": "an older Hermes gateway's service would start it again; run: hermes gateway uninstall",
+    "owner_presocket": "an older Hermes gateway is still running; once its work is done, run: hermes gateway stop, "
+                       "then try again",
+    "owner_service_older": "an older Hermes gateway is running as a service; once its work is done, run: "
+                           "hermes gateway uninstall, then try again",
     "owner_did_not_exit": "an older Hermes gateway owns this profile and did not stop; run: hermes gateway stop",
     "owner_unreachable": "an older Hermes gateway owns this profile; run: hermes gateway stop",
 }
@@ -104,53 +108,41 @@ def _verified_owner(control: Path, payload: dict) -> tuple[int, Any] | str:
     return pid, current
 
 
-# The run ledger of releases since v2026.7.20 names the process of each cron run.
-_RUNS_NOW = "SELECT COUNT(*) FROM executions WHERE pid = ? AND status IN ('claimed', 'running')"
-_RAN_AT = """SELECT COUNT(*) FROM executions
-             WHERE pid = ? AND julianday(?) BETWEEN julianday(claimed_at) AND julianday(finished_at)"""
-# An older one shows only the runs that have an agent: the session is open, and gets its title as the run ends.
-_OPEN_CRON_SESSIONS = r"""SELECT COUNT(*) FROM sessions
-                          WHERE started_at > ? AND id LIKE 'cron\_%' ESCAPE '\' AND ended_at IS NULL AND title IS NULL"""
+def _runs_cron(control: Path, pid: int) -> bool:
+    """Whether *pid* is in a cron run: a row of the run ledgers of its home and the agents it serves."""
+    for db in (control / "cron/executions.db", *control.glob("profiles/*/cron/executions.db")):
+        try:
+            with closing(connect_tracked(f"{db.as_uri()}?mode=ro", tracking_path=db, uri=True, timeout=1.0)) as conn:
+                if conn.execute("SELECT 1 FROM executions WHERE pid = ? AND status IN ('claimed', 'running')",
+                                (pid,)).fetchone():
+                    return True
+        except sqlite3.Error:
+            continue  # no such file or table
+    return False
 
 
-def _count(db: Path, query: str, *values: Any) -> int:
+def _serves_a_client(pid: int) -> bool:
+    """Whether a client is connected to a port *pid* listens on: an API server run is in no record of these releases."""
+    import psutil
     try:
-        with closing(connect_tracked(f"{db.as_uri()}?mode=ro", tracking_path=db, uri=True, timeout=1.0)) as conn:
-            return conn.execute(query, values).fetchone()[0]
-    except sqlite3.Error:
-        return 0  # no such file or table
-
-
-def _count_cron_runs(control: Path, query: str, *values: Any) -> int:
-    """Over the ledgers of the gateway's own home and of the agents it serves."""
-    ledgers = control / "cron/executions.db", *control.glob("profiles/*/cron/executions.db")
-    return sum(_count(ledger, query, *values) for ledger in ledgers)
-
-
-def _open_cron_sessions(control: Path) -> int:
-    try:
-        booted = (control / "gateway.pid").stat().st_mtime
-    except OSError:
-        return 0
-    return _count(control / "state.db", _OPEN_CRON_SESSIONS, booted)  # one opened earlier is a crash's
+        conns = psutil.Process(pid).net_connections("tcp")
+    except psutil.Error:
+        return False
+    ports = {conn.laddr.port for conn in conns if conn.status == psutil.CONN_LISTEN}
+    return any(conn.status == psutil.CONN_ESTABLISHED and conn.laddr.port in ports for conn in conns)
 
 
 def _working(control: Path, pid: int) -> bool:
-    """Whether the verified owner *pid* runs live work. Releases before v0.23.0 cannot be asked, so their records
-    answer. The count in the status record is written only when a chat turn starts or ends: its age says nothing,
-    and the cron jobs of that moment are in it (since v2026.7.20) while later ones are not."""
+    """Whether the verified owner *pid* runs live work: its own answer, or before v0.23.0 what it leaves to see."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import parse_active_agents, read_runtime_status
     work = query_gateway_control(control, "active-work")
-    if work is not None:
-        return bool(parse_active_agents(work.get("active_agents")) or work.get("active_work"))
-    if _count_cron_runs(control, _RUNS_NOW, pid) or _open_cron_sessions(control):
-        return True
-    status = read_runtime_status(control / "gateway_state.json") or {}
-    if status.get("pid") != pid:
-        return False
-    over = _count_cron_runs(control, _RAN_AT, pid, status.get("updated_at"))
-    return parse_active_agents(status.get("active_agents")) > over or bool(status.get("active_work"))
+    if work is None:
+        status = read_runtime_status(control / "gateway_state.json") or {}
+        work = status if status.get("pid") == pid else {}
+        if _runs_cron(control, pid) or _serves_a_client(pid):
+            return True
+    return bool(parse_active_agents(work.get("active_agents")) or work.get("active_work"))
 
 
 def _write_planned_stop(control: Path, pid: int, start_time: Any) -> None:
@@ -204,8 +196,7 @@ def retire_sessions_only_owner(home: Path | None = None, pid: int | None = None,
 
 def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     """Stop the older-Hermes gateway answering for *home*; None once it is gone, else a refusal code
-    (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that. Raises
-    ``RuntimeStartError`` when the service of an owner without a control socket would refuse that start."""
+    (see :data:`REFUSAL_DETAIL`). Never starts anything: the caller's ensure loop does that."""
     from gateway.status import terminate_pid
     from hermes_cli.gateway_runtime_presocket import older_launchd_job, presocket_refusal, unload_launchd_job
     budget = deadline - time.monotonic()
@@ -222,18 +213,12 @@ def replace_incompatible_owner(home: Path, *, deadline: float) -> str | None:
     if isinstance(verdict, str):
         return verdict
     pid, start_time = verdict
+    if payload.get("presocket"):
+        return presocket_refusal(control, payload, deadline=deadline)
     if _working(control, pid):
         return "owner_working"
-    marked = start_time
-    if payload.get("presocket"):
-        if refusal := presocket_refusal(control, payload, deadline=deadline):
-            return refusal
-        # It compares the marker's start time with its own reading exactly, and on macOS that reading moves
-        # when the wall clock is stepped: a mismatch turns the planned stop into a crash (exit 1). Without
-        # one, the PID and the marker's short TTL decide (releases since v2026.6.5).
-        marked = None
     job = older_launchd_job(control, deadline=deadline)
-    _write_planned_stop(control, pid, marked)
+    _write_planned_stop(control, pid, start_time)
     graceful = min(_GRACEFUL_STOP_SECONDS, max(deadline - time.monotonic() - _FORCED_STOP_SECONDS, 1.0))
     try:
         # One SIGTERM, right after the marker: an owner that has taken the marker reads a later one as unplanned.

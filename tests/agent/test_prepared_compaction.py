@@ -1,4 +1,4 @@
-"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/prepared_compaction.py).
+"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/modes/prepared.py).
 
 Behaviour contracts, with the summariser stubbed at its model boundary:
 
@@ -26,10 +26,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.modes.prepared import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -538,7 +538,6 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
         now, awake = 1000.0, 1000.0
         fake = SimpleNamespace(monotonic=lambda: now)
         monkeypatch.setattr(pc, "time", fake)
-        monkeypatch.setattr(pc, "CompressionClock", reloaded.CompressionClock)
         monkeypatch.setattr(conversation_compression, "time", fake)
         monkeypatch.setattr(conversation_compression, "CompressionClock", old_mod.CompressionClock)
         monkeypatch.setattr(reloaded, "time", fake)

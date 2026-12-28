@@ -2000,6 +2000,7 @@ export const en: Translations = {
     },
     providers: {
       connectAccount: 'Connect an account',
+      signInCheckFailed: "Couldn't check this sign-in",
       haveApiKey: 'Have an API key instead?',
       intro:
         'Sign in with a subscription — no API key to copy. Hermes runs the browser sign-in for you, right here in the app.',

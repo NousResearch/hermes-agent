@@ -657,8 +657,6 @@
     "tools/web_tools_rescue.py plugins.web.firecrawl.provider": 1
   },
   "reflection": {
-    "agent/compaction/conversation_compression_codex.py getattr": 13,
-    "agent/compaction/conversation_compression_codex.py hasattr": 1,
     "agent/compaction/conversation_compression_context_engine.py getattr": 5,
     "agent/compaction/conversation_compression_recovery.py getattr": 12,
     "agent/compression_automation.py getattr": 9,
@@ -672,6 +670,8 @@
     "agent/conversation_loop.py getattr": 63,
     "agent/image_eviction_policy.py getattr": 2,
     "agent/interrupt_control.py getattr": 25,
+    "agent/native_compaction.py getattr": 50,
+    "agent/native_compaction.py hasattr": 2,
     "agent/turn_api_call.py getattr": 6,
     "agent/turn_api_error.py getattr": 15,
     "agent/turn_api_request.py getattr": 1,

@@ -629,13 +629,7 @@ def _check_cross_profile_path(filepath: str, task_id: str = "default") -> str | 
 
 
 def _target_regular_file_state(filepath: str, task_id: str = "default") -> str:
-    """Is a REGULAR file at *filepath* present where the write will execute
-    (the task's backend, not the controller's disk — #122662)?
-
-    Returns ``"exists"``, ``"absent"`` or ``"unavailable"``. Host-backed envs
-    keep ``Path.is_file`` semantics; anything not proven absent is
-    ``"unavailable"`` and callers must fail closed.
-    """
+    """Return absent, unavailable, or exists, with existing .mid targets classified as text, midi or binary."""
     from tools.builtin.files.tool import _file_ops_uses_host_paths, _get_file_ops
     try:
         resolved = str(_resolve_path_for_task(filepath, task_id))
@@ -643,6 +637,8 @@ def _target_regular_file_state(filepath: str, task_id: str = "default") -> str:
         resolved = None
     try:
         file_ops = _get_file_ops(task_id)
+        if filepath.lower().endswith(".mid"):
+            return file_ops.mid_file_state(resolved or filepath)
     except Exception:
         return "unavailable"
     if _file_ops_uses_host_paths(file_ops):
@@ -684,6 +680,10 @@ def _check_binary_document_write(filepath: str, task_id: str = "default") -> str
     silently destroys the document (port of nearai/ironclaw#7109).
     """
     ext = os.path.splitext(filepath)[1].lower()
+    target = _resolved_or_raw(filepath, task_id)
+    target_ext = os.path.splitext(target)[1].lower()
+    if ".midi" in (ext, target_ext):
+        return f"Refusing to write plain text to '{filepath}'. Use a MIDI editor or library for binary scores."
     if has_opaque_document_extension(filepath):
         return (
             f"Refusing to write plain text to binary document '{filepath}' ({ext}). "
@@ -707,8 +707,17 @@ def _check_binary_document_write(filepath: str, task_id: str = "default") -> str
     # text. Creating a NEW file with such an extension stays allowed: raw PDF
     # syntax is text-authorable and text fixtures named ``*.db`` exist.
     pdf = is_pdf_path(filepath)
-    if pdf or has_binary_extension(filepath):
-        state = _target_regular_file_state(filepath, task_id)
+    protected_suffix = pdf or has_binary_extension(filepath)
+    if protected_suffix or ".mid" in (ext, target_ext):
+        # A text alias can resolve to the score that read_file extracted.
+        probe = filepath if protected_suffix or ext == ".mid" else target
+        state = _target_regular_file_state(probe, task_id)
+        if state == "not_regular":
+            return f"Refusing to write to '{filepath}': not a regular file."
+        if state == "midi":
+            return f"Refusing to overwrite '{filepath}' with plain text. Use a MIDI editor or library for binary scores."
+        if state == "binary":
+            return f"Refusing to overwrite binary file '{filepath}' with plain text."
         if state == "exists":
             if pdf:
                 return (

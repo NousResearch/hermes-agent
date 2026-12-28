@@ -27,7 +27,7 @@ from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
-from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.binary import MAX_MIDI_BYTES, MIDI_EXTENSIONS, has_binary_extension, is_sqlite_database
 from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -506,7 +506,11 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     # gets the path as the model gave it, like the ordinary read in read_file_tool.
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
-        binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+        suffix = _resolved.suffix.lower()
+        if not archived and suffix == ".mid" and file_ops.mid_file_state(byte_path) != "midi":
+            return None
+        max_bytes = MAX_MIDI_BYTES if not archived and suffix in MIDI_EXTENSIONS else MAX_DOCUMENT_BYTES
+        binary = file_ops.read_file_bytes(byte_path, max_bytes=max_bytes)
         if binary.error or binary.base64_content is None:
             raise ExtractionError(binary.error or "Document bytes unavailable")
         document_bytes = base64.b64decode(binary.base64_content, validate=True)
@@ -1461,7 +1465,7 @@ READ_FILE_SCHEMA = {
     # Firecrawl key is set, and the response-time NEEDS-OCR warning
     # (read_extract.py) names the missing pages when it is not, so the
     # schema has nothing to pre-teach.
-    "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows). Cannot read images/binary — use vision_analyze for images.",
+    "description": "Read a text file with line numbers and pagination, or list a directory. Use this instead of cat/head/tail/ls in terminal. Output format: 'LINE_NUM|CONTENT'. Reads exceeding ~100K characters are truncated on a line boundary and return a next_offset; continue with offset to read the rest. Documents auto-extract to readable text: .ipynb, Office (.docx/.xlsx/.pptx and legacy .doc/.ppt/.xls), PDF (text layer), OpenDocument, RTF, EPUB, SQLite (.db/.sqlite: schema, row counts, first rows), MIDI (.mid/.midi: tracks, tempo/meter/key, note events). Cannot read images/binary — use vision_analyze for images.",
     "parameters": {
         "type": "object",
         "properties": {

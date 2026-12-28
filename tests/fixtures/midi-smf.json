@@ -1,0 +1,331 @@
+[
+  {
+    "name": "tempo change after 4096 events",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20"}, {"hex": "78 ff 51 03 07 a1 20", "repeat": 4095}, {"hex": "78 ff 51 03 0f 42 40", "repeat": 904}, {"hex": "84 58 ff 2f 00"}], [{"hex": "a4 cf 40 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 738, "end": 739}]
+  },
+  {
+    "name": "meter change after 4096 events",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 58 04 04 02 18 08", "repeat": 4096}, {"hex": "00 ff 58 04 03 02 18 08"}, {"hex": "8b 20 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 1.5, "end": 2, "bar": 2}]
+  },
+  {
+    "name": "extended tempo and key signature",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 04 0f 42 40 00 00 ff 59 03 01 00 2a"}, {"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 1}],
+    "key": "G major"
+  },
+  {
+    "name": "sixteen notated 32nds per MIDI quarter",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 58 04 04 02 18 10"}, {"hex": "87 40 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 1, "end": 1.5, "bar": 2}]
+  },
+  {
+    "name": "four notated 32nds per MIDI quarter",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 58 04 04 02 18 04"}, {"hex": "8f 00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 2, "end": 2.5, "bar": 1}]
+  },
+  {
+    "name": "metronome change within one bar",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 58 04 04 02 18 08 83 60 ff 58 04 04 02 30 08"}, {"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0.5, "end": 1, "bar": 1}]
+  },
+  {
+    "name": "independent pattern clocks",
+    "format": 2,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 0f 42 40"}, {"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}], [{"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 1}, {"start": 1, "end": 1.5}]
+  },
+  {
+    "name": "drop-frame SMPTE at 80 ticks per frame",
+    "format": 0,
+    "division": 58192,
+    "tracks": [[{"hex": "00 90 3c 60 81 92 be 00 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 1001}]
+  },
+  {
+    "name": "channel programs beyond the third",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 c0 00 00 c1 01 00 c2 02 00 c3 28 00 c9 00"}, {"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "instrument": "Violin (Ch 4)"
+  },
+  {
+    "name": "missing End of Track",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 60 83 60 80 3c 40"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "warning": "missing End of Track"
+  },
+  {
+    "name": "data following End of Track",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}, {"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "warning": "after End of Track"
+  },
+  {
+    "name": "implicit status after marker",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 60 00 ff 06 01 4d 00 40 60 60 3c 00 00 40 00"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.1}, {"start": 0, "end": 0.1}],
+    "warning": "running status"
+  },
+  {
+    "name": "explicit status after marker",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 60 00 ff 06 01 4d 00 90 40 60 60 3c 00 00 40 00"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.1}, {"start": 0, "end": 0.1}]
+  },
+  {
+    "name": "status byte in place of velocity",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 90"}, {"hex": "00 ff 2f 00"}]],
+    "notes": [],
+    "warning": "channel event"
+  },
+  {
+    "name": "truncated tempo payload",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 ff 51 03 07 a1"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "warning": "truncated meta"
+  },
+  {
+    "name": "incomplete SysEx payload",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 60 83 60 80 3c 40"}, {"hex": "00 f0 04 01"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "warning": "truncated SysEx"
+  },
+  {
+    "name": "incomplete Note Off cannot extend a held note",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 c0 10 00 90 3c 64 ff ff ff 7f 80 3c"}]],
+    "notes": [{"start": 0, "end": 0}],
+    "duration": 0,
+    "warning": "channel event"
+  },
+  {
+    "name": "discard the delta before danglingDelta",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 83 60 80 3c 40 ff ff ff 7f"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "duration": 0.5,
+    "warning": "missing event"
+  },
+  {
+    "name": "discard the delta before truncatedMeta",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 83 60 80 3c 40 ff ff ff 7f ff 01 03 7f"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "duration": 0.5,
+    "warning": "truncated meta"
+  },
+  {
+    "name": "discard the delta before truncatedSysEx",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 83 60 80 3c 40 ff ff ff 7f f0 03 43"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "duration": 0.5,
+    "warning": "truncated SysEx"
+  },
+  {
+    "name": "discard the delta before eotTrunc",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 83 60 80 3c 40 ff ff ff 7f 90 3c"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "duration": 0.5,
+    "warning": "channel event"
+  },
+  {
+    "name": "keep a complete long rest",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 83 60 80 3c 40 ff ff ff 7f ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "duration": 279620.765625
+  },
+  {
+    "name": "one channel split across simultaneous tracks",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 8f 00 ff 2f 00"}], [{"hex": "81 70 80 3c 40 8d 10 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}]
+  },
+  {
+    "name": "unterminated SysEx before a note",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 f0 02 43 20 00 90 3c 64 83 60 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "warning": "unterminated SysEx"
+  },
+  {
+    "name": "invalid high bit in a meta type",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 81 03 68 65 79 00 90 3c 64 83 60 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.5}],
+    "warning": "meta type"
+  },
+  {
+    "name": "split SysEx packets",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 f0 02 43 11 01 f7 03 22 33 f7 00 90 3c 64 83 60 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0.0010416666666666667, "end": 0.5010416666666667}]
+  },
+  {
+    "name": "independent escape",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 f7 03 f2 00 40 00 90 3c 64 83 60 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.5}]
+  },
+  {
+    "name": "last meter at one tick cancels a transient change",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 58 04 04 02 18 08 83 60 ff 58 04 03 02 18 08 00 ff 58 04 04 02 18 08 00 90 3c 64 83 60 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0.5, "end": 1, "bar": 1}]
+  },
+  {
+    "name": "different notated meter with unchanged beat length",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 58 04 04 02 18 08 83 60 ff 58 04 04 03 18 04 00 90 3c 64 83 60 80 3c 40 00 ff 2f 00"}]],
+    "notes": [{"start": 0.5, "end": 1, "bar": 2}]
+  },
+  {
+    "name": "All Notes Off before a retrigger of the same key",
+    "format": 0,
+    "division": 480,
+    "tracks": [[{"hex": "00 c0 10 00 90 3c 64 81 70 b0 7b 00 81 70 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "CC120 on an earlier track before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "81 70 b0 78 00 8d 10 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "CC120 on a later track before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}], [{"hex": "81 70 b0 78 00 8d 10 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "CC120 on a different port before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "00 ff 21 01 01 81 70 b0 78 00 8d 10 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.75}, {"start": 0.5, "end": 2}]
+  },
+  {
+    "name": "CC120 on a different channel before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "81 70 b1 78 00 8d 10 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.75}, {"start": 0.5, "end": 2}]
+  },
+  {
+    "name": "CC120 on the note track before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "8f 00 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 81 70 b0 78 00 81 70 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "CC123 on an earlier track before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "81 70 b0 7b 00 8d 10 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "CC123 on a later track before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}], [{"hex": "81 70 b0 7b 00 8d 10 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "CC123 on a different port before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "00 ff 21 01 01 81 70 b0 7b 00 8d 10 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.75}, {"start": 0.5, "end": 2}]
+  },
+  {
+    "name": "CC123 on a different channel before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "81 70 b1 7b 00 8d 10 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 83 60 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.75}, {"start": 0.5, "end": 2}]
+  },
+  {
+    "name": "CC123 on the note track before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 ff 51 03 07 a1 20 8f 00 ff 2f 00"}], [{"hex": "8f 00 ff 2f 00"}], [{"hex": "00 c0 10 00 90 3c 64 81 70 b0 7b 00 81 70 90 3c 64 81 70 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
+    "name": "spare release before a third attack cannot shorten it",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "78 90 3c 64 81 70 90 3c 64 78 80 3c 40 78 80 3c 40 78 90 3c 64 78 80 3c 40 78 ff 2f 00"}], [{"hex": "81 70 b0 7b 00 85 50 ff 2f 00"}]],
+    "notes": [{"start": 0.125, "end": 0.25}, {"start": 0.375, "end": 0.5}, {"start": 0.75, "end": 0.875}]
+  },
+  {
+    "name": "two stops close the previous note at the first stop",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 82 68 90 3c 64 78 80 3c 40 00 ff 2f 00"}], [{"hex": "78 b0 7b 00 78 b0 78 00 81 70 ff 2f 00"}]],
+    "notes": [{"start": 0.0, "end": 0.125}, {"start": 0.375, "end": 0.5}]
+  },
+  {
+    "name": "same-tick stop before retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "81 70 b0 7b 00 81 70 ff 2f 00"}], [{"hex": "00 90 3c 64 81 70 90 3c 64 78 80 3c 40 78 ff 2f 00"}]],
+    "notes": [{"start": 0.0, "end": 0.25}, {"start": 0.25, "end": 0.375}]
+  },
+  {
+    "name": "same-tick stop after retrigger",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 81 70 90 3c 64 78 80 3c 40 78 ff 2f 00"}], [{"hex": "81 70 b0 7b 00 81 70 ff 2f 00"}]],
+    "notes": [{"start": 0.0, "end": 0.375}, {"start": 0.25, "end": 0.5}]
+  }
+]

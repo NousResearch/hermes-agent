@@ -15,13 +15,16 @@ The `read_file` tool automatically converts common document formats to readable 
 | Jupyter notebooks | `.ipynb` | Built-in (stdlib) | Always |
 | Word documents | `.docx` | Built-in (stdlib) | Always |
 | Excel workbooks | `.xlsx` | Built-in (stdlib) | Always |
+| Standard MIDI files | `.mid`, `.midi` | Built-in (stdlib) | Always |
 | SQLite databases | `.db`, `.sqlite`, `.sqlite3` | Built-in (stdlib) | Always |
 | PDF | `.pdf` | Optional `anydoc` converter | Auto-installed on first use* |
 | Legacy Office | `.doc`, `.ppt`, `.xls`, `.pptx`, and variants | Optional `anydoc` converter | Auto-installed on first use* |
 | OpenDocument | `.odt`, `.ods`, `.odp` | Optional `anydoc` converter | Auto-installed on first use* |
 | Rich text / eBooks | `.rtf`, `.epub` | Optional `anydoc` converter | Auto-installed on first use* |
 
-\* The optional converter is the `firecrawl-anydoc` package, installed lazily where installs are permitted (`security.allow_lazy_installs` in `config.yaml`). Without it, the three stdlib formats still work; other formats fall back to the binary-file guard.
+\* The optional converter is the `firecrawl-anydoc` package, installed lazily where installs are permitted (`security.allow_lazy_installs` in `config.yaml`). Without it, the built-in formats still work; other formats fall back to the binary-file guard.
+
+MIDI scores up to 16 MiB render as a track summary with tempo, meter, key changes, markers, lyrics, and the first 2,000 note events. Format 2 patterns play in sequence and have independent bar numbers. The summary shows the earliest 64 text events in playback order and up to three programs per channel. All tempo and meter events contribute to timing, even when the summary omits some changes. Warnings flag incomplete tracks and recovery of nonstandard running status. Use a MIDI editor or library to modify the score. Text-based MapInfo `.mid` tables remain ordinary text files.
 
 SQLite files render as a schema overview rather than a dump: each table's `CREATE` statement, row count and first five rows, plus the list of indexes, views and triggers. The database is opened read-only (`mode=ro&immutable=1`, so a live database another process holds open is still readable without locks); for anything beyond the preview, query it from the terminal with `sqlite3`. A `.db` that is not SQLite (the magic bytes do not match) is refused with the real reason. Hermes's own read denylist applies before extraction, so protected stores under `HERMES_HOME` stay unreadable.
 

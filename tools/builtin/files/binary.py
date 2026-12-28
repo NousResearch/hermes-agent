@@ -1,13 +1,18 @@
 """Binary file extensions to skip for text-based operations (ported from
 free-code src/constants/files.ts)."""
 
+# MapInfo attribute tables also use .mid, so only .midi is unconditionally binary.
+MIDI_EXTENSIONS = frozenset({".mid", ".midi"})
+MIDI_MAGIC = b"MThd"
+MAX_MIDI_BYTES = 16 * 1024 * 1024
+
 # Images, video, audio, archives, executables, documents (.pdf deliberately
 # excluded — text-based, agents may want to inspect), fonts, bytecode/VM,
 # databases, design/3D, Flash, lock/profiling data.
 BINARY_EXTENSIONS = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".tiff", ".tif",
     ".mp4", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".flv", ".m4v", ".mpeg", ".mpg",
-    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".aiff", ".opus",
+    ".mp3", ".wav", ".ogg", ".flac", ".aac", ".m4a", ".wma", ".aiff", ".opus", ".midi",
     ".zip", ".tar", ".gz", ".bz2", ".7z", ".rar", ".xz", ".z", ".tgz", ".iso",
     ".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a", ".obj", ".lib", ".app", ".msi", ".deb", ".rpm",
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp",
@@ -26,7 +31,7 @@ BINARY_EXTENSIONS = frozenset({
 OPAQUE_DOCUMENT_EXTENSIONS = frozenset({
     ".doc", ".docx", ".docm", ".xls", ".xlsx", ".xlsm", ".xlsb",
     ".ppt", ".pps", ".pot", ".pptx", ".pptm", ".ppsx", ".ppsm",
-    ".odt", ".ods", ".odp", ".rtf", ".epub",
+    ".odt", ".ods", ".odp", ".rtf", ".epub", ".midi",
 })
 
 

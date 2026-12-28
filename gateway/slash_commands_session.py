@@ -614,9 +614,12 @@ class GatewaySessionCommandsMixin:
         row = record.as_session_row() if record is not None else {}
         if str(row.get("source") or "") != Platform.MATRIX.value:
             return None
+        # A thread of a shared room is shared too, whatever ``thread_sessions_per_user`` says: build_session_key.
+        config = self.config  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return SessionSource(
             platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
-            chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id")), str(row.get("session_key") or "")
+            chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"),
+            shared_session=not getattr(config, "group_sessions_per_user", True)), str(row.get("session_key") or "")
 
     def _same_matrix_lane(self, source: SessionSource, stored: Optional[tuple[SessionSource, str]]) -> bool:
         """``_same_origin_chat`` for a :meth:`_stored_matrix_lane`, except that another member's

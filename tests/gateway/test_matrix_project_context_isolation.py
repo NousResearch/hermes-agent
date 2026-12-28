@@ -638,6 +638,31 @@ async def test_matrix_per_user_session_stays_private_after_the_room_is_shared(li
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+@pytest.mark.parametrize("was_per_user", [False, True], ids=["shared-key", "co-members-key"])
+async def test_matrix_thread_of_a_shared_room_is_shared_whatever_the_thread_setting(live, was_per_user):
+    """With ``group_sessions_per_user`` off a thread has one key for all members even when
+    ``thread_sessions_per_user`` is on. A session kept from when the room was per-user stays private."""
+    alice = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), thread_id="$t")
+    bob = replace(alice, user_id=BOB, user_name="Bob")
+    current, earlier = _entry(bob, "session-now", "Now"), _entry(alice, "session-old", "Plan")
+    current.session_key = build_session_key(bob, False, True)
+    earlier.session_key = build_session_key(alice, was_per_user, True)
+    stored = _row(earlier)
+    earlier.session_key = "other-lane:" + earlier.session_key  # keep both entries in the routing table
+    runner = _make_runner(bob, [current, earlier] if live else [current])
+    runner.config.group_sessions_per_user, runner.config.thread_sessions_per_user = False, True
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-old"
+    _stored(runner, stored)
+
+    visible = await runner._resume_row_visible(bob, {"id": "session-old"}, allow_all=False)
+    await runner._handle_resume_command(_event("/resume --cross-room Plan", bob))
+
+    assert visible is (live and not was_per_user)
+    assert _switched_to(runner) == ([] if was_per_user else ["session-old"])
+
+
+@pytest.mark.asyncio
 async def test_matrix_cross_room_resume_from_another_thread_of_the_same_room_asks_no_membership():
     """Writing in the room already shows the caller is in it, so an unreadable list changes nothing."""
     opened = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), thread_id="$auto")

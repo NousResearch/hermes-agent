@@ -1,0 +1,19 @@
+name: agentstatus-evebiology
+title: "Group 51"
+repo: https://github.com/Carmel-Labs-Inc/agentstatus-mcp-index
+sha: 7500c70ad4f1936a15a83038f1fbb99a3b16ded4
+subdir: plugins/evebiology
+version: "1.0.0"
+description: "Public MCP for Group 51, hosted by AgentStatus at https://evebiology.mcp.agentstatus.dev/. No authentication and no keys. Disclosure: tool calls go to that host. The tool list is served at runtime and is not covered by the pinned sha. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only."
+maintainer: AgentStatus
+tier: community
+category: tools
+docs_url: https://evebiology.mcp.agentstatus.dev/
+requires_hermes: ">=0.21.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

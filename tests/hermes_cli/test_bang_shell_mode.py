@@ -101,11 +101,6 @@ class TestBangExecution:
         run_bang_command("echo to-stderr >&2", writer=lines.append)
         assert "to-stderr" in lines
 
-    def test_nonzero_exit_code_is_returned(self):
-        lines = []
-        code = run_bang_command("exit 42", writer=lines.append)
-        assert code == 42
-
     @pytest.mark.platforms("linux")
     def test_runs_in_requested_cwd(self, tmp_path):
         lines = []

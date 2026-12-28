@@ -129,6 +129,7 @@ export interface Translations {
     diskElevatedBanner?: string;
     /** Multi-profile host whose gateway boots standalone on a guard — optional, English fallback. */
     multiplexStandaloneBanner?: string;
+    dashboardDeprecatedBanner?: string;
     dismiss?: string;
     /** First-run shared-metrics offer — optional, English fallback. */
     sharedMetricsTitle?: string;
@@ -491,6 +492,7 @@ export interface Translations {
     editDescription?: string;
     descriptionSaved?: string;
     reviewBadge?: string;
+    unfinishedDelete?: string;
     autoGenerate?: string;
     generating?: string;
     describeFailed?: string;
@@ -954,6 +956,12 @@ export interface Translations {
   };
 
   // ── Channels page: catalog platforms not installed yet ──
+  mcpSignIn: {
+    kept: (name: string) => string;
+    keep: string;
+    signOut: string;
+    signedOut: (name: string) => string;
+  };
   channelsCatalog: {
     title: string;
     hint: string;

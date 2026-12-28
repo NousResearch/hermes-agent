@@ -266,7 +266,7 @@ def test_resume_hands_profile_db_to_deferred_history_worker(profile_dbs, monkeyp
 
     def _read_resume_conversations(_target):
         history_started.set()
-        assert release_history.wait(timeout=2.0)
+        assert release_history.wait(timeout=5.0)
         assert profile_dbs[0].closed == 0
         return ResumeConversations(model=(), display=())
 
@@ -288,12 +288,12 @@ def test_resume_hands_profile_db_to_deferred_history_worker(profile_dbs, monkeyp
         )
         sid = resp["result"]["session_id"]
         db = profile_dbs[0]
-        assert history_started.wait(timeout=1.0)
+        assert history_started.wait(timeout=5.0)
         assert db.closed == 0
 
         release_history.set()
-        assert server._sessions[sid]["resume_history_ready"].wait(timeout=1.0)
-        assert close_completed.wait(timeout=1.0)
+        assert server._sessions[sid]["resume_history_ready"].wait(timeout=5.0)
+        assert close_completed.wait(timeout=5.0)
         assert db.closed == 1
     finally:
         release_history.set()

@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 
 import { appViewForPath, isOverlayView } from '@/app/routes'
@@ -13,9 +14,9 @@ import {
   findNext,
   findPrevious,
   initFindInPageListener,
-  initOpenFindBarListener,
   setFindQuery
 } from '@/store/find-in-page'
+import { usePortalShell } from '@/store/shell-variant'
 
 /**
  * Find-in-page overlay (⌘F).
@@ -42,6 +43,7 @@ export function FindBar() {
   const [localQuery, setLocalQuery] = useState('')
   const [filesPaneRight, setFilesPaneRight] = useState<number | null>(null)
   const { pathname } = useLocation()
+  const portal = usePortalShell()
 
   // Navigating away (opening another session, a settings page, …) closes the
   // bar and clears the native highlight. Electron's findInPage selection is
@@ -60,7 +62,8 @@ export function FindBar() {
   // Focus the input when the bar opens, and again when ⌘F repeats while it is
   // already visible. focusRequest is the only thing that changes on a repeat
   // open; active stays true, so it cannot be the sole dependency.
-  useEffect(() => {
+  // A layout effect: the next key can follow the shortcut at once (see openForTyping).
+  useLayoutEffect(() => {
     if (active) {
       // A repeat open must keep the typed query. Clearing here would wipe the
       // input the store just preserved.
@@ -68,21 +71,14 @@ export function FindBar() {
         setLocalQuery('')
       }
 
-      // Small delay so the DOM paints the input before we focus.
-      const id = requestAnimationFrame(() => {
-        inputRef.current?.focus()
+      inputRef.current?.focus()
 
-        // Select the existing query so the next keystroke replaces it, matching
-        // Chrome / Safari / VS Code. A first open has nothing to select.
-        if (focusRequest > 0) {
-          inputRef.current?.select()
-        }
-      })
-
-      return () => cancelAnimationFrame(id)
+      // Select the existing query so the next keystroke replaces it, matching
+      // Chrome / Safari / VS Code. A first open has nothing to select.
+      if (focusRequest > 0) {
+        inputRef.current?.select()
+      }
     }
-
-    return undefined
   }, [active, focusRequest])
 
   // The files pane (right sidebar, `aside[aria-label="Right sidebar"]`) is a
@@ -165,11 +161,6 @@ export function FindBar() {
   // subscription is deliberately mount-scoped and NOT tied to `active` —
   // results for an in-flight search must still land if the bar just closed.
   useEffect(() => initFindInPageListener(), [])
-
-  // Mirror the find-results listener for the main-process Ctrl/Cmd+F
-  // forward — on Pop!_OS / GNOME the GTK compositor grabs the chord at
-  // the windowing layer (#81727).
-  useEffect(() => initOpenFindBarListener(), [])
 
   // Debounce search — fire findInPage 200ms after the user stops typing.
   useEffect(() => {
@@ -295,18 +286,20 @@ export function FindBar() {
 
   const barStyle = filesPaneRight != null ? { right: `calc(${filesPaneRight}px + 0.75rem)` } : undefined
 
-  return (
+  const bar = (
     <div
       className={cn(
-        // Floats BELOW the titlebar band. The bar mounts at the overlay root,
-        // outside the app-shell subtree that defines --titlebar-height, so the
-        // fallback must be the real titlebar height (34px, matching
-        // floating-hud.ts / notifications.tsx) — a 0px fallback parks the bar
-        // inside the titlebar strip, underneath the native min/max/close
-        // window-controls overlay on Windows/Linux.
-        'pointer-events-auto fixed right-4 top-[calc(var(--titlebar-height,34px)+0.5rem)] z-50',
+        // Floats BELOW the titlebar band (the root --titlebar-band-height:
+        // portaled to document.body outside the shell subtree that scopes
+        // --titlebar-height, avoiding a sidebar-wrapper style recalc on open).
+        // Inside the band it would sit under the native min/max/close overlay
+        // on Windows/Linux.
+        'portal-find-bar pointer-events-auto fixed right-4 top-[calc(var(--titlebar-band-height)+0.5rem)] z-50',
+        // The redesign's taller band can still reach it with a drag region; no-drag keeps it clickable.
+        portal && '[-webkit-app-region:no-drag]',
         'flex items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-surface-background) px-2 py-1.5 shadow-md'
       )}
+      data-slot="find-bar"
       role="search"
       style={barStyle}
     >
@@ -366,4 +359,6 @@ export function FindBar() {
       </button>
     </div>
   )
+
+  return typeof document !== 'undefined' && document.body ? createPortal(bar, document.body) : bar
 }

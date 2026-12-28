@@ -172,7 +172,8 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
     """A task targeting a previous PM version is not a ready registration."""
     if sys.platform != "win32":
         return False
-    from xml.etree import ElementTree
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    from defusedxml.common import DefusedXmlException
 
     binary = binary or _resolved_cua_driver_cmd()
     if not binary:
@@ -184,11 +185,11 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
         if result.returncode:
             return False
         # Parse bytes: schtasks' XML declaration carries the output encoding.
-        task = ElementTree.fromstring(result.stdout)
+        task = SafeET.fromstring(result.stdout)
         commands = task.findall(".//{*}Exec/{*}Command")
         return any(os.path.normcase((node.text or "").strip().strip('"')) == os.path.normcase(binary)
                    for node in commands)
-    except (OSError, subprocess.SubprocessError, ElementTree.ParseError):
+    except (OSError, subprocess.SubprocessError, SafeET.ParseError, DefusedXmlException):
         return False
 
 
@@ -266,5 +267,6 @@ def _print_cua_platform_notes(is_windows: bool, is_linux: bool, *, fresh_install
         _print_info("    IMPORTANT — grant macOS permissions now:" if fresh_install
                     else "    Grant macOS permissions if not done yet:")
         _print_info("      System Settings > Privacy & Security > Accessibility")
-        _print_info("      System Settings > Privacy & Security > Screen Recording")
+        _print_info("      System Settings > Privacy & Security > Screen & System Audio Recording")
+        _print_info("        (called Screen Recording on macOS 14 and earlier)")
         _print_info("    Allow CuaDriver.app; run `hermes computer-use permissions grant` for guidance.")

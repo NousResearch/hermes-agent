@@ -22,8 +22,10 @@ from pm.package import (
     InstallError,
     Package,
     StatePackage,
-    _entry_listing,
+    _absent_reason,
+    _missing_reason,
     _probe_reason,
+    probe_base_env,
     unpack_deb,
 )
 from pm.registry import register
@@ -125,10 +127,10 @@ class BinaryPackage(Package):
         """Deps' env composed in: npm's shim is `#!/usr/bin/env node` and
         must find the node it extends on PATH."""
         if not self.deps:
-            return dict(os.environ)
+            return probe_base_env()
         from pm.install import env_for
 
-        return env_for(*self.deps)
+        return env_for(*self.deps, base_env=probe_base_env())
 
 
 @register
@@ -951,7 +953,7 @@ class Venv(StatePackage):
         is left out (the caller reports it) instead of refusing the whole graph.
         """
         import uuid
-        from pm.environments import install_state_dir, runtime_facts_path
+        from pm.environments import install_state_dir, mark_generation, runtime_facts_path
         from pm.environment import managed_environment  # noqa: TID251
         from pm.lock import Facts
         from pm.native_build import source_build_environment
@@ -972,7 +974,7 @@ class Venv(StatePackage):
                                      else plugin_dirs)
         try:
             generation.mkdir(parents=True)
-            (generation / ".lease-managed").touch()
+            mark_generation(generation, complete=False)
             environment.create()
             prior = Facts(runtime_facts_path(project), strict=repair).get("venv") or {}
             replay = None
@@ -1003,10 +1005,10 @@ class Venv(StatePackage):
                 from pm.recovery import validate_environment
                 validate_environment(venv_command(project, candidate, ("-I",)),
                                      env=dict(environment.env), cwd=resolved_lock.parent)
+            mark_generation(generation, complete=True)
         except BaseException:
             shutil.rmtree(long_root(generation), ignore_errors=True)
             raise
-        (generation / ".lease-managed").touch()
         return {"environment": candidate, "resolved_lock": resolved_lock}
 
 
@@ -1238,13 +1240,12 @@ class Pnpm(BinaryPackage):
     # pnpm names its Termux build after the OS, not the libc: a bionic-linked executable.
     exe_platforms = {"linux-arm64-bionic": "android-arm64"}
     on_demand = {"linux-arm64-bionic": "the Termux .deb ships a prebuilt TUI; `hermes dashboard` fetches pnpm to build the web UI"}
+    build_only = True  # only the image's frontend build stages run it; the runtime ships prebuilt UIs
 
     def fetch_urls(self, version: str, target: str) -> list[str]:
         exe = self.exe_platforms.get(target, target)
-        return [
-            f"https://registry.npmjs.org/@pnpm/exe.{exe}/-/exe.{exe}-{version}.tgz",
-            f"https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz",
-        ]
+        return [f"https://registry.npmjs.org/@pnpm/exe.{exe}/-/exe.{exe}-{version}.tgz",
+                f"https://registry.npmjs.org/pnpm/-/pnpm-{version}.tgz"]
 
     def unpack(self, archive: Path, staged: Path, target: str) -> None:
         from pm.store import extract
@@ -1493,8 +1494,8 @@ class Ripgrep(BinaryPackage):
         if target == "linux-arm64-bionic":
             return Package.verify(self, entry, target)
         # Ahead of the probe: without the DLL, rg.exe --version can sit on the loader's missing-DLL dialog.
-        if target == "win32-arm64" and not (entry / "vcruntime140.dll").is_file():
-            return "vcruntime140.dll is missing beside rg.exe"
+        if target == "win32-arm64" and not (dll := entry / "vcruntime140.dll").is_file():
+            return _absent_reason(dll, entry, "vcruntime140.dll is missing beside rg.exe")
         return super().verify(entry, target)
 
     def fetch_url(self, version: str, target: str) -> str:
@@ -1593,9 +1594,9 @@ class CuaDriver(BinaryPackage):
         try:
             from tools.computer_use.cua_backend import cua_driver_child_env
 
-            return cua_driver_child_env()
+            return cua_driver_child_env(super()._probe_env())
         except Exception:
-            return dict(os.environ, CUA_DRIVER_RS_TELEMETRY_ENABLED="0")
+            return dict(super()._probe_env(), CUA_DRIVER_RS_TELEMETRY_ENABLED="0")
 
 
 @register
@@ -1661,7 +1662,7 @@ class Chromium(Package):
     def verify(self, entry: Path, target: str) -> str:
         marker = entry / "INSTALLATION_COMPLETE"
         if not marker.is_file():
-            return f"INSTALLATION_COMPLETE missing under {native(entry)}; {_entry_listing(entry)}"
+            return _missing_reason(marker, entry)
         binary = self.binary(entry, target)
         if binary is None:
             return f"Chromium executable missing under {native(entry)}"
@@ -1867,12 +1868,48 @@ class LlamaCppCuda(LlamaCpp):
     }
     # b12167's release notes name 13.5 files; the archives attached to it are 13.4 builds.
     _FIRST_CUDA_13_5 = 12170
+    # Compute capabilities upstream's CUDA 13 builds carry device code for (ggml-cuda's default
+    # architecture list). 10.3 joined at b12367 (ggml-org/llama.cpp fe14cad51).
+    _NATIVE_COMPUTE = frozenset({(8, 6), (8, 9), (12, 0), (12, 1)})
+    _FIRST_NATIVE_10_3 = 12367
+    # The oldest architecture a CUDA 13 toolkit compiles for (Turing).
+    _OLDEST_COMPUTE = (7, 5)
+
+    def toolkit(self, version: str) -> tuple[int, int]:
+        """The CUDA toolkit upstream built this tag with."""
+        return (13, 5) if int(version) >= self._FIRST_CUDA_13_5 else (13, 4)
+
+    def driver_reason(self, version: str, driver: tuple[int, int] | None,
+                      capabilities: tuple[tuple[int, int], ...]) -> str | None:
+        """Why this tag's build cannot run on an NVIDIA driver that supports CUDA ``driver`` with
+        GPUs of these compute capabilities, or None when it runs or the driver does not say. The
+        build needs a driver of its toolkit's major version. A GPU it has device code for then runs
+        on any such driver. Any other GPU compiles the build's PTX at load, which a driver older
+        than the toolkit refuses, and a GPU older than the toolkit's oldest architecture has no code."""
+        toolkit = self.toolkit(version)
+        if driver is None or driver >= toolkit:
+            return None
+        build, has = f"llama.cpp b{version}'s CUDA build", f"this driver supports CUDA {driver[0]}.{driver[1]}"
+        if driver[0] < toolkit[0]:
+            return f"{build} needs an NVIDIA driver that supports CUDA {toolkit[0]}, and {has}"
+        native = self._NATIVE_COMPUTE | ({(10, 3)} if int(version) >= self._FIRST_NATIVE_10_3 else set())
+        found = set(capabilities)
+
+        def names(cards: set[tuple[int, int]]) -> str:
+            return ", ".join(f"{major}.{minor}" for major, minor in sorted(cards))
+
+        if unsupported := {card for card in found if card < self._OLDEST_COMPUTE}:
+            return f"{build} has no code for a GPU of compute capability {names(unsupported)}"
+        if compiled := found - native:
+            return (f"{build} needs an NVIDIA driver that supports CUDA {toolkit[0]}.{toolkit[1]} for a GPU "
+                    f"of compute capability {names(compiled)}, and {has}")
+        return None
 
     def _asset_names(self, version: str, target: str) -> list[str]:
         # An engine installed before the package manager is adopted by the archive names of its
         # own tag, so an older version keeps the toolkit upstream built it with. Upstream names
         # the Windows cudart zip without the build tag and the Linux one with it.
-        toolkit = "13.5" if int(version) >= self._FIRST_CUDA_13_5 else "13.4"
+        toolkit = "{}.{}".format(*self.toolkit(version))
         infix = self.assets[target].format(toolkit=toolkit)
         ext = "zip" if target.startswith("win32") else "tar.gz"
         cudart = (

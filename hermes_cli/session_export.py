@@ -22,7 +22,7 @@ from storage_limits import resolved_max_export_messages
 ExportFormat = Literal["jsonl", "markdown"]
 ExportOnly = Literal["user-prompts"]
 
-_EXPORT_FORMATS = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
+_EXPORT_FORMATS: dict[str, ExportFormat] = {"jsonl": "jsonl", "markdown": "markdown", "md": "markdown"}
 _ONLY_ALIASES = {"user", "prompts", "user-prompts", "user_prompts"}
 
 
@@ -31,7 +31,7 @@ def normalize_export_format(fmt: str) -> ExportFormat:
     value = _EXPORT_FORMATS.get((fmt or "jsonl").strip().lower())
     if value is None:
         raise ValueError(f"Unsupported session export format: {fmt}")
-    return value  # type: ignore[return-value]
+    return value
 
 
 def normalize_export_only(only: Optional[str]) -> Optional[ExportOnly]:
@@ -253,7 +253,7 @@ def export_timings(messages: list[dict[str, Any]], session_id: Optional[str] = N
         "message_timestamps": {"available": len(timestamped), "missing": len(messages) - len(timestamped)},
         "first_message_at": iso(first_ts) if first_ts is not None else None,
         "last_message_at": iso(last_ts) if last_ts is not None else None,
-        "wall_clock_ms": max(0, round((last_ts - first_ts) * 1000)) if timestamped else None,
+        "wall_clock_ms": max(0, round((last_ts - first_ts) * 1000)) if first_ts is not None and last_ts is not None else None,
         "largest_gap_ms": max(i["gap_ms"] for i in intervals) if intervals else None,
         "role_counts": dict(role_counts),
         "tool_result_count": role_counts.get("tool", 0),

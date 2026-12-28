@@ -15,7 +15,7 @@ from .._backend import SQLiteStore, register_repository
 from ._store.compression import (
     finalize_orphaned_compression_sessions, get_compression_chain, get_compression_fallback_streak,
     get_compression_ineffective_count, get_compression_lineage, get_compression_overload_streak,
-    get_compression_recovery_deadline, get_compression_tip, get_tool_rotation_root, increment_compression_overload_streak,
+    get_compression_recovery_deadline, get_compression_tip, get_rotation_lineage, get_tool_rotation_root, increment_compression_overload_streak,
     publish_compression_child, reopen_orphaned_compression_session, set_compression_fallback_streak,
     set_compression_ineffective_count, set_compression_overload_streak, set_compression_recovery_deadline,
     stamp_legacy_compression_chains, _is_compression_child_row,
@@ -45,6 +45,8 @@ class SQLiteLineageRepository:
         compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True,
         require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
         watermark_ceiling: Optional[MessageId] = None,
+        excluded_tail_ids: Optional[Sequence[MessageId]] = None,
+        excluded_tail_uids: Optional[Sequence[str]] = None,
     ) -> tuple[RowStamp, ...]:
         holder = self._store.holder()
         messages = [_message_dict(message) for message in handoff]
@@ -59,7 +61,9 @@ class SQLiteLineageRepository:
                     require_compression_lease=require_compression_lease, require_lease_refresh=require_lease_refresh,
                     lease_ttl_seconds=lease_ttl_seconds,
                     watermark=int(watermark) if watermark is not None else None,
-                    watermark_ceiling=int(watermark_ceiling) if watermark_ceiling is not None else None)
+                    watermark_ceiling=int(watermark_ceiling) if watermark_ceiling is not None else None,
+                    excluded_tail_ids=tuple(int(i) for i in excluded_tail_ids) if excluded_tail_ids else None,
+                    excluded_tail_uids=tuple(str(u) for u in excluded_tail_uids) if excluded_tail_uids else None)
             except sqlite3.IntegrityError as exc:
                 if "sessions.id" not in str(exc):
                     raise
@@ -137,6 +141,11 @@ class SQLiteLineageRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             return SessionId(get_tool_rotation_root(holder, session_id))
+
+    def rotation_lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            return tuple(SessionId(sid) for sid in get_rotation_lineage(holder, session_id))
 
     def is_fork_child(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

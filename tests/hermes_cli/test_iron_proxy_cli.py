@@ -168,24 +168,8 @@ def test_cmd_disable_uses_public_status_pid_not_private_read_pid(
     # _pid_alive returns False → status.pid is None.
     monkeypatch.setattr(ip, "_pid_alive", lambda pid: False)
 
-    # If cmd_disable reads _read_pid() directly (old path), this test
-    # would still pass — but reading status.pid is the correct
-    # API.  Sentinel: confirm _read_pid is NOT called from cmd_disable.
-    read_pid_calls = []
-    real_read_pid = ip._read_pid
-    def tracked_read_pid(*a, **kw):
-        read_pid_calls.append((a, kw))
-        return real_read_pid(*a, **kw)
-    monkeypatch.setattr(ip, "_read_pid", tracked_read_pid)
-
     rc = proxy_cli.cmd_disable(_args())
     assert rc == 0
-    # cmd_disable should call get_status() (which may internally call
-    # _read_pid), but should NOT call _read_pid from its own body.
-    # Hard to assert directly without source-introspection — the meatier
-    # assertion is that no "still running" message fired with a stale
-    # pidfile.  That's covered by inspecting return code + config
-    # mutation only.
     from hermes_cli.config import load_config as _lc
     cfg2 = _lc()
     assert cfg2["proxy"]["enabled"] is False

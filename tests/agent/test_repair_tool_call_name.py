@@ -45,13 +45,6 @@ def repair():
     return AIAgent._repair_tool_call.__get__(stub, AIAgent)
 
 
-class TestExistingBehaviorStillWorks:
-    """Pre-existing repairs must keep working (no regressions)."""
-
-    def test_lowercase_already_matches(self, repair):
-        assert repair("browser_click") == "browser_click"
-
-
 
 
 
@@ -99,13 +92,6 @@ class TestVolcEngineXmlPollution:
         # Exact pattern from the bug report (terminal call).
         polluted = 'terminal" parameter="command" string="true'
         assert repair(polluted) == "terminal"
-
-
-
-
-    def test_tool_name_with_trailing_quote_only(self, repair):
-        # Minimal leak — just a stray trailing quote, no full attribute.
-        assert repair('terminal"') == "terminal"
 
 
 

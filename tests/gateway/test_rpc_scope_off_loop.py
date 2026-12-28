@@ -114,12 +114,15 @@ def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
 
 @pytest.mark.asyncio
 async def test_ancillary_polls_take_the_event_lock_off_the_loop(monkeypatch):
-    """The projection takes the session's event lock (held by every streamed token) and reads state.db:
-    it must do both in a worker, not on the event loop."""
-    session_ancillary, connection, ref, lock = _ancillary_fixture(monkeypatch)
+    """Persisted control polls read state.db in a worker without taking the event lock at all; live
+    projections take the session's event lock in a worker, not on the event loop."""
+    threads = []
+    session_ancillary, connection, ref, lock = _ancillary_fixture(
+        monkeypatch, snapshot=lambda authority, ref: (threads.append(threading.get_ident()), {"revision": "r1"})[1])
     result = await session_ancillary.read(connection, ref, {"session_id": "s1"}, kind="control")
     assert result == {"control": {"revision": "r1"}}
-    assert lock.threads and threading.get_ident() not in lock.threads, "the event lock was taken on the loop"
+    assert threads and threading.get_ident() not in threads, "control_snapshot ran on the event loop"
+    assert not lock.threads, "control_snapshot reads storage and must not hold event_stream.lock"
 
 
 @pytest.mark.asyncio
@@ -166,3 +169,53 @@ async def test_ancillary_projection_keyerror_of_a_live_session_still_raises(monk
     session_ancillary, connection, ref, _lock = _ancillary_fixture(monkeypatch, snapshot=broken)
     with pytest.raises(KeyError):
         await session_ancillary.read(connection, ref, {"session_id": "s1"}, kind="control")
+
+
+@pytest.mark.asyncio
+async def test_subagent_tail_reads_transcript_outside_event_stream_lock(monkeypatch, tmp_path):
+    """F2: ``subagent.tail`` resolves the path under ``event_stream.lock`` and performs disk I/O
+    after releasing the lock so streaming tokens never stall on filesystem reads."""
+    import builtins
+
+    transcript = tmp_path / "child.log"
+    transcript.write_text("hello tail", encoding="utf-8")
+
+    held = {"count": 0}
+    reads_under_lock = []
+
+    class _TrackingLock:
+        def __enter__(self):
+            held["count"] += 1
+            return self
+
+        def __exit__(self, *exc):
+            held["count"] -= 1
+            return False
+
+    from gateway import session_ancillary
+    lock = _TrackingLock()
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
+    ref = SimpleNamespace(session_id="s1", profile_id="fixture")
+    connection = SimpleNamespace(authority=authority)
+
+    monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
+    monkeypatch.setattr(session_ancillary, "_require_current_route", lambda *a, **k: None)
+    monkeypatch.setattr(
+        session_ancillary,
+        "_owner_objects",
+        lambda *a, **k: (None, [{"subagent_id": "sa-1", "agent": SimpleNamespace(_live_transcript_path=str(transcript))}]),
+    )
+
+    real_open = builtins.open
+
+    def tracking_open(file, *args, **kwargs):
+        if str(file) == str(transcript):
+            reads_under_lock.append(held["count"])
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+
+    result = await session_ancillary.read(connection, ref, {"session_id": "s1", "subagent_id": "sa-1"}, kind="tail")
+    assert result == {"subagent_id": "sa-1", "available": True, "text": "hello tail", "truncated": False}
+    assert reads_under_lock == [0], f"disk I/O ran under event_stream.lock: {reads_under_lock}"

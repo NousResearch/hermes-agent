@@ -21,10 +21,13 @@ from __future__ import annotations
 import contextvars
 import json
 import os
+import re
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
+
+from pm.filesystem import is_junction
 
 # Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
@@ -35,6 +38,11 @@ _FOREIGN_HARNESS_MANIFEST_DIRS = frozenset({
 # An installer's staging copy beside the plugins it replaces (``plugins_cmd_install``): read as a category, it
 # would answer to the plugin's own name mid-install.
 _STAGING_PREFIXES = (".install-", ".update-")
+# The version an update replaces (``pm.publication``), and a plugin being removed (``plugins_cmd_remove``).
+# Matched in full: ``.remove-background`` is a valid plugin folder.
+_PARKED_PLUGIN = re.compile(r"\.previous-[0-9a-f]{32}|\..+\.remove-[a-z0-9_]{8}")
+# ``pm.filesystem.durable_write_bytes`` writing ``config.yaml`` or the install record.
+_WORKING_FILE = re.compile(r"\.publish-[a-z0-9_]{8}")
 
 
 def is_skipped_plugin_dir(name: str) -> bool:
@@ -43,6 +51,29 @@ def is_skipped_plugin_dir(name: str) -> bool:
     (#86996); foreign-harness dirs hold another tool's manifest convention; staging dirs are transient."""
     return ((name.startswith("__") and name.endswith("__")) or name in _FOREIGN_HARNESS_MANIFEST_DIRS
             or name.startswith(_STAGING_PREFIXES))
+
+
+def _is_working_copy(path: str, name: str) -> bool:
+    if _PARKED_PLUGIN.fullmatch(name):
+        return True
+    try:
+        mode = os.lstat(path).st_mode
+    except OSError:
+        mode = None  # deleted since it was listed: a copy that still tried it would fail
+    if _WORKING_FILE.fullmatch(name):
+        return mode is None or stat.S_ISREG(mode)
+    # The install record (``.install-metadata.json``) and a user's link share the prefix and travel.
+    return name.startswith(_STAGING_PREFIXES) and (mode is None or stat.S_ISDIR(mode) and not is_junction(Path(path)))
+
+
+def plugin_working_copies(directory: str, names: Iterable[str], home: Path) -> set[str]:
+    """For a copytree ignore walking *home*: what a running plugin install, update or removal keeps in
+    ``<home>`` and ``<home>/plugins`` and deletes when it ends, which fails a copy that is reading it."""
+    if Path(directory) == Path(home):
+        names = [name for name in names if _WORKING_FILE.fullmatch(name)]
+    elif Path(directory) != Path(home) / "plugins":
+        return set()
+    return {name for name in names if _is_working_copy(os.path.join(directory, name), name)}
 
 
 def tree_key(prefix: str, dir_name: str, manifest_name: str) -> str:
@@ -59,6 +90,13 @@ def plugin_identity(key: str, name: str = "") -> frozenset[str]:
 def manifest_identity(manifest) -> frozenset[str]:
     """:func:`plugin_identity` of a discovered manifest."""
     return plugin_identity(manifest.key or manifest.name, manifest.name)
+
+
+def keyed_identity(key: str, name: str, keys) -> frozenset[str]:
+    """:func:`plugin_identity`, except a manifest *name* that is another loaded plugin's exact registry key (one
+    of *keys*) names only that plugin: ``my-provider`` selects the flat ``my-provider``, never also a nested
+    ``REPO/plugin`` whose manifest merely declares ``name: my-provider``."""
+    return plugin_identity(key, name if not name or name == key or name not in keys else key)
 
 
 def plugin_listed(identity: frozenset[str], entries: Any) -> bool:
@@ -160,6 +198,7 @@ def _walk(path: Path, prefix: str = "", depth: int = 0, *, skip_names: frozenset
 # general sweep (``plugins_discovery.collect_directory_manifests``).
 BUNDLED_OWN_DISCOVERY = frozenset({
     "memory", "context_engine", "model-providers", "cron_providers", "computer_use", "config_backends",
+    "secret_store",
 })
 
 
@@ -219,8 +258,13 @@ def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, 
 
 def installed_trees(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[Path, frozenset[str]]:
     """Every plugin tree discovery loads from the user plugins dir *plugins_dir* (:func:`_winners`), with its
-    identity. A folder it cannot read is left out, as discovery leaves it out, and noted in *unreadable*."""
-    return {tree: plugin_identity(key, name) for key, (tree, name) in _winners(plugins_dir, unreadable).items()}
+    identity. A folder it cannot read is left out, as discovery leaves it out, and noted in *unreadable*. A nested
+    tree's manifest name that is another plugin's exact key, user or bundled, is not its name (:func:`keyed_identity`)."""
+    winners = _winners(plugins_dir, unreadable)
+    keys: set[str] = set(winners)
+    if any(name != key and name not in keys for key, (_tree, name) in winners.items()):
+        keys |= set(_bundled_dirs())  # only a nested tree's name can collide with a bundled key
+    return {tree: keyed_identity(key, name, keys) for key, (tree, name) in winners.items()}
 
 
 def registry_key(plugins_dir: Path, tree: Path) -> str:

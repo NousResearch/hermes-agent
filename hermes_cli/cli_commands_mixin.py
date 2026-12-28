@@ -41,6 +41,7 @@ from hermes_cli.browser_connect import (
     DEFAULT_BROWSER_CDP_URL, discover_local_cdp_url, find_free_debug_port, is_browser_debug_ready,
     launch_chrome_debug, local_port_in_use, manual_chrome_debug_command)
 from hermes_cli.cli_browser_gateway import _normalize_cdp_url
+from hermes_cli.cli_loops_mixin import AutomaticPrompt
 from hermes_cli.cli_commands_handoff import CLIHandoffMixin, _db_unavailable_line
 
 
@@ -309,7 +310,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
     _say_block(_t("browser.connected"), f"   {_t('browser.endpoint', url=found)}")
     # Tell the model the CDP browser was made available on purpose.
     if hasattr(cli, '_pending_input'):
-        cli._pending_input.put(
+        cli._pending_input.put(AutomaticPrompt(
             "[System note: The user invoked /browser connect and connected your browser tools to "
             "a Chromium-family dev/debug browser via Chrome DevTools Protocol. "
             "Your browser tools (browser_exec, browser_cdp) now "
@@ -318,7 +319,7 @@ def _browser_connect(cli, cdp_url: str) -> None:
             "just because CDP is connected. This is typically a Hermes-managed isolated debug "
             "profile, not the user's main everyday browser. It is still user-visible and may contain "
             "pages, logged-in sessions, or cookies in that debug profile, so avoid destructive actions, "
-            "closing tabs, or navigating away unless the user's task calls for it.]")
+            "closing tabs, or navigating away unless the user's task calls for it.]"))
 
 
 def _browser_disconnect(cli) -> None:
@@ -332,9 +333,9 @@ def _browser_disconnect(cli) -> None:
         cleanup_all_browsers()
     _say_block(_t("browser.disconnected"), f"   {_t('browser.reverted')}")
     if hasattr(cli, '_pending_input'):
-        cli._pending_input.put(
+        cli._pending_input.put(AutomaticPrompt(
             "[System note: The user has disconnected the browser tools from their live Chromium-family browser. "
-            "Browser tools are back to default mode (headless local browser or cloud provider).]")
+            "Browser tools are back to default mode (headless local browser or cloud provider).]"))
 
 
 # /browser status headline per local browser.engine value: (headline key, *detail keys) under
@@ -788,11 +789,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # Best-effort chunked copy (a failed copy still yields a usable branch); the api_content
         # sidecar lets the branch's first turn replay the parent's exact wire bytes (warm cache).
         with suppress(Exception):
+            from session_rules.recovery import without_projected_orphans
             self._session_db.append_messages_batch(new_session_id, [
                 {"role": msg.get("role", "user"), "tool_name": msg.get("tool_name") or msg.get("name"),
                  "api_content": extract_api_content_sidecar(msg),
                  **{k: msg.get(k) for k in _BRANCH_COPY_KEYS}, **message_identity(msg, with_tool_uids=True)}
-                for msg in self.conversation_history], chunk_rows=500)
+                for msg in without_projected_orphans(self.conversation_history)], chunk_rows=500)
         with suppress(Exception):
             self._session_db.set_session_title(new_session_id, branch_title)
         # Switch to the new session
@@ -880,6 +882,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             sync_base = bool(load_config().get("worktree_sync", True))
         except Exception:
             sync_base = True
+        from hermes_cli.worktree_space import anyway_flag, shortfall_message, worktree_space_shortfall
+        anyway, rest = anyway_flag(rest)
+        shortfall = None if anyway else worktree_space_shortfall(repo_root)
+        if shortfall is not None:  # no input() here: prompt_toolkit owns the terminal
+            return _pr(*(f"  {line}" for line in shortfall_message(
+                shortfall, anyway=f"create it anyway: /worktree new --anyway {rest}".rstrip()).splitlines()))
         wt_info = _cli._setup_worktree(repo_root=repo_root, sync_base=sync_base, name=rest or None)
         if not wt_info:
             return  # _setup_worktree already printed the failure
@@ -1124,7 +1132,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     def _save_write_approval(self, subsystem: str, enabled: bool):
         """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
-        _save(f"{subsystem}.write_approval", bool(enabled))
+        return _save(f"{subsystem}.write_approval", bool(enabled))
 
     # ---- prompt-queueing handlers: /learn, /plan, /init -----------------------------------
     def _queue_prompt_turn(self, msg: str, command: str, ack: str = "") -> None:
@@ -1134,7 +1142,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if ack:
             __import__("cli")._cli_visible_print("\n" + ack)
         if hasattr(self, "_pending_input"):
-            self._pending_input.put(msg)
+            self._pending_input.put(AutomaticPrompt(msg))
         else:  # pragma: no cover - defensive (no live input loop)
             print(f"  {_t('shared.needs_active_session', command=command)}")
 
@@ -1498,7 +1506,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     def _kick_goal(self, prompt: str) -> bool:
         """Queue the next turn without mutating cached conversation history."""
         try:
-            self._pending_input.put(prompt)
+            self._pending_input.put(AutomaticPrompt(prompt))
             return True
         except Exception:
             return False
@@ -1677,10 +1685,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
 
     # ---- persisted display toggles: /approvals, /footer, /timestamps ----------------------
     def _handle_approvals_command(self, cmd_original: str) -> None:
-        """Show or persist the profile-wide dangerous-command approval mode."""
+        """Show or persist the profile-wide approval mode, or make this chat preapproved-only."""
         from hermes_cli.approval_mode import run_approval_mode_command
         parts = (cmd_original or "").strip().split(None, 1)
-        result = run_approval_mode_command(parts[1] if len(parts) > 1 else None)
+        result = run_approval_mode_command(parts[1] if len(parts) > 1 else None,
+                                          session_key=getattr(self, "session_id", None) or "default")
         _cp(f"  {result.message}")
 
     def _toggle_setting(self, arg: str, current: bool, *, usage: str, status_line: str,
@@ -1730,12 +1739,17 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         """Handle /reasoning [<level> [--global]|show|hide|full|clamp] — effort level (session
         scope unless --global) and thinking display toggles (always saved)."""
         from cli import CLI_CONFIG, _parse_reasoning_config
-        from agent.reasoning_effort import effort_display_label
+        from agent.reasoning_effort import effort_display_label, offered_effort_levels
         raw = _command_arg(cmd)
         from hermes_cli.codex_runtime_switch import get_current_runtime
         # The live agent's api_mode, else the configured runtime: ``ultra`` is verbatim on the Codex app-server.
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
                   getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
+        # A model that declares its levels (#164122) is offered only those.
+        from hermes_cli.reasoning_persistent import persistent_rejection
+        _base = getattr(self, "base_url", None)
+        # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
+        _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
@@ -1745,7 +1759,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                           else _t("reasoning.full_state_clamped"))
             return _cp(_accent_line(_t("reasoning.effort_line", level=level)),
                        _accent_line(_t("reasoning.display_line", display=display_state, full=full_state)),
-                       _dim_line(_t("reasoning.usage")))
+                       _dim_line(_t("reasoning.usage", levels="|".join(_levels))))
         arg, explicit_global = _split_scope_flags(raw)
         toggle = _REASONING_TOGGLES.get(arg)
         if toggle is not None:  # display show/hide or full/clamp recap toggle
@@ -1753,8 +1767,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             setattr(self, attr, value)
             if attr == "show_reasoning" and self.agent:
                 self.agent.reasoning_callback = self._current_reasoning_callback()
-            _save("display.platforms.cli.show_reasoning" if attr == "show_reasoning" else f"display.{attr}", value)  # T7
-            _cp(_accent_line(_t("reasoning.display_saved", headline=_t(f"reasoning.{headline_key}"))))
+            headline = _t(f"reasoning.{headline_key}")
+            if _save("display.platforms.cli.show_reasoning" if attr == "show_reasoning" else f"display.{attr}", value):  # T7
+                _cp(_accent_line(_t("reasoning.display_saved", headline=headline)))
+            else:
+                _cp(_dim_line(f"  {headline}"))
             if note_key:
                 _cp(_dim_line(f"  {_t(f'reasoning.{note_key}')}"))
             if attr == "reasoning_full" and value and not self.show_reasoning:
@@ -1764,8 +1781,12 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         parsed = _parse_reasoning_config(arg)
         if parsed is None:
             return _cp(_dim_line(_t("shared.unknown_argument", arg=arg)),
-                       _dim_line(_t("reasoning.valid_levels")), _dim_line(_t("reasoning.valid_display")),
+                       _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))),
+                       _dim_line(_t("reasoning.valid_display")),
                        _dim_line(_t("reasoning.valid_scope")))
+        if (_refusal := persistent_rejection(arg, *_route[:2], _base, _route[2])) is not None:
+            return _cp(_dim_line(f"  {_refusal}"),
+                       _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))))
         self.reasoning_config = parsed
         self._reasoning_user_set = True  # the rebuilt gateway agent commits it to the session
         _retire_agent(self)  # Force agent re-init with new reasoning config

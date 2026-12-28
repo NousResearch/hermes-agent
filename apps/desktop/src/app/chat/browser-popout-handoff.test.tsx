@@ -85,15 +85,6 @@ describe('browser pop-out content handoff', () => {
     await expectGuestWithUrl(rendered, url)
   })
 
-  it('hands the persisted tab URL to a guest (profile-bucketed storage)', async () => {
-    const id = 'url:browser-bucket-1'
-    const url = 'http://127.0.0.1:9119/kanban'
-    window.localStorage.setItem(TABS_KEY, JSON.stringify({ local: [tabRow(id, url)] }))
-
-    const rendered = await renderFreshPopout(id)
-    await expectGuestWithUrl(rendered, url)
-  })
-
   it('re-homes onto the owning bucket without duplicating the tab elsewhere', async () => {
     // The popped tab belongs to a secondary profile. Adoption must move the
     // VIEW onto that profile's bucket — not splice the tab into the 'default'

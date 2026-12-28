@@ -11,10 +11,22 @@ import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import { $activeTreeGroup, $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import { switcherActive } from '@/store/session-switcher'
 
-import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE } from './combo'
+import { isEditableTarget, isFocusWithin, OVERLAY_SURFACE, overlayIsOpen } from './combo'
 
 /** `composer.focus` defaults that need the surface/target gate. */
 export const isComposerFocusSoftCombo = (combo: string) => combo === '/' || combo === 'enter'
+
+/**
+ * Character a soft `composer.focus` press (`/`) should forward into the composer.
+ * Uses the event's own printable key when present rather than hardcoding `'/'`,
+ * because `comboFromEvent` falls back to physical `Slash` → `'/'` whenever an
+ * unshifted non-US layout (e.g. AZERTY `'!'`) or synthetic input (Playwright
+ * `keyboard.type('?')` with `shiftKey: false`) produces a non-token glyph on
+ * that physical key.
+ */
+export function composerFocusSoftTypeChar(event: KeyboardEvent, combo: string): string | undefined {
+  return combo === '/' ? (typeToFocusChar(event) ?? '/') : undefined
+}
 
 const ENTER_ACTIVATES = [
   'a[href]',
@@ -148,12 +160,11 @@ export function clarifyCardOwnsKey(event: KeyboardEvent): boolean {
  * `clarifyCardOwnsKey`, not here — it only owns its own shortcuts.
  */
 export function composerFocusBlockedBySurface(): boolean {
-  return (
-    switcherActive() ||
-    $workspaceIsPage.get() ||
-    isFocusWithin('[data-terminal]') ||
-    Boolean(document.querySelector(OVERLAY_SURFACE))
-  )
+  return surfaceOwnsKeys() || Boolean(document.querySelector(OVERLAY_SURFACE))
+}
+
+function surfaceOwnsKeys(): boolean {
+  return switcherActive() || $workspaceIsPage.get() || isFocusWithin('[data-terminal]')
 }
 
 /** Printable `event.key` for type-to-focus, or null (modifiers / non-printables / IME). */
@@ -179,7 +190,9 @@ export function composerFocusKeysAllowed(event: KeyboardEvent, combo: string): b
     event.defaultPrevented ||
     event.isComposing ||
     isEditableTarget(event.target) ||
-    composerFocusBlockedBySurface() ||
+    // A letter typed while a dropdown menu fades out is the message's: the pick is made. Enter waits for the
+    // menu to be gone, so a doubled Enter does not reach past it.
+    (combo === 'enter' ? composerFocusBlockedBySurface() : surfaceOwnsKeys() || overlayIsOpen()) ||
     clarifyCardOwnsKey(event)
   ) {
     return false

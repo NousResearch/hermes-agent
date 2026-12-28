@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 
 def same_dir_workspace(
@@ -72,3 +73,39 @@ def project_from_source_task(
     project_repo = str(source_path.parent.parent)
     return _pdb.Project(id=project_id, slug=slug, name=slug, created_at=0,
                         primary_path=project_repo), project_repo
+
+
+def board_project_link(read_meta: Callable[[Optional[str]], dict], board: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    """``(project_id, owning agent)`` a board scopes new tasks to; ``(None, None)`` when unscoped or
+    its metadata is unreadable. The owner is None on boards made before it was recorded."""
+    with contextlib.suppress(OSError, ValueError):
+        meta = read_meta(board)
+        project_id = (meta.get("project_id") or "").strip() or None
+        return project_id, (project_id and (meta.get("project_profile") or "").strip()) or None
+    return None, None
+
+
+class MissingProjectOwner(ValueError):
+    """A board's recorded owner agent no longer holds its project (agent deleted, or the project
+    archived or removed there). Refusing beats a task silently filed without the project."""
+
+    def __init__(self, owner: str, project_id: str):
+        super().__init__(
+            f"this board's project {project_id!r} belongs to agent {owner!r}, which no longer has it; "
+            "re-point the board's project in its settings")
+
+
+def lookup_project(_pdb: Any, project_id: str, owner: Optional[str]) -> Any:
+    """The Project for *project_id*: in the owning agent's store when the board recorded one (a
+    task added while any agent is active keeps the board's project; :class:`MissingProjectOwner`
+    when that agent no longer has it), else the requesting agent's."""
+    if owner:
+        project = _pdb.get_profile_project(owner, project_id)
+        if project is None:
+            raise MissingProjectOwner(owner, project_id)
+        return project
+    try:
+        with _pdb.connect_closing() as conn:
+            return _pdb.get_project(conn, project_id)
+    except (sqlite3.Error, OSError):
+        return None

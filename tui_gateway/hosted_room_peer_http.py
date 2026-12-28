@@ -17,7 +17,8 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from gateway.hosted_room_peer import (
-    GatewayRoomCatalog, HostedMemberDispatch, validate_room_link_url)
+    GatewayRoomCatalog, HostedMemberDispatch, saved_machine_target, stored_room_link_url)
+from tui_gateway import hosted_room_machine_link as machine_link
 
 if TYPE_CHECKING:
     from persistence.gateway.hosted_rooms import HostedPlacement
@@ -144,7 +145,7 @@ def _is_proven_pre_admission_failure(exc: BaseException) -> bool:
     reason: Any = exc
     while isinstance(reason, urllib.error.URLError):
         reason = reason.reason
-    return isinstance(reason, socket.gaierror) or (
+    return isinstance(reason, (socket.gaierror, machine_link.ConnectFailed)) or (
         isinstance(reason, OSError) and reason.errno in _NOT_ADMITTED_ERRNOS)
 
 
@@ -178,10 +179,12 @@ class PeerRunsHTTPError(RuntimeError):
     def __init__(
         self, message: str, *, retryable: bool = False, ambiguous: bool = False,
         not_admitted: bool = False, status_code: int | None = None, error_code: str | None = None,
+        link_reason: str = "",
     ) -> None:
         super().__init__(message)
         self.retryable, self.ambiguous, self.not_admitted = retryable, ambiguous, not_admitted
         self.status_code, self.error_code = status_code, error_code
+        self.link_reason = link_reason  # why a saved machine was not reached, else ""
         self.needs_reauthorization = (
             status_code in {401, 403} and error_code in _REAUTHORIZATION_CODES)
 
@@ -201,6 +204,12 @@ def digest_reauthorization_error(
         if expected is not None and actual != expected:
             return PeerRunsHTTPError(message, status_code=403, error_code=code, not_admitted=True)
     return None
+
+
+def _proves_no_admission(method: str, path: str) -> bool:
+    """Whether a request that never left proves its turn was not admitted. Only a POST can, and not the
+    acknowledgement of a lost run, which is sent for a turn the member did admit."""
+    return method == "POST" and not path.endswith("/resolve-unknown")
 
 
 def _run_path(record: Mapping[str, Any], *suffix: str) -> str:
@@ -227,7 +236,9 @@ class PeerRunsHTTPClient:
         receipt_store: Persistence | None = None, receipt_placement: HostedPlacement = "shared",
         poll_min_seconds: float = 0.1,
         poll_max_seconds: float = 2.0, clock: Callable[[], float] = time.monotonic) -> None:
-        base_url, self.transport_security = validate_room_link_url(base_url)
+        base_url, self.transport_security = stored_room_link_url(base_url)
+        #: The saved machine this client's requests go through, or "" for a RoomLink URL.
+        self.connection_id, self.machine_profile = saved_machine_target(base_url)
         if api_key and len(api_key) < 16:
             raise ValueError("peer API key is missing or too short")
         self.base_url, self.api_key, self.clock = base_url, api_key, clock
@@ -271,6 +282,11 @@ class PeerRunsHTTPClient:
                 self._runs, self._status_cache, self._recovery_backoff, self._terminal_receipts):
             table.clear()
 
+    def forget_refusals(self) -> None:
+        """A renewed grant: ask again now instead of answering from a refusal of the old one."""
+        self._status_cache.clear()
+        self._recovery_backoff.clear()
+
     def _receipt(self, task_id: str, execution_generation: int) -> dict[str, Any] | None:
         """Return the in-memory receipt, falling back to the durable store."""
         record = self._runs.get((task_id, execution_generation))
@@ -298,27 +314,79 @@ class PeerRunsHTTPClient:
     def _request(
         self, path: str, *, method: str = "GET", body: Mapping[str, Any] | None = None,
         headers: Mapping[str, str] | None = None, room_grant: str | None = None) -> dict[str, Any]:
-        from hermes_cli.urllib_security import open_credentialed_url
-        if self.total_deadline:
-            from tui_gateway.hosted_room_peer_deadline import open_peer_url as open_credentialed_url
+        if self.connection_id:
+            return self._machine_request(path, method=method, body=body, headers=headers, room_grant=room_grant)
+        return self._send(self.base_url, path, method=method, body=body, headers={
+            "Authorization": f"HermesRoom {room_grant}" if room_grant else f"Bearer {self.api_key}",
+            **(headers or {})})
+
+    def _machine_request(
+        self, path: str, *, method: str, body: Mapping[str, Any] | None,
+        headers: Mapping[str, str] | None, room_grant: str | None) -> dict[str, Any]:
+        """Send over the saved machine: its own sign-in in the headers it uses, the grant in
+        ``X-Hermes-Room-Grant``. Its 401 to that sign-in is before any forwarding and earns one renewed
+        sign-in and one resend. A failure to reach it is a proven non-admission, for a POST only: a
+        failed status read of an admitted run proves nothing about the run."""
+        grant, rejected = self._require_room_grant(room_grant or ""), ""
+
+        def unreached(reason: str, code: str | None = None) -> PeerRunsHTTPError:
+            return PeerRunsHTTPError(
+                f"the member's machine cannot be reached: {reason}", retryable=True,
+                not_admitted=_proves_no_admission(method, path), link_reason=reason,
+                status_code=401 if code else None, error_code=code)
+        for attempt in range(2):
+            try:
+                target = machine_link.resolve(self.connection_id, rejected=rejected, timeout=self.timeout_seconds)
+            except machine_link.MachineUnreachable as exc:
+                raise unreached(exc.reason) from exc
+            try:
+                return self._send(
+                    f"{target.base_url}/api/room-link/p/{urllib.parse.quote(self.machine_profile, safe='')}", path, method=method, body=body,
+                    headers={**target.headers, "X-Hermes-Room-Grant": grant, **(headers or {})},
+                    opener=machine_link.open_direct)
+            except PeerRunsHTTPError as exc:
+                if exc.status_code == 401 and not exc.needs_reauthorization:
+                    machine_link.forget(self.connection_id)
+                    if attempt:
+                        raise unreached("sign_in_required", "machine_sign_in_refused") from exc
+                    rejected = target.bearer
+                    continue
+                if exc.status_code is None:
+                    machine_link.forget(self.connection_id)
+                    exc.link_reason = "unreachable"
+                elif exc.status_code == 503 and exc.error_code == "gateway_unavailable":
+                    # Its web listener answers, its gateway does not run: nothing was forwarded.
+                    raise unreached("gateway_unavailable") from exc
+                elif exc.error_code == "profile_unknown":
+                    exc.link_reason = "profile_unknown"
+                elif exc.status_code in {404, 405} and exc.error_code is None:
+                    exc.link_reason = "member_update_required"  # its web listener has no RoomLink routes
+                raise
+        raise AssertionError("unreachable")
+
+    def _send(
+        self, base_url: str, path: str, *, method: str, body: Mapping[str, Any] | None,
+        headers: Mapping[str, str], opener: Callable[..., Any] | None = None) -> dict[str, Any]:
+        if opener is None:
+            from hermes_cli.urllib_security import open_credentialed_url as opener
+            if self.total_deadline:
+                from tui_gateway.hosted_room_peer_deadline import open_peer_url as opener
         deadline, ambiguous = time.monotonic() + self.timeout_seconds, method == "POST"
         request = urllib.request.Request(
-            f"{self.base_url}{path}", method=method,
+            f"{base_url}{path}", method=method,
             data=None if body is None else json.dumps(body, separators=(",", ":")).encode("utf-8"),
             headers={
-                "Authorization": (
-                    f"HermesRoom {room_grant}" if room_grant else f"Bearer {self.api_key}"),
                 "Content-Type": "application/json", "User-Agent": "Hermes-RoomLink/1.0",
-                **(headers or {})})
+                **headers})
         try:
-            with open_credentialed_url(request, timeout=self.timeout_seconds) as response:
+            with opener(request, timeout=self.timeout_seconds) as response:
                 raw = _read_body(
                     response, max_bytes=MAX_PEER_RESPONSE_BYTES, deadline=deadline, kind="",
                     ambiguous=ambiguous)
         except urllib.error.HTTPError as exc:
             self._raise_http_error(exc, method=method, path=path, deadline=deadline)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            not_admitted = ambiguous and _is_proven_pre_admission_failure(exc)
+            not_admitted = _proves_no_admission(method, path) and _is_proven_pre_admission_failure(exc)
             raise PeerRunsHTTPError(
                 "peer RoomLink endpoint is unreachable", retryable=True,
                 ambiguous=ambiguous and not not_admitted, not_admitted=not_admitted,

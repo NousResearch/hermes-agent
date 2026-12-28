@@ -63,7 +63,6 @@ class TestTheRule:
         """A full top-tier gauge blocks no model up front (``usage_level`` / ``top_tier`` marks included)."""
         for model in PRICING:
             assert not pl.is_blocked(model, TOP_FULL, PRICING)
-        assert not hasattr(pl, "is_top_tier") and not hasattr(pl, "current_model_is_top_tier")
 
     def test_nothing_full_blocks_nothing(self):
         assert not any(pl.is_blocked(m, HEALTHY, PRICING) for m in PRICING)

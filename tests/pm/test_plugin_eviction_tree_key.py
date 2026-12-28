@@ -28,7 +28,9 @@ def test_evicting_one_of_two_same_named_trees_keeps_the_other_on(tmp_path, monke
 
     home = tmp_path / "home"
     catalog, fork = _tree(home, "acme", "acme"), _tree(home, "team/acme", "acme")
-    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["acme"]}}), encoding="utf-8")
+    # ``acme`` is the catalog copy's exact key, so it never names the fork by its manifest name too.
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["acme", "team/acme"]}}),
+                                      encoding="utf-8")
     monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: home)
     monkeypatch.setattr(pstate, "_profiles_root", lambda: tmp_path / "no-profiles")
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -38,11 +40,12 @@ def test_evicting_one_of_two_same_named_trees_keeps_the_other_on(tmp_path, monke
     broken = fork if failing == "team/acme" else catalog
     edit = PluginEviction(entries, {broken.resolve(): "fixture: does not build"}, configs=())
     plugins = yaml.safe_load(edit.edits[0][2].decode("utf-8"))["plugins"]
-    loads = {Path(str(m.path)) for m in resolve_manifest_winners(collect_directory_manifests(home)).values()
+    winners = resolve_manifest_winners(collect_directory_manifests(home))
+    loads = {Path(str(m.path)) for m in winners.values()
              if m.source == "user" and gate_manifest(m, set(plugins.get("disabled") or ()),
-                                                     set(plugins.get("enabled") or ())).action == "load"}
+                                                     set(plugins.get("enabled") or ()), frozenset(winners)).action == "load"}
     assert broken not in loads
     assert plugins["disabled"] == [failing]
-    if failing == "team/acme":  # the nested fork has a key of its own: the working catalog copy stays on
-        assert loads == {catalog}
-        assert plugins["enabled"] == ["acme"]
+    # Each tree has a key of its own: the working copy stays on.
+    assert loads == ({catalog} if failing == "team/acme" else {fork})
+    assert plugins["enabled"] == (["acme"] if failing == "team/acme" else ["team/acme"])

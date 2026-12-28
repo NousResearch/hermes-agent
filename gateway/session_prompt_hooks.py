@@ -141,6 +141,7 @@ def _drain() -> None:
     while True:
         context, hook_name, authority, payload = _calls.get()
         context.run(_dispatch, hook_name, authority, payload)
+        del context, authority, payload  # waiting for the next call must not pin this one's request
 
 
 def _dispatch(hook_name, authority, payload) -> None:

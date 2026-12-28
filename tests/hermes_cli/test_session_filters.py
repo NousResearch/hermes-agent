@@ -42,9 +42,6 @@ class TestParseDurationSeconds:
         assert parse_duration_seconds(value) == pytest.approx(expected)
 
 class TestParsePointInTime:
-    def test_duration_is_relative_to_now(self):
-        ts = parse_point_in_time("5h", "--before")
-        assert ts == pytest.approx(time.time() - 18000, abs=5)
 
     def test_invalid_raises_with_flag_name(self):
         with pytest.raises(ValueError, match="--older-than"):

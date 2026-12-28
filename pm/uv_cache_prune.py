@@ -186,22 +186,67 @@ def _drop_dangling_links(cache: Path) -> int:
     return dropped
 
 
+_ARCHIVE_BUCKET_RE = re.compile(r"archive-v0[/\\]([^/\\\s]+)")
+
+
+def _editable_archive_buckets(cache: Path) -> set[str]:
+    """Return ``archive-v0/<id>`` names referenced by ``sdists-v*/editable`` pointers/links."""
+    buckets: set[str] = set()
+    for editable_dir in cache.glob("sdists-v*/editable"):
+        if not editable_dir.is_dir():
+            continue
+        for directory, dirs, files in os.walk(editable_dir):
+            for name in (*dirs, *files):
+                entry = Path(directory, name)
+                target = ""
+                try:
+                    if entry.is_symlink():
+                        target = os.readlink(entry)
+                    elif entry.is_file() and entry.stat().st_size <= 256:
+                        target = entry.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                match = _ARCHIVE_BUCKET_RE.search(target)
+                if match:
+                    buckets.add(match.group(1))
+    return buckets
+
+
+def _is_editable_bucket(bucket: Path, referenced: set[str]) -> bool:
+    """True for PEP 660 editable wheel buckets built from a local checkout path.
+
+    Editable buckets embed the builder's ephemeral checkout path and receive a fresh random
+    ``archive-v0/<id>`` on every CI rebuild. Shipping them never helps an offline user sync
+    and shifts every later entry in ``uv-cache.hpkg`` across MSIX 64 KiB block boundaries.
+    """
+    return bucket.name in referenced or any(bucket.glob("__editable__*.pth"))
+
+
 def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     """Delete cache entries for dists neither the lock nor build-system requires can resolve.
 
-    Unidentifiable buckets (no dist-info) survive — pruning fails open for
-    unknown layouts, never for identifiable stale pins. Links left without a
-    target go too. Returns the pruned entry count for the build log.
+    Builder-local editable project caches (``sdists-v*/editable`` and ``archive-v0/<id>``
+    buckets referenced by them or carrying a PEP 660 ``__editable__*.pth``) are pruned too:
+    they bind to the builder's temp path and are rebuilt offline from the shipped project
+    tree and ``[build-system].requires``. Unidentifiable buckets (no dist-info) survive —
+    pruning fails open for unknown layouts, never for identifiable stale pins. Links left
+    without a target go too. Returns the pruned entry count for the build log.
     """
     keep = lock_package_names(source_repo)
     build_roots = _build_system_requirements(source_repo)
+    editable_buckets = _editable_archive_buckets(cache)
 
+    pruned = 0
     buckets: list[tuple[Path, str | None]] = []
     dist_info_by_name: dict[str, list[tuple[str, Path]]] = {}
     archive = cache / "archive-v0"
     if archive.is_dir():
         for bucket in archive.iterdir():
             if not bucket.is_dir():
+                continue
+            if _is_editable_bucket(bucket, editable_buckets):
+                shutil.rmtree(long_root(bucket), ignore_errors=True)
+                pruned += 1
                 continue
             name: str | None = None
             for marker_file in bucket.glob("*.dist-info"):
@@ -215,10 +260,13 @@ def prune_uv_cache_to_lock(cache: Path, source_repo: Path) -> int:
     if build_roots:
         keep |= _expand_build_requires(dist_info_by_name, build_roots)
 
-    pruned = 0
     for bucket, name in buckets:
         if name is not None and name not in keep:
             shutil.rmtree(long_root(bucket), ignore_errors=True)
+            pruned += 1
+    for editable_dir in cache.glob("sdists-v*/editable"):
+        if editable_dir.is_dir():
+            shutil.rmtree(long_root(editable_dir), ignore_errors=True)
             pruned += 1
     for family_dir in (*cache.glob("wheels-v*/pypi"), *cache.glob("sdists-v*/pypi")):
         if not family_dir.is_dir():

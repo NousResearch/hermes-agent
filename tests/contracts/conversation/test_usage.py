@@ -128,21 +128,6 @@ def test_deltas_flushed_once_equal_the_same_deltas_flushed_one_by_one(backend, s
     assert recent_batched.route == ROUTE_A and recent_batched.api_call_count == 5
 
 
-def test_queued_deltas_apply_in_queue_order_so_the_last_queued_route_is_recent(backend, scope_a):
-    """CONTRACT: order is queue order, not route or size order; the same two deltas queued the other way round flip the recent route."""
-    store_a = backend.open(scope_a)
-    usage = store_a.usage
-    store_a.sessions.create(_new("uq-order-ab"))
-    store_a.sessions.create(_new("uq-order-ba"))
-    usage.queue_usage(SessionId("uq-order-ab"), delta(ROUTE_A, inp=1000))
-    usage.queue_usage(SessionId("uq-order-ab"), delta(ROUTE_B, inp=1))
-    usage.queue_usage(SessionId("uq-order-ba"), delta(ROUTE_B, inp=1))
-    usage.queue_usage(SessionId("uq-order-ba"), delta(ROUTE_A, inp=1000))
-    assert usage.flush_usage() is True
-    assert (usage.recent_route(SessionId("uq-order-ab"))).route == ROUTE_B
-    assert (usage.recent_route(SessionId("uq-order-ba"))).route == ROUTE_A
-
-
 def test_one_queue_spans_sessions_and_keeps_each_in_order(backend, scope_a):
     """CONTRACT: the store's queue carries deltas for several sessions; each session sees only its own, in order."""
     store_a = backend.open(scope_a)

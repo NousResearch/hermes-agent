@@ -68,6 +68,25 @@ def stamp_prompt_epoch(agent: Any, epoch: int) -> None:
         _persist_epoch(agent, epoch)
 
 
+def refresh_if_seeded(agent: Any) -> None:
+    """Only detached agents kept the old prompt instead of rebuilding it at commit."""
+    if getattr(agent, "_retain_seeded_system_prompt", False) is True:
+        from agent.agent_init_session import agent_interface
+        if (store := agent_interface(agent)) is not None:
+            request_refresh_after_compaction(store, agent.session_id)
+
+
+def request_refresh_after_compaction(persistence: Any, session_id: str) -> None:
+    """A compaction that could not rebuild the prompt itself (gateway hygiene, a gateway ``/compress``) kept the
+    stored one: have the session's next turn rebuild it, as a live agent's own compaction does. Otherwise a memory
+    entry the user replaced or removed is restored as current after the turns that changed it are summarized."""
+    try:
+        persistence.sessions.request_prompt_refresh(session_id)
+    except Exception:
+        logger.warning("Could not request a prompt refresh after compaction (session=%s); the next turn reuses "
+                       "the stored prompt.", session_id, exc_info=True)
+
+
 def _persist_epoch(agent: Any, epoch: int) -> bool:
     from agent.agent_init_session import agent_interface
 
@@ -124,6 +143,18 @@ def refresh_warm_prompt(agent: Any, system_message: Any, conversation_history: A
     seen = getattr(agent, "_prompt_refresh_epoch", None)
     if agent._cached_system_prompt is None or not isinstance(seen, int) or not conversation_history:
         return
+    from bots.roster_probe import BOT_CHAT_TITLE, has_bot_chat_epoch
+
+    if (has_bot_chat_epoch(agent._cached_system_prompt)
+            or getattr(agent, "_bot_chat_prompt_owner", False) is True
+            or getattr(agent, "_session_title_hint", None) == BOT_CHAT_TITLE):
+        from agent.conversation_loop import _bot_chat_prompt_stale, _bot_prompt_belongs_here
+
+        if (not _bot_prompt_belongs_here(agent, agent._cached_system_prompt)
+                or _bot_chat_prompt_stale(agent, agent._cached_system_prompt)):
+            # Re-enter the normal restore path, including membership validation and tool re-pinning.
+            agent._cached_system_prompt = agent._cached_system_prompt_static = None
+            return
     epoch = requested_epoch(agent)
     if epoch > seen:
         rebuild_for_refresh(agent, system_message, conversation_history, epoch)

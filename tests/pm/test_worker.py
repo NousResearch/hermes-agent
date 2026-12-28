@@ -504,6 +504,28 @@ def test_worker_death_reports_transport_failure(client, monkeypatch, isolated_py
         client.ensure("node", explicit=True)
 
 
+@pytest.mark.parametrize("shared", [False, True], ids=["own-worker", "shared-worker"])
+def test_worker_dead_before_the_request_write_reports_transport_failure(client, monkeypatch, isolated_python, shared):
+    """A worker already gone when the request is written fails as the transport, not BrokenPipeError."""
+    marker = "import os; os._exit(7)"
+    monkeypatch.setattr(client, "runtime_command", lambda path, **kwargs: [str(isolated_python), "-I", "-c", marker])
+    real_popen = subprocess.Popen
+
+    def popen_after_worker_exit(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        if kwargs.get("stdin") is subprocess.PIPE and marker in args[0]:
+            process.wait()  # the worker's death lands before the request is written
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", popen_after_worker_exit)
+    with pytest.raises(InstallError, match="worker.*result"):
+        if shared:
+            with client.one_worker():
+                client.ensure("node", explicit=True)
+        else:
+            client.ensure("node", explicit=True)
+
+
 def test_foreign_checkout_sync_uses_its_own_pm_generation(client, tmp_path, monkeypatch, isolated_python):
     from pm import venv_is_current
     from pm.environments import selected_venv, runtime_facts_path

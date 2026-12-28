@@ -2,8 +2,8 @@
 
 One append-only log per child under ``<hermes_home>/cache/delegation/live/
 <delegation_id>/task-<n>.log``, pre-created with a header at dispatch (so
-``tail -f`` attaches immediately); paths are returned from ``delegate_task``.
-``cache/delegation`` is mounted read-only into remote terminal backends, so
+``tail -f`` attaches immediately). Per-session Docker keeps these paths on the host;
+other remote terminal backends may mount ``cache/delegation`` read-only, so
 every line written here must be credential-redacted. Never raises into the
 agent loop; append mode per write (close() is the flush); 7-day retention.
 """
@@ -20,6 +20,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.redaction.cut import clean_cut, hidden_head
+
 logger = logging.getLogger(__name__)
 
 LIVE_RETENTION_DAYS = 7
@@ -35,6 +37,17 @@ _KICKOFF_MAX = 500
 # event type arrives (or on completion); capped so a huge reply can't hold memory.
 _STREAM_BUFFER_FLUSH_CHARS = 4000
 _TIME_FMT = "%Y-%m-%d %H:%M:%S"
+
+
+def show_transcript_paths() -> bool:
+    """Keep host logs for recovery even when the parent's terminal cannot read them."""
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
+    from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- avoid loading terminal backends for host log maintenance
+
+    try:
+        return to_agent_visible_cache_path(str(live_transcript_root())) is not None
+    except TerminalPolicyUnavailable:
+        return False
 
 
 def live_transcript_root(home: Optional[Path] = None) -> Path:
@@ -64,6 +77,7 @@ def _one_line(text: Any, limit: int) -> str:
     """Collapse to a single line and truncate with an elided-chars note."""
     s = " ".join(str(text or "").split())
     if len(s) > limit:
+        limit = clean_cut(s, limit, _redact, keep="head")  # the caller hides the line's secrets
         s = s[:limit] + f" …(+{len(s) - limit} chars)"
     return s
 
@@ -111,7 +125,7 @@ class LiveTranscriptWriter:
                 f"delegation: {delegation_id}   task: {task_index}\n"
                 f"goal: {_redact(goal_line)}\n"  # header bypasses event(), so redact here too
                 f"started: {time.strftime(_TIME_FMT)}\n"
-                "(append-only; streams while the subagent runs — tail -f me)\n"
+                f"(append-only; streams while the subagent runs{' — tail -f me' if show_transcript_paths() else ''})\n"
                 + "=" * 40 + "\n", encoding="utf-8")
             self.path, self._ok = path, True
             self.event("user", "kickoff: " + goal_line
@@ -253,6 +267,11 @@ def create_live_transcripts(
         # Same id shape as async_delegation's so the dir name matches the handle.
         deleg_id = delegation_id or f"deleg_{uuid.uuid4().hex[:8]}"
         root = live_transcript_root(home)
+        try:
+            (root / deleg_id).mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            # The ID stays for the admission check; the files stay with the call that created them.
+            return deleg_id, [None] * n, []
         made = [LiveTranscriptWriter(deleg_id, i, str(t.get("goal", "")),
                                      context=t.get("context") or context, root=root)
                 for i, t in enumerate(task_list)]
@@ -279,7 +298,7 @@ def _write_manifest(delegation_id: str, task_list: list[dict[str, Any]],
             "tasks": [{
                 "index": i,
                 # Same mounted dir as the .log files, so the goal needs the same redaction.
-                "goal": _redact(str(t.get("goal", ""))[:500]),
+                "goal": hidden_head(str(t.get("goal", "")), 500, _redact),
                 "log": paths[i] if i < len(paths) else None,
                 "status": "running"} for i, t in enumerate(task_list)]})
 

@@ -79,4 +79,76 @@ describe('createGatewaySession', () => {
       expect(requestGateway).toHaveBeenCalledTimes(1)
     }
   })
+
+  it('keeps the new chat’s route but not a Persistent override refused by that route', async () => {
+    const pick = { ...params, model: 'claude-fable-5-2', provider: 'anthropic', request_id: 'new-tab' }
+    const sticky = { ...pick, reasoning_effort: 'persistent' }
+    const refusal = (field: string) =>
+      new JsonRpcGatewayError('invalid_params', { code: 4001, data: { reason: 'invalid_params', field } })
+    const request = vi.fn().mockRejectedValueOnce(refusal('reasoning')).mockResolvedValueOnce({ session_id: 's4' })
+
+    await expect(createGatewaySession(null, sticky, request)).resolves.toEqual({ session_id: 's4' })
+    expect(request.mock.calls.map(call => call[1])).toEqual([sticky, { ...pick, reasoning_effort: 'medium' }])
+
+    const configured = new JsonRpcGatewayError('invalid_params', {
+      code: 4001, data: { reason: 'invalid_params', field: 'reasoning', model_reasoning_effort: 'low' }
+    })
+    requestGatewayForAgent.mockRejectedValueOnce(configured).mockResolvedValueOnce({ session_id: 's5' })
+    await createGatewaySession(route, sticky, vi.fn())
+    expect(requestGatewayForAgent.mock.calls[1][3]).toEqual({ ...pick, reasoning_effort: 'low' })
+
+    for (const [sent, error] of [
+      [sticky, refusal('model')],
+      [{ ...pick, reasoning_effort: 'ultra' }, refusal('reasoning')],
+      [sticky, new Error('invalid_params')]
+    ] as const) {
+      const refused = vi.fn().mockRejectedValue(error)
+      await expect(createGatewaySession(null, sent, refused)).rejects.toBe(error)
+      expect(refused).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('drops project_id only on positive unknown-field rejection and never on invalid_project', async () => {
+    const withProject = { ...params, project_id: 'p_bundles' }
+    const dropped: string[] = []
+
+    // Legacy 4000 rejection naming project_id drops project_id and retries once.
+    const gwLegacy = vi
+      .fn()
+      .mockRejectedValueOnce(rejection('project_id', OUT_OF_SYNC))
+      .mockResolvedValueOnce({ session_id: 's4' })
+    await expect(
+      createGatewaySession(null, withProject, gwLegacy, { onFieldDropped: f => dropped.push(f) })
+    ).resolves.toEqual({ session_id: 's4' })
+    expect(dropped).toEqual(['project_id'])
+    expect(gwLegacy.mock.calls.map(c => c[1])).toEqual([withProject, params])
+
+    // Canonical 4001 invalid_params naming project_id as unknown create field also drops cleanly.
+    dropped.length = 0
+    const canonicalUnknown = Object.assign(new Error('invalid_params'), {
+      code: 4001,
+      data: { fields: { project_id: 'unknown create field' }, reason: 'invalid_params' }
+    })
+    const gwCanonical = vi
+      .fn()
+      .mockRejectedValueOnce(canonicalUnknown)
+      .mockResolvedValueOnce({ session_id: 's5' })
+    await expect(
+      createGatewaySession(null, withProject, gwCanonical, { onFieldDropped: f => dropped.push(f) })
+    ).resolves.toEqual({ session_id: 's5' })
+    expect(dropped).toEqual(['project_id'])
+
+    // Capable backend refusing an archived/deleted project with invalid_project NEVER drops project_id.
+    dropped.length = 0
+    const invalidProjectErr = Object.assign(new Error('invalid_project: unknown or archived project: p_bundles'), {
+      code: 4001,
+      data: { field: 'project_id', reason: 'invalid_project' }
+    })
+    const gwCapable = vi.fn().mockRejectedValueOnce(invalidProjectErr)
+    await expect(
+      createGatewaySession(null, withProject, gwCapable, { onFieldDropped: f => dropped.push(f) })
+    ).rejects.toBe(invalidProjectErr)
+    expect(gwCapable).toHaveBeenCalledTimes(1)
+    expect(dropped).toEqual([])
+  })
 })

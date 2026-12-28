@@ -90,10 +90,11 @@ export const resetPublishedThreadScroll = (publisher: { paneVisible: boolean; se
 // Cross-component bridge: the jump button lives by the composer, the viewport's
 // `scrollToBottom` lives inside the thread. The bridge registers a handler; the
 // button fires it. Mirrors the composer focus/insert emitter pattern.
-const handlers = new Map<string | null, Set<() => void>>()
+type ScrollRequest = (source?: 'submit') => void
+const handlers = new Map<string | null, Set<ScrollRequest>>()
 
-export const onScrollToBottomRequest = (handler: () => void, sessionId: string | null = null) => {
-  const scoped = handlers.get(sessionId) ?? new Set<() => void>()
+export const onScrollToBottomRequest = (handler: ScrollRequest, sessionId: string | null = null) => {
+  const scoped = handlers.get(sessionId) ?? new Set<ScrollRequest>()
 
   scoped.add(handler)
   handlers.set(sessionId, scoped)
@@ -107,8 +108,8 @@ export const onScrollToBottomRequest = (handler: () => void, sessionId: string |
   }
 }
 
-export const requestScrollToBottom = (sessionId: string | null = null) => {
-  handlers.get(sessionId)?.forEach(handler => handler())
+export const requestScrollToBottom = (sessionId: string | null = null, source?: 'submit') => {
+  handlers.get(sessionId)?.forEach(handler => handler(source))
 }
 
 export type ThreadPageDirection = -1 | 1
@@ -164,14 +165,15 @@ export const notifyThreadEditClose = () => editCloseHandlers.forEach(handler => 
 
 // ── Per-session scroll position persistence ──────────────────────────────────
 // When the user scrolls up to read history, their distance-from-bottom is
-// saved keyed by sessionKey and profile. On return, the session-switch settle
+// saved alongside a visible reply when available, keyed by sessionKey and profile. The settle
 // loop restores it instead of pinning to the bottom, so the reading position
 // survives session switches. Offsets are stored as distance-from-bottom, not
 // scrollTop: the render-budget backfill prepends older turns and the switch
 // relayout reshapes content above the on-screen rows, and bottom-anchored math
 // keeps the restored view steady under that churn — the same reason the
 // "Show earlier" flow in list.tsx restores from the bottom edge.
-export type ThreadScrollState = { kind: 'bottom' } | { fromBottom: number; kind: 'offset' }
+export type ReadingAnchor = { rowId: number; y: number }
+export type ThreadScrollState = { kind: 'bottom' } | { anchor?: ReadingAnchor; fromBottom: number; kind: 'offset' }
 
 export const THREAD_SCROLL_BOTTOM: ThreadScrollState = { kind: 'bottom' }
 
@@ -180,6 +182,16 @@ export const THREAD_SCROLL_BOTTOM: ThreadScrollState = { kind: 'bottom' }
 // scrollers anyway, and recording a small real offset as `bottom` would yank a
 // reader who stopped just shy of the edge.
 export const THREAD_SCROLL_STICKY_THRESHOLD_PX = 8
+
+// scrollHeight and clientHeight are independently rounded CSS pixels, but
+// Chromium clamps scrollTop to a device pixel. At fractional zoom the last
+// reachable position can still look more than 1 CSS px short of the end.
+// Read the current scale: zoom and monitor changes need not remount a chat.
+export function threadScrollEndTolerance(): number {
+  const scale = window.devicePixelRatio || 1
+
+  return Number.isInteger(scale) ? 1 : 1 + 1 / scale
+}
 
 export type ThreadScrollMetrics = {
   clientHeight: number
@@ -194,11 +206,18 @@ export function threadScrollDistanceFromBottom(metrics: ThreadScrollMetrics): nu
 /** Classify live metrics as sticky-bottom or an exact reading offset. */
 export function threadScrollStateFromMetrics(
   metrics: ThreadScrollMetrics,
-  threshold = THREAD_SCROLL_STICKY_THRESHOLD_PX
+  threshold = THREAD_SCROLL_STICKY_THRESHOLD_PX,
+  previous?: ThreadScrollState
 ): ThreadScrollState {
   const fromBottom = threadScrollDistanceFromBottom(metrics)
 
-  return fromBottom <= threshold ? THREAD_SCROLL_BOTTOM : { fromBottom, kind: 'offset' }
+  if (fromBottom <= threshold) {
+    return THREAD_SCROLL_BOTTOM
+  }
+
+  // Re-measuring a moving tail is not a new reading position.
+  const anchor = previous?.kind === 'offset' ? previous.anchor : undefined
+  return anchor ? { anchor, fromBottom, kind: 'offset' } : { fromBottom, kind: 'offset' }
 }
 
 /** The scrollTop that re-applies `state` at the current content height. */

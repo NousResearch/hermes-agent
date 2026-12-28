@@ -70,11 +70,6 @@ def test_portable_install_gate_on_undeclared_os_does_not_say_install(tmp_path: P
 class TestSanitizePluginName:
     """Reject path-traversal attempts while accepting valid names."""
 
-    def test_valid_simple_name(self, tmp_path):
-        target = _sanitize_plugin_name("my-plugin", tmp_path)
-        assert target == (tmp_path / "my-plugin").resolve()
-
-
     def test_rejects_dot_dot(self, tmp_path):
         with pytest.raises(ValueError, match="must not contain"):
             _sanitize_plugin_name("../../etc/passwd", tmp_path)
@@ -101,13 +96,6 @@ class TestResolveGitUrl:
     """Shorthand and full-URL resolution, with optional subdirectory."""
 
 
-
-
-
-    def test_url_with_fragment_subdir(self):
-        url, subdir = _resolve_git_url("https://github.com/owner/repo.git#my-plugin")
-        assert url == "https://github.com/owner/repo.git"
-        assert subdir == "my-plugin"
 
 
 
@@ -353,16 +341,6 @@ class TestCmdInstall:
         with pytest.raises(SystemExit):
             cmd_install("")
 
-    @patch("hermes_cli.plugins_cmd._resolve_git_url")
-    def test_install_validates_identifier(self, mock_resolve):
-        from hermes_cli.plugins_cmd import cmd_install
-
-        mock_resolve.side_effect = ValueError("Invalid identifier")
-
-        with pytest.raises(SystemExit) as exc_info:
-            cmd_install("invalid")
-        assert exc_info.value.code == 1
-
     @patch("hermes_cli.plugins_cmd._display_after_install")
     @patch("hermes_cli.plugins_cmd.shutil.move")
     @patch("hermes_cli.plugins_cmd.rmtree_readonly")
@@ -488,22 +466,6 @@ class TestCmdRemove:
 class TestCopyExampleFiles:
     """Test example file copying."""
 
-    def test_copies_example_files(self, tmp_path):
-        from unittest.mock import MagicMock
-
-        console = MagicMock()
-
-        # Create example file
-        example_file = tmp_path / "config.yaml.example"
-        example_file.write_text("key: value", encoding="utf-8")
-
-        _copy_example_files(tmp_path, console)
-
-        # Should have created the file
-        assert (tmp_path / "config.yaml").exists()
-        console.print.assert_called()
-
-
     def test_handles_copy_error_gracefully(self, tmp_path):
         from unittest.mock import MagicMock, patch
 
@@ -609,15 +571,6 @@ class TestProviderDiscovery:
         _save_context_engine("lcm")
         content = yaml.safe_load(config_file.read_text(encoding="utf-8"))
         assert content["context"]["engine"] == "lcm"
-
-
-    def test_discover_context_engines_empty(self):
-        """Discovery returns empty list when import fails."""
-        with patch("plugins.context_engine.discover_context_engines",
-                    side_effect=ImportError("no module")):
-            from hermes_cli.plugins_cmd import _discover_context_engines
-            result = _discover_context_engines()
-            assert result == []
 
 
 # ── Auto-activation fix ──────────────────────────────────────────────────

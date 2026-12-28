@@ -1,13 +1,14 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 
 import {
   composer,
   createCoreSandbox,
   DESKTOP_ROOT,
   freePort,
+  launchCoreChromium,
   recordWebSockets,
   sandboxProcesses,
   webappLaunchLink,
@@ -30,7 +31,7 @@ test('Webapp startup skips onboarding.state, omits desktop_local, and clears the
 
   try {
     const link = webappLaunchLink(sandbox)
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
 
     const context = await browser.newContext({
       reducedMotion: 'reduce',
@@ -43,17 +44,24 @@ test('Webapp startup skips onboarding.state, omits desktop_local, and clears the
     await page.goto(link)
     await expect(composer(page)).toBeVisible({ timeout: 180_000 })
 
+    const advertisesServerRequests = (frame: { method?: string; params?: Record<string, unknown> }) =>
+      (frame.method === 'client.capabilities' && frame.params?.server_requests === true) ||
+      (frame.method === 'client.hello' &&
+        (frame.params?.capabilities as Record<string, unknown> | undefined)?.server_requests === true)
+    const advertisesDesktopLocal = (frame: { method?: string; params?: Record<string, unknown> }) =>
+      (frame.method === 'client.capabilities' && Boolean(frame.params?.desktop_local)) ||
+      (frame.method === 'client.hello' &&
+        Boolean((frame.params?.capabilities as Record<string, unknown> | undefined)?.desktop_local))
+
     await expect
       .poll(() => ws.sockets.some(socket => socket.url.startsWith(`ws://127.0.0.1:${port}/api/ws?native_dial=browser`)))
       .toBe(true)
     await expect
-      .poll(() =>
-        ws.sent.some(frame => frame.method === 'client.capabilities' && frame.params?.server_requests === true)
-      )
+      .poll(() => ws.sent.some(advertisesServerRequests))
       .toBe(true)
 
     expect(ws.sent.filter(frame => frame.method === 'onboarding.state')).toEqual([])
-    expect(ws.sent.filter(frame => frame.method === 'client.capabilities' && frame.params?.desktop_local)).toEqual([])
+    expect(ws.sent.filter(advertisesDesktopLocal)).toEqual([])
 
     const connectingOverlay = page.locator('[data-glass-opaque]')
     await expect(connectingOverlay).toHaveCount(0, { timeout: 15_000 })
@@ -72,15 +80,11 @@ test('Webapp startup skips onboarding.state, omits desktop_local, and clears the
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
     await expect(connectingOverlay).toHaveCount(0, { timeout: 15_000 })
     await expect
-      .poll(() =>
-        ws.sent
-          .slice(sentBeforeReload)
-          .some(frame => frame.method === 'client.capabilities' && frame.params?.server_requests === true)
-      )
+      .poll(() => ws.sent.slice(sentBeforeReload).some(advertisesServerRequests))
       .toBe(true)
 
     expect(ws.sent.filter(frame => frame.method === 'onboarding.state')).toEqual([])
-    expect(ws.sent.filter(frame => frame.method === 'client.capabilities' && frame.params?.desktop_local)).toEqual([])
+    expect(ws.sent.filter(advertisesDesktopLocal)).toEqual([])
   } finally {
     await browser?.close().catch(() => undefined)
 

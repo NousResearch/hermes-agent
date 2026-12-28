@@ -27,8 +27,12 @@ class _ClarifyEntry:
     event: threading.Event = field(default_factory=threading.Event)
     response: Optional[str] = None
     awaiting_text: bool = False  # set when user picked "Other" or clarify is open-ended
+    literal_text: bool = False  # set by an "Other" tap: a typed number is the answer, not an option number
     # Who may answer it from a chat (``gateway.approval_actor.clarify_refusal``).
     authority: Optional[dict] = None
+    # Wall-clock (start, deadline or None) of the running wait: a send acknowledged after the wait
+    # began must not give viewers or the prompt ledger a fresh window.
+    wait_window: Optional[tuple[float, Optional[float]]] = None
 
 
 _lock = threading.RLock()
@@ -75,7 +79,9 @@ def wait_for_response(clarify_id: str, timeout: float) -> Optional[str]:
     except Exception:  # pragma: no cover - optional
         touch_activity_if_due = None
     from tools.context import is_interrupted
+    started_at = time.time()
     deadline = None if timeout is None or float(timeout) <= 0.0 else time.monotonic() + float(timeout)
+    entry.wait_window = (started_at, None if deadline is None else started_at + float(timeout))
     activity_state = {"last_touch": time.monotonic(), "start": time.monotonic()}
     while True:
         remaining = 1.0 if deadline is None else deadline - time.monotonic()
@@ -186,8 +192,9 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     (selection-shaped but out of range/unrecognised — keep the clarify armed for a retry) or
     ``"prose"`` (free text on a native choice prompt — the gateway may cancel and route normally
     so a redirect-to-steer path cannot deadlock behind the waiting tool). Open-ended entries and
-    ``awaiting_text`` accept any text; numeric picks and exact labels always resolve; multi-select
-    returns a JSON array string (decoded tool-side); one bad token rejects the whole reply."""
+    ``awaiting_text`` accept any text; exact labels always resolve, numeric picks too unless
+    ``literal_text``; multi-select returns a JSON array string (decoded tool-side); one bad token
+    rejects the whole reply."""
     text = str(response).strip()
     is_skip = text.casefold() == SKIP_WORD
     if not entry.choices:
@@ -198,7 +205,7 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     else:
         # Out-of-range / non-canonical integer is a failed selection, not prose.
         selection_shaped = _is_int(text)
-        idx = int(text) - 1 if selection_shaped else -1
+        idx = int(text) - 1 if selection_shaped and not entry.literal_text else -1
         coerced = entry.choices[idx] if 0 <= idx < len(entry.choices) else _match_label(text, entry.choices)
     if coerced is not None:
         return coerced, None
@@ -217,7 +224,7 @@ def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:
         return None
     tokens = _split_tokens(text)
     for token in [text] if tokens is None else tokens:
-        if token.isdigit():
+        if token.isdigit() and not entry.literal_text:
             idx = int(token) - 1
             label = str(choices[idx]).strip() if 0 <= idx < len(choices) else None
         else:
@@ -246,12 +253,14 @@ def _attempt_text_response(entry: Optional[_ClarifyEntry], response: str) -> str
     return TEXT_NO_PENDING  # lost a race with a button/callback resolution — no work left
 
 
-def mark_awaiting_text(clarify_id: str) -> bool:
-    """Flip an entry into text-capture mode (user picked 'Other'); False if unknown."""
+def mark_awaiting_text(clarify_id: str, *, literal: bool = False) -> bool:
+    """Flip an entry into text-capture mode; False if unknown. ``literal=True`` when the user picked
+    'Other', so a typed number is kept as typed; a numbered-list prompt leaves it off."""
     with _lock:
         entry = _entries.get(clarify_id)
         if entry is not None:
             entry.awaiting_text = True
+            entry.literal_text = literal
         return entry is not None
 
 

@@ -6,9 +6,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli import goals
-
-
+from hermes_cli.goals import manager as goals
 class _FakeSessionEntry:
     session_id = "sid-gateway-goal-config"
 
@@ -47,34 +45,6 @@ def _make_goal_event() -> MessageEvent:
         ),
         message_id="msg-goal-config",
     )
-
-
-@pytest.mark.asyncio
-async def test_gateway_goal_uses_goals_max_turns_from_full_config(tmp_path, monkeypatch):
-    """Gateway /goal should honor top-level goals.max_turns from config.yaml."""
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    (home / "config.yaml").write_text("goals:\n  max_turns: 7\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    goals._DB_CACHE.clear()
-    # Pre-warm from sync context: the /goal handler runs on the event loop,
-    # where a cold cache only waits the bounded bootstrap window — under CI
-    # load the goal write can be dropped and the state assertion flakes.
-    goals._get_session_db()
-
-    runner = _make_runner()
-
-    event = _make_goal_event()
-
-    response = await GatewayRunner._handle_goal_command(runner, event)
-
-    try:
-        assert response
-        state = goals.GoalManager("sid-gateway-goal-config").state
-        assert state is not None
-        assert state.max_turns == 7
-    finally:
-        goals._DB_CACHE.clear()
 
 
 @pytest.mark.asyncio

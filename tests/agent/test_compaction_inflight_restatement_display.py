@@ -117,6 +117,58 @@ def test_real_turn_mid_turn_compaction_shows_the_request_once(db, tmp_path, monk
     _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST)
 
 
+def test_steers_after_a_mid_turn_compaction_keep_their_own_words(db, tmp_path, monkeypatch):
+    """Two /steers typed after the request fell into the summary each stay one row, in the user's words.
+
+    With the request gone from the list verbatim, the turn's anchor fell back to the newest user row,
+    which was the steer: the flush then wrote the request's text and time over it, and a second steer
+    took the same display identity as the first, so a reload showed the request twice and neither steer.
+    """
+    from run_agent import AIAgent
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
+    with patch("agent.process_bootstrap.OpenAI"):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
+                        quiet_mode=True, persistence=db, session_id="sid", skip_context_files=True, skip_memory=True,
+                        enabled_toolsets=["file"])
+    agent.client, agent.tool_delay, agent.save_trajectories = MagicMock(), 0, False
+    compressor = agent.context_compressor
+    compressor.tail_mode, compressor.summary_target_ratio, compressor.protect_last_n = "legacy", 0.01, 3
+    compressor.tail_token_budget = None
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    for i in range(10):
+        (shards / f"shard_{i}.txt").write_text("\n".join(f"shard {i} line {j} " + "data " * 12 for j in range(60)))
+    over = compressor.threshold_tokens + 5_000
+    replies = [*(_read_call(i, str(shards / f"shard_{i}.txt"), over if i == 6 else 5_000 + i * 1_000)
+                 for i in range(10)), _reply("DONE", 20_000)]
+    steers = {8: "are we still working?", 9: "hello, anyone there?"}  # both after the compaction at call 6
+
+    def create(**_kwargs):
+        index = len(replies_sent)
+        if index in steers:
+            agent.steer(steers[index])
+        replies_sent.append(index)
+        return replies[index]
+
+    replies_sent: list[int] = []
+    agent.client.chat.completions.create.side_effect = create
+
+    # The gateway hands every turn its clean text and send time, for the row that started the turn.
+    result = agent.run_conversation(user_message=_ACTIVE_REQUEST, task_id="sid",
+                                    persist_user_message=_ACTIVE_REQUEST, persist_user_timestamp=1_700_000_000.0)
+
+    assert result["final_response"] == "DONE"
+    # The CLI recap prints a /steer row with its markers and the timeline lists none.
+    skip = ("cli --resume recap", "timeline")
+    _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST, skip=skip)
+    for surface, texts in _surface_texts(db, "sid").items():
+        if surface not in skip:
+            assert [text for text in texts if text in steers.values()] == list(steers.values()), surface
+
+
 def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     """The merged layout: the request re-stated after the carrier's end marker, its uid absorbed."""
     from agent.conversation_compression import _ensure_compressed_has_user_turn
@@ -137,6 +189,29 @@ def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST)
 
 
+def test_a_request_folded_into_carriers_keeps_naming_its_send(db, monkeypatch):
+    """The client pairs its own bubble with the stored row by ``submission_id``. A carrier that lost it left the
+    bubble unmatched, drawn below every later turn; each further compaction must hand it on."""
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    turn = _oversized_active_turn()
+    request = next(i for i, m in enumerate(turn) if m["role"] == "user" and m["content"] == _ACTIVE_REQUEST)
+    turn[request] = {**turn[request], "display_metadata": {"submission_id": "send-1"}}
+    rows = turn
+    for sid in ("first", "second"):
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, *rows)
+        compacted = _make_compressor().compress(conversation(db, sid), current_tokens=90_000, force=True)
+        db.messages.compact(sid, [NewMessage.from_live(m) for m in compacted])
+        stored = conversation(db, sid)
+        holders = [m for m in stored if m["role"] == "user" and _ACTIVE_REQUEST in str(m["content"])]
+        assert [m["display_metadata"]["submission_id"] for m in holders] == ["send-1"], sid
+        rows = [holders[0], *turn[request + 1:]]
+
+
 _INDENTED = "    def shard():\n        return 1\nInspect every shard and preserve the active request exactly."
 
 
@@ -149,6 +224,22 @@ def _carrier(prior):
 
     return (f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{prior}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\n"
             "## Goal\nshards")
+
+
+@pytest.mark.parametrize("carrier", [True, False])
+def test_an_untitled_chat_is_listed_by_the_restated_request_as_typed(db, carrier):
+    """An untitled chat is named by its first request; a compaction re-states it behind a model-only frame."""
+    from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    typed = "Chart " + "every shard " * 8
+    content = _framed(typed)
+    if carrier:
+        content = f"{SUMMARY_PREFIX}\n## Goal\nshards\n\n{_SUMMARY_END_MARKER}\n\n{content}"
+    seed_session(db, "sid", "cli")
+    seed_messages(db, "sid", {"role": "user", "content": content, "_compressed_summary": carrier})
+
+    assert db.sessions.previews_for(["sid"]) == {"sid": typed[:60] + "..."}
 
 
 @pytest.mark.parametrize("shape", ["text", "parts", "indented", "carrier_prior", "steer"])

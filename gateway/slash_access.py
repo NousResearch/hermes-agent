@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
 
-from gateway.session_identity import receiving_bridge_home
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home
 from gateway.whatsapp_identity import whatsapp_principals
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
@@ -26,10 +26,13 @@ _DM_CHAT_TYPES = frozenset({"dm", "direct", "private", ""})
 
 # Forms of an allowed command that also need their own ``user_allowed_commands`` key (each was its
 # own command before it folded in): ``goal-add`` (/goal add|remove|subgoals), ``model-runtime``
-# (/model --runtime), ``status-egress`` (the egress block of /status), ``help-pages`` (/help <page>).
+# (/model --runtime), ``status-egress`` (the egress block of /status), ``help-pages`` (/help <page>),
+# ``reload-mcp`` / ``reload-skills`` (/reload mcp|skills, which ``reload`` also admits).
 # A list written before the fold still names the retired command: it grants what replaced it.
 _RETIRED_COMMAND_KEYS = {"subgoal": "goal-add", "codex-runtime": "model-runtime", "egress": "status-egress",
-                         "commands": "help-pages", "topup": "billing"}
+                         "commands": "help-pages", "topup": "billing",
+                         "reload-mcp": "reload-mcp", "reload-skills": "reload-skills"}
+_RELOAD_KEYS = {"mcp": "reload-mcp", "skills": "reload-skills"}
 
 
 def display_command(key: str) -> str:
@@ -42,8 +45,9 @@ def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
     """The permission keys, any one of which admits ``/<canonical> <args>``: a folded form needs its
     own key and NOT its parent command's (``goal-add`` alone runs /goal add|remove|subgoals but never
     sets or clears the goal; ``model-runtime`` alone runs /model --runtime but never switches models).
-    /status also admits ``status-egress`` alone, which answers only what /egress showed. /help pages
-    stay on the always-allowed /help: its handler falls back to the one-page help without
+    /status also admits ``status-egress`` alone, which answers only what /egress showed. /reload
+    mcp|skills also admit ``reload-mcp`` / ``reload-skills`` alone, the commands they replaced. /help
+    pages stay on the always-allowed /help: its handler falls back to the one-page help without
     ``help-pages``."""
     if canonical == "goal":
         from hermes_cli.goal_command import is_subgoal_form
@@ -53,6 +57,8 @@ def invocation_keys(canonical: str, args: str) -> tuple[str, ...]:
         return ("model-runtime",) if runtime_flag_args(args) is not None else (canonical,)
     if canonical == "status":
         return ("status", "status-egress")
+    if canonical == "reload" and (key := _RELOAD_KEYS.get((args.split() or [""])[0].lower())):
+        return ("reload", key)
     return (canonical,)
 
 # scope -> (admin list key, user command list key)
@@ -220,8 +226,16 @@ def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
     return dm_policy if dm_policy.enabled else group_policy
 
 
-__all__ = ["SlashAccessPolicy", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
+__all__ = ["SlashAccessPolicy", "is_private_chat", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
 
+
+def is_private_chat(source: Any) -> bool:
+    """True when a reply to ``source`` reaches one person only: a direct chat with a chat id on a
+    platform whose "dm" really is one-to-one. A Slack group DM keys "dm" but is ``shared_session``."""
+    platform = str(getattr(getattr(source, "platform", None), "value", getattr(source, "platform", None))).lower()
+    return (getattr(source, "chat_type", None) in {"dm", "private"} and bool(getattr(source, "chat_id", None))
+            and getattr(source, "shared_session", False) is not True
+            and platform not in BROADCAST_DM_PLATFORMS)
 
 
 def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:

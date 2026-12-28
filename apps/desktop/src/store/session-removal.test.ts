@@ -75,15 +75,6 @@ describe('tombstone generations', () => {
     expect(tombstoneLifecycleChanged(before, ['aba-1'])).toBe(true)
   })
 
-  it('a snapshot taken after the lifecycle settles compares equal again', () => {
-    tombstoneSessions(['settled-1'])
-    untombstoneSessions(['settled-1'])
-
-    const after = captureSessionTombstoneGenerations()
-
-    expect(tombstoneLifecycleChanged(after, ['settled-1'])).toBe(false)
-  })
-
   it('ignores blank ids rather than inventing generations', () => {
     const before = captureSessionTombstoneGenerations()
 

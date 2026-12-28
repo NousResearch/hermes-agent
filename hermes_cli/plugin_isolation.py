@@ -5,6 +5,8 @@ third-party plugin code OUT of it: general plugins load in one plugin-host proce
 (:mod:`hermes_cli.plugin_host`) and talk to Hermes only through ``ctx``; every other path that would
 import a user-supplied module in-process (category providers, model-provider profiles, dashboard
 plugin APIs) refuses with a stated reason. Bundled plugins ship with Hermes and stay in-process.
+A model-provider plugin's profiles run in the host too; a profile that cannot (it builds its own SDK
+client) is refused like any other in-process import, while its sibling profiles stay hosted.
 
 That second half is the property a pooled deployment needs: one Hermes process serving many
 profiles must never share an interpreter with a profile's plugin code. The same boundary gives a
@@ -27,7 +29,10 @@ import os
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Dict, FrozenSet, Iterator, List, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Generator, List, Mapping, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins import PluginManager
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -62,30 +67,64 @@ HOST_SKIPPED_CTX_METHODS: dict[str, str] = {
 
 # Live ctx facades the host reaches by method call; each call returns plain data.
 HOST_REMOTE_FACADES: frozenset[str] = frozenset({
-    "state", "llm", "platform_actions", "subagent_lifecycle", "delegation_backends",
+    "state", "llm", "media", "policy", "oauth", "http", "platform_actions", "subagent_lifecycle", "delegation_backends",
+    "sessions",
+    "backends",
+    "models",
+    "cron",
 })
 
 # Object-taking ctx methods and the ABC the parent checks. The host sends the object's method table
-# and the parent builds a subclass of that ABC whose methods run in the host.
+# and the parent builds a subclass of that ABC whose methods run in the host. A factory passed to one
+# of these methods (``register_sdk_platform(create=...)``) returns an object of that ABC the same way.
+_TERMINAL_PROVIDER = "agent.terminal_env_provider:TerminalEnvironmentProvider"
 HOST_OBJECT_BASES: dict[str, str] = {
+    "register_skill_catalog": "hermes_cli.skill_catalog:SkillCatalogProvider",
     "register_image_gen_provider": "agent.image_gen_provider:ImageGenProvider",
     "register_video_gen_provider": "agent.video_gen_provider:VideoGenProvider",
     "register_web_search_provider": "agent.web_search_provider:WebSearchProvider",
     "register_browser_provider": "agent.browser_provider:BrowserProvider",
-    "register_terminal_environment_provider": "agent.terminal_env_provider:TerminalEnvironmentProvider",
+    "register_terminal_environment_provider": _TERMINAL_PROVIDER,
+    "register_sdk_terminal": _TERMINAL_PROVIDER,
     "register_secret_source": "agent.secret_sources.base:SecretSource",
     "register_tts_provider": "agent.tts_provider:TTSProvider",
     "register_transcription_provider": "agent.transcription_provider:TranscriptionProvider",
     "register_delegation_provider": "agent.delegation_provider:DelegationProvider",
-    "register_context_engine": "agent.context_engine:ContextEngine",
+    "register_context_engine": "agent.context_engine.contract:ContextEngine",
     "register_context_reference": "agent.context_references:ContextReferenceProvider",
     "register_memory_provider": "agent.memory_provider:MemoryProvider",
+    "register_sdk_platform": "gateway.platform_adapter:PlatformAdapter",
 }
+
+HOST_RESULT_BASES = (
+    "agent.transcription_provider:TranscriptionStreamSession",
+    "agent.terminal_env_provider:HostSandbox",
+    "tools.computer_use.backend:ComputerUseBackend",
+)
+
+
+def loaded_host_bases() -> Generator[type, None, None]:
+    """Resolve provider identities without importing unrelated plugins during a call."""
+    from hermes_agent.compat.finder import current_name
+    from hermes_agent.compat.moves import MOVES
+
+    for ref in (*HOST_OBJECT_BASES.values(), *HOST_RESULT_BASES):
+        module, attr = ref.split(":")
+        for name in (module, current_name(module, MOVES)):
+            base = getattr(sys.modules.get(name), attr, None)
+            if isinstance(base, type):
+                yield base
+                break
+
 
 # Hooks whose payload carries live handles (the gateway runner, the session store). In the host the
 # callback receives placeholders for those fields, so a plugin that uses them needs in-process.
 HOST_DEGRADED_HOOKS: dict[str, str] = {
     "pre_gateway_dispatch": "receives the live gateway runner and session store",
+}
+
+HOST_UNSUPPORTED_HOOKS: dict[str, str] = {
+    "llm_http_response": "header access and active model context stay in the Hermes process",
 }
 
 
@@ -116,7 +155,8 @@ def isolation_mode(config: Optional[Mapping[str, Any]] = None) -> str:
 
 
 def host_launcher(config: Optional[Mapping[str, Any]] = None, *, home: Any = None) -> list[str]:
-    """``plugins.host.launcher``: argv prefix the host process runs under (a sandbox runner). Read from the
+    """``plugins.host.launcher``: argv prefix the host process runs under (a sandbox runner). It confines that
+    process only: what a plugin asks for through ``ctx`` (tools, session env) Hermes does outside it. Read from the
     config (no *config*), a launcher the managed overlay sets wins, even one that expands to nothing, its
     ``${VAR}``s expanded against the process env as ``apply_managed_overlay`` documents, whichever profile's
     secret scope the caller has bound. For a profile a plugin runs elsewhere (*home*, else this process's)
@@ -235,7 +275,7 @@ def extraction_launcher(home: Path) -> list:
 
 
 @contextlib.contextmanager
-def lending_launcher(launcher: list) -> Iterator[None]:
+def lending_launcher(launcher: list) -> Generator[None, None, None]:
     """Lend *launcher*, the one a host start chose, to a provider extraction that start runs meanwhile."""
     token = _START_LAUNCHER.set(launcher)
     try:
@@ -255,6 +295,20 @@ def in_process_import_refusal(what: str, *, source: str = "user",
         return None
     return (f"{what} runs only in-process, and plugins.isolation is 'host' (third-party plugin code "
             f"never runs inside the Hermes process); set plugins.isolation: in_process to load it")
+
+
+def in_process_provider_refusal(plugin: str, profiles: Mapping[str, str], *,
+                                config: Optional[Mapping[str, Any]] = None) -> Optional[str]:
+    """Why the hosted model-provider plugin *plugin* (its install directory name) must not import
+    *profiles* (``{profile name: reason it cannot run in the plugin host}``) in-process, or ``None``
+    when in-process imports are allowed (:func:`in_process_import_refusal`).
+
+    The profile list comes from the plugin's own extraction, so what it reports can only ever get its
+    profiles refused, never loaded here.
+    """
+    listed = ", ".join(f"{name!r} ({reason})" for name, reason in profiles.items())
+    return in_process_import_refusal(f"provider profile {listed} of model-provider plugin {plugin!r}",
+                                     config=config)
 
 
 def import_user_code(path: Any, module_name: str) -> Optional[ModuleType]:
@@ -318,7 +372,7 @@ def refuse_moved_plugin_dir(dashboard_dir: str | Path) -> None:
 
 
 @contextlib.contextmanager
-def transient_plugin_host() -> Iterator[Any]:
+def transient_plugin_host() -> Generator[PluginManager | None, None, None]:
     """A throwaway plugin manager for a one-shot load in the active profile (a profile lifecycle
     hook), or ``None`` when ``plugins.isolation`` is not ``host``. Its own scope key and host
     process keep it apart from the profile's shared manager, so the teardown on exit (dispose its

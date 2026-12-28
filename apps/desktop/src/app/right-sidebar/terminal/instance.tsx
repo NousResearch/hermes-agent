@@ -18,7 +18,7 @@ const INSTANCE_CLASS = 'absolute inset-0 flex flex-col bg-(--ui-terminal-surface
 // WebGL fast-path paints the canvas from ITheme.background instead) — both
 // resolve to the same token, so the two renderers can't disagree.
 const HOST_CLASS =
-  'h-full min-h-0 overflow-hidden text-(--ui-text-secondary) [&_.xterm]:h-full [&_.xterm-screen]:bg-(--ui-terminal-surface-background)! [&_.xterm-viewport]:bg-(--ui-terminal-surface-background)!'
+  'min-h-0 flex-1 overflow-hidden text-(--ui-text-secondary) [&_.xterm]:h-full [&_.xterm-screen]:bg-(--ui-terminal-surface-background)! [&_.xterm-viewport]:bg-(--ui-terminal-surface-background)!'
 
 interface TerminalInstanceProps {
   id: string
@@ -39,6 +39,12 @@ export function TerminalInstance({
   restoreCwd,
   reviveBuffer
 }: TerminalInstanceProps) {
+  const boot = (window as Window & { __TERMINAL_BOOT__?: Record<string, number> }).__TERMINAL_BOOT__
+
+  if (boot && boot.instance === undefined) {
+    boot.instance = performance.now()
+  }
+
   const { t } = useI18n()
 
   const { addSelectionToChat, hostRef, selection, selectionStyle, status } = useTerminalSession({
@@ -59,6 +65,7 @@ export function TerminalInstance({
       // PTY, so the close-tab rung re-delivers the chord's control byte to
       // the shell instead of closing the pane and killing it (#65457).
       data-interactive-terminal=""
+      data-slot="terminal-instance"
       data-terminal=""
     >
       {status === 'starting' && (
@@ -91,7 +98,7 @@ export function TerminalInstance({
       )}
       {/* Outer div paints the terminal inset; inner div is the xterm host so the
           canvas sizes to the content area and p-2 stays as terminal padding. */}
-      <div className={HOST_CLASS} ref={hostRef} />
+      <div className={HOST_CLASS} data-xterm-host="" ref={hostRef} />
     </div>
   )
 }
@@ -111,6 +118,7 @@ export function AgentTerminalInstance({ active, id, procId }: AgentTerminalInsta
   return (
     <div
       className={cn(INSTANCE_CLASS, active ? 'visible' : 'invisible pointer-events-none')}
+      data-slot="terminal-instance"
       // Same focus-scope marker as the user terminal so isFocusWithin('[data-terminal]')
       // routes ⌘W here and closes the focused agent tab (not a preview). No
       // [data-interactive-terminal]: this mirror has no PTY input, so the
@@ -126,7 +134,7 @@ export function AgentTerminalInstance({ active, id, procId }: AgentTerminalInsta
           {t.rightSidebar.terminalOpenInteractive}
         </Button>
       </div>
-      <div className={HOST_CLASS} ref={hostRef} />
+      <div className={HOST_CLASS} data-xterm-host="" ref={hostRef} />
     </div>
   )
 }

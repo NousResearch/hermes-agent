@@ -81,7 +81,7 @@ def make_runner():
         runner._agent_cache_lock = threading.Lock()
         runner.compacted = []
 
-        async def compress(source, entry, history, request, *, trigger=None):
+        async def compress(source, entry, history, request, *, trigger=None, session_agent=None):
             runner.compacted.append((entry.session_id, trigger))
             return "Compressed"
         runner._run_manual_compression = compress

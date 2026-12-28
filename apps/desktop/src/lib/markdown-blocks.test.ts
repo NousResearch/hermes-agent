@@ -1,5 +1,12 @@
 import { parseMarkdownIntoBlocks } from '@assistant-ui/react-streamdown'
+import type * as ReactStreamdown from '@assistant-ui/react-streamdown'
 import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@assistant-ui/react-streamdown', async importActual => {
+  const actual = await importActual<typeof ReactStreamdown>()
+
+  return { ...actual, parseMarkdownIntoBlocks: vi.fn(actual.parseMarkdownIntoBlocks) }
+})
 
 import { parseMarkdownIntoBlocksCached } from './markdown-blocks'
 
@@ -91,6 +98,64 @@ describe('parseMarkdownIntoBlocksCached', () => {
 
       expect(parseMarkdownIntoBlocksCached(text)).toEqual(parseMarkdownIntoBlocks(text))
     }
+  })
+
+  // Everything that decides whether an appended line ends an open fence. The
+  // cached split is compared with a full lex after every character.
+  const FENCE_TAILS: Record<string, string> = {
+    'a closing line written one character at a time': '```ts\nconst a = 1\n```\n\nafter **it**\n',
+    'a closer longer than the opener': '```\ncode\n`````  \nafter\n',
+    'a shorter run and a run with trailing text': '````md\n```js\nx\n```\n```` not closed\n````\nafter\n',
+    'a closer indented three and then four columns': '```\ncode\n    ```\n   ```\nafter\n',
+    'the other fence character': '~~~~\n```\n~~~\n````\n~~~~\nafter\n',
+    'an info string that a later backtick disqualifies': '```ts`x\nprose\n```\nreal fence\n```\n',
+    'setext and rule lines inside code': '```\ntitle\n===\nother\n---\n- - -\n',
+    'math, HTML and list markers inside code': '```\n$$\nx\n<div>\n- item\n\n\n1. item\n',
+    'footnote shapes inside code': '```\na[^1]\n[^1]: note\nmore\n```\nafter\n',
+    'link definitions inside and after code': '```\n[a]: http://x\n```\n\n[a]: http://y\n\nend\n',
+    'CRLF lines': '```\r\none\r\ntwo\r\n```\r\nafter\r\n',
+    'a second fence right after the first': '```\na\n```\n```\nb\n```\n',
+    'a fence in a list and in a quote': '- ```\n  a\n  ```\n\n> ```\n> b\n\nafter\n'
+  }
+
+  it.each(Object.entries(FENCE_TAILS))('matches a full lex through %s', (_name, tail) => {
+    // As the first block, after one line, and deep in a reply. A reply with a
+    // footnote or a link definition is one block to a full lex; the append
+    // cache keeps its settled blocks apart, so those start at the first block.
+    const leads = /\[\^|\]:/.test(tail) ? [''] : ['', 'Intro line.\n\n', 'settled paragraph one.\n\n'.repeat(3)]
+
+    for (const lead of leads) {
+      const code = tail.startsWith('```\n') || tail.startsWith('~~~') ? 'filler line of code\n'.repeat(120) : ''
+      const open = tail.indexOf('\n') + 1
+      const long = `${lead || 'x\n\n'.repeat(code ? 0 : 700)}${tail.slice(0, open)}${code}`
+
+      for (let end = 0; end <= tail.length - open; end += 1) {
+        const text = long + tail.slice(open, open + end)
+
+        expect(parseMarkdownIntoBlocksCached(text)).toEqual(parseMarkdownIntoBlocks(text))
+      }
+    }
+  })
+
+  it('does not lex again while an open fence only grows, and does when it closes', () => {
+    const lex = vi.mocked(parseMarkdownIntoBlocks)
+    let text = `One growing file:\n\n\`\`\`ts\n${'const a = 1\n'.repeat(300)}`
+    parseMarkdownIntoBlocksCached(text)
+    lex.mockClear()
+
+    for (let line = 0; line < 50; line += 1) {
+      text += `const line${line} = \`tick\`\n`
+      const blocks = parseMarkdownIntoBlocksCached(text)
+
+      expect(blocks).toHaveLength(2)
+      expect(blocks.join('')).toBe(text)
+    }
+
+    expect(lex).not.toHaveBeenCalled()
+
+    text += '```\n\nDone.'
+    expect(parseMarkdownIntoBlocksCached(text).at(-1)).toBe('Done.')
+    expect(lex).toHaveBeenCalled()
   })
 
   it('reconstructs the input exactly (join property the offsets rely on)', () => {

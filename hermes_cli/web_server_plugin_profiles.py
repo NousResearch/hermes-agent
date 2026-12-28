@@ -277,9 +277,13 @@ async def forward_secondary_plugin_request(request, name: str) -> Optional[Respo
 
     def call(timeout: float) -> dict[str, Any]:
         from hermes_cli.plugin_isolation import requested_plugin_host
+        from hermes_cli.plugins_revision import source_digest
         host = requested_plugin_host()  # the active (secondary) profile's own host
+        # This profile's own copy has no mount in this process to record a revision at, so its code
+        # as it is now is sent: the host re-imports the API on the request after an update.
         return host.asgi_request(name, str(plugin["_dir"]), str(plugin["_api_file"]), request.method, path,
-                                 query, headers, body, timeout=timeout, authenticated=authenticated)
+                                 query, headers, body, timeout=timeout, authenticated=authenticated,
+                                 revision=source_digest(plugin["_dir"]))
 
     try:
         return await run_hosted_request(home, name, call)
@@ -297,7 +301,8 @@ async def refuse_secondary_plugin_socket(scope, receive, send, name: str) -> boo
         return False
     from hermes_cli.web_server_chat import _ws_auth_ok
     socket = WebSocket(scope, receive, send)
-    if not ((scope.get("state") or {}).get("native_http_principal") or _ws_auth_ok(socket)):
+    state = scope.get("state") or {}
+    if not (state.get("native_http_principal") or state.get("plugin_ws_ticket_principal") or _ws_auth_ok(socket)):
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
         return True
     detail = f"plugin {name!r} runs in this profile's plugin host, which does not carry websockets yet"

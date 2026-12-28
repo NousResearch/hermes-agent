@@ -181,7 +181,9 @@ class CheckpointedFile:
         """Write the version at ``commit_hash``, or raise and leave the file alone. ``current_hash`` is
         the digest the user saw; other content on disk is work they have not compared."""
         try:
-            with store_lock(_resolve_checkpoint_base()):
+            # The user asked for this one write: wait out another chat's snapshot or the gateway's own
+            # periodic prune instead of refusing. ``current_hash`` is checked once the lock is held.
+            with store_lock(_resolve_checkpoint_base(), timeout=_GIT_TIMEOUT):
                 self._restore(manager, commit_hash, current_hash)
         except PruneError as exc:
             raise OSError(str(exc)) from exc

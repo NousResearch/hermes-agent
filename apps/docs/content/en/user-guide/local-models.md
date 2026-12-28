@@ -238,6 +238,17 @@ are idle; if interrupted, review and rerun. Rerun for new models. To roll back,
 remove only the new links after verifying their targets. This shares storage,
 not inference processes. Clients using only a shared API need no links.
 
+**Example: GLM-4.7-Flash.** Use **Find more models** to search for
+`GLM-4.7-Flash`, then inspect the publisher, license, and fit estimate for a
+GGUF quantization before downloading. The same workflow applies to models
+outside the curated catalog, such as `gpt-oss-20b` or `Gemma 4`. Check the
+local runtime can load the exact variant you selected; a fit estimate does
+not establish runtime support. Once the download is complete and idle,
+have the library owner publish the GGUF and any shards or companions to the
+shared directory. Other accounts can rerun the preview and link commands
+above instead of downloading that variant again. The helper does not publish
+files or redirect Desktop downloads into the shared library.
+
 ## Requirements and limits
 
 - **Windows:** CUDA on supported NVIDIA targets, Vulkan on x64, or CPU.

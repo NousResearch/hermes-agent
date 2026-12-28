@@ -26,7 +26,7 @@ import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
 
-import { $portalAgentChatExpansion } from './agent-sidebar-preferences'
+import { $portalAgentChatExpansion, savedAgentDepths } from './agent-sidebar-preferences'
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
 import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
@@ -45,7 +45,7 @@ export const FILE_BROWSER_MAX_WIDTH = '20rem'
 
 export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
 // The most rows one list read returns (`hermes_cli/web_routers/profiles.py`).
-const SIDEBAR_SESSIONS_MAX_WINDOW = 500
+export const SIDEBAR_SESSIONS_MAX_WINDOW = 500
 // How deep the list reaches once a filter is on. A filter that only searches
 // the loaded page answers the wrong question — "6 merged PRs" really meant "6
 // among the last 50 rows" — so narrowing the view widens the window it reads.
@@ -466,6 +466,11 @@ function startingSessionsLimit(): number {
 }
 
 export const $sessionsLimit = atom(startingSessionsLimit())
+
+/** How many of its own chats an agent's Load more has opened in the all-agents list, by profile of the
+ *  serving connection. `$sessionsLimit` is one window shared by every agent, so it cannot say this.
+ *  Starts where the user left each expanded agent. */
+export const $agentSessionsLimits = atom<Readonly<Record<string, number>>>(savedAgentDepths())
 
 // Live date/status divider ids (`list-group:yesterday`, …) currently in the
 // recents list. Not persisted — the open/closed choice lives on
@@ -1090,4 +1095,5 @@ export function raiseSessionsLimit(floor: number): boolean {
 
 export function resetSessionsLimit() {
   $sessionsLimit.set(startingSessionsLimit())
+  $agentSessionsLimits.set(savedAgentDepths())
 }

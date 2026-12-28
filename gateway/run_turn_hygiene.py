@@ -11,9 +11,9 @@ import os
 import queue
 import threading
 import time
-from agent.compaction.compression_lock_attestation import deferred_session, is_in_place_fenced
+from agent.compaction.persistence.locks import deferred_session, is_in_place_fenced
 from agent.i18n import t
-from agent.compaction.prepared_compaction import hand_over, release_for_agent
+from agent.compaction.modes.prepared import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
@@ -282,7 +282,7 @@ class GatewayTurnHygieneMixin:
         transcript; raises ``HygieneTurnHoldExceeded`` (turn-hold budget) or
         ``asyncio.TimeoutError`` (idle/ceiling/fence cancel) for the caller's handlers. Idle timeout
         (fence ticks per streamed token) + hard ceiling (moved back by prompt reading) + turn-hold cap."""
-        from agent.compaction.conversation_compression_deadline import effective_ceiling
+        from agent.compaction.persistence.locks import effective_ceiling
         from gateway.run import HygieneTurnHoldExceeded, hygiene_wait_should_extend
         fence = attempt.commit_fence
         while True:
@@ -782,14 +782,14 @@ class GatewayTurnHygieneMixin:
         """Run one detached hygiene compression attempt end to end; publishes the transcript to
         continue with (compressed or original) on ``attempt.history``."""
         from gateway.run import HygieneTurnHoldExceeded
-        from agent.conversation_compression import CompressionCommitFence
+        from agent.compaction.conversation_compression import CompressionCommitFence
         _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(_hyg_model, _hyg_runtime, session_entry)
         attempt.agent = _hyg_agent
         try:
             _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
             _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
             if callable(_bind_hyg_state):
-                from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+                from agent.compaction.conversation_compression import context_engine_persistence, context_engine_session_db
 
                 # A plugin engine rebinds the SessionDB the agent bound it with, which the agent's close() closes.
                 _bind_hyg_state(context_engine_session_db(_hyg_agent, _hyg_session_db), session_entry.session_id,

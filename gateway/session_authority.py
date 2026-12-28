@@ -24,7 +24,7 @@ from gateway.session_contract import (
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
-from gateway import session_input_cancel, session_queue_hold
+from gateway import session_input_cancel, session_queue_hold, session_queued_controls
 from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
@@ -1121,8 +1121,8 @@ class SessionAuthority:
                 'principal_id': actor.subject}
         lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
         session_queue_hold.start_write(live, request.request_id, stops)
-
         def admit():
+            session_queued_controls.read_launch_source(self, request.ref.session_id)
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
             # Captured in its ordered write: later input over any path stays behind it, a cancelled caller drops no lease.
             with capture_lease():
@@ -1365,27 +1365,27 @@ class SessionAuthority:
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 returned = self._execution_returned(ref, generation)
-                # A returned turn's finished agent is not stopped, only the children it registered
-                # (background reviews, plugin forks), which can outlive its turn.
+                # Of a returned turn, only the children it registered (reviews, plugin forks) are stopped.
                 parent = agent if returned and adopted_generation == generation else None
                 if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
-                        # Accepted for this exact claim before its turn adopted an agent: whatever agent
-                        # the turn adopts for this generation must not run the work as if no Stop arrived.
+                        # Accepted before its turn adopted an agent: the one it adopts must obey this Stop.
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
                 # Read here: once the lock is released the turn's adoption may consume both latches.
                 stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
-        # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
-        if agent is not None:
+        if agent is not None:  # aborts compression too; before any await, so a hold error never skips it
             request_hard_interrupt(agent)
         if parent is not None:
             request_children_hard_interrupt(parent)
+        if stopped:  # a turn still in setup (slow ``@url:`` references) has no agent to obey the latch
+            from gateway.run_turn_setup_guard import cancel_preagent_setup
+            cancel_preagent_setup(self.runner, live.route)
         if on_stopped is not None:
             on_stopped(stopped)  # delivered/latched for *generation*; strictly before wait_for_hold_stop awaits
         if handle.execution_state == 'running':

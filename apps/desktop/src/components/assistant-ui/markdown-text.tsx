@@ -29,8 +29,10 @@ import {
 } from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
@@ -451,7 +453,8 @@ function MarkdownImageContent({
         Couldn&apos;t load {name}.{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
           Open image
-        </button>
+        </button>{' '}
+        <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
       </span>
     )
@@ -485,6 +488,7 @@ function MarkdownImageContent({
               ? 'absolute left-0 top-0 block h-full w-fit'
               : 'block w-fit max-w-[min(100%,var(--image-preview-max-width))]'
           }
+          filePath={rawSrc}
           onError={event => {
             image.onError()
             onError?.(event)
@@ -623,15 +627,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }

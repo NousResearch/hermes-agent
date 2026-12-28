@@ -63,10 +63,10 @@ Adding one: add an entry to `_RAW_INLINE_TOOL_EXECUTORS` there (no `if name == .
   subagent restores the parent's value at once (`agent/subagents/results.py`), and child cleanup
   writes that saved value back; other code reading it may see another agent's list.
 
-## Compression (`agent/compaction/turn/runtime_bridge.py`, `conversation_compression.py`, `compaction/turn/preflight_flow.py`)
+## Compression (`agent/compaction/turn/runtime_bridge.py`, `compaction/conversation_compression.py`, `compaction/turn/preflight_flow.py`)
 
 Manual `/compress` on every surface (CLI, gateway, TUI, ACP) runs through
-`agent/compaction/conversation_compression_manual.py::compress_now` (one parser for `here [N]` / focus /
+`agent/compaction/modes/manual.py::compress_now` (one parser for `here [N]` / focus /
 `--preview` / `--aggressive`; surfaces only parse their own argv, install `after_messages` and render).
 
 Two layers: gateway session hygiene (85% threshold) and the agent `ContextCompressor` (50%,

@@ -400,6 +400,10 @@ class AdmissionRepository(Protocol):
         """Queue a transfer whose text never reached the claim's agent again at its original ``seq``; False when the claim's settlement already decided it."""
         ...
 
+    def send_next(self, *, epoch: int, admission_id: str) -> tuple[AdmissionRecord, bool]:
+        """Move a queued admission ahead of the ordinary FIFO: :meth:`claim` takes it next, alone, as a ``redirect``. The same write releases the session's queue hold unless an ``unknown`` admission or worker fences it; the bool is True when that fence kept the hold. Order: epoch, the row (``not_found``), a row not queued refuses ``admission_started``. The latest pick outranks every queued ``redirect`` before it: it takes the first of their ``seq`` places and they move back one in order; with no other ``redirect`` its ``seq`` is unchanged. The submission's digest is unchanged, so an exact retry of its ``admit`` still replays it."""
+        ...
+
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> Literal['unknown', 'terminal']:
         """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row and every other started member of its execution go ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...

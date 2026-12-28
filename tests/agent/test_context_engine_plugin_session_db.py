@@ -9,7 +9,7 @@ import pytest
 
 import hermes_state
 from agent.context_engine import ContextEngine
-from agent.conversation_compression import _adopt_live_compression_child
+from agent.compaction.conversation_compression import _adopt_live_compression_child
 from persistence_assembly import open_persistence, profile_scope
 from run_agent import AIAgent
 from tests.fixtures.storage_seed import seed_messages, seed_session

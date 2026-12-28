@@ -161,7 +161,7 @@ def register(ctx):
 def test_hosted_context_engine_clone_is_an_independent_engine(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from agent.context_engine import ContextEngine
-    from agent.conversation_compression import _resolve_compress_call
+    from agent.compaction.conversation_compression import _resolve_compress_call
 
     _home_with_plugin(tmp_path, monkeypatch, "hostledger", CONTEXT_ENGINE_PLUGIN)
     manager = _load("hostledger")

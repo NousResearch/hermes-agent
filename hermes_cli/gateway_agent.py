@@ -23,7 +23,8 @@ from contextlib import suppress
 from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
-from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
+from hermes_cli.gateway_connection import (DISCONNECTED, NOT_SENT, CallStopped, UploadNotDeclared, lost_before,
+                                           usage_warm_until)
 
 logger = logging.getLogger(__name__)
 
@@ -819,7 +820,7 @@ class GatewayAgent:
         a ``noop`` answer (a failed summary or nothing removable) committed nothing, so the history,
         the tail and the compression count stay as they were."""
         from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import COMPACTION_STATUS
+        from agent.compaction.conversation_compression import COMPACTION_STATUS
         from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT
         payload = {}
         if focus_topic:
@@ -999,6 +1000,8 @@ class GatewayAgent:
                                         failure_reason=None)
             except ClipRefused as exc:  # an attached clip _stage_clip refused to read; nothing was sent
                 return self._unadmitted(history, user_message, f"{exc}; nothing was sent.")
+            except UploadNotDeclared as exc:  # an upload's socket could not declare explicit attachments
+                return self._unadmitted(history, user_message, str(exc))
             except GatewayRPCError as exc:
                 # The owner answered and refused: not a lost connection. Only its own site code
                 # (session_busy: send again) is a verdict; any other refusal stays unclassified.

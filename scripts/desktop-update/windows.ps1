@@ -209,6 +209,10 @@ if (-not $SelfTestUi -and -not $SelfTestPipeDrain -and -not $SelfTestLogConcurre
     $script:MarkerClaim = Invoke-MarkerClaim
 }
 
+# Before the first Add-Type: a TEMP that refuses writes fails every compile (#173062).
+. (Join-Path $PSScriptRoot 'temp-dir.ps1')
+Use-WritableTempDirectory
+
 # Foreground helpers: the script is spawned via `cmd start /b` and inherits
 # the wrapper's hidden console, so its WinForms window comes up backgrounded
 # unless we explicitly claim focus --
@@ -1726,6 +1730,13 @@ try {
         $finalCode = 0
         $finalMsg = "marker self-test complete"
         exit 0
+    }
+    if ($script:TempFailure) {
+        # No helper can compile, so no step can run. Say so instead of failing on the missing type.
+        $finalCode = 3
+        $finalMsg = $script:TempFailure
+        Write-HandoffLog $finalMsg
+        exit $finalCode
     }
     Start-MarkerCustodian
 

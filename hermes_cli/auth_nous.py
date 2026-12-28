@@ -1956,8 +1956,8 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         _write_shared_nous_state(auth_state, renewal=False)
         handoff = drain()  # a replaced free tier hands its apps over once both saves land
         _sync_nous_pool_from_auth_store()
-        from hermes_cli.anon_auth import settle_after_upgrade
-        settle_after_upgrade(auth_state)  # a config left on the free tier's route moves to the account
+        from hermes_cli.anon_auth import settle_before_model_picker
+        settle_before_model_picker(auth_state)  # a config left on the free tier's route moves to the account
         print()
         print("Login successful!")
         print(f"  Auth state: {saved_to}")

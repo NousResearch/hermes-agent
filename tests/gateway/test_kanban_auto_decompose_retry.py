@@ -57,6 +57,15 @@ def test_failed_card_waits_longer_each_time_then_recovers(board):
     assert kb.get_task(board.conn, doomed).status != "triage"
 
 
+def test_card_that_left_triage_for_a_moment_is_tried_again(board):
+    from hermes_cli.kanban_triage.retry import record_failure
+
+    card = kb.create_task(board.conn, title="moved and moved back", triage=True)
+    assert record_failure(card, "moved out of triage", retry=False) is None
+    board.reply = SINGLE
+    assert board.tick() == 1
+
+
 def test_root_that_owns_a_graph_is_billed_once_until_it_changes(board):
     root = kb.create_task(board.conn, title="root", triage=True)
     children = decompose_triage_task(board.conn, root, root_assignee=None, children=[{"title": "child"}])

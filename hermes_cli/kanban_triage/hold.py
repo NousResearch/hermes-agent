@@ -21,12 +21,17 @@ HELD_REASON = "held for a person after repeated blocks; a person can specify, de
 # audit shape, as are object payloads without a deadline. Malformed/non-object
 # payloads fail closed. Dedicated manual-promote/recovery events are releases
 # independently of UI notification kinds. No schema migration is required.
+# Boards from before the hold also carry cards that got further after the escalation:
+# done, in review, a root with children, waiting on a parent the worker named, or
+# requeued by hand. That newer outcome wins; a card merely gated by a link
+# (dependency_wait without kind) or reclaimed by the dispatcher stays held.
 _LOOP_PARKED_SQL = """COALESCE((
     SELECT kind FROM task_events
     WHERE task_id = tasks.id AND kind IN (
         'block_loop_detected', 'triage_escalation_recovered',
-        'unblocked', 'status', 'promoted_manual'
-    ) AND CASE WHEN kind IN ('status', 'unblocked') THEN CASE
+        'unblocked', 'status', 'promoted_manual', 'completed', 'review_requested',
+        'decomposed', 'dependency_wait', 'reclaimed'
+    ) AND CASE WHEN kind IN ('status', 'unblocked', 'decomposed', 'dependency_wait', 'reclaimed') THEN CASE
         WHEN payload IS NULL THEN kind = 'unblocked'
         WHEN NOT json_valid(payload) THEN 0
         WHEN json_type(payload) != 'object' THEN 0
@@ -34,6 +39,9 @@ _LOOP_PARKED_SQL = """COALESCE((
         WHEN kind = 'status' THEN
             json_type(payload, '$.status') = 'text'
             AND COALESCE(json_extract(payload, '$.reason'), '') != 'ancestor_reopened'
+        WHEN kind = 'decomposed' THEN COALESCE(json_array_length(payload, '$.child_ids'), 0) > 0
+        WHEN kind = 'dependency_wait' THEN COALESCE(json_extract(payload, '$.kind'), '') = 'dependency'
+        WHEN kind = 'reclaimed' THEN COALESCE(json_extract(payload, '$.manual'), 0) = 1
         ELSE json_type(payload, '$.deadline') IS NULL
     END ELSE 1 END
     ORDER BY id DESC LIMIT 1
@@ -41,7 +49,7 @@ _LOOP_PARKED_SQL = """COALESCE((
 
 
 def is_loop_parked(conn: sqlite3.Connection, task_id: str) -> bool:
-    """Whether the most recent explicit lifecycle decision is an escalation.
+    """Whether the most recent explicit lifecycle decision or outcome is an escalation.
 
     Shared by automatic selection and transactional promotion guards. Ordinary
     model-generated promotions cannot release it, including pre-fix history.

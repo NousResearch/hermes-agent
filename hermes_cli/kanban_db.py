@@ -37,7 +37,7 @@ from hermes_cli.kanban_constants import (
     VALID_STATUSES,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
-from hermes_cli.kanban_triage.hold import is_loop_parked, restore_loop_triage
+from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked, restore_loop_triage
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
@@ -3503,15 +3503,23 @@ def _landing_status_after_parents(conn: sqlite3.Connection, task_id: str) -> str
     return "ready" if _parents_satisfied(conn, task_id) else "todo"
 
 
+def bulk_move_refusal(conn: sqlite3.Connection, task_id: str, status: str) -> Optional[str]:
+    """Why a move of many cards may not put this one in ``status``: a held card needs a decision of its own."""
+    if status not in ("triage", "todo", "ready") or _task_status(conn, task_id) in ("running", "done", "archived"):
+        return None
+    return HELD_REASON if is_loop_parked(conn, task_id) else None
+
+
 def unblock_task(conn: sqlite3.Connection, task_id: str, *, allow_loop_parked: bool = False) -> bool:
     """``blocked``/``scheduled`` -> its resumable phase (parent re-gated; ``review``
-    when that is where it left off), closing any leaked run first. ``allow_loop_parked``
-    also takes a card the loop breaker parked in ``triage``: pass it for a person."""
+    when that is where it left off), closing any leaked run first. A card the loop
+    breaker parked (in ``triage``, or moved on by an older version) needs
+    ``allow_loop_parked``: pass it for a person."""
     now = int(time.time())
     with write_txn(conn):
         status = _task_status(conn, task_id)
-        held = status == "triage" and allow_loop_parked and is_loop_parked(conn, task_id)
-        if status not in ("blocked", "scheduled") and not held:
+        held = status in ("triage", "blocked", "scheduled") and is_loop_parked(conn, task_id)
+        if (held and not allow_loop_parked) or (status not in ("blocked", "scheduled") and not held):
             return False
         resume_status = "ready" if status == "scheduled" else _resume_status_from_events(conn, task_id)
         _reclaim_dangling_run(

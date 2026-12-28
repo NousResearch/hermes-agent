@@ -1027,6 +1027,30 @@ describe('dropdown', () => {
     ])
   })
 
+  it('reports the new choices when the page rebuilds the dependent dropdowns, except protected ones', () => {
+    const holder = form()
+    const country = document.getElementById('country') as HTMLSelectElement
+    const account = '<select id="account" aria-label="Account" data-secret><option>Made-Up-Secret-1</option></select>'
+    country.insertAdjacentHTML('afterend', account)
+    country.addEventListener('change', () => {
+      document.getElementById('region')!.outerHTML =
+        '<select id="region" aria-label="Region"><option>Ontario</option><option>Quebec</option></select>'
+      document.getElementById('account')!.outerHTML = account.replace('</select>', '<option>Made-Up-Secret-2</option></select>')
+    })
+
+    const listed = act(document, holder, { kind: 'elements' }).elements!
+    const refOf = (label: string) => listed.find(entry => entry.label === label)!.ref
+    act(document, holder, { kind: 'type', ref: refOf('Country'), text: 'Canada' })
+    const next = act(document, holder, { kind: 'elements' })
+
+    expect(next.delta?.changed).toEqual([
+      { ref: refOf('Country'), value: 'ca' },
+      { options: ['Ontario', 'Quebec'], ref: refOf('Region'), value: 'Ontario' }
+    ])
+    expect(next.delta?.rebound).toEqual([refOf('Account'), refOf('Region')])
+    expect(JSON.stringify([listed, next])).not.toMatch(/made-up-secret/i)
+  })
+
   it('chooses nothing when the text fits no option or several, and says which exist', () => {
     const holder = form()
     const country = document.getElementById('country') as HTMLSelectElement

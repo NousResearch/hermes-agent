@@ -198,6 +198,20 @@ export function actInPageCore(
     return { elements, nodes }
   }
 
+  /** Bring a remembered element up to date with how it reads now, and answer
+   *  with what moved since the agent last heard about it. */
+  const refresh = (bound: PreviewActBinding, entry: PreviewElement) => {
+    const moved = shifted(bound, entry)
+
+    bound.label = entry.label
+    bound.name = entry.label || entry.value || ''
+    bound.off = !!entry.disabled
+    bound.options = kit.dropdown.keyOf(entry.options)
+    bound.value = entry.value || ''
+
+    return moved
+  }
+
   /** Look at the page and say what is there — or, once there is something to
    *  compare against, only what moved.
    *
@@ -243,7 +257,7 @@ export function actInPageCore(
         continue
       }
 
-      const moved = shifted(bound, entry)
+      const moved = refresh(bound, entry)
 
       entry.ref = bound.ref
       claimed[bound.ref] = true
@@ -255,11 +269,6 @@ export function actInPageCore(
         continue
       }
 
-      bound.label = entry.label
-      bound.name = entry.label || entry.value || ''
-      bound.off = !!entry.disabled
-      bound.options = kit.dropdown.keyOf(entry.options)
-      bound.value = entry.value || ''
       changed.push(moved)
     }
 
@@ -306,17 +315,19 @@ export function actInPageCore(
 
       if (best) {
         // Same handle, new node. Reported as one word rather than a removal
-        // and an addition, because from the agent's side nothing happened —
-        // its handle still works and it has nothing to re-read.
+        // and an addition, because the agent's handle still works. Whatever
+        // reads differently on the new node is reported as a change too, such
+        // as the choices of a dropdown the page rebuilt.
+        const moved = refresh(best, entry)
+
+        if (moved) {
+          changed.push(moved)
+        }
+
         entry.ref = best.ref
         best.el = el
-        best.label = now.label
-        best.name = now.name
-        best.off = now.off
-        best.options = now.options
         best.path = now.path
         best.stable = now.stable
-        best.value = now.value
         claimed[best.ref] = true
         kept.push(best)
         rebound.push(best.ref)

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
+from agent.compaction.scale_notes import ImageScale, scale_of, with_scale
 from agent.gemini_model_family import gemini_uses_thinking_level
 from agent.image_replay import retain_tool_image
 from agent.subagent_lifecycle import get_active_subagent_parent
@@ -514,9 +515,12 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     orig_dims = prev_dims = (img.width, img.height)
     candidate = None
 
-    def _record_scale(w: int, h: int) -> None:
-        if scale_out is not None and (w, h) != orig_dims:
+    def _scaled(url: str, w: int, h: int) -> str:
+        if (w, h) == orig_dims:
+            return url
+        if scale_out is not None:
             scale_out.update(orig_width=orig_dims[0], orig_height=orig_dims[1], new_width=w, new_height=h)
+        return with_scale(url, ImageScale(orig_dims, (w, h)))
     for attempt in range(5):
         if attempt > 0:
             # Halve, then re-derive from whichever axis hit the 64px floor so both shrink equally.
@@ -538,14 +542,12 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
             if len(candidate) <= max_base64_bytes and dims_ok:
                 logger.info("Auto-resized image fits: %.1f MB (quality=%s, %dx%d)",
                             len(candidate) / (1024 * 1024), q, img.width, img.height)
-                _record_scale(img.width, img.height)
-                return candidate
+                return _scaled(candidate, img.width, img.height)
     if candidate is None:
         return _raw()
     logger.warning("Auto-resize could not fit image under %.1f MB (best: %.1f MB)",
                    max_base64_bytes / (1024 * 1024), len(candidate) / (1024 * 1024))
-    _record_scale(img.width, img.height)
-    return candidate
+    return _scaled(candidate, img.width, img.height)
 
 
 # Native fast path: a vision-capable main model gets the image bytes as a multimodal
@@ -810,6 +812,10 @@ async def _vision_analyze_native(
                 return tool_error(_too_large_message(image_data_url), success=False)
         # The embed rides every later request; turns rebuilt from the session DB re-attach this copy.
         image_data_url, replay_hint = await asyncio.to_thread(retain_tool_image, image_data_url)
+        if crop := prepared.crop_offset:
+            dims = (crop["width"], crop["height"])
+            image_data_url = with_scale(
+                image_data_url, (scale_of(image_data_url) or ImageScale(dims, dims))._replace(crop=crop))
         embedded = True
         if not reserved:
             _record_embed(image_url)

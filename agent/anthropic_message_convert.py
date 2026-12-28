@@ -10,6 +10,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.compaction.scale_notes import carry_scale, with_scale_notes
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_endpoints import _is_nous_portal_endpoint
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
@@ -219,6 +220,8 @@ def _convert_content_part_to_anthropic(part: Any) -> Optional[dict[str, Any]]:
         image_value = part.get("image_url", {})
         url = image_value.get("url", "") if isinstance(image_value, dict) else str(image_value or "")
         block = _image_block_from_openai_url(url)
+        if "data" in (source := block.get("source") or {}):
+            source["data"] = carry_scale(source["data"], url)
     else:
         block = dict(part)
     if (cache_control := _cache_control_of(part)) is not None:
@@ -808,4 +811,4 @@ def convert_messages_to_anthropic(
     _manage_thinking_signatures(result, base_url, model)
     _evict_old_screenshots(result)
     _scrub_blank_text_blocks(result)
-    return system, result
+    return system, with_scale_notes(result)

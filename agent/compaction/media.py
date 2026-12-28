@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.compaction.scale_notes import carry_scale, shrink_step, shrunk_from
 from agent.image_eviction_policy import (
     images_all_within_many_image_limit,
     latched_retire_count,
@@ -281,7 +282,7 @@ def _source_to_data_url(source: Any) -> Optional[str]:
     if not isinstance(data, str) or not data:
         return None
     media_type = str(source.get("media_type") or "image/jpeg").strip()
-    return f"data:{media_type if media_type.startswith('image/') else 'image/jpeg'};base64,{data}"
+    return carry_scale(f"data:{media_type if media_type.startswith('image/') else 'image/jpeg'};base64,{data}", data)
 
 
 def _extract_part_data_url(part: Any) -> Optional[str]:
@@ -299,8 +300,8 @@ def _replace_part_data_url(part: dict[str, Any], new_url: str) -> Optional[dict[
     parts may be shared with the persistent history, which must keep the original image."""
     match part:
         case {"type": "image", "source": dict() as source}:
-            header, _, data = new_url.partition(",")
-            return {**part, "source": {**source, "type": "base64", "media_type": _data_url_mime(header), "data": data}}
+            mime, data = _data_url_mime(new_url.partition(",")[0]), carry_scale(new_url.partition(",")[2], new_url)
+            return {**part, "source": {**source, "type": "base64", "media_type": mime, "data": data}}
         case {"type": "image_url" | "input_image", "image_url": dict() as image}:
             return {**part, "image_url": {**image, "url": new_url}}
         case {"type": "image_url" | "input_image", "image_url": str()}:
@@ -427,8 +428,8 @@ def snapshot_image_urls(api_messages: list[Any]) -> dict[tuple[int, int], str]:
 
 def collect_image_url_replacements(before: dict[tuple[int, int], str], api_messages: list[Any]) -> dict[str, str]:
     """Map ``original_url -> new_url`` for every inline image part replaced since ``before``."""
-    after = snapshot_image_urls(api_messages)
-    return {before[at]: url for at, url in after.items() if before.get(at) and before[at] != url}
+    return {before[at]: shrink_step(url, before[at])
+            for at, url in snapshot_image_urls(api_messages).items() if before.get(at) and before[at] != url}
 
 
 def _route_cache_key(agent: Any) -> _RouteKey:
@@ -484,11 +485,10 @@ def record_shrunk_image_replacements(
     for orig_url, shrunk_url in replacements.items():
         if not orig_url or not shrunk_url or orig_url == shrunk_url:
             continue
-        # If pass 2 further shrank a pass-1 result, update the original key in place without
-        # inserting a dead intermediate pass-1 key that would consume cache slots and evict live entries.
+        # A pass-2 shrink of a pass-1 result updates the original key: a dead pass-1 key would evict live entries.
         chained = [key for key, url in cache.items() if key[0] == rkey and url == orig_url]
         for key in chained or [(rkey, _url_digest(orig_url))]:
-            cache[key] = shrunk_url
+            cache[key] = shrunk_from(shrunk_url, cache[key]) if chained else shrunk_url
             protect(key)
     active = {u for u in active_urls or () if isinstance(u, str) and u}
     digests = {_url_digest(u) for u in active}
@@ -513,7 +513,7 @@ def apply_cached_image_shrinks(agent: Any, api_messages: list[Any]) -> int:
         if shrunk is None or shrunk == url:
             return None
         cache.move_to_end(entry_key)
-        return _replace_part_data_url(part, shrunk)
+        return _replace_part_data_url(part, shrunk_from(shrunk, url))
 
     return _rewrite_data_url_parts(api_messages, _cached)
 
@@ -646,7 +646,7 @@ def try_shrink_image_parts_in_messages(
             target_bytes=effective_target,
             force_jpeg=force_jpeg,
         )
-        replacement = _replace_part_data_url(part, resized) if resized else None
+        replacement = _replace_part_data_url(part, shrunk_from(resized, url)) if resized else None
         if replacement is not None and resized is not None:
             bytes_after += len(resized)
             return replacement

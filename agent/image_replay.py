@@ -46,6 +46,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
+from agent.compaction.scale_notes import carry_scale, with_scale
 from session_rules.turns import _DURABLE_PART_TEXT, _IMAGE_PART_TYPES, _durable_content
 
 logger = logging.getLogger(__name__)
@@ -220,7 +221,7 @@ def retain_tool_image(data_url: str) -> tuple[str, Optional[str]]:
         logger.warning("image_replay: could not keep a tool image for later turns: %s", exc)
         return data_url, None
     url = _file_to_data_url(path)
-    return (url, f"[Image attached at: {path}]") if url else (data_url, None)
+    return (carry_scale(url, data_url), f"[Image attached at: {path}]") if url else (data_url, None)
 
 
 def resolve_replay_recent_images(cfg: dict) -> int:
@@ -387,6 +388,8 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
             slot += 1
             sent |= {value[0]} if url else set()
             if url:
+                if msg["role"] == "tool":
+                    url = with_scale(url)  # the tool may have resized it, which only its saved text says
                 rebuilt.append({"type": "image_url", "image_url": {"url": url, **({"detail": value[1]} if value[1] else {})}})
                 urls += 1
             else:

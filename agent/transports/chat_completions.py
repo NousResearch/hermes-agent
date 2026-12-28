@@ -10,6 +10,7 @@ import re
 import string
 from typing import Any
 
+from agent.compaction.scale_notes import with_scale_notes
 from agent.reasoning_effort import (
     KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
     kimi_supported_efforts, requested_effort, tokenhub_effort,
@@ -613,6 +614,7 @@ class ChatCompletionsTransport(ProviderTransport):
 
         Returns the input list unchanged when nothing needs sanitizing.
         """
+        messages = with_scale_notes(messages)
         profile = kwargs.get("provider_profile")
         provider = getattr(profile, "name", None) or kwargs.get("provider")
         strip_extra_content = not _model_consumes_thought_signature(kwargs.get("model"), kwargs.get("base_url"), provider)

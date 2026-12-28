@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
+from agent.compaction.scale_notes import with_scale_notes
 from agent.errors import EmptyStreamError
 from session_rules.tool_call_entries import is_no_arguments
 from agent.tool_history_as_text import tool_history_for_request
@@ -873,7 +874,7 @@ def _convert_content_to_converse(content) -> list[dict]:
     if not isinstance(content, list):
         return [{"text": _safe_text(content)}]
     blocks = []
-    for part in content:
+    for part in with_scale_notes(content):
         if isinstance(part, str):
             blocks.append({"text": _safe_text(part)})
         elif isinstance(part, dict) and part.get("type", "") == "text":
@@ -929,12 +930,13 @@ def _tool_result_blocks(content, placement: Callable[[], str]) -> tuple[list[dic
     where = placement()
     blocks: list[dict] = []
     beside: list[dict] = []
-    for block in _convert_content_to_converse(parts):
+    for part in parts:
+        block, *note = _convert_content_to_converse([part])  # an image shrunk for the request has a scale note
         if "image" not in block or (where == "inside" and block["image"]["format"] in _CONVERSE_IMAGE_FORMATS):
-            blocks.append(block)
+            blocks += [block, *note]
         elif where == "beside" and block["image"]["format"] in _CONVERSE_IMAGE_FORMATS:
             blocks.append({"text": "[The image follows the tool results in this message.]"})
-            beside.append(block)
+            beside += [block, *note]
         else:
             blocks.append({"text": "[Image not shown: this model cannot read it here.]"})
     if summary and not beside and not any("image" in b for b in blocks) and not any(p["type"] == "text" for p in parts):

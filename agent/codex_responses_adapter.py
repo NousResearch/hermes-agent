@@ -14,6 +14,7 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, TypeGuard
 
+from agent.compaction.scale_notes import with_scale_notes
 from agent.message_sanitization import coerce_tool_name, matches_reasoning_echo_family
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from agent.stream_ending import REASONING_DEADLINE_EXCEEDED, StreamEndKind, responses_stream_ending
@@ -544,7 +545,8 @@ def _chat_content_to_responses_parts(
             )
     text_type = _text_type_for(role)
     converted: list[dict[str, Any]] = []
-    for kind, payload in _iter_content_parts(_as_list(content)):
+    # An assistant image becomes a placeholder below, so it gets no note.
+    for kind, payload in _iter_content_parts(_as_list(content if role == "assistant" else with_scale_notes(content))):
         if kind == "text":
             converted.append({"type": text_type, "text": payload})
         elif kind == "audio":

@@ -23,7 +23,8 @@ from functools import partial
 from pathlib import Path
 
 from approval import preapproved
-from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
+from agent.file_safety import (
+    deny_key, get_nt_namespace_error, get_write_denied_error, is_pseudo_filesystem_write_path, write_approval_key)
 from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -544,11 +545,6 @@ def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
 
     Returns ``None`` to proceed, else the refusal's tool-result fields: ``message`` plus the approval
     policy breaker's ``POLICY_STOP_KEY`` when the gate's verdict carried it."""
-    try:
-        from agent.file_safety import get_write_denied_error, write_approval_key
-    except Exception:
-        return None
-
     # Resolve against the task's cwd, not the process's: a gateway-hosted turn runs in a
     # process whose cwd is not the session workspace, so a relative path would miss the gate.
     resolved_paths = [_resolved_or_raw(p, task_id) for p in paths]
@@ -574,8 +570,8 @@ def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
             "without the user's explicit consent.")
 
         try:
-            import approval.gate as _approval
-        except Exception:
+            import approval.gate as _approval  # health: allow PLC0415 -- only a gated write loads the approval gate
+        except Exception:  # health: allow BLE001 -- a gate that cannot load refuses the write, whatever the reason
             return {"message": blocked.format(why=_APPROVAL_UNAVAILABLE)}
 
         result = _approval._run_approval_gate(

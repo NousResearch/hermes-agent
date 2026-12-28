@@ -98,11 +98,12 @@ function pasteContent(text: string, partial = false): string {
 }
 
 /** Whether a paste crosses the configured line or character collapse threshold. */
-function shouldCollapsePaste(cleanedText: string, lineCount: number): boolean {
+function shouldCollapsePaste(cleanedText: string, lineCount: number, partial = false): boolean {
   let { pasteCollapseChars, pasteCollapseLines } = getUiState()
 
-  // Left as text, Enter would run it: a slash or shell command first, or `{!…}` anywhere (JSX has it).
-  if (/^\s*[/!]/.test(cleanedText) || hasInterpolation(cleanedText)) {
+  // Left as text, Enter would run it: a slash or shell command first, or `{!…}` anywhere (JSX has it),
+  // which a `partial` read can end inside.
+  if (/^\s*[/!]/.test(cleanedText) || (partial ? cleanedText.includes('{!') : hasInterpolation(cleanedText))) {
     if (pasteCollapseLines === DEFAULT_PASTE_COLLAPSE_LINES) {
       pasteCollapseLines = COMMAND_PASTE_COLLAPSE_LINES
     }
@@ -702,7 +703,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
 
       // Inside an expanded paste the text joins it: a chip there would fold
       // into the outer paste as its label, not its content.
-      if (insideSpan(pasteSpanRef.current, cursor) || !shouldCollapsePaste(cleanedText, lineCount)) {
+      if (insideSpan(pasteSpanRef.current, cursor) || !shouldCollapsePaste(cleanedText, lineCount, partial)) {
         return insertLanding(draft, value, cursor, cleanedText, false)
       }
 

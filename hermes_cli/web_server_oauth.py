@@ -213,6 +213,17 @@ def _external_process_cli_command(provider_id: str, default: str) -> str:
     return default
 
 
+def _profile_cli_command(command: str) -> str:
+    """A ``hermes ...`` sign-in command pinned to the caller's profile, whose logins are its own; a
+    vendor CLI's command, or one that already names a profile, is returned as is."""
+    from hermes_constants import profile_cli_selector
+
+    head, _, rest = command.partition(" ")
+    if head != "hermes" or not rest or rest.startswith("-p "):
+        return command
+    return f"hermes {profile_cli_selector()}{rest}"
+
+
 def _scoped_card(entry: dict[str, Any]) -> dict[str, Any]:
     """A curated card rendered in the caller's profile scope: a discontinued login's command is its remedy,
     ``hermes [-p <profile> ]model``, which must change THIS profile's model, not the sticky one."""

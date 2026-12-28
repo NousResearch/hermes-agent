@@ -30,6 +30,8 @@ description: "配置 Hermes Agent — config.yaml、providers、模型、API 密
 
 ## 管理配置
 
+每个设置都有默认值。[All Settings](../reference/settings.md)（英文）列出了每个设置的默认值以及可以覆盖它的位置。
+
 ```bash
 hermes config              # 查看当前配置
 hermes config edit         # 在编辑器中打开 config.yaml
@@ -95,6 +97,8 @@ delegation:
 ```
 
 单个值中可以有多个引用：`url: "${HOST}:${PORT}"`。如果引用的变量未设置，占位符将保持原样（`${UNDEFINED_VAR}` 保持不变）。仅支持 `${VAR}` 语法 —— 裸 `$VAR` 不会被展开。
+
+当引用是某个设置的完整值时，它会采用该设置的类型：若 `MY_CHECKPOINTS=false`，则 `checkpoints.enabled: ${MY_CHECKPOINTS}` 为关闭。数字同理，列表或映射用 JSON 书写（`MY_DENY='["*curl*"]'`）。设置无法接受的文本仍保持为文本。
 
 关于 AI provider 设置（OpenRouter、Anthropic、自定义端点、自托管 LLM、回退模型等），请参阅 [AI Providers](../integrations/providers.md)。
 

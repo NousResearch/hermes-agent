@@ -39,6 +39,8 @@ fallback_providers:
 
 Each entry requires both `provider` and `model`. Entries missing either field (and string entries such as `custom/my-model`) are ignored: Hermes logs one warning naming each ignored entry, and `hermes fallback list` / `hermes fallback check` list them by position (`fallback_providers[1]`) with the missing key; the entry's values are never printed.
 
+An entry without `api_key` or `key_env` runs on its provider's stored key. If its `base_url` is the endpoint of a different vendor's built-in provider (for example `provider: deepseek` with an `openrouter.ai` URL left over from an earlier provider choice), Hermes ignores the entry's `base_url` and `api_mode`, logs a warning, and uses the provider's own endpoint. To use that endpoint on purpose, add `key_env` to the entry or use `provider: custom`. Proxies, local servers and the provider's own regional or plan endpoints are used as written.
+
 When a rate-limit response names its reset time, the primary is benched until exactly then (a provider that says nothing gets the exponential 60 s → 4 h backoff). Optionally, skip the switch when the primary reopens soon:
 
 ```yaml

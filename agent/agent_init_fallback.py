@@ -59,12 +59,14 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
     not build its client). ``primary`` is the ``(provider, model)`` the user chose, for the notice; default
     the agent's current route."""
     from agent.auxiliary_client import resolve_provider_client
+    from hermes_cli.fallback import own_endpoint_entry
     from hermes_cli.fallback_config import pre_agent_fallback_notice
     primary_provider, primary_model = primary or (agent.provider, agent.model)
     refused = []
     for index, fb in enumerate(_fallback_entries(fallback_model)):
         fb_provider = str(fb["provider"])
         try:
+            fb = own_endpoint_entry(fb)
             from hermes_cli.fallback_config import resolve_entry_api_key
             fb_client, fb_model = resolve_provider_client(
                 fb["provider"], model=fb["model"], raw_codex=True,

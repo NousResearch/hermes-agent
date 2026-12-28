@@ -11,11 +11,7 @@
  */
 
 import { $botChatScopes, host } from '@hermes/plugin-sdk'
-import type {
-  ChatHeaderIdentity,
-  ChatHeaderIdentityContribution,
-  ChatHeaderIdentityProps
-} from '@hermes/plugin-sdk'
+import type { ChatHeaderIdentity, ChatHeaderIdentityContribution, ChatHeaderIdentityProps } from '@hermes/plugin-sdk'
 
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
@@ -55,11 +51,7 @@ function botForStoredId(roster: readonly RosterRow[], storedId: string): null | 
 function botForBotScope(roster: readonly RosterRow[], storedId: string): null | RosterRow {
   const scope = storedId ? $botChatScopes.get()[storedId] : undefined
 
-  if (
-    scope?.workspaceMode !== 'bots' ||
-    !scope.workspaceOwnerKey ||
-    scope.workspaceTabTitle !== CANONICAL_CHAT_TITLE
-  ) {
+  if (scope?.workspaceMode !== 'bots' || !scope.workspaceOwnerKey || scope.workspaceTabTitle !== CANONICAL_CHAT_TITLE) {
     return null
   }
 

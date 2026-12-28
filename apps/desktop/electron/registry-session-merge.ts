@@ -260,7 +260,10 @@ export async function mergeRegistrySessionRows(
     for (const [scope, value] of reportedTotals) {
       const separator = scope.indexOf('\0')
       const connection = scope.slice(0, separator)
-      connectionTotals.set(connection, { ...(connectionTotals.get(connection) ?? {}), [scope.slice(separator + 1)]: value })
+      connectionTotals.set(connection, {
+        ...(connectionTotals.get(connection) ?? {}),
+        [scope.slice(separator + 1)]: value
+      })
     }
   }
 

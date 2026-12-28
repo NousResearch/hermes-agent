@@ -136,6 +136,8 @@ class _ConfigScrub:
         self._context = "\n://" if "://" in text else ""
 
     def walk(self, node, role: str = "") -> None:
+        if isinstance(node, dict):
+            self._mask_keys(node)
         for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
             name, prefix, own = "", "", role
             if isinstance(node, dict):
@@ -150,6 +152,23 @@ class _ConfigScrub:
                 node[key] = masked
                 self.changed = True
 
+    def _mask_keys(self, node) -> None:
+        """A key that is a secret itself: two keys can have the same mask, so each gets a name of its own."""
+        from agent.redact import redact_sensitive_text
+        for position, key in enumerate(list(node)):
+            masked = redact_sensitive_text(key, force=True) if isinstance(key, str) else key
+            if masked == key:
+                continue
+            name, count = masked, 1
+            while name in node:
+                count += 1
+                name = f"{masked} {count}"
+            comments = node.ca.items.pop(key, None)
+            node.insert(position, name, node.pop(key))
+            if comments:
+                node.ca.items[name] = comments
+            self.changed = True
+
     def _by_text(self, value, prefix: str):
         """*value* after the text pass, read behind its key or flag; the same object if untouched."""
         from agent.redact import redact_sensitive_text
@@ -159,6 +178,8 @@ class _ConfigScrub:
         redacted = redact_sensitive_text(line, force=True)
         if redacted == line or _NOT_A_CREDENTIAL_RE.fullmatch(value):
             return value
+        if not (redacted.startswith(prefix) and redacted.endswith(self._context)):  # masked in the prefix as well
+            return redact_sensitive_text(value, force=True)
         return redacted[len(prefix):len(redacted) - len(self._context)]
 
 
@@ -186,8 +207,11 @@ def _scrub_config(text: str) -> str:
     (``base_url``), so each field is judged on its key and parsed value. The round-trip keeps
     comments and layout, and a masked value stays valid YAML."""
     import hermes_yaml
-    from agent.redact import redact_sensitive_text
+    from agent.redact import _redact_private_key_blocks, redact_sensitive_text
 
+    # First and on their own: these span lines, and the passes below may drop a change line by line.
+    # Without the brackets of the marker, which make an unquoted value a YAML list.
+    text = _redact_private_key_blocks(text).replace("[REDACTED PRIVATE KEY]", "REDACTED PRIVATE KEY")
     try:
         # Before the round-trip, which writes ``+15550100`` (a number to YAML) without its plus.
         text = _text_pass(text, key_names=False)
@@ -218,11 +242,10 @@ def _text_pass(text: str, *, key_names: bool) -> str:
     if redacted == text:
         return text
     shape = _yaml_shape(text)
-    if _yaml_shape(redacted) == shape:
-        return redacted
     lines, masked = text.split("\n"), redacted.split("\n")
-    if len(lines) != len(masked):  # a key block became one line
-        masked = [redact(line) for line in lines]
+    # A mask over several lines stands even if it breaks the YAML: line by line it would be undone.
+    if len(lines) != len(masked) or _yaml_shape(redacted) == shape:
+        return redacted
     masked = [new if new == old else _BARE_MASK_RE.sub(r"\1'***'", new) for old, new in zip(lines, masked)]
 
     def settle(changes: dict[int, str]) -> None:

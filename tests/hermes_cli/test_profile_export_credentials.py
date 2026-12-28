@@ -489,6 +489,7 @@ def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, mon
     ("args: ['-c', 'run # --password short12', 'z']", {"args": ["-c", "run # --password ***", "z"]}),
     ("headers: {X-Api-Key: [short12]}\nprompt: |\n  a\n  - ***",
      {"headers": {"X-Api-Key": ["***"]}, "prompt": "a\n- ***\n"}),
+    ("env: {SOPS_AGE: AGE-SECRET-" + "KEY-1" + "Q" * 58 + "}", {"env": {"SOPS_AGE": "REDACTED PRIVATE KEY"}}),
     ("args: [--no-password, -h, db]", {"args": ["--no-password", "-h", "db"]}),
     ("env: {GOOGLE_APPLICATION_CREDENTIALS: /home/u/.config/gcloud/sa.json}",
      {"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/u/.config/gcloud/sa.json"}}),
@@ -550,6 +551,43 @@ def test_export_scrubs_the_rest_of_a_config_beside_a_masked_list(tmp_path, monke
     assert "# old " in text and "# was " in text and "note: |" in text
     config = roundtrip_yaml().load(text)
     assert len(config) == 6 and config["api_key"] == ["***"] and config["args"] == ["--token=***"]
+
+
+_CUT_LINE = "args{}: ['--token=short12']\n"  # masked as text, this line no longer parses
+
+
+@pytest.mark.parametrize("base_url", ["", "base_url: https://llm.example.test/v1\n"])
+@pytest.mark.parametrize("layout", ["{key}a: 1\n{cut}", "{cut}{key}{cut2}{cut3}", "{key}{cut}{cut2}"])
+@pytest.mark.parametrize("form", ["# {0}\n# {1}\n# {2}\n", "pem: !mine |\n  {0}\n  {1}\n  {2}\n", "? |\n  {0}\n  {1}\n  {2}\n: x\n"])
+def test_export_masks_a_key_block_beside_a_line_the_text_pass_would_cut(tmp_path, monkeypatch, form, layout, base_url):
+    from hermes_yaml import roundtrip_yaml
+
+    key = form.format("-----BEGIN " + "PRIVATE KEY-----", _OPAQUE * 2, "-----END " + "PRIVATE KEY-----")
+    _scrubme(tmp_path, monkeypatch, base_url + layout.format(
+        key=key, cut=_CUT_LINE.format(1), cut2=_CUT_LINE.format(2), cut3=_CUT_LINE.format(3)))
+
+    text = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["config.yaml"].decode("utf-8")
+
+    assert _OPAQUE not in text and "short12" not in text
+    assert roundtrip_yaml().load(text)["args1"] == ["--token=***"]
+
+
+@pytest.mark.parametrize("base_url", ["", "base_url: https://llm.example.test/v1\n"])
+def test_export_masks_secret_keys_and_keeps_their_values(tmp_path, monkeypatch, base_url):
+    """Two secrets with the same mask stay two fields, and a masked key or argument leaves its neighbour whole."""
+    import hermes_yaml
+
+    keys = ["sk-" + "a1B2c3D4" + middle * 12 + "wxyz" for middle in "56"]
+    _scrubme(tmp_path, monkeypatch, "".join(f"{key}: some ordinary description  # note\n" for key in keys)
+             + f"args: ['--env=DB_PASSWORD={_OPAQUE}', '--rm']\n{base_url}")
+
+    text = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["config.yaml"].decode("utf-8")
+
+    config = hermes_yaml.safe_load(text)
+    config.pop("base_url", None)
+    assert not any(secret in text for secret in (*keys, _OPAQUE))
+    assert config.pop("args")[1] == "--rm"
+    assert list(config.values()) == ["some ordinary description"] * 2 and text.count("# note") == 2
 
 
 @pytest.mark.parametrize("config", [

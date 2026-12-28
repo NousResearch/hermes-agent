@@ -53,6 +53,12 @@ def send_error_kind(error: Exception) -> str:
     return LOST if any(cause is not error for cause in _iter_exception_graph(error)) else SERVER_ERROR
 
 
+def voice_note_refused(error: Exception) -> bool:
+    """True when the recipient's privacy setting takes no voice messages (Telegram: ``VOICE_MESSAGES_FORBIDDEN``).
+    Files and audio tracks still go through."""
+    return "voice_messages_forbidden" in str(error).lower()
+
+
 def may_have_delivered(error: Exception) -> bool:
     """True when the request may already be in the chat: report it ambiguous, never resend it
     in another shape."""

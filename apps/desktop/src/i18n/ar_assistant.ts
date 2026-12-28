@@ -437,6 +437,7 @@ export const arAssistant = {
       notReady: 'غير جاهز',
       gatewayDisconnected: 'البوابة غير متصلة',
       sendFailed: 'فشل الإرسال',
+      alreadyClosed: 'كان هذا السؤال قد أُغلق بالفعل، وربما لم يستخدم Hermes إجابتك. أرسلها كرسالة إذا كانت لا تزال مهمة.',
       loadingQuestion: 'جار تحميل السؤال...',
       other: 'غير ذلك',
       placeholder: 'اكتب إجابتك...',

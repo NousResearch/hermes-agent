@@ -15,7 +15,6 @@ import {
   type ServerRequestHandler,
   type UserDeviceDeclaration
 } from '@hermes/shared'
-import type { SharedControlRespondResponse } from '@hermes/shared/gateway-types'
 import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection, HermesLocalFileUploadRequest } from '@/global'
@@ -43,6 +42,7 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
+import { QuestionSets, reportAnswerReceipt } from './prompt-answers'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -81,13 +81,6 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
 
-// A retry after a lost reply can also be "already resolved". The receipt doesn't say which choice won.
-function reportApprovalReceipt(choice: unknown, receipt: SharedControlRespondResponse | null) {
-  if (receipt?.status === 'already_resolved') {
-    void import('@/store/notifications').then(({ notifyAnsweredApproval }) => notifyAnsweredApproval(choice === 'always'))
-  }
-}
-
 // Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
 // permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
 // preview.restart gate on the same subscription as prompt.submit (gateway/session_ancillary.py,
@@ -96,6 +89,7 @@ const ATTACH_REQUIRED = new Set([
   'prompt.submit',
   'approval.respond',
   'clarify.respond',
+  'clarify.lock',
   'session.interrupt',
   'session.redirect',
   'session.steer',
@@ -208,6 +202,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // forgets the routes, and a Stop clicked before the re-attach must still bind under that owner.
   private readonly stopOwners = new Map<string, null | string>()
   private readonly promptHandlers = new Set<ServerRequestHandler>()
+  private readonly questionSets = new QuestionSets()
   // A stored ID can exist in several profile islands (for example after import).
   private readonly deliveredPrompts = new Map<string, { sessionId: string; profile: string }>()
   // A local gateway serves all profiles. Explicit chat owners survive a redial;
@@ -228,7 +223,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
-    const off = super.onRequest(handler)
+    const off = super.onRequest(request => {
+      this.questionSets.remember(request)
+
+      return handler(request)
+    })
 
     return () => {
       this.promptHandlers.delete(handler)
@@ -887,7 +886,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     if (!this.canonical) {
-      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      const reply = await super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      reportAnswerReceipt(method, params, reply)
+
+      return reply
     }
 
     // A bound Stop goes to the owner and run its click captured, not to the route a redial re-learned.
@@ -900,7 +902,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // Routing can add a socket-local profile. Only the caller's choice survives redial.
     const requested = params
-    params = this.routeCanonicalParams(method, params)
+    params = this.routeCanonicalParams(method, this.questionSets.route(method, params))
 
     // Attached already (every turn after a chat's first): no await, so the frame leaves in the
     // caller's task instead of behind the render its optimistic UI just scheduled.
@@ -975,9 +977,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
 
       // Live cards and restored approvals share this path, even after the card has closed.
-      if (method === 'approval.respond') {
-        reportApprovalReceipt(prepared.choice, settled as SharedControlRespondResponse)
-      }
+      reportAnswerReceipt(method, prepared, settled)
 
       if (method === 'session.resume') {
         this.rememberResumedOwner(params, prepared.profile, settled as { session_id?: unknown })
@@ -1167,7 +1167,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     const id = String(params.request_id ?? '')
 
-    // A batch clarify server request (`srq-…`) locks on the generic wire.
+    // A question set (`srq-…`) locks on the generic wire, once its chat is attached (`questionSets`).
     if (id.startsWith('srq-')) {
       return null
     }
@@ -1455,6 +1455,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.focusedRuntimeId = focusedRuntimeId
     registerDeviceDeclarer(this)
     this.onEvent(event => {
+      this.questionSets.settle(event)
+
       if (!this.canonical) {
         return
       }

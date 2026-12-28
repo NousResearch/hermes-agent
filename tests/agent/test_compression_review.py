@@ -215,7 +215,7 @@ class TestF2HostUnwindRevokesAdmission:
 class TestF4CooldownClearOrdering:
     def test_cancelled_attempt_cannot_clear_failure_cooldown(self):
         """Fence check ordered BEFORE cooldown-clear (review F4 ordering)."""
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         class _FakeCompressor:
             _summary_failure_cooldown_until = 12345.0

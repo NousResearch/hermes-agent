@@ -569,7 +569,7 @@ def test_durable_message_committed_before_lease_is_kept(
     compacts the snapshot it holds and keeps the late-committed row live after
     the compacted set (the archive watermark is capped at the newest held row).
     """
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     db = storage_handle(tmp_path)
     parent_sid = "PRE_LEASE_DURABLE_RACE"
@@ -1294,7 +1294,7 @@ def test_review_fork_fails_closed_when_compressor_rebind_raises(
     aggregate input budget still bound it).
     """
     import agent.background_review as br
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     parent_sid = "REVIEW_FORK_REBIND_FAIL_CLOSED_93057"
 
@@ -1551,7 +1551,7 @@ def test_force_cancel_restores_newer_durable_cooldown_captured_under_lease(
 ) -> None:
     """A stale forced attempt rolls back to the lease-protected durable row."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = "FORCE_CANCEL_DURABLE_COOLDOWN"
@@ -1792,7 +1792,7 @@ def test_force_cancel_restores_exact_expired_or_expiring_cooldown_row(
 ) -> None:
     """Cancellation preserves raw cooldown columns even after their deadline."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = f"RAW_COOLDOWN_{deadline_offset}"
@@ -1880,7 +1880,7 @@ def test_cooldown_rollback_failure_surfaces_and_releases_lease(
 ) -> None:
     """A failed compensating write cannot masquerade as a mutation-free cancel."""
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     db = storage_handle(tmp_path)
     session_id = "COOLDOWN_ROLLBACK_WRITE_FAILURE"

@@ -30,7 +30,7 @@ PASTE = "PASTE-MARK " + "word " * 72_000  # ~90K tokens: over the window with th
 
 
 def test_a_growing_pass_never_replaces_a_chat_that_has_no_store(fake_llm, monkeypatch):
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     fake_llm.reset(prompt_tokens_fn=_tokens)
     agent = _agent(fake_llm)

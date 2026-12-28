@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.compaction.conversation_compression import compress_context
 from agent.compaction.persistence.store import CompressionCheckpointUnavailable
 from agent.transports.codex_app_server_session import TurnResult
@@ -60,7 +60,7 @@ class _Agent:
 
 
 def _compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=100_000):
         compressor = ContextCompressor(
             model="test/main-model", provider="test-provider", threshold_percent=0.50, quiet_mode=True,
             config_context_length=100_000,

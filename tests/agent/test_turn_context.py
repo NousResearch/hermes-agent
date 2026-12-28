@@ -359,7 +359,7 @@ _PRIOR_TURN = [{"role": "user", "content": _PREVIOUS}, {"role": "assistant", "co
 
 def _carrier(ask: str = "Round-trip the ShapeIndex.") -> str:
     """A compaction summary flipped into the user role, with the live ask merged after its end marker."""
-    from agent.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.compaction.context_compressor import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER
 
     return f"{SUMMARY_PREFIX}\n{HISTORICAL_TASK_HEADING}\nold task\n\n{_SUMMARY_END_MARKER}" + (f"\n\n{ask}" if ask else "")
 
@@ -439,7 +439,7 @@ def test_providers_get_what_the_person_last_asked(history, compaction, expected,
 def test_compaction_around_a_multimodal_turn_keeps_the_typed_ask(force_user_leading):
     """Compaction can wrap the turn before its context is appended (turn-start) or after (a later
     pass); either way the stamp names the person's ask, never the summary or the injected notes."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from agent.turn_context import (
         _previous_user_message_text, _stamp_typed_ask_once, append_notes_to_multimodal_content,
     )

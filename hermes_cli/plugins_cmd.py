@@ -13,6 +13,7 @@ import shutil
 import sys
 import threading
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
 if TYPE_CHECKING:
@@ -740,7 +741,45 @@ def _selection_lock() -> threading.Lock:
 _INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another process's default-plugins pass
 
 
-def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
+def _enable_together(name: str, aliases, arrived: Callable[[], None]) -> None:
+    """Enable *name* with every other plugin this process has waiting on a rebuild for the same home, in one
+    selection, so N installs rebuild the environment once. A refused group is retried one plugin at a time: each gets
+    its own answer, and one that conflicts does not take the others down."""
+    from hermes_cli.plugins_admission import AdmissionRefused, enable_queue
+
+    queue = enable_queue()
+    with queue.waiting(name, aliases, arrived) as own, _selection_lock():
+        if own.published:
+            return
+        group = queue.take(own)
+        if len(group) > 1:
+            try:
+                _publish_enabled(group)
+                for entry in group:
+                    entry.published = True
+                return
+            except AdmissionRefused:
+                logger.info("enabling %s together was refused; enabling them one at a time",
+                            ", ".join(entry.name for entry in group), exc_info=True)
+        _publish_enabled([own])
+
+
+def _publish_enabled(group: list) -> None:
+    """Submit one selection that enables every plugin in *group*. The caller holds the selection lock."""
+    from pm.plugins_state import read_home_selection
+
+    expected_config = _plugin_selection_version()
+    plugins = (read_home_selection(get_hermes_home()) or {}).get("plugins") or {}
+    enabled, disabled = set(plugins.get("enabled") or ()), set(plugins.get("disabled") or ())
+    for entry in group:
+        _apply_activation(enabled, disabled, entry.name, entry.aliases, enable=True)
+    _admit_and_save_plugin_sets(enabled, disabled, expected_config=expected_config,
+                               plugin=group[0].name if len(group) == 1 else None,
+                               settled=[key for entry in group for key in (entry.name, *entry.aliases)])
+
+
+def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False,
+                        together: Optional[Callable[[], None]] = None) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
     *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
@@ -749,7 +788,11 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
 
     An unattended installer pass another process runs (the default-plugins child a fresh home starts) is
     waited out first, bounded: its enables would otherwise land between this read and the write. Another
-    user command is never waited on, so the stale one of two concurrent commands is still refused."""
+    user command is never waited on, so the stale one of two concurrent commands is still refused.
+
+    *together* (an Install click whose plugin brings Python packages) shares one selection, and so one
+    environment rebuild, with the other such installs of this process (:func:`_enable_together`). It is the
+    callable that ends this install's ``EnableQueue.arriving``."""
     from hermes_cli.default_plugins import wait_out_other_pass
     from pm.plugins_state import read_home_selection
 
@@ -757,6 +800,9 @@ def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, un
         _refuse_recalled_entry(_find_plugin_entry(name))
     wait_out_other_pass(_INSTALLER_PASS_WAIT, on_wait=lambda: console is None or console.print(
         "[dim]Waiting for the default plugin install to finish…[/dim]"))
+    if enable and together is not None and not unless_disabled:
+        _enable_together(name, aliases, together)
+        return True
     with _selection_lock():
         expected_config = _plugin_selection_version()
         config = read_home_selection(get_hermes_home()) or {}

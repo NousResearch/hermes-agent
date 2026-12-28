@@ -19,7 +19,7 @@ from agent.api_error_summary import is_provider_stream_parse_error
 from agent.codex_persistent_turn import (
     PERSISTENT_REJECTED, leave_refused_persistent, refused_persistent_result, refused_request_status,
 )
-from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, _extract_status_code, classify_api_error
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_overflow import recover_from_overflow
@@ -112,7 +112,7 @@ def handle_api_error(
     if _recovered:
         return _verdict("continue")
 
-    status_code = getattr(api_error, "status_code", None)
+    status_code = _extract_status_code(api_error)
     error_context = agent._extract_api_error_context(api_error)
 
     # A Nous 402/403 carries the same x-nous-credits-* headers as a success, and a usage-window plan's

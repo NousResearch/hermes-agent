@@ -1359,11 +1359,11 @@ export function ChatSidebar({
     }
   }, [showArchived])
 
-  // Ranking by size is a question about the whole list ("what did I burn money
-  // on"), so it drops the calendar dividers and ranks globally — "Today" above
-  // the priciest session you have ever had would be a lie. Time- and
+  // Ranking by size is a question about the whole list ("which chats
+  // are the biggest"), so it drops the calendar dividers and ranks globally —
+  // "Today" above the biggest session you have ever had would be a lie. Time- and
   // state-based keys stay bucketed, where they read correctly per day.
-  const rankedGlobally = ordering === 'cost' || ordering === 'tokens'
+  const rankedGlobally = ordering === 'tokens'
 
   const displayAgentGroups = profileGroups
 

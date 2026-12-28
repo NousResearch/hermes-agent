@@ -589,7 +589,7 @@ def _resolve_native_manual_route(
         return None
     if not bool(getattr(agent, "_codex_reasoning_replay_enabled", True)):
         return None
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     if not isinstance(getattr(agent, "context_compressor", None), ContextCompressor):
         return None
@@ -634,7 +634,7 @@ def _build_compacted_messages(
     messages: list[dict[str, Any]], compaction_items: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Preserve plaintext history and attach the new checkpoint to the newest assistant row."""
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         _fresh_compaction_message_copy,
         _last_assistant_index,
         drop_shadowed_checkpoints,
@@ -879,7 +879,7 @@ def _record_codex_compaction_failure(agent: Any, error: str) -> None:
     """Arm the shared compression-failure cooldown after a failed codex compaction.
     The codex path returns the transcript unchanged, so without a cooldown the still-over-threshold session
     would retry every turn."""
-    from agent.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
+    from agent.compaction.context_compressor import _SUMMARY_FAILURE_COOLDOWN_SECONDS
     from agent.compaction.conversation_compression import _swallow
     compressor = getattr(agent, "context_compressor", None)
     recorder = getattr(compressor, "_record_compression_failure_cooldown", None)

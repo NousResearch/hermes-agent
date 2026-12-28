@@ -7,7 +7,7 @@ from typing import Optional
 
 from agent.i18n import t
 from gateway.media_repair import repair_explicit_computer_use_media_paths
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.base import BasePlatformAdapter, honours_as_document
 from gateway.session import SessionSource
 
 logger = logging.getLogger("gateway.run")
@@ -133,7 +133,7 @@ class GatewayBackgroundMixin:
             header = t("gateway.background.complete_header", preview=preview)
             images, media_files, text_content, force_document = [], [], "", False
             if response:
-                force_document = "[[as_document]]" in response  # read before extract_media strips it
+                force_document = honours_as_document(adapter, response)  # read before extract_media strips it
                 media_files, response = adapter.extract_media(response)
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
                 from gateway.platforms.docker_media_paths import stage_docker_media

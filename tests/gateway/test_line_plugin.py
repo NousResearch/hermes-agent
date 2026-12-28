@@ -611,16 +611,6 @@ class TestMediaPublicUrlGuard:
             await ad.disconnect()
         assert not retained.exists()
 
-    @pytest.mark.asyncio
-    async def test_video_or_image_asked_for_as_a_file_is_still_sent(self, monkeypatch, tmp_path):
-        """LINE has no file message: ``[[as_document]]`` must not lose the attachment."""
-        ad = self._adapter(monkeypatch)
-        ad.send_video, ad.send_image_file = AsyncMock(), AsyncMock()
-        await ad.send_document("Uchat", str(tmp_path / "clip.mp4"))
-        await ad.send_document("Uchat", str(tmp_path / "chart.png"))
-        assert ad.send_video.await_args.args[1].endswith("clip.mp4")
-        assert ad.send_image_file.await_args.args[1].endswith("chart.png")
-
     def test_send_image_blocked_without_public_url(self, monkeypatch, tmp_path):
         ad = self._adapter(monkeypatch)
         ad._client = MagicMock()

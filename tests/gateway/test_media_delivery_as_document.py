@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.base import SendResult
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.run_notifications import GatewayNotificationsMixin
 from gateway.session import SessionSource
@@ -72,6 +72,15 @@ async def test_video_is_a_document_only_when_asked_for(adapter, clip, deliver):
     adapter.send_document.reset_mock()
     await deliver(adapter, clip, "")
     adapter.send_document.assert_not_awaited()
+    adapter.send_video.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", [_streamed_reply, _background_task])
+async def test_platform_without_file_messages_still_sends_the_video(adapter, clip, deliver):
+    """LINE has none: the inherited send_document would post a failure notice instead of the video."""
+    adapter.send_document = BasePlatformAdapter.send_document.__get__(adapter)
+    await deliver(adapter, clip, "[[as_document]]")
     adapter.send_video.assert_awaited_once()
 
 

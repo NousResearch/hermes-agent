@@ -2,9 +2,7 @@ import { useStore } from '@nanostores/react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { useContributions } from '@/contrib/react/use-contributions'
-import { pluginSettingsRouteHref, SETTINGS_PLUGINS_AREA } from '@/contrib/settings-pages'
 import { $interfaceMode, shownInMode } from '@/store/interface-mode'
-import { $activeGatewayProfile } from '@/store/profile'
 
 import { SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../../routes'
 
@@ -12,8 +10,6 @@ import { SIDEBAR_NAV_AREA, type SidebarNavContribution } from '../../routes'
  *  together with its own movable destinations, as classic does over its nav rows. */
 export function useSimplifiedPluginPages() {
   const contributions = useContributions(SIDEBAR_NAV_AREA)
-  const settings = useContributions(SETTINGS_PLUGINS_AREA)
-  const profile = useStore($activeGatewayProfile)
   const mode = useStore($interfaceMode)
 
   return contributions.flatMap(contribution => {
@@ -28,10 +24,6 @@ export function useSimplifiedPluginPages() {
         id: contribution.id,
         label: data.label,
         route: data.path,
-        settingsRoute:
-          contribution.source?.startsWith('plugin:') && settings.some(page => page.source === contribution.source)
-            ? pluginSettingsRouteHref({ plugin: contribution.source.slice('plugin:'.length) }, profile)
-            : undefined,
         icon: (props: { className?: string }) => <Codicon name={data.codicon || 'plug'} {...props} />
       }
     ]

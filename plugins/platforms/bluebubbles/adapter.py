@@ -2,6 +2,10 @@
 inbound webhooks (text, media attachments, typing indicators, read receipts)."""
 
 import asyncio
+import hashlib
+import hmac
+import ipaddress
+import json
 import logging
 import os
 import re
@@ -11,13 +15,14 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret
 from gateway.platforms._shared import config_connected_extra
+from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_image_from_bytes_async, cache_audio_from_bytes_async, cache_document_from_bytes_async,
@@ -25,7 +30,7 @@ from gateway.platforms.base import (
 from gateway.platforms.media_cache import ext_for_mime
 from gateway.platforms.helpers import MessageDeduplicator, compile_mention_patterns, strip_markdown
 from utils import TRUTHY_STRINGS
-from .inbound import BlueBubblesInboundMixin, _InboundMessage
+from .inbound import BlueBubblesInboundMixin, _InboundMessage, _ok
 
 # Historical BlueBubbles mime→ext maps, preserved verbatim as overrides for the shared dispatch in
 # gateway.platforms.media_cache. Both maps are CLOSED: unlisted mimes fall back to .jpg / .mp3.
@@ -53,7 +58,9 @@ MAX_TEXT_LENGTH = 4000
 # `require_mention: true` without custom aliases uses Hermes wake words.
 DEFAULT_MENTION_PATTERNS = [r"(?<![\w@])@?hermes\s+agent\b[,:\-]?", r"(?<![\w@])@?hermes\b[,:\-]?"]
 
-_WEBHOOK_EVENTS = ("new-message", "updated-message")
+# Tapback associatedMessageType codes: 2000-2005 added, 3000-3005 removed (love, like, dislike, ...).
+_TAPBACK_CODES = {*range(2000, 2006), *range(3000, 3006)}
+_MESSAGE_EVENTS = {"new-message", "message", "updated-message"}  # webhook event types carrying user messages
 
 _PHONE_RE = re.compile(r"\+?\d{7,15}")
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
@@ -87,6 +94,29 @@ def check_bluebubbles_requirements() -> bool:
     return True
 
 
+def _webhook_token_for(password: str) -> str:
+    """Callback credential registered with BlueBubbles instead of the server password: the callback
+    URL travels with every event (often plain HTTP), while the server password grants full REST access."""
+    return hmac.new(password.encode("utf-8", "surrogatepass"), b"bluebubbles-webhook", hashlib.sha256).hexdigest()
+
+
+def _is_plain_http_remote(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() != "http" or host == "localhost":
+        return False
+    with suppress(ValueError):
+        return not ipaddress.ip_address(host).is_loopback
+    return True
+
+
+def _advertised_callback(raw: str) -> str:
+    """Operator-given callback URL minus any ``password`` field (the token is appended to it) and fragment."""
+    parts = urlsplit(raw.strip())
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "password"])
+    return urlunsplit(parts._replace(query=query, fragment="")) if raw.strip() else ""
+
+
 def _normalize_server_url(raw: str) -> str:
     value = (raw or "").strip()
     if value and not re.match(r"^https?://", value, flags=re.IGNORECASE):
@@ -102,12 +132,6 @@ def _closed_ext(mime: str, overrides: dict[str, str], fallback: str) -> str:
 
 def _temp_guid() -> str:
     return f"temp-{datetime.now(UTC).timestamp()}"
-
-
-def _ok():
-    """Plain ``ok`` acknowledgement for webhook events we accept but don't process."""
-    from aiohttp import web
-    return web.Response(text="ok")
 
 
 class BlueBubblesAdapter(BlueBubblesInboundMixin):
@@ -127,6 +151,9 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
         self.password = str(extra.get("password") or _get_scoped_secret("BLUEBUBBLES_PASSWORD", "") or "")
         if not self.password.strip():
             self.password = ""
+        self._webhook_secret = _webhook_token_for(self.password) if self.password else ""
+        # Advertised callback URL (e.g. https via a TLS proxy or tunnel) when it differs from the listener.
+        self.advertised_webhook_url = _advertised_callback(str(_extra_or_secret(extra, "webhook_url", "BLUEBUBBLES_WEBHOOK_URL", "") or ""))
         self.webhook_host = _extra_or_secret(extra, "webhook_host", "BLUEBUBBLES_WEBHOOK_HOST", DEFAULT_WEBHOOK_HOST)
         self.webhook_port = int(_extra_or_secret(extra, "webhook_port", "BLUEBUBBLES_WEBHOOK_PORT", str(DEFAULT_WEBHOOK_PORT)))
         path = str(_extra_or_secret(extra, "webhook_path", "BLUEBUBBLES_WEBHOOK_PATH", DEFAULT_WEBHOOK_PATH))
@@ -248,16 +275,7 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
         if self._runner is not None:
             logger.info("[bluebubbles] webhook listening on http://%s:%s%s", self.webhook_host, self.webhook_port,
                         self.webhook_path)
-        # The server only sends events to webhooks registered through its API. Do not report a
-        # connected adapter with a live listener but no verified desired registration.
-        if not await self._register_webhook():
-            logger.error("[bluebubbles] webhook registration failed; adapter will retry connection")
-            if self._runner:
-                await self._runner.cleanup()
-                self._runner = None
-            await self._close_client()
-            self._mark_disconnected()
-            return False
+        await self._register_webhook()  # the server only sends events to webhooks registered via its API
         # Plugin-registered native handlers (ctx.register_platform_handler).
         self._wire_plugin_handlers(None)
         return True
@@ -285,6 +303,8 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
     def _webhook_url(self) -> str:
         """External webhook URL for BlueBubbles registration (local binds → localhost). In
         shared-listener mode it is the default listener's ``/p/<profile>/`` URL."""
+        if self.advertised_webhook_url:
+            return self.advertised_webhook_url
         shared = getattr(self, "_shared_ingress_url", None)
         if shared:
             return shared
@@ -292,78 +312,78 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
         return f"http://{host}:{self.webhook_port}{self.webhook_path}"
 
     def _webhook_register_url_with(self, password_param: str) -> str:
-        return f"{self._webhook_url}?password={password_param}" if self.password else self._webhook_url
+        url = self._webhook_url
+        return f"{url}{'&' if '?' in url else '?'}password={password_param}" if self.password else url
 
     @property
     def _webhook_register_url(self) -> str:
-        """Registered webhook URL with the password as a query param: BlueBubbles posts to the exact
-        registered URL and cannot set custom headers, so this is the only way to authenticate inbound
-        webhooks without disabling auth."""
-        return self._webhook_register_url_with(quote(self.password, safe=""))
+        """Registered webhook URL with the callback token as a query param: BlueBubbles posts to the
+        exact registered URL and cannot set custom headers, so this is the only way to authenticate
+        inbound webhooks without disabling auth."""
+        return self._webhook_register_url_with(self._webhook_secret)
 
     @property
     def _webhook_register_url_for_log(self) -> str:
         return self._webhook_register_url_with("***")
 
-    async def _find_registered_webhooks(self, url: str) -> list:
-        """Return every BlueBubbles webhook entry matching *url*.
+    async def _find_registered_webhooks(self, url: Optional[str], *, attempts: int = 1) -> list:
+        """Return list of BB webhook entries matching *url* (every entry when None)."""
+        for _ in range(attempts):
+            try:
+                listing = await self._api_get("/api/v1/webhook")
+            except (httpx.HTTPError, ValueError):
+                continue
+            data = listing.get("data") if isinstance(listing, dict) else None
+            if isinstance(data, list):
+                return [wh for wh in data if isinstance(wh, dict) and url in (None, wh.get("url"))]
+        logger.warning("[bluebubbles] could not list webhook registrations; check for stale callbacks")
+        return []
 
-        Listing failures must propagate: treating an unavailable API as an empty list creates duplicate
-        registrations on reconnect.
-        """
-        data = (await self._api_get("/api/v1/webhook")).get("data")
-        if not isinstance(data, list):
-            raise ValueError("BlueBubbles webhook list response did not contain a list")
-        return [wh for wh in data if isinstance(wh, dict) and wh.get("url") == url]
+    def _carries_server_password(self, url: Any) -> bool:
+        with suppress(ValueError):  # urlsplit rejects e.g. a malformed IPv6 netloc
+            query = parse_qs(urlsplit(url).query) if isinstance(url, str) else {}
+            return any(secrets_match(value, self.password) for value in query.get("password", ()))
+        return False
+
+    async def _remove_password_webhooks(self, registrations: list) -> None:
+        """Drop registrations whose URL still carries the server password (older releases put it
+        there); BlueBubbles would keep sending it with every event."""
+        assert self.client is not None
+        stale = [wh["id"] for wh in registrations
+                 if wh.get("id") and self._carries_server_password(wh.get("url"))]
+        for wh_id in stale:  # one at a time: another profile may already have removed some of them
+            try:
+                (await self.client.delete(self._api_url(f"/api/v1/webhook/{wh_id}"))).raise_for_status()
+                logger.info("[bluebubbles] removed webhook registration carrying the server password")
+            except httpx.HTTPError as exc:
+                logger.warning("[bluebubbles] could not remove old webhook registration: %s", _safe_error(exc, self.server_url))
 
     async def _register_webhook(self) -> bool:
-        """Ensure the same-URL registration has the desired inbound event set.
-
-        BlueBubbles ``addWebhook`` is idempotent by URL and does not update an existing row. A stale
-        same-URL registration therefore has to be removed before its replacement is created. If creation
-        fails, restore the previous event set best-effort rather than leaving the server with no webhook.
-        """
+        """Register this webhook URL, reusing an existing registration if present (crash resilience —
+        avoids duplicates after an unclean shutdown)."""
         if not self.client:
             return False
+        registrations = await self._find_registered_webhooks(None, attempts=2)
+        await self._remove_password_webhooks(registrations)
+        if _is_plain_http_remote(self._webhook_url):
+            logger.warning("[bluebubbles] webhook callback %s is plain http to a non-loopback host: events and the "
+                           "callback token travel unencrypted; set webhook_url to an https address (TLS proxy or "
+                           "tunnel) or keep the link private", self._webhook_url)
         webhook_url, log_url = self._webhook_register_url, self._webhook_register_url_for_log
-        desired = set(_WEBHOOK_EVENTS)
-        existing: list[dict] = []
-        try:
-            existing = await self._find_registered_webhooks(webhook_url)
-            exact = [wh for wh in existing if set(wh.get("events") or []) == desired and wh.get("id")]
-            if exact:
-                keeper = exact[0]
-                for wh in existing:
-                    if wh is not keeper and wh.get("id"):
-                        await self._delete_webhook_id(wh["id"])
-                logger.info("[bluebubbles] webhook already registered: %s", log_url)
-                return True
-
-            # The URL is unique in BlueBubbles. POST-before-delete merely returns the stale row unchanged.
-            for wh in existing:
-                if wh.get("id"):
-                    await self._delete_webhook_id(wh["id"])
-
-            res = await self._api_post(
-                "/api/v1/webhook", {"url": webhook_url, "events": list(_WEBHOOK_EVENTS)})
-            status = res.get("status", 0)
-            data = res.get("data") or {}
-            if not 200 <= status < 300 or not isinstance(data, dict) or set(data.get("events") or []) != desired:
-                raise RuntimeError(f"webhook registration returned unverified status {status}")
-            verified = await self._find_registered_webhooks(webhook_url)
-            if not any(set(wh.get("events") or []) == desired and wh.get("id") for wh in verified):
-                raise RuntimeError("webhook replacement was not visible after creation")
-
-            logger.info("[bluebubbles] webhook registered with server: %s", log_url)
+        if any(wh.get("url") == webhook_url for wh in registrations):
+            logger.info("[bluebubbles] webhook already registered: %s", log_url)
             return True
+        try:
+            res = await self._api_post("/api/v1/webhook",
+                                       {"url": webhook_url, "events": ["new-message", "updated-message"]})
+            status = res.get("status", 0)
+            if 200 <= status < 300:
+                logger.info("[bluebubbles] webhook registered with server: %s", log_url)
+                return True
+            logger.warning("[bluebubbles] webhook registration returned status %s: %s", status, res.get("message"))
+            return False
         except Exception as exc:
-            # If replacement failed after deleting a stale same-URL row, restore its old event set.
-            if existing:
-                old_events = existing[0].get("events") or []
-                with suppress(Exception):
-                    await self._api_post(
-                        "/api/v1/webhook", {"url": webhook_url, "events": list(old_events)})
-            logger.warning("[bluebubbles] failed to reconcile webhook registration: %s", _safe_error(exc, self.server_url))
+            logger.warning("[bluebubbles] failed to register webhook with server: %s", _safe_error(exc, self.server_url))
             return False
 
     async def _unregister_webhook(self) -> bool:
@@ -381,10 +401,6 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
         except Exception as exc:
             logger.debug("[bluebubbles] failed to unregister webhook (non-critical): %s", _safe_error(exc, self.server_url))
         return removed
-
-    async def _delete_webhook_id(self, webhook_id: Any) -> None:
-        assert self.client is not None
-        (await self.client.delete(self._api_url(f"/api/v1/webhook/{webhook_id}"))).raise_for_status()
 
     def _remember_chat_guid(self, address: str, guid: str) -> None:
         self._guid_cache[address] = guid
@@ -554,7 +570,9 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
 
     async def _download_attachment(self, att_guid: str, att_meta: dict[str, Any]) -> Optional[str]:
         """Download an attachment and cache it locally; local path or None on failure."""
-        if not self.client:
+        # quote() keeps "." and "..", which httpx resolves as dot segments: the request
+        # would leave /api/v1/attachment/ and hit another endpoint with the password.
+        if not self.client or att_guid in {".", ".."}:
             return None
         try:
             resp = await self.client.get(self._api_url(f"/api/v1/attachment/{quote(att_guid, safe='')}/download"),
@@ -571,6 +589,61 @@ class BlueBubblesAdapter(BlueBubblesInboundMixin):
         except Exception as exc:
             logger.warning("[bluebubbles] failed to download attachment %s: %s", _redact(att_guid), _safe_error(exc, self.server_url))
             return None
+
+    # --- Webhook handling ---
+
+    def _extract_payload_record(self, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
+        data = payload.get("data")
+        if isinstance(data, dict):
+            return data
+        if isinstance(data, list) and (first := next((i for i in data if isinstance(i, dict)), None)):
+            return first
+        if isinstance(payload.get("message"), dict):
+            return payload.get("message")
+        return payload if isinstance(payload, dict) else None
+
+    @staticmethod
+    def _parse_webhook_body(raw: bytes) -> Any:
+        """Decode a webhook body: JSON, else form-encoded with a JSON field."""
+        body = raw.decode("utf-8", errors="replace")
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError:
+            form = parse_qs(body)
+            payload_str = (form.get("payload") or form.get("data") or form.get("message") or [""])[0]
+            return json.loads(payload_str) if payload_str else {}
+
+    def _webhook_token(self, request) -> Optional[str]:
+        return (request.query.get("password") or request.query.get("guid") or request.headers.get("x-password")
+                or request.headers.get("x-guid") or request.headers.get("x-bluebubbles-guid"))
+
+    async def _handle_webhook(self, request):
+        from aiohttp import web
+
+        if not secrets_match(self._webhook_token(request), self._webhook_secret):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        try:
+            payload = self._parse_webhook_body(await request.read())
+            if not isinstance(payload, dict):
+                raise ValueError("webhook body must be an object")
+        except Exception:
+            logger.exception("[bluebubbles] webhook parse error")
+            return web.json_response({"error": "invalid payload"}, status=400)
+        event_type = self._value(payload.get("type"), payload.get("event")) or ""
+        if event_type and event_type not in _MESSAGE_EVENTS:
+            return _ok()
+        record = self._extract_payload_record(payload) or {}
+        if record.get("isFromMe") or record.get("fromMe") or record.get("is_from_me"):
+            return _ok()
+        assoc_type = record.get("associatedMessageType")
+        if isinstance(assoc_type, int) and assoc_type in _TAPBACK_CODES:  # tapback reactions delivered as messages
+            return _ok()
+        message_id = self._value(record.get("guid"), record.get("messageGuid"), record.get("id"))
+        # A routing-only update can complete a retained message after hydration failed.
+        if (self._is_receipt_only_update(event_type, record)
+                and not self._has_pending_inbound_content(message_id)):
+            return _ok()
+        return await self._process_inbound(payload, record, message_id)
 
 
 # --- Plugin hooks (registered via register(ctx) below) ---

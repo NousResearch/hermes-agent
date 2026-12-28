@@ -1,5 +1,6 @@
-"""Late media must reach the durable FIFO while retaining the provider reply anchor."""
+"""BlueBubbles admission identity across DM aliases, late media, and restarts."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -11,6 +12,8 @@ from gateway.session_ingress_context import native_callback
 from gateway.session_envelope import restore_native
 from hermes_constants import get_hermes_home
 from persistence import AuthorityRefusal
+from gateway.platforms import helpers
+from plugins.platforms.bluebubbles import inbound
 from tests.gateway.bluebubbles_test_support import Request, _FakeBlueBubblesRequest, adapter
 
 
@@ -123,3 +126,52 @@ async def test_read_receipt_and_content_replay_after_gateway_restart(tmp_path, m
         assert len(persistence.admissions.list(session_id=session_id, pending_only=False)) == 1
     finally:
         persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sparse_first", [False, True])
+async def test_dm_aliases_share_a_session_but_distinct_guids_survive(tmp_path, monkeypatch, sparse_first):
+    """#30708: a nested GUID and a sender-only echo can arrive in either order."""
+    now = 1000.0
+    monkeypatch.setattr(inbound, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(helpers, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    sender = "sender@example.test"
+    monkeypatch.setenv("BLUEBUBBLES_ALLOWED_USERS", sender)
+    monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)
+    runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+    instance = adapter()
+    instance.gateway_runner = runner
+    runner.adapters[Platform.BLUEBUBBLES] = instance
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="bluebubbles-dm")
+    runner._wire_adapter_handlers(instance)
+    admitted = []
+
+    async def admit(event):
+        with native_callback(runner, event, get_hermes_home()):
+            await authority.admit_native(event)
+        admitted.append((event.source.chat_id, event.message_id))
+
+    async def deliver(guid, sparse, kind):
+        data = {"guid": guid, "text": "same text", "handle": {"address": sender}}
+        if not sparse:
+            data["chats"] = [{"guid": f"any;-;{sender}", "style": 45}]
+        request = _FakeBlueBubblesRequest({"type": kind, "data": data}, password="synthetic-secret")
+        assert (await instance._handle_webhook(request)).status == 200
+
+    def hydrate(request):
+        return httpx.Response(200, json={"data": {"chats": [{"guid": f"iMessage;-;{sender}", "style": 45}]}})
+
+    monkeypatch.setattr(instance, "handle_message", admit)
+    try:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(hydrate)) as client:
+            instance.client = client
+            await deliver("first", sparse_first, "updated-message" if sparse_first else "new-message")
+            now += 5 * 3600  # Mac unlock, after the short-lived rich record has expired.
+            await deliver("first", not sparse_first, "new-message" if sparse_first else "updated-message")
+            await deliver("second", not sparse_first, "new-message")
+        assert admitted == [(sender, "first"), (sender, "second")]
+        session_id, = authority.sessions
+        rows = authority.persistence.admissions.list(session_id=session_id, pending_only=False)
+        assert len(rows) == len({row.request_id for row in rows}) == 2
+    finally:
+        authority.persistence.close()

@@ -19,35 +19,58 @@ that names the pass a machine just refused (``rejectedToken``) never gets that p
 with the machine link is checked the same way whatever it signs in with: a hand-saved token row
 the sync adopted keeps its session token (:func:`check_dialable`). The machine this gateway IS (by id, or by the row's or the listing's URL being one of
 this gateway's own public URLs) is never relayed to.
+
+On a Hermes Cloud machine the account is the machine's own bootstrap login, which everyone at its
+Webapp drives, so every mint names the viewer (``actor_token``: their Portal sign-in to this
+Webapp, :func:`actor_of`) and the portal mints only for the owner. Passes minted for a viewer are
+cached for that viewer alone (:func:`_slot`).
 """
 
 from __future__ import annotations
 
-import threading
 import time
-from dataclasses import dataclass
 from typing import Optional
 
 from hermes_cli import gateway_connections as store
-from hermes_cli.cloud_agents import accounts, machines, portal, sync
+from hermes_cli.cloud_agents import accounts, machines, portal, state, sync
 from hermes_cli.cloud_agents.portal import CloudAgentsError
 from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
+from hermes_cli.cloud_agents.state import MachinePass
 
 _EARLY_S = 60.0
 _DEFAULT_TTL_S = 300.0
 
 
-@dataclass(frozen=True)
-class _Pass:
-    token: str
-    expires_at: float
-    scope: str = ""
+#: The dashboard-auth provider whose sessions hold a Portal sign-in (``plugins/dashboard_auth/nous``).
+_PORTAL_PROVIDER = "nous"
 
 
-_passes: dict[tuple[str, str], _Pass] = {}
-_lock = threading.Lock()
-#: One mint in flight per (account, machine): callers arriving together wait and reuse its pass.
-_minting: dict[tuple[str, str], threading.Lock] = {}
+def actor_of(session: object) -> str:
+    """The viewer's Portal sign-in to send as ``actor_token``, on a Hermes Cloud machine only: there
+    the pass is minted with the machine's own login, so the portal must learn who it is for.
+    *session* is the request's verified dashboard session (``request.state.session``), or None.
+    Only a Portal sign-in is forwarded: another provider's token (a deployment session token) is
+    a secret of this machine, and the portal would refuse it anyway."""
+    from hermes_cli.hosting import on_hermes_cloud_machine
+
+    token = getattr(session, "access_token", "")
+    if getattr(session, "provider", "") != _PORTAL_PROVIDER or not isinstance(token, str):
+        return ""
+    return token if token and on_hermes_cloud_machine() else ""
+
+
+def _slot(machine_id: str, actor_token: str) -> str:
+    """The pass cache's key for *machine_id*: per viewer when one is named, so one viewer is never
+    handed a pass the portal minted for another (the actor's ``sub``, stable across its refreshes)."""
+    if not actor_token:
+        return machine_id
+    import jwt  # lazy, as dashboard_auth reads claims
+
+    try:
+        sub = jwt.decode(actor_token, options={"verify_signature": False}).get("sub")
+    except jwt.InvalidTokenError:
+        sub = None
+    return f"{machine_id}#{sub if isinstance(sub, str) and sub else actor_token[-16:]}"
 
 
 class PassRefused(store.ConnectionStoreError):
@@ -85,50 +108,54 @@ def _listed(account: accounts.Account, session: portal.Session, machine_id: str,
     return found
 
 
-def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> _Pass:
-    """The held pass for the machine unless it is near expiry or *rejected*; else one portal mint.
-    Raises :class:`CloudAgentsError` (the refusal noted on the account's listing)."""
-    key = (account_id, machine_id)
-    with _lock:
-        flight = _minting.setdefault(key, threading.Lock())
+def _cached(session: portal.Session, account_id: str, machine_id: str, rejected: str,
+            actor_token: str = "") -> MachinePass:
+    """The held pass for the machine (for *actor_token*'s viewer, when named) unless it is near
+    expiry or *rejected*; else one portal mint. Short-circuits without calling the portal once this
+    login grant has been refused for missing Cloud scope
+    (:func:`state.CloudAccountStore.pass_refused`). Raises :class:`CloudAgentsError`."""
+    slot = _slot(machine_id, actor_token)
+    flight = state.store.mint_lock(account_id, slot)
     with flight:
-        with _lock:
-            held = _passes.get(key)
+        if state.store.pass_refused(account_id, session):
+            raise CloudAgentsError(state.SCOPE_MESSAGE, 403, state.SCOPE_REFUSED)
+        held = state.store.get_pass(account_id, slot)
         if held and held.token != rejected and held.expires_at - _EARLY_S > time.time():
             return held
-        return _mint_into(session, key, machine_id)
+        return _mint_into(session, account_id, machine_id, actor_token)
 
 
-def _mint_into(session: portal.Session, key: tuple[str, str], machine_id: str) -> _Pass:
-    account_id = key[0]
+def _mint_into(session: portal.Session, account_id: str, machine_id: str, actor_token: str = "") -> MachinePass:
+    epoch = state.store.mint_epoch(account_id)
     try:
-        minted = portal.mint_agent_token(session, machine_id)
+        minted = portal.mint_agent_token(session, machine_id, actor_token)
     except CloudAgentsError as exc:
-        machines.note_refusal(account_id, exc, session)
+        state.store.note_refusal(account_id, exc, session, epoch=epoch)
         raise
     ttl = minted.get("expires_in")
-    fresh = _Pass(minted["access_token"], time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
-                  str(minted.get("scope") or ""))
-    with _lock:
-        _passes[key] = fresh
-    machines.no_pass.pop(account_id, None)  # this login is granted passes now
+    fresh = MachinePass(
+        minted["access_token"],
+        time.time() + (float(ttl) if isinstance(ttl, (int, float)) else _DEFAULT_TTL_S),
+        str(minted.get("scope") or ""),
+    )
+    state.store.store_pass(account_id, _slot(machine_id, actor_token), fresh, epoch=epoch)
     return fresh
 
 
 def forget_machine(account_id: str, machine_id: str) -> None:
     """Evict any cached machine pass for *(account_id, machine_id)* after disconnect."""
-    with _lock:
-        _passes.pop((account_id, machine_id), None)
+    state.store.forget_machine(account_id, machine_id)
 
 
-def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str) -> str:
+def _mint(session: portal.Session, account_id: str, machine_id: str, rejected: str, actor_token: str = "") -> str:
     try:
-        return _cached(session, account_id, machine_id, rejected).token
+        return _cached(session, account_id, machine_id, rejected, actor_token).token
     except CloudAgentsError as exc:
         raise PassRefused(str(exc), exc.code) from None
 
 
-def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str, rejected: str = "") -> dict:
+def machine_pass(account: accounts.Account, session: portal.Session, machine_id: str, rejected: str = "",
+                 actor_token: str = "") -> dict:
     """The route's ``{access_token, expires_in, scope, token_type}`` from the relay's cache; never
     the *rejected* pass (the one the machine just answered 401 to). Only for a machine the account's
     listing names (re-listed once if needed), as the relay requires: 404 ``invalid_target`` else."""
@@ -139,7 +166,7 @@ def machine_pass(account: accounts.Account, session: portal.Session, machine_id:
         raise CloudAgentsError(f"{machine_id} is not in {account.label or account.id}'s machines any more.",
                                404, "invalid_target")
     # Keyed by the id the listing just settled (an org-less login's team), as the snapshot reads it.
-    held = _cached(session, accounts.listed_id(account), machine_id, rejected)
+    held = _cached(session, accounts.listed_id(account), machine_id, rejected, actor_token)
     return {"access_token": held.token, "expires_in": max(0, round(held.expires_at - time.time())),
             "scope": held.scope, "token_type": "Bearer"}
 
@@ -153,11 +180,13 @@ def _account(account_id: str) -> Optional[tuple[accounts.Account, portal.Session
         raise PassRefused(str(exc), exc.code) from None
 
 
-def target(entry: dict, rejected_token: str = "", background: bool = False) -> Optional[tuple[str, dict[str, str]]]:
+def target(entry: dict, rejected_token: str = "", background: bool = False,
+           actor_token: str = "") -> Optional[tuple[str, dict[str, str]]]:
     """``(base_url, headers)`` dialling *entry* with a machine pass; None for a row no account
     here owns (it signs in on its own). The account is the default profile's, whichever profile
     the relayed request is bound to (:func:`accounts.default_scope`). *background* (no user asked
-    for this request) refuses a sleeping machine (:class:`MachineAsleep`)."""
+    for this request) refuses a sleeping machine (:class:`MachineAsleep`). *actor_token*: the
+    viewer the pass is minted for (:func:`actor_of`)."""
     with accounts.default_scope():
         checked = _checked(entry, background)
         if checked is None:
@@ -168,7 +197,7 @@ def target(entry: dict, rejected_token: str = "", background: bool = False) -> O
         snap = store.dial_snapshot(entry["id"])
         if snap["url"] != url or sync.machine_link(snap["entry"]) != sync.machine_link(entry):
             raise store.ConnectionStoreError(f'"{entry.get("label")}" changed while connecting; try again.')
-        token = _mint(session, accounts.listed_id(account), machine_id, rejected_token)
+        token = _mint(session, accounts.listed_id(account), machine_id, rejected_token, actor_token)
         return url, {**snap["headers"], "Authorization": f"Bearer {token}"}
 
 

@@ -95,7 +95,7 @@ def catalog_plugin_skill(written: str) -> Optional[str]:
     if target is None:
         return None
     manager = get_plugin_manager()
-    keys = {key for key, loaded in manager._plugins.items()
+    keys = {key for key, loaded in list(manager._plugins.items())
             if loaded.manifest.path and Path(loaded.manifest.path).resolve() == target.resolve()}
     return next((qualified for qualified, entry in sorted(manager._plugin_skills.items())
                  if entry.get("plugin_key") in keys and entry.get("bare_name") == bare), None)

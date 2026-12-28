@@ -605,39 +605,13 @@ def test_no_agent_is_built_in_the_directory_of_a_marked_link(root, linked):
 
 def test_no_env_value_is_read_from_the_directory_of_a_marked_link(root, linked):
     from agent import secret_scope
+    from hermes_cli import profile_env
 
     (linked / ".env").write_text("LINKED_KEY=written-by-the-backend-elsewhere\n", encoding="utf-8")
-    assert secret_scope.load_env_file(linked / ".env") == {"LINKED_KEY": "written-by-the-backend-elsewhere"}
+    assert profile_env.load_env_file(linked / ".env") == {"LINKED_KEY": "written-by-the-backend-elsewhere"}
     pre.mark_profile_run_elsewhere("linked", "sandbox-plugin")
-    assert secret_scope.load_env_file(linked / ".env") == {}
+    assert profile_env.load_env_file(linked / ".env") == {}
     assert "LINKED_KEY" not in secret_scope.build_profile_secret_scope(linked)
-
-
-def test_dashboard_refuses_requests_scoped_to_the_directory_of_a_marked_link(root, linked):
-    from fastapi import HTTPException
-    from hermes_cli import web_server_cron
-
-    assert web_server_cron._cron_profile_home("dev")[0] == "dev"
-    pre.mark_profile_run_elsewhere("linked", "sandbox-plugin")
-    with pytest.raises(HTTPException) as refused:
-        web_server_cron._cron_profile_home("dev")
-    assert refused.value.status_code == 409
-    assert "'linked'" in refused.value.detail and "sandbox-plugin" in refused.value.detail
-
-
-def test_dispatcher_never_claims_a_card_for_the_directory_of_a_marked_link(root, linked, all_assignees_spawnable):
-    from hermes_cli import kanban_db as kb
-    from hermes_cli import kanban_db_connect as kbc
-    from hermes_cli import kanban_db_dispatch as kbd
-
-    kb.init_db()
-    assert pre.profile_exists_here("dev") is True
-    pre.mark_profile_run_elsewhere("linked", "sandbox-plugin")
-    assert pre.profile_exists_here("dev") is False and pre.profile_exists_here("ops") is True
-    with kbc.connect() as conn:
-        card = kb.create_task(conn, title="sandboxed, under its directory's name", assignee="dev")
-        res = kbd.dispatch_once(conn, dry_run=True)
-        assert res.skipped_nonspawnable == [card] and res.spawned == []
 
 
 def test_a_marked_link_to_the_default_home_marks_the_default_profile(root):

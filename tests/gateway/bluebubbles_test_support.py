@@ -4,6 +4,7 @@ import asyncio
 import json
 
 from gateway.config import PlatformConfig
+from plugins.platforms.bluebubbles.adapter import _webhook_token_for
 
 
 def _make_adapter(monkeypatch, **extra):
@@ -26,7 +27,7 @@ def _make_adapter(monkeypatch, **extra):
 
 class _FakeBlueBubblesRequest:
     def __init__(self, payload, password="secret"):
-        self.query = {"password": password}
+        self.query = {"password": _webhook_token_for(password)}
         self.headers = {}
         self._body = json.dumps(payload).encode("utf-8")
 
@@ -35,7 +36,7 @@ class _FakeBlueBubblesRequest:
 
 
 class Request:
-    query = {"password": "synthetic-secret"}
+    query = {"password": _webhook_token_for("synthetic-secret")}
     headers = {}
 
     def __init__(self, *, text="caption", attachments=None, event="new-message"):

@@ -8,7 +8,10 @@ build helper assembles a server when the SDK is present.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+
+import pytest
 
 from agent.transports.hermes_tools_mcp_server import (
     _signature_from_schema,
@@ -196,3 +199,25 @@ class TestMain:
         monkeypatch.setattr(m, "_build_server", lambda: CrashingServer())
         rc = m.main([])
         assert rc == 1
+
+
+@pytest.mark.parametrize("disabled", ["[web]", "web"])  # a YAML list, and the scalar string `hermes config set` may store
+def test_disabled_toolsets_are_neither_listed_nor_callable(disabled, tmp_path, monkeypatch):
+    """#165766: agent.disabled_toolsets applies to the hermes-tools server's tools/list and tools/call."""
+    import tools.calls
+    from tools.registry import invalidate_check_fn_cache
+    from agent.transports.hermes_tools_mcp_server import _build_server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(f"web:\n  backend: tavily\nagent:\n  disabled_toolsets: {disabled}\n")
+    invalidate_check_fn_cache()
+    dispatched = []
+    monkeypatch.setattr(tools.calls, "handle_function_call", lambda name, args: dispatched.append(name) or "{}")
+
+    server = _build_server()
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    assert "skills_list" in names
+    assert not {"web_search", "web_extract"} & names
+    with pytest.raises(Exception):
+        asyncio.run(server.call_tool("web_search", {"query": "release notes"}))
+    assert dispatched == []

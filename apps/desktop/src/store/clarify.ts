@@ -260,80 +260,7 @@ export async function skipClarifyRequest(sessionId: string | null | undefined): 
   return true
 }
 
-/**
- * The question whose "Other" answer the main composer is typing, per session. Picking Other on a card
- * hands the keyboard to the composer instead of an inline field; the composer's next answer goes to
- * this question (not the first one still open), its placeholder asks for the answer, and Esc gives the
- * keyboard back to the card. `choices` are the multi-select picks the typed answer joins.
- */
-export interface ClarifyOtherTarget {
-  choices: string[]
-  qid: string
-  requestId: string
-}
-
-export const $clarifyOtherTargets = atom<Record<string, ClarifyOtherTarget>>({})
-
-/** The live Other target on `sessionId`: null once its card is gone or asks something else. */
-function liveOtherTarget(
-  requests: Record<string, ClarifyRequest>,
-  targets: Record<string, ClarifyOtherTarget>,
-  sessionId: string | null | undefined
-): ClarifyOtherTarget | null {
-  const target = targets[keyFor(sessionId)]
-  const request = requests[keyFor(sessionId)]
-
-  return target && request?.requestId === target.requestId ? target : null
-}
-
-/** The live Other target on one session, as a store (the composer placeholder and the card read it). */
-export const sessionClarifyOther = (sessionId: string | null | undefined) =>
-  computed([$clarifyRequests, $clarifyOtherTargets], (requests, targets) =>
-    liveOtherTarget(requests, targets, sessionId)
-  )
-
-const otherReturnListeners = new Set<(target: ClarifyOtherTarget) => void>()
-
-/** Called when the composer gives the keyboard back to the card (Esc, or an answer that left questions open). */
-export function onClarifyOtherReturn(listener: (target: ClarifyOtherTarget) => void): () => void {
-  otherReturnListeners.add(listener)
-
-  return () => otherReturnListeners.delete(listener)
-}
-
-/** Whether the composer is typing an Other answer on `sessionId`: its text is then that answer, never a
- *  slash command or side question (imperative read — the composer checks this on Enter). */
-export const hasClarifyOther = (sessionId: string | null | undefined): boolean =>
-  liveOtherTarget($clarifyRequests.get(), $clarifyOtherTargets.get(), sessionId) !== null
-
-// Bumped on every Other pick or exit per session, so a late failed send can tell whether the user moved on.
-const otherTargetVersions = new Map<string, number>()
-
-/** Point the composer's typing at one question's Other answer, or (null) at nothing. */
-export function setClarifyOther(sessionId: string | null | undefined, target: ClarifyOtherTarget | null): void {
-  const { [keyFor(sessionId)]: _previous, ...rest } = $clarifyOtherTargets.get()
-
-  otherTargetVersions.set(keyFor(sessionId), (otherTargetVersions.get(keyFor(sessionId)) ?? 0) + 1)
-
-  $clarifyOtherTargets.set(target ? { ...rest, [keyFor(sessionId)]: target } : rest)
-}
-
-/** Esc in the composer while it types an Other answer: hand the keyboard back to the card. True when it did. */
-export function leaveClarifyOther(sessionId: string | null | undefined): boolean {
-  const target = liveOtherTarget($clarifyRequests.get(), $clarifyOtherTargets.get(), sessionId)
-
-  if (!target) {
-    return false
-  }
-
-  setClarifyOther(sessionId, null)
-  otherReturnListeners.forEach(listener => listener(target))
-
-  return true
-}
-
-/** Answer the clarify parked on `sessionId` with composer text: the Other question the user picked, else
- *  the first question not yet locked. */
+/** Answer the clarify parked on `sessionId` with composer text: the answer to its first question not yet locked. */
 function answerClarifyText(sessionId: string, text: string): null | Promise<boolean> {
   const request = $clarifyRequests.get()[keyFor(sessionId)]
 
@@ -341,37 +268,7 @@ function answerClarifyText(sessionId: string, text: string): null | Promise<bool
     return null
   }
 
-  const other = liveOtherTarget($clarifyRequests.get(), $clarifyOtherTargets.get(), sessionId)
-
-  if (!other) {
-    return lockTypedAnswer(request, text)
-  }
-
-  const sent = lockTypedAnswer(request, text, other)
-
-  if (!sent) {
-    return null
-  }
-
-  setClarifyOther(sessionId, null)
-  const version = otherTargetVersions.get(keyFor(sessionId))
-
-  // Questions are still open on the card: give it the keyboard back for them.
-  if ($clarifyRequests.get()[keyFor(sessionId)]?.requestId === request.requestId) {
-    otherReturnListeners.forEach(listener => listener(other))
-  }
-
-  // The composer gives a failed answer's words back: a retry of them must answer the same question, so
-  // the target returns with them, unless the user picked or left an Other since.
-  void sent.then(delivered => {
-    const open = $clarifyRequests.get()[keyFor(sessionId)]?.requestId === other.requestId
-
-    if (!delivered && open && otherTargetVersions.get(keyFor(sessionId)) === version) {
-      setClarifyOther(sessionId, other)
-    }
-  })
-
-  return sent
+  return lockTypedAnswer(request, text)
 }
 
 registerParkedCardAnswer('clarify', {
@@ -380,13 +277,12 @@ registerParkedCardAnswer('clarify', {
   waiting: hasClarifyRequest
 })
 
-/** The choice typed text names (any case, as the messaging path matches labels), else the words themselves.
- *  A multi-select answer joins the choices already picked on the card (`picked`). */
-function typedAnswer(question: ClarifyQuestion, text: string, picked: string[] = []): string {
+/** The choice typed text names (any case, as the messaging path matches labels), else the words themselves. */
+function typedAnswer(question: ClarifyQuestion, text: string): string {
   const typed = text.toLowerCase()
   const answer = question.choices?.map(bareChoice).find(choice => choice.toLowerCase() === typed) ?? text
 
-  return question.multiSelect ? JSON.stringify([...new Set([...picked.map(bareChoice), answer])]) : answer
+  return question.multiSelect ? JSON.stringify([answer]) : answer
 }
 
 type Gateway = NonNullable<ReturnType<typeof $gateway.get>>
@@ -444,18 +340,15 @@ export async function finalizeClarify(
  */
 const lockChains = new Map<string, Promise<boolean>>()
 
-function lockTypedAnswer(request: ClarifyRequest, text: string, other?: ClarifyOtherTarget): null | Promise<boolean> {
+function lockTypedAnswer(request: ClarifyRequest, text: string): null | Promise<boolean> {
   const gateway = $gateway.get()
-
-  const question = other
-    ? request.questions.find(entry => entry.qid === other.qid)
-    : request.questions.find(entry => request.lockedAnswers?.[entry.qid] === undefined)
+  const question = request.questions.find(entry => request.lockedAnswers?.[entry.qid] === undefined)
 
   if (!gateway || !question) {
     return null
   }
 
-  const answer = typedAnswer(question, text, other?.choices)
+  const answer = typedAnswer(question, text)
   const lockedAnswers = { ...request.lockedAnswers, [question.qid]: answer }
   const last = request.questions.every(entry => lockedAnswers[entry.qid] !== undefined)
   // The answer that leaves nothing open completes the request with the card's edits to earlier answers.

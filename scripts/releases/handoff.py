@@ -16,6 +16,8 @@ from scripts.releases import r2
 from scripts.releases.semver import is_release_version
 
 FETCH_MAX_WORKERS = 4
+STAGE_HASH_WORKERS = 4
+STAGE_UPLOAD_WORKERS = 2
 
 
 class MissingReceipt(ValueError):
@@ -102,8 +104,16 @@ def _select_files(root: Path, includes: list[str]) -> dict[str, Path]:
 
 
 def _receipt_file_rows(selected: dict[str, Path]) -> list[dict]:
-    return [{"path": r2.relative_artifact_path(path), "size": file.stat().st_size, "sha256": r2.file_sha256(file)}
-            for path, file in sorted(selected.items())]
+    items = sorted(selected.items())
+
+    def _row(item: tuple[str, Path]) -> dict:
+        path, file = item
+        return {"path": r2.relative_artifact_path(path), "size": file.stat().st_size, "sha256": r2.file_sha256(file)}
+
+    if len(items) <= 1:
+        return [_row(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(STAGE_HASH_WORKERS, len(items))) as pool:
+        return list(pool.map(_row, items))
 
 
 def channel_prefix(request: dict) -> str:
@@ -165,12 +175,63 @@ def fetch_channel_build(request: dict, names: list[str], root: Path,
     return _fetch_receipts(receipts, root, includes, public_base=public_base)
 
 
-def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
-    """Publish completion only after every immutable artifact upload succeeds."""
+def _committed_receipts(prefix: str) -> dict[str, dict]:
+    """Every receipt already published under ``prefix``, by key: the archive's commit points."""
+    creds, base, bucket = r2.credentials()
+    committed = {}
+    with r2.time_budget(300.0, per_request_timeout=30.0):
+        keys = r2.list_objects(prefix, creds, base, bucket)["keys"]
+    for key in keys:
+        name = key[len(prefix):]
+        if "/" in name or not (name.startswith("handoff-") and name.endswith(".json")):
+            continue
+        with r2.time_budget(120.0, per_request_timeout=30.0):
+            text = r2.get_object(creds, base, bucket, key, r2.amz_timestamp())
+        if text is not None:
+            committed[name] = json.loads(text)
+    return committed
+
+
+def _stage(receipt: dict, selected: dict[str, Path], *, keep_staged: bool = False) -> dict:
+    """Publish completion only after every artifact upload succeeds.
+
+    The receipt is the commit point. Files no published receipt names are leftovers of an
+    attempt that died before its receipt (a rebuild has different bytes), so they are replaced;
+    files a published receipt names stay immutable. An identical published receipt is a
+    finished stage and uploads nothing again."""
     prefix = _prefix(receipt)
-    for row in receipt["files"]:
-        r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"],
-               file=str(selected[row["path"]]), key_is_full=True, immutable=True)
+    rows = receipt["files"]
+    committed = _committed_receipts(prefix)
+    own = committed.get(receipt_name(receipt["name"]))
+    if own == receipt:
+        print(f"handoff: {prefix}{receipt_name(receipt['name'])} already published with these bytes")
+        return receipt
+    if own is not None and keep_staged:
+        validate_receipt(own, receipt["tag"], receipt["commit"], receipt["name"])
+        print(f"handoff: {prefix}{receipt_name(receipt['name'])} already published; keeping its files")
+        return own
+    if own is not None:
+        raise ValueError(f"Release handoff {prefix}{receipt_name(receipt['name'])} is already published "
+                         "with different files; stage a new attempt instead")
+    referenced = {row.get("path") for other in committed.values() for row in other.get("files") or []
+                  if isinstance(row, dict)}
+    # Only a tag or channel prefix has one stager at a time (one claim run, one build id). Two
+    # commit builds of one SHA can stage the same prefix at once, where replacing a file
+    # another stager is about to commit could leave its receipt naming other bytes.
+    replaceable = "tag" in receipt or "request" in receipt
+
+    def _put_row(row: dict) -> None:
+        r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"], file=str(selected[row["path"]]),
+               key_is_full=True, immutable=not replaceable or row["path"] in referenced)
+
+    if len(rows) <= 1:
+        for row in rows:
+            _put_row(row)
+    else:
+        with ThreadPoolExecutor(max_workers=min(STAGE_UPLOAD_WORKERS, len(rows))) as pool:
+            futures = [pool.submit(_put_row, row) for row in rows]
+            for future in futures:
+                future.result()
     with tempfile.TemporaryDirectory() as directory:
         file = Path(directory) / receipt_name(receipt["name"])
         file.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -179,13 +240,15 @@ def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
     return receipt
 
 
-def stage(tag: str, commit: str, name: str, root: Path, includes: list[str]) -> dict:
+def stage(tag: str, commit: str, name: str, root: Path, includes: list[str], *, keep_staged: bool = False) -> dict:
+    """Stage tagged artifacts. ``keep_staged`` keeps what an earlier run of the claim staged as
+    ``name``: a retried diagnostic build has other bytes, and only its smoke needs to run again."""
     validate_identity(tag, commit, name)
     selected = _select_files(root, includes)
     receipt = {"schema": 1, "tag": tag, "commit": commit, "name": name,
                "files": _receipt_file_rows(selected)}
     validate_receipt(receipt, tag, commit, name)
-    return _stage(receipt, selected)
+    return _stage(receipt, selected, keep_staged=keep_staged)
 
 
 def stage_commit_build(commit: str, name: str, root: Path, includes: list[str]) -> dict:
@@ -394,10 +457,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--name", action="append", required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--include", action="append")
+    parser.add_argument("--keep-staged", action="store_true",
+                        help="Stage only: keep the files this tag and name already staged instead of refusing new bytes")
     parser.add_argument("--public-base", help="Fetch from the public archive without R2 credentials")
     args = parser.parse_args(argv)
     if args.public_base is not None and args.command != 'fetch':
         parser.error('--public-base is only supported for fetch')
+    if args.keep_staged and (args.command != 'stage' or args.channel_request or args.commit_build):
+        parser.error('--keep-staged is only supported for staging a tag')
     if args.channel_request:
         request = json.loads(args.channel_request.read_text(encoding="utf-8-sig"))
         # One-dispatch runs export HERMES_PAYLOAD_TAG/HERMES_BUILD_COMMIT to
@@ -431,7 +498,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "stage":
         if len(args.name) != 1 or not args.include:
             parser.error("stage needs one name and at least one include pattern")
-        stage(args.tag, args.commit, args.name[0], args.root, args.include)
+        stage(args.tag, args.commit, args.name[0], args.root, args.include, keep_staged=args.keep_staged)
     else:
         fetch(args.tag, args.commit, args.name, args.root, args.include, public_base=args.public_base)
 

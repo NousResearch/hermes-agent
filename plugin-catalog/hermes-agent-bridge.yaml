@@ -1,0 +1,21 @@
+name: hermes-agent-bridge
+title: Hermes Agent Bridge for Feishu
+repo: https://github.com/ETHAN0430/hermes-agent-bridge
+sha: ccdec0af401c6ee030af6aeabc37b954b343ff81
+subdir: plugin
+description: "Send a Feishu bot DM as your user with /feishu-dm via a separately configured Windows companion on localhost. Disclosure — Anyone with command access can send as your Feishu user and see replies. The command sends the message and route key to 127.0.0.1:18770. The separate Windows companion stores OAuth credentials, contacts Feishu and reads recent messages. Use a private profile only."
+maintainer: ETHAN0430
+tier: community
+category: tools
+requires_hermes: ">=1.0.4"
+version: "0.1.0"
+platforms: [windows]
+docs_url: https://github.com/ETHAN0430/hermes-agent-bridge/blob/ccdec0af401c6ee030af6aeabc37b954b343ff81/plugin/README.md
+known_issues:
+  - Requires a separate Windows companion and Feishu user OAuth. Use only in a trusted private profile.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_commands: [feishu-dm]
+  provides_middleware: []
+  requires_env: [FEISHU_BRIDGE_ROUTE_KEY]

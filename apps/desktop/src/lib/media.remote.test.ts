@@ -8,8 +8,6 @@ import {
   downloadGatewayMediaFile,
   filePathFromMediaPath,
   gatewayImageProxyDataUrl,
-  gatewayMediaDataUrl,
-  isInlineMediaSrc,
   mediaExternalUrl,
   mediaGatewayStreamUrl,
   resolveMediaDisplaySrc,
@@ -184,12 +182,6 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set(null)
   })
 
-  it('recognizes inline image URLs', () => {
-    expect(isInlineMediaSrc('https://example.com/a.png')).toBe(true)
-    expect(isInlineMediaSrc('data:image/png;base64,ZHVtbXk=')).toBe(true)
-    expect(isInlineMediaSrc('/Users/me/a.png')).toBe(false)
-  })
-
   it('leaves web, data, and relative markdown image sources unchanged', async () => {
     vi.stubGlobal('window', { hermesDesktop: { api } })
     $connection.set({ mode: 'remote', profile: 'remote-work' } as never)
@@ -224,7 +216,7 @@ describe('resolveMediaDisplaySrc', () => {
     await expect(resolveMediaDisplaySrc('file:///Users/me/project/a%20b.png')).resolves.toBe(
       'data:image/png;base64,bG9jYWw='
     )
-    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png')
+    expect(readFileDataUrl).toHaveBeenCalledWith('/Users/me/project/a b.png', 'automatic')
   })
 
   it('reads Windows file URLs from the local desktop shell by their native path', async () => {
@@ -234,8 +226,8 @@ describe('resolveMediaDisplaySrc', () => {
     $connection.set({ mode: 'local' } as never)
 
     await resolveMediaDisplaySrc('file:///C:/Users/me/a%20b.png')
-    await resolveMediaDisplaySrc('file://nas/share/a.png')
-    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png'], ['\\\\nas\\share\\a.png']])
+    await expect(resolveMediaDisplaySrc('file://nas/share/a.png')).resolves.toBe('')
+    expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png', 'automatic']])
   })
 
   it('reads an owner-pinned Windows file URL through the gateway by its native path', async () => {
@@ -253,6 +245,7 @@ describe('resolveMediaDisplaySrc', () => {
 
 describe('resolveMediaPlaybackSrc', () => {
   afterEach(() => {
+    setSessionOwnerResolver(null)
     vi.unstubAllGlobals()
     $connection.set(null)
   })
@@ -286,36 +279,59 @@ describe('resolveMediaPlaybackSrc', () => {
       'hermes-media://stream/C%3A%5Crenders%5Cdemo.mp4'
     )
   })
-})
 
-describe('gatewayMediaDataUrl', () => {
-  const api = vi.fn(async ({ path }: { path: string }) => {
-    if (path.startsWith('/api/fs/read-data-url?')) {
-      return { dataUrl: 'data:image/png;base64,ZHVtbXk=' }
-    }
+  it('routes Electron playback by explicit owner or session scope instead of the foreground connection', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)
 
-    throw new Error(`unexpected path ${path}`)
+    await expect(
+      resolveMediaPlaybackSrc('/home/user/clip.mp4', { connectionId: 'vps', profile: 'default' })
+    ).resolves.toBe('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=default')
+
+    await expect(resolveMediaPlaybackSrc('/home/user/clip.mp4', { connectionId: 'vps' })).resolves.toBe(
+      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps'
+    )
+
+    setSessionOwnerResolver(id => (id === 'sess-vps' ? { connectionId: 'vps', profile: 'research' } : null))
+    await expect(resolveMediaPlaybackSrc('/home/user/clip.mp4', undefined, 'sess-vps')).resolves.toBe(
+      'hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=vps&profile=research'
+    )
+
+    $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
+    await expect(resolveMediaPlaybackSrc('/tmp/local.mp4', { connectionId: 'local', profile: 'work' })).resolves.toBe(
+      'hermes-media://remote/%2Ftmp%2Flocal.mp4?connectionId=local&profile=work'
+    )
   })
 
-  beforeEach(() => {
-    api.mockClear()
-    vi.stubGlobal('window', { hermesDesktop: { api } })
-    $connection.set({ mode: 'remote' } as never)
+  it('names the owning session on Electron playback of a session-relative clip (#167008)', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ connectionId: 'vps', mode: 'remote', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-phone' ? { connectionId: 'vps', profile: 'work' } : null))
+
+    await expect(resolveMediaPlaybackSrc('attachments/voice.m4a', undefined, 'sess-phone')).resolves.toBe(
+      'hermes-media://remote/attachments%2Fvoice.m4a?connectionId=vps&profile=work&sessionId=sess-phone'
+    )
   })
 
-  afterEach(() => {
-    vi.unstubAllGlobals()
-    $connection.set(null)
+  it('lets main resolve a local owner, which may follow a profile SSH or URL override, on an untagged remote primary', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
+
+    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop'
+
+    await expect(
+      resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
+    ).resolves.toBe(ownerResolved)
+
+    await expect(resolveMediaPlaybackSrc('/tmp/clip.mp4', undefined, 'sess-local')).resolves.toBe(ownerResolved)
+
+    setSessionOwnerResolver(id => (id === 'sess-local' ? 'laptop' : null))
+    await expect(
+      resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
+    ).resolves.toBe(ownerResolved)
   })
 
-  it('reads gateway media through the desktop fs bridge instead of /api/media roots', async () => {
-    const url = await gatewayMediaDataUrl('/home/u/.hermes/skills/demo/images/a b.png')
-
-    expect(url).toBe('data:image/png;base64,ZHVtbXk=')
-    expect(api).toHaveBeenCalledWith({
-      path: '/api/fs/read-data-url?path=%2Fhome%2Fu%2F.hermes%2Fskills%2Fdemo%2Fimages%2Fa%20b.png'
-    })
-  })
 })
 
 describe('gatewayImageProxyDataUrl (#74564)', () => {

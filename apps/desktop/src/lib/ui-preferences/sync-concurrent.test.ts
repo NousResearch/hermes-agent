@@ -158,3 +158,48 @@ it('a frozen tab whose unsent edit another tab took over never re-sends it over 
 
   expect(stored(file, MODE)).toBe('system')
 }, 15_000)
+
+it('a sibling tab flushing after another tab’s unsent favorite never drops that favorite on the server', async () => {
+  const file = storeFile()
+  await writeUiPreferences(file, { values: { [FAVORITES]: JSON.stringify(['p::A']) } })
+  window.localStorage.setItem(FAVORITES, JSON.stringify(['p::A']))
+
+  // Tab 1 is online at connect, then goes offline before adding p::B to shared localStorage.
+  const tab1Net = { online: true }
+  const tab1 = await pageLoad(file, { net: tab1Net })
+  window.sessionStorage.clear()
+  // Tab 2 opens on the same origin while the file still holds ['p::A'].
+  const tab2 = await pageLoad(file)
+
+  tab1Net.online = false
+  tab1.store?.toggleFavoriteModel('p', 'B')
+  // Tab 2 sees ['p::A','p::B'] in shared localStorage and adds p::C.
+  tab2.store?.toggleFavoriteModel('p', 'C')
+  // A poll returns the file's current ['p::A'] before Tab 2's debounce flushes.
+  const stalePoll = readUiPreferences(file)
+  listeners.forEach(callback => callback(stalePoll))
+  await tick()
+
+  expect(favorites(file).sort()).toEqual(['p::A', 'p::B', 'p::C'])
+})
+
+it('an explicit reset stays deleted when a peer snapshot lands before flush', async () => {
+  const file = storeFile()
+  const VISIBLE = 'hermes.desktop.visible-models'
+  await writeUiPreferences(file, { values: { [VISIBLE]: JSON.stringify(['openai::gpt-5']) } })
+  window.localStorage.setItem(VISIBLE, JSON.stringify(['openai::gpt-5']))
+
+  const tab = await pageLoad(file, { favoritesStore: false })
+  // User resets model visibility (explicit null deletion).
+  tab.storage.writeKey(VISIBLE, null)
+
+  // Before the 150ms flush fires, a peer writes a hidden-provider sentinel and the watcher pushes it.
+  const peerSnapshot = await writeUiPreferences(file, {
+    values: { [VISIBLE]: JSON.stringify(['openai::gpt-5', 'anthropic::']) }
+  })
+  listeners.forEach(callback => callback(peerSnapshot))
+  await tick()
+
+  expect(stored(file, VISIBLE)).toBeNull()
+  expect(window.localStorage.getItem(VISIBLE)).toBeNull()
+})

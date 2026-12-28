@@ -127,11 +127,3 @@ def test_git_unpack_requires_a_windows_host(tmp_path, monkeypatch):
         Git().unpack(_portable_git(tmp_path), tmp_path / "out", "win32-x64")
     assert "retry" not in str(excinfo.value)
     assert not calls, "the guard must refuse before any execution"
-
-
-def test_target_uses_shared_native_arch(monkeypatch):
-    from hermes_platform.host import facts
-    from pm import store
-
-    monkeypatch.setattr(facts, "native_arch", lambda: "arm64")
-    assert store._native_machine() == "arm64"

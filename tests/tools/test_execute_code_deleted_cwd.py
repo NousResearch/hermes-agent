@@ -16,6 +16,22 @@ from tools.mcp.transport import _interpolate_env_vars
 _PRINT_CWD = {"code": "import os; print(os.getcwd())"}
 
 
+@pytest.fixture(autouse=True)
+def _own_terminal_environments(monkeypatch):
+    """These tests leave a cached env whose cwd is deleted; keep it from later files in a pooled worker."""
+    from terminal_backends.lifecycle import cleanup_vm
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
+
+    environments = {}
+    monkeypatch.setattr(terminal_tool, "_active_environments", environments)
+    monkeypatch.setattr(terminal_tool, "_session_cwd", {})
+    monkeypatch.setattr(file_tools, "_file_ops_cache", {})
+    yield
+    for task_id in list(environments):
+        cleanup_vm(task_id)
+
+
 def _directory_the_notice_names(notice):
     """Where the notice says the script ran (compared as a file: macOS spells its temp dir two ways)."""
     return re.search(r"this script ran in (.+) instead,", notice).group(1)

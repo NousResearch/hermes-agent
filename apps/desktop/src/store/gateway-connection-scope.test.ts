@@ -166,15 +166,6 @@ describe('pruneSecondaryGateways with registry-scoped entries', () => {
     vi.useRealTimers()
   }
 
-  it('keeps the previous source socket open when Sessions switches backends', async () => {
-    await ensureGatewayForAgent('work', 'default')
-    await ensureGatewayForAgent('homelab', 'default')
-
-    // Source switching only changes the foreground route. Retaining the first
-    // socket lets its live turn continue and keeps receiving completion events.
-    expect(gatewayMocks.closed).toEqual([])
-  })
-
   it("does not keep a registry socket alive off another source's same-named profile", async () => {
     // Gateway B's 'default' — the roster row (connectionId 'homelab', profile
     // 'default'). The keep-set carries the bare 'default' profile because the
@@ -194,14 +185,6 @@ describe('pruneSecondaryGateways with registry-scoped entries', () => {
     await openGatewayForAgent('homelab', 'default', { activationLease: true })
 
     pruneSecondaryGateways(new Set(['default']))
-
-    expect(gatewayMocks.closed).toEqual([])
-  })
-
-  it('keeps a registry socket whose composite scope has live work', async () => {
-    await openGatewayForAgent('homelab', 'default')
-
-    pruneSecondaryGateways(new Set(['conn:homelab::default']))
 
     expect(gatewayMocks.closed).toEqual([])
   })

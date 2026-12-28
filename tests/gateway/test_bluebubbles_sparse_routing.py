@@ -7,7 +7,7 @@ import httpx
 import pytest
 
 from gateway.config import PlatformConfig
-from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter
+from plugins.platforms.bluebubbles.adapter import BlueBubblesAdapter, _webhook_token_for
 
 _PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR7kAAAAASUVORK5CYII=")
@@ -16,7 +16,7 @@ _ATTACHMENT = [{"guid": "unseen-photo", "mimeType": "image/png", "transferState"
 
 
 class _Request:
-    query = {"password": "test-password"}
+    query = {"password": _webhook_token_for("test-password")}
     headers = {}
 
     def __init__(self, event_type, **record):

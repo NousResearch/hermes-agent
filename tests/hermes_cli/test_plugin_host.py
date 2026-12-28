@@ -17,6 +17,35 @@ from tests.hermes_cli.plugin_host_support import (
 )
 
 
+def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
+    from pydantic import BaseModel, RootModel
+
+    class Usage(BaseModel):
+        count: int
+
+    class Live:
+        def model_dump(self) -> object:
+            return object()
+
+    package = """
+def register(ctx):
+    def observe(usage, response, assistant_message, **kw):
+        return [usage.count, response, type(assistant_message).__name__]
+    ctx.register_hook('post_api_request', observe)
+"""
+    _home_with_plugins(tmp_path, monkeypatch, {"observer": package})
+    manager = PluginManager()
+    try:
+        manager.discover_and_load()
+        assert manager.invoke_hook(
+            "post_api_request", usage=Usage(count=7),
+            response=RootModel[list[int]]([1, 2]), assistant_message=Live(),
+        ) == [[7, [1, 2], "Opaque"]]
+    finally:
+        manager.unload()
+        manager._plugin_host().shutdown()
+
+
 PLATFORM_PLUGIN = '''
 def register(ctx):
     ctx.register_platform("x", "X", adapter_factory=lambda cfg: None, check_fn=lambda: True)
@@ -493,11 +522,12 @@ def register(ctx):
 @pytest.mark.parametrize("held_in", [
     # Held inside register() hung the Windows lane past its file timeout:
     # https://github.com/NousResearch/hermes-agent/actions/runs/47593399012/job/145904822711
+    pytest.param("import", marks=pytest.mark.platforms("posix")),
     pytest.param("register", marks=pytest.mark.platforms("posix")),
     pytest.param("host_start", marks=pytest.mark.platforms("any")),
 ])
 def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_path, monkeypatch, held_in):
-    # A hosted load abandoned at its deadline (inside register(), or held in ensure_started()) can fail
+    # A hosted load abandoned at its deadline (during startup, import or register()) can fail
     # after a reload of the same plugin succeeded. Host state is keyed by plugin, not by load, so that
     # late failure must not unload the live load.
     from hermes_cli import plugin_host, plugins_loader
@@ -506,23 +536,33 @@ def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_
 
     state = tmp_path / "state"
     state.mkdir()
-    # The abandoned load's register() is the first to run when it is held inside register(), the second
-    # when it is held before the host start returns (the reload reaches the host first).
-    failing_attempt = 1 if held_in == "register" else 2
+    # A worker held at startup must never reach register(). If it does, it runs second.
+    failing_attempt = 2 if held_in == "host_start" else 1
     body = f'''
 import json, time
 from pathlib import Path
 STATE = Path({str(state)!r})
+attempt = len(list(STATE.glob("attempt-*"))) + 1
+(STATE / f"attempt-{{attempt}}").write_text("x")
+def wait_for_reload():
+    while not (STATE / "go").exists():
+        time.sleep(0.05)
+if attempt == 1 and {held_in == "import"}:
+    wait_for_reload()
 def register(ctx):
-    attempt = len(list(STATE.glob("attempt-*"))) + 1
-    (STATE / f"attempt-{{attempt}}").write_text("x")
     if attempt == {failing_attempt}:
-        while not (STATE / "go").exists():
-            time.sleep(0.05)
+        wait_for_reload()
+        ctx.on_unload(lambda: (STATE / "stale-cleanup").touch())
+        ctx.register_tool(name="lateprobe_stale", toolset="lateprobe", schema={{"name": "lateprobe_stale",
+            "description": "d", "parameters": {{"type": "object", "properties": {{}}}}}},
+            handler=lambda args, **kw: "stale")
         raise RuntimeError("abandoned load failed late")
+    def ping(args, **kw):
+        ctx.on_unload(lambda: (STATE / "live-cleanup").touch())
+        return json.dumps({{"pong": True}})
     ctx.register_tool(name="lateprobe_ping", toolset="lateprobe", schema={{"name": "lateprobe_ping",
         "description": "d", "parameters": {{"type": "object", "properties": {{}}}}}},
-        handler=lambda args, **kw: json.dumps({{"pong": True}}))
+        handler=ping)
 '''
     home = _home_with_plugins(tmp_path, monkeypatch, {"lateprobe": body})
     (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {
@@ -549,9 +589,12 @@ def register(ctx):
         loader = f"{plugins_loader._LOADER_THREAD_PREFIX}lateprobe"
         wait_until(lambda: not any(t.is_alive() and t.name == loader for t in plugins_loader._ABANDONED_LOADERS),
                    timeout=15, what="the abandoned first load to finish")
-        assert len(list(state.glob("attempt-*"))) == 2
+        assert registry.get_entry("lateprobe_stale", scope=manager.scope_key) is None
+        assert len(list(state.glob("attempt-*"))) == (1 if held_in == "host_start" else 2)
         assert json.loads(registry.dispatch("lateprobe_ping", {}, scope=manager.scope_key)) == {"pong": True}
     finally:
         (state / "go").write_text("go")
         manager.unload()
         manager._plugin_host().shutdown()
+    assert not (state / "stale-cleanup").exists()
+    assert (state / "live-cleanup").exists()

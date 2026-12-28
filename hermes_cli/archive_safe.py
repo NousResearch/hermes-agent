@@ -49,6 +49,14 @@ def normalize_archive_parts(member_name: str) -> list[str]:
     return parts
 
 
+def archive_parts_or_empty(member_name: str) -> tuple[str, ...]:
+    """:func:`normalize_archive_parts` as a tuple, or ``()`` for a name it refuses (its caller reports those)."""
+    try:
+        return tuple(normalize_archive_parts(member_name))
+    except ValueError:
+        return ()
+
+
 def _reject_drive_qualified_parts(parts: list[str], member_name: str) -> None:
     """Reject any path component carrying a Windows drive/root prefix (e.g. ``foo/D:evil.txt``),
     which resets a ``WindowsPath`` join outside the staging root."""

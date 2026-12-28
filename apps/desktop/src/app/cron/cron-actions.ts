@@ -1,4 +1,5 @@
 import { type CronJob, getApiRequestConnection, getCronJobs, triggerCronJob } from '@/hermes'
+import { $desktopBoot } from '@/store/boot'
 import {
   beginCronJobsAction,
   beginCronJobsRequest,
@@ -7,6 +8,8 @@ import {
   failCronJobsRequest,
   isCronJobsScopeCurrent
 } from '@/store/cron'
+import { activeGateway } from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 
 export interface CronTriggerRefreshResult {
   jobs: CronJob[] | null
@@ -32,7 +35,7 @@ async function refreshForGeneration(profile: string, request: CronJobsRequest): 
 
     return { jobs, refreshError: null, stale: false }
   } catch (refreshError) {
-    if (!failCronJobsRequest(request)) {
+    if (!failCronJobsRequest(request, refreshError)) {
       return { jobs: null, refreshError: null, stale: true }
     }
 
@@ -44,30 +47,47 @@ export function refreshCronJobs(profile: string): Promise<CronTriggerRefreshResu
   return refreshForGeneration(profile, beginCronJobsRequest(cronRequestScope(profile)))
 }
 
+/** Re-establish the active connection's credentials/session after a 401/403 cron failure.
+ *  Returns true only once the active connection is ready to retry `/api/cron/jobs`. */
+export async function recoverCronAuth(): Promise<boolean> {
+  await reconnectGateway({ forceRevalidate: true })
+
+  const gateway = activeGateway()
+
+  if (gateway && gateway.connectionState !== 'open') {
+    return false
+  }
+
+  return !$desktopBoot.get().error
+}
+
 export async function mutateAndRefreshCronJobs<T>(
   profile: string,
-  mutate: () => Promise<T>
+  mutate: (isCurrent: () => boolean) => Promise<T>,
+  ownsAction: () => boolean = () => true
 ): Promise<CronMutationRefreshResult<T>> {
   const scopeToken = beginCronJobsAction(cronRequestScope(profile))
+  // Multi-step writes must check the same generation before dispatch, not just after completion.
+  const isCurrent = () => isCronJobsScopeCurrent(scopeToken) && ownsAction()
   let value: T
 
   try {
-    value = await mutate()
+    value = await mutate(isCurrent)
   } catch (mutationError) {
-    if (!isCronJobsScopeCurrent(scopeToken)) {
+    if (!isCurrent()) {
       return { jobs: null, refreshError: null, stale: true, value: null }
     }
 
     throw mutationError
   }
 
-  if (!isCronJobsScopeCurrent(scopeToken)) {
+  if (!isCurrent()) {
     return { jobs: null, refreshError: null, stale: true, value: null }
   }
 
   const refreshed = await refreshCronJobs(profile)
 
-  if (!isCronJobsScopeCurrent(scopeToken)) {
+  if (!isCurrent()) {
     return { jobs: null, refreshError: null, stale: true, value: null }
   }
 

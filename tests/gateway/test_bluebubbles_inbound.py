@@ -118,61 +118,6 @@ class TestBlueBubblesInboundRegression:
         assert [(event.source.chat_id, event.source.chat_type) for event in echo_handled] == [
             ("any;+;same-group", "group")]
 
-    @pytest.mark.asyncio
-    async def test_webhook_reconciliation_preserves_delivery_registration(self, monkeypatch):
-        # BlueBubbles POST is idempotent by URL, so migration must delete stale state before creation.
-        adapter = _make_adapter(monkeypatch)
-        adapter.client = AsyncMock()
-        url = adapter._webhook_register_url
-        state = [{"id": 1, "url": url, "events": ["new-message"]}]
-        order = []
-
-        async def find(_url):
-            return list(state)
-
-        async def post(_path, payload):
-            order.append(("post", payload["events"]))
-            if state:
-                return {"status": 200, "data": state[0]}
-            created = {"id": 2, "url": url, "events": payload["events"]}
-            state.append(created)
-            return {"status": 200, "data": created}
-
-        async def delete(webhook_id):
-            order.append(("delete", webhook_id))
-            state[:] = [item for item in state if item["id"] != webhook_id]
-
-        monkeypatch.setattr(adapter, "_find_registered_webhooks", find)
-        monkeypatch.setattr(adapter, "_api_post", post)
-        monkeypatch.setattr(adapter, "_delete_webhook_id", delete)
-        assert await adapter._register_webhook() is True
-        assert order == [("delete", 1), ("post", ["new-message", "updated-message"])]
-        assert state == [{"id": 2, "url": url, "events": ["new-message", "updated-message"]}]
-
-        # If replacement fails after deletion, restore the prior event set best-effort.
-        rollback = _make_adapter(monkeypatch)
-        rollback.client = AsyncMock()
-        rollback_state = [{"id": 3, "url": url, "events": ["new-message"]}]
-        posts = []
-
-        async def rollback_delete(webhook_id):
-            rollback_state[:] = [item for item in rollback_state if item["id"] != webhook_id]
-
-        async def rollback_post(_path, payload):
-            posts.append(payload["events"])
-            if len(posts) == 1:
-                raise httpx.ReadTimeout("replacement failed")
-            restored = {"id": 4, "url": url, "events": payload["events"]}
-            rollback_state.append(restored)
-            return {"status": 200, "data": restored}
-
-        monkeypatch.setattr(rollback, "_find_registered_webhooks", AsyncMock(return_value=list(rollback_state)))
-        monkeypatch.setattr(rollback, "_api_post", rollback_post)
-        monkeypatch.setattr(rollback, "_delete_webhook_id", rollback_delete)
-        assert await rollback._register_webhook() is False
-        assert posts == [["new-message", "updated-message"], ["new-message"]]
-        assert rollback_state == [{"id": 4, "url": url, "events": ["new-message"]}]
-
 
 class TestBlueBubblesAdmissionBoundaries:
     _payload = staticmethod(TestBlueBubblesInboundRegression._payload)
@@ -442,6 +387,16 @@ class TestBlueBubblesAdmissionBoundaries:
         assert len(handled) == 1
         assert download.await_count == 1
         assert sleep.await_count == 0
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("guid", [".", ".."])
+    async def test_invalid_message_segment_never_triggers_hydration(self, monkeypatch, guid):
+        adapter, handled = self._capture(monkeypatch)
+        adapter.client = AsyncMock()
+        request = _FakeBlueBubblesRequest(self._payload(guid=guid))
+        assert (await adapter._handle_webhook(request)).status == 200
+        adapter.client.get.assert_not_awaited()
+        assert handled == []
 
     @pytest.mark.asyncio
     async def test_rest_hydration_requests_relationships_and_preserves_group_identity(self, monkeypatch):

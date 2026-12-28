@@ -1,6 +1,12 @@
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import type { BrowserSavedConnections } from '@/lib/browser-saved-connections'
-import { browserApi, BrowserReauthRequiredError, CloudSignInRequiredError } from '@/lib/browser-transport'
+import {
+  browserApi,
+  BrowserReauthRequiredError,
+  CloudMachineAsleepError,
+  CloudSignInRequiredError,
+  isMachineAsleep
+} from '@/lib/browser-transport'
 import { cloudSignInAnswered } from '@/lib/cloud-signin'
 import { wakingWhile } from '@/lib/cloud-waking'
 import { CLOUD_WAKE_TIMEOUT_MS } from '@/lib/with-timeout'
@@ -45,6 +51,24 @@ export function reachCloudMachine(relays: BrowserSavedConnections, connectionId:
   reaching.set(connectionId, reach)
 
   return reach
+}
+
+/** An automatic dial of *connectionId* (a reconnect, a nudge, a background request's socket), when
+ *  it is a Hermes Cloud machine: one background read first, which the relay answers `machine_asleep`
+ *  without sending it while the machine sleeps, so the dial never wakes it. Throws
+ *  CloudMachineAsleepError then; an awake machine (or any other row) dials as before. */
+export async function confirmCloudMachineAwake(relays: BrowserSavedConnections, connectionId: string): Promise<void> {
+  const row = relays.gateway(connectionId)
+
+  if (!row?.cloudMachineId) {
+    return
+  }
+
+  try {
+    await browserApi(relays.bootstrapFor(connectionId), { passive: true, path: '/api/status' })
+  } catch (error) {
+    throw isMachineAsleep(error) ? new CloudMachineAsleepError(connectionId, row.label || connectionId) : error
+  }
 }
 
 async function reachOnce(relays: BrowserSavedConnections, connectionId: string, label: string): Promise<void> {

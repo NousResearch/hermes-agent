@@ -12,19 +12,18 @@ from copy import deepcopy
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
-from urllib.parse import parse_qs, quote
+from urllib.parse import quote
 
 import httpx
 
-from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.platforms.helpers import MessageDeduplicator, spoken_mention_clips, voice_mention_gate_enabled
+from gateway.platforms.helpers import (
+    MessageDeduplicator, authorization_ready, spoken_mention_clips, voice_mention_gate_enabled,
+)
 
 logger = logging.getLogger(__name__)
 
-_TAPBACK_CODES = {*range(2000, 2006), *range(3000, 3006)}
-_MESSAGE_EVENTS = {"new-message", "message", "updated-message"}
 _HYDRATE_RETRY_DELAYS = (0.0, 0.05, 0.15)
 _ATTACHMENT_WAIT_SECONDS = 300.0
 _ATTACHMENT_RETRY_SECONDS = 5.0
@@ -61,7 +60,6 @@ def _is_voice_attachment(att: dict[str, Any]) -> bool:
 class BlueBubblesInboundMixin(BasePlatformAdapter):
     if TYPE_CHECKING:
         client: Optional[httpx.AsyncClient]
-        password: str
         require_mention: bool
         send_read_receipts: bool
         _mention_patterns: list[re.Pattern]
@@ -116,30 +114,9 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
             state.users -= 1
             state.retry_task = None
 
-    def _extract_payload_record(self, payload: dict[str, Any]) -> Optional[dict[str, Any]]:
-        data = payload.get("data")
-        if isinstance(data, dict):
-            return data
-        if isinstance(data, list) and (first := next((i for i in data if isinstance(i, dict)), None)):
-            return first
-        if isinstance(payload.get("message"), dict):
-            return payload.get("message")
-        return payload if isinstance(payload, dict) else None
-
     @staticmethod
     def _value(*candidates: Any) -> Optional[str]:
         return next((c.strip() for c in candidates if isinstance(c, str) and c.strip()), None)
-
-    @staticmethod
-    def _parse_webhook_body(raw: bytes) -> Any:
-        """Decode a webhook body: JSON, else form-encoded with a JSON field."""
-        body = raw.decode("utf-8", errors="replace")
-        try:
-            return json.loads(body)
-        except json.JSONDecodeError:
-            form = parse_qs(body)
-            payload_str = (form.get("payload") or form.get("data") or form.get("message") or [""])[0]
-            return json.loads(payload_str) if payload_str else {}
 
     async def _collect_attachments(self, record: dict[str, Any], *,
                                    state: Optional[_InboundMessage] = None):
@@ -193,10 +170,6 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         if len(media_urls) > 1 and any(m.split("/")[0] == "image" for m in media_types):  # any image → PHOTO
             msg_type = MessageType.PHOTO
         return media_urls, media_types, msg_type, collected, voice_paths
-
-    def _webhook_token(self, request) -> Optional[str]:
-        return (request.query.get("password") or request.query.get("guid") or request.headers.get("x-password")
-                or request.headers.get("x-guid") or request.headers.get("x-bluebubbles-guid"))
 
     def _resolve_chat_and_sender(self, payload: dict[str, Any], record: dict[str, Any]):
         """Return ``(chat_guid, chat_identifier, sender)`` across BlueBubbles payload shapes."""
@@ -271,10 +244,9 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
     async def _hydrate_inbound_record(self, message_id: Optional[str]) -> dict[str, Any]:
         """Fetch routing and attachment relationships with bounded in-request retries.
 
-        BlueBubbles does not retry failed webhook POSTs, so transient API/relationship lag has to be
-        absorbed before this request is acknowledged.
+        Handle transient API/relationship lag here without relying on webhook redelivery.
         """
-        if not message_id or not self.client:
+        if not message_id or message_id in {".", ".."} or not self.client:
             return {}
         last_error: Optional[Exception] = None
         last_record: dict[str, Any] = {}
@@ -465,6 +437,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
         text = self._value(record.get("text"), record.get("message"), record.get("body")) or ""
         if gated and text and not self._message_matches_mention_patterns(text):
             return _ok()
+        await authorization_ready(self)
         authorized = self._is_sender_authorized(sender, chat_type, chat_id) is True
         has_attachments = bool(record.get("attachments"))
         if has_attachments and authorized:
@@ -517,6 +490,28 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
             media_urls=media_urls, media_types=media_types)
         return await self._admit_inbound_event(event, state, collected, authorized)
 
+    def _start_session_processing(self, event, session_key, *, interrupt_event=None):
+        """An idle /mute runs in a background task. Its store write is synchronous through
+        handler return. Other commands can have side effects before an await, so cancellation
+        alone is insufficient evidence that they can safely run again."""
+        started = super()._start_session_processing(event, session_key, interrupt_event=interrupt_event)
+        if not started or not event.message_id or event.get_command() != "mute":
+            return started
+        message_id = event.message_id
+        state = self._inbound_messages.get(message_id)
+        if state is None:
+            return started
+        state.users += 1
+
+        def release_if_cancelled(task):
+            state.users -= 1
+            if task.cancelled() and not event._handler_returned:
+                state.accepted = False
+                self._dedup.discard(json.dumps(["message", message_id]))
+
+        self._session_tasks[session_key].add_done_callback(release_if_cancelled)
+        return started
+
     async def _admit_inbound_event(self, event, state, attachments, authorized):
         from aiohttp import web
 
@@ -529,7 +524,7 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
             await self.handle_message(event)
         finally:
             # Admission, not model/output completion, is the point of no replay.
-            if event._gateway_accepted:
+            if event._gateway_accepted or event._interrupt_accepted:
                 state.accepted = True
                 self._remember_admitted_content(event.message_id, attachments)
                 state.delivered.update(attachments)
@@ -545,34 +540,6 @@ class BlueBubblesInboundMixin(BasePlatformAdapter):
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
         return _ok()
-
-    async def _handle_webhook(self, request):
-        from aiohttp import web
-
-        if not secrets_match(self._webhook_token(request), self.password):
-            return web.json_response({"error": "unauthorized"}, status=401)
-        try:
-            payload = self._parse_webhook_body(await request.read())
-            if not isinstance(payload, dict):
-                raise ValueError("webhook body must be an object")
-        except Exception:
-            logger.exception("[bluebubbles] webhook parse error")
-            return web.json_response({"error": "invalid payload"}, status=400)
-        event_type = self._value(payload.get("type"), payload.get("event")) or ""
-        if event_type and event_type not in _MESSAGE_EVENTS:
-            return _ok()
-        record = self._extract_payload_record(payload) or {}
-        if record.get("isFromMe") or record.get("fromMe") or record.get("is_from_me"):
-            return _ok()
-        assoc_type = record.get("associatedMessageType")
-        if isinstance(assoc_type, int) and assoc_type in _TAPBACK_CODES:
-            return _ok()
-        message_id = self._value(record.get("guid"), record.get("messageGuid"), record.get("id"))
-        # A routing-only update can complete a retained message after hydration failed.
-        if (self._is_receipt_only_update(event_type, record)
-                and not self._has_pending_inbound_content(message_id)):
-            return _ok()
-        return await self._process_inbound(payload, record, message_id)
 
     async def _process_inbound(self, payload, record, message_id, *, held=None):
         state = held or self._get_inbound_message(message_id, record)

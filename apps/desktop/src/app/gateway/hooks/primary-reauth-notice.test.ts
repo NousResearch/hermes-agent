@@ -87,7 +87,7 @@ it('applies a saved startup reauth error on finishBootOverlay for foreground pri
 // automatic redials as a sign-in verdict and shows the one Sign in again prompt, not a lost connection.
 it("latches a Cloud machine's refused Nous login on the primary and offers the Nous sign-in", async () => {
   const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
-  const stop = listenForCloudSignIn()
+  const stop = listenForCloudSignIn(() => undefined)
   const reauth = createPrimaryReauthState({
     isBootCompleted: () => true,
     isCancelled: () => false,

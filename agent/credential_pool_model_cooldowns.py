@@ -19,6 +19,7 @@ from agent.credential_pool_errors import (
     COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_fields,
 )
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.credential_sources import claude_code_row_off
 from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 if TYPE_CHECKING:
@@ -64,21 +65,28 @@ def usage_allowance_spent(error_context: Optional[dict[str, Any]]) -> bool:
         t in reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(t in message for t in _USAGE_LIMIT_MESSAGE_TOKENS)
 
 
-def first_429_rotates(error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str]) -> bool:
+def first_429_rotates(
+    error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str], base_url: Optional[str],
+) -> bool:
     """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
     provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
     one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
     return usage_allowance_spent(error_context) or (
-        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model))
+        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model, base_url))
 
 
-def _idle_sibling(pool: Any, failed: Any, model: Optional[str]) -> bool:
-    """Another entry, on a different key, that is neither benched nor cooling down for *model*."""
-    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED
+def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Optional[str]) -> bool:
+    """Check the swap's endpoint constraint before rotation benches the failed key."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD, STATUS_EXHAUSTED, credential_pool_entry_serves_endpoint
     failed_id, failed_key = getattr(failed, "id", None), getattr(failed, "runtime_api_key", None)
+    # Selection can resync logins and persist pruned rows. This retry decision only needs a snapshot.
     return any(
-        e.id != failed_id and e.runtime_api_key != failed_key
-        and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED) and model_cooldown_until(e, model) is None
+        e.id != failed_id and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)
+        and model_cooldown_until(e, model) is None
+        and (key := e.runtime_api_key) and key != failed_key
+        and (e.auth_type != AUTH_TYPE_OAUTH or (e.access_token or "").strip())
+        and not claude_code_row_off(pool.provider, e)
+        and credential_pool_entry_serves_endpoint(e, base_url)
         for e in pool.entries())
 
 

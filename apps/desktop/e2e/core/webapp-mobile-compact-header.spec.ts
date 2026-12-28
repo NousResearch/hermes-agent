@@ -51,13 +51,13 @@ test('compact Engineer header puts Menu on the left and /kanban exposes navigati
         window.location.hash = '#/'
       })
 
-      const leading = page.locator('[data-slot="portal-compact-nav-toggle"]')
+      const leading = page.locator('[data-slot="compact-nav-toggle"]')
 
       await expect(leading).toBeVisible()
-      await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-sidebar-toggle"]')).toHaveCount(0)
+      await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).toHaveCount(0)
 
       const headerLayout = await page.evaluate(() => {
-        const menu = document.querySelector<HTMLElement>('[data-slot="portal-compact-nav-toggle"]')
+        const menu = document.querySelector<HTMLElement>('[data-slot="compact-nav-toggle"]')
         const strip = document.querySelector<HTMLElement>('[data-zone-tabstrip]')
         const tools = document.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]')
         const m = menu?.getBoundingClientRect()
@@ -95,7 +95,7 @@ test('compact Engineer header puts Menu on the left and /kanban exposes navigati
       await page.evaluate(() => {
         window.location.hash = '#/kanban'
       })
-      const kanbanToggle = page.locator('[data-slot="portal-workspace-page-nav-toggle"]')
+      const kanbanToggle = page.locator('[data-slot="compact-nav-toggle"]')
 
       await expect(kanbanToggle).toBeVisible({ timeout: 30_000 })
       await kanbanToggle.click()
@@ -103,12 +103,12 @@ test('compact Engineer header puts Menu on the left and /kanban exposes navigati
       await page.mouse.click(width - 8, 200)
       await expect(page.locator('html')).not.toHaveAttribute('data-portal-sheet', /.+/)
 
-      // Workspace page with PageStickyBar (/capabilities): no duplicate toggle.
+      // A page whose title scrolls in its own header keeps the same single row, never a second.
       await page.evaluate(() => {
         window.location.hash = '#/capabilities'
       })
-      await expect(page.locator('[data-slot="page-nav-toggle"]')).toBeVisible({ timeout: 30_000 })
-      await expect(page.locator('[data-slot="portal-workspace-page-nav-toggle"]')).toHaveCount(0)
+      await expect(page.locator('[data-slot="compact-nav-toggle"]')).toHaveCount(1, { timeout: 30_000 })
+      await expect(page.locator('[data-slot="page-nav-toggle"]')).toHaveCount(0)
     }
 
     // Breakpoint transitions: 639 -> 640 (medium) and 1024 (wide) keep desktop chrome intact.
@@ -116,14 +116,14 @@ test('compact Engineer header puts Menu on the left and /kanban exposes navigati
       window.location.hash = '#/'
     })
     await page.setViewportSize({ height: 844, width: 639 })
-    await expect(page.locator('[data-slot="portal-compact-nav-toggle"]')).toBeVisible()
+    await expect(page.locator('[data-slot="compact-nav-toggle"]')).toBeVisible()
 
     await page.setViewportSize({ height: 844, width: 640 })
-    await expect(page.locator('[data-slot="portal-compact-nav-toggle"]')).toHaveCount(0)
-    await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-sidebar-toggle"]')).toBeVisible()
+    await expect(page.locator('[data-slot="compact-nav-toggle"]')).toHaveCount(0)
+    await expect(page.locator('[data-slot="portal-chat-bar-tools"] [data-slot="portal-chats-toggle"]')).toBeVisible()
 
     await page.setViewportSize({ height: 900, width: 1024 })
-    await expect(page.locator('[data-slot="portal-compact-nav-toggle"]')).toHaveCount(0)
+    await expect(page.locator('[data-slot="compact-nav-toggle"]')).toHaveCount(0)
     await expect(page.locator('[data-slot="portal-chat-bar-tools"]')).toBeVisible()
 
     await context.close()

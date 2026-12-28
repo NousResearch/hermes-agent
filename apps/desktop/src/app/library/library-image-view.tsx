@@ -14,6 +14,7 @@ import type { IndexedChat } from '../artifacts/item-index-snapshot'
 import { chatOfItem } from './library-actions'
 import { formatItemTime, ItemThumb, itemTypeTag, useItemImageSrc } from './library-collections'
 import { useLibraryCopy } from './library-copy'
+import { ShowItemInFolder } from './show-item-in-folder'
 
 /** Neighbours either side of the open image in the filmstrip. */
 const FILMSTRIP_REACH = 5
@@ -90,7 +91,7 @@ export function ImagePreview(props: ImagePreviewProps) {
   const copy = useLibraryCopy()
   const item = items[index]!
   const chat = chatOfItem(chats, item)
-  const { failed, src } = useItemImageSrc(item, chat)
+  const { failed, src } = useItemImageSrc(item, chat, 'open')
   const [zoom, setZoom] = useState<null | number>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
 
@@ -192,6 +193,7 @@ export function ImagePreview(props: ImagePreviewProps) {
             text={item.value}
             title={copy.copyPath}
           />
+          <ShowItemInFolder chat={chat} className="size-8" item={item} />
           <Tip label={copy.download}>
             <Button aria-label={copy.download} onClick={() => onDownload(item)} size="icon" variant="ghost">
               <PixelIcon name="download" />
@@ -232,7 +234,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const copy = useLibraryCopy()
   const item = items[index]!
   const chat = chatOfItem(chats, item)
-  const { failed, src } = useItemImageSrc(item, chat)
+  const { failed, src } = useItemImageSrc(item, chat, 'open')
 
   return (
     <DialogPrimitive.Root onOpenChange={open => !open && onClose()} open>
@@ -264,13 +266,13 @@ export function ImageLightbox(props: ImageLightboxProps) {
                 )}
               </p>
             </div>
-            <Button onClick={() => onOpenChat(item)} size="sm">
-              <PixelIcon name="message" />
-              {copy.openChat}
-            </Button>
             <Button onClick={() => onDownload(item)} size="sm" variant="secondary">
               <PixelIcon name="download" />
               {copy.download}
+            </Button>
+            <Button onClick={() => onOpenChat(item)} size="sm">
+              <PixelIcon name="message" />
+              {copy.openChat}
             </Button>
             <DialogPrimitive.Close asChild>
               <Button aria-label={copy.close} size="icon" variant="ghost">

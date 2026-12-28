@@ -36,7 +36,10 @@ def local_adapter(authority):
     """The LOCAL adapter *authority*'s local sessions, and the conversations its chats moved past
     (gateway/session_detached.py), deliver through: created on first use."""
     adapters = local_adapter_map(authority)
-    if (adapter := adapters.get(Platform.LOCAL)) is None:
+    adapter = adapters.get(Platform.LOCAL)
+    previous = getattr(adapter, 'authority', None)
+    # Recovery can run before hot-serve has replaced the retired adapter.
+    if adapter is None or (previous is not authority and getattr(previous, 'retired', False)):
         from gateway.session_local import LocalSessionAdapter
         adapter = adapters[Platform.LOCAL] = LocalSessionAdapter(authority)
     return adapter
@@ -71,6 +74,14 @@ def _refused_check(exc):
 
 class _ReceiptRefused(AuthorityRefusal):
     """A refused receipt ``restore_local_session`` already logged with its failing check."""
+
+
+class LocalPolicyPending(AuthorityRefusal):
+    """A policy writer may still be tearing down the previous terminal binding."""
+
+    def __init__(self, sid):
+        self.session_id = sid
+        super().__init__('storage_unavailable', field='policy', detail='local policy publication pending')
 
 
 class _CatchUpPending(AuthorityRefusal):
@@ -246,6 +257,7 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     """Publish on the owner loop. Startup supplies a locked, read-only route proof."""
     from gateway.session_authority import LiveSession
     from gateway.session_local import LocalSessionAdapter
+    from gateway.session_policy_refresh import pending_refresh, publish_committed_policy
     receipt, source, route, entry, policy = prepared
     chat_id, target, store = source.chat_id, entry.session_id, authority.runner.session_store
     adapter = local_adapter(authority)
@@ -255,13 +267,9 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     from gateway.session_history_mount import is_history_mount
     if live is None or is_history_mount(live):
         source = adapter.kept_source(source)
-        with store._lock if route_proof is None else contextlib.nullcontext():
-            if route_proof is None:
-                store._ensure_loaded_locked()
-            current = store._entries.get(route)
+        with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is not None and current.session_id != target:
-                if not (_stray_route_target(authority, receipt, current.session_id)
-                        if route_proof is None else route_proof[1]):
+                if not stray:
                     raise AuthorityRefusal('admission_conflict')
                 current = None
             # The receipt is the creation copy; a persisted entry for the same target keeps the
@@ -270,7 +278,7 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             if current is not None:
                 entry.yolo = current.yolo
             entry.origin = source
-            store._entries[route] = entry
+            _publish_local_route_locked(store, entry)
         adapter.policies[chat_id] = policy
         if live is None:
             authority.sessions[sid] = LiveSession(source, route)
@@ -280,34 +288,74 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             # adopted conversation in place, so its viewers keep their subscriptions (as restore_api_session).
             live.source, live.route = source, route
         adapter.register_source(source)
-    elif (not adapter.authorize_source(live.source)
-          or live.source.to_dict() != source.to_dict()
-          or adapter.policies.get(chat_id) != policy):
-        raise AuthorityRefusal('storage_unavailable')
+    elif not adapter.authorize_source(live.source) or live.source.to_dict() != source.to_dict():
+        raise AuthorityRefusal('storage_unavailable', field='source', detail='local source differs from receipt')
+    # A writer must finish dropping the old terminal before either projection is repaired.
+    # Startup's off-loop preparation may itself be stale relative to a live edit.
+    elif adapter.policies.get(chat_id) != policy and (
+            route_proof is not None or live.mutation_lock.locked() or pending_refresh(authority, sid)):
+        raise LocalPolicyPending(sid)
     elif _route_already_restored(store, route, target, receipt.get('lineage', [sid])):
         pass  # every claim of a live session lands here: no write, so no wait on the store lock
     else:
-        with store._lock if route_proof is None else contextlib.nullcontext():
-            current = store._entry_locked(route) if route_proof is None else store._entries.get(route)
+        with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is None:
                 # A route the loaded store cannot see (an older release's scope, a pruned row) is the
                 # receipt's to rebuild, as on a cold restore: refusing wedges every claim until a restart.
                 entry.origin = source
-                store._entries[route] = entry
-            elif (current.session_id not in receipt.get('lineage', [sid])
-                    and not (_stray_route_target(authority, receipt, current.session_id)
-                             if route_proof is None else route_proof[1])):
+                _publish_local_route_locked(store, entry)
+            elif current.session_id not in receipt.get('lineage', [sid]) and not stray:
                 raise AuthorityRefusal('admission_conflict')
             else:
                 current.session_id = target
-    return SessionRef(authority.profile_id, sid)
+                _publish_local_route_locked(store, current)
+    ref = SessionRef(authority.profile_id, sid)
+    if adapter.policies.get(chat_id) != policy:
+        publish_committed_policy(authority, ref)
+    return ref
+
+
+def _route_snapshot(store, route):
+    entry = store._entries.get(route)
+    return None if entry is None else (entry.session_id, entry.origin.to_dict() if entry.origin else None)
+
+
+def prove_route(authority, store, route, receipt):
+    """``(route snapshot, stray verdict)`` for *route*, both read off ``store._lock``: loading the
+    index and the stray check read state.db. The holder of the lock re-checks the snapshot."""
+    store._ensure_loaded()
+    with store._lock:
+        snapshot = _route_snapshot(store, route)
+    return snapshot, snapshot is not None and _stray_route_target(authority, receipt, snapshot[0])
+
+
+@contextlib.contextmanager
+def _proven_route(authority, store, route, receipt, proof):
+    """Hold ``store._lock`` over the body with *route*'s entry and its stray verdict. Startup passes
+    the *proof* it took and re-checked under the lock it already holds; otherwise the proof is taken
+    off the lock and taken again whenever the route moved before the lock was won."""
+    if proof is not None:
+        yield store._entries.get(route), proof[1]
+        return
+    while True:
+        snapshot, stray = prove_route(authority, store, route, receipt)
+        with store._lock:
+            if _route_snapshot(store, route) == snapshot:
+                yield store._entries.get(route), stray
+                return
+
+
+def _publish_local_route_locked(store, entry):
+    """Publish a local route through the store's persistence fence (``store._lock`` held): a turn-marker
+    or prompt-pin write still running for the previous route then writes this one back instead of
+    overwriting it."""
+    store._publish_route_locked(entry, json.dumps(entry.to_dict()))
 
 
 def _route_already_restored(store, route, target, lineage):
     """The loaded route already names *target*, a lineage member: the locked branch would only
-    re-assign the same id. Read without ``store._lock`` (one dict lookup, atomic under the GIL),
-    because worker threads hold that lock across state.db writes and the restore runs on the loop.
-    Any other shape takes the lock and is re-checked there."""
+    re-assign the same id. Read without ``store._lock`` (one dict lookup, atomic under the GIL), so
+    a claim on the loop never waits for it. Any other shape takes the lock and is re-checked there."""
     current = store._entries.get(route)
     return current is not None and current.session_id == target and target in lineage
 
@@ -377,9 +425,14 @@ def _fit_archive(live_rows, display):
 
 
 async def prepare_history(authority, ref):
-    """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip."""
+    """``local_history``'s lineage read, off the owner loop; the locked part re-reads only the live tip.
+    ``reconcile_local_replies`` and ``display_rows`` are storage work plus the in-process cached resume limit,
+    so they run on the store's own pool: an attach never queues behind slow work on asyncio.to_thread's shared one."""
     target = transcript_target(authority, ref)
-    return target, await asyncio.to_thread(display_rows, authority_persistence(authority), target)
+    store = authority_persistence(authority)
+    from gateway.reply_delivery import reconcile_local_replies
+    await store.aio.call(reconcile_local_replies, store, target)
+    return target, await store.aio.call(display_rows, store, target)
 
 
 def omitted_history_state(store, target):
@@ -402,19 +455,22 @@ def _merge_live_in_stored_order(display, live):
     as the transcript (the CLI's ``conversation_history``, ``/undo``'s prefix, rollback, ACP replay),
     so the live subsequence must be the stored one; archived rows only anchor between live rows."""
     current = {row['_row_id'] for row in live}
-    groups, pending, shown = [], [], 0
+    groups, pending, shown = [], [], {}
     for row in display:
         if row['_row_id'] in current:
             groups.append(pending)
-            pending, shown = [], shown + 1
+            pending = []
+            shown[row['_row_id']] = row
         else:
             pending.append({**row, 'archived': True})
-    shown_ids = {row['_row_id'] for row in display} & current
     rows, seen = [], 0
     for row in sorted(live, key=lambda r: r['_row_id']):
-        if row['_row_id'] in shown_ids:
+        if row['_row_id'] in shown:
             rows.extend(groups[seen])
             seen += 1
+            # The display shows a message at its first copy's timestamp (one message per uid, #155151).
+            if 'timestamp' in shown[row['_row_id']]:
+                row = {**row, 'timestamp': shown[row['_row_id']]['timestamp']}
         rows.append(row)
     return rows + pending
 
@@ -473,6 +529,8 @@ def reopen_local_session(authority, ref):
         return
     store = authority_persistence(authority)
     target = store.bindings.receipt(ref.session_id).current_target
+    from gateway.reply_delivery import reconcile_local_replies
+    reconcile_local_replies(store, target)
     row = store.sessions.get(target)
     if row is not None and row.end_reason is not None:
         store.sessions.reopen(target)
@@ -488,7 +546,12 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
     epoch = (epochs.get(handle.scope.hermes_home_key, store._local_authority_epoch) if handle is not None
              else store._local_authority_epoch)
     handle.bindings.reset_target(epoch=epoch, parent_session_id=old_entry.session_id, entry=entry.to_dict())
-    store._entries[old_entry.session_key] = entry
+    with store._lock:
+        current = store._entries.get(old_entry.session_key)
+        # A route dropped or moved while the reset committed stays as that later change left it.
+        if current is None or current.session_id != old_entry.session_id:
+            return None
+        _publish_local_route_locked(store, entry)
     return entry
 
 
@@ -496,9 +559,9 @@ def restore_completion_route(runner, session_key):
     """Background work that outlived its local session reports after a restart: boot left that ended
     session unrestored, so restore it first, as ``authorize`` does on a viewer's first touch, and its
     completion is noted on it as before. Anything else is left to the delivery's own checks."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     from gateway.session_authorities import active_authority
-    authority, parsed = active_authority(runner), _parse_session_key(session_key) or {}
+    authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
     if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
         return
     with contextlib.suppress(AuthorityRefusal):
@@ -515,14 +578,18 @@ def _messaging_lanes():
     return frozenset(label for label in labels if _messaging_platform(label) is not None)
 
 
-def release_handed_off_receipts(store, *, epoch):
+async def release_handed_off_receipts(store, *, epoch):
     """Boot heal for #143286: an older build's ``/handoff`` (or a platform ``/resume``) moved a local
     session onto a messaging lane but kept its local receipt, so every open, pin or rename refused it
     (``stored identity mismatch``) and its title never resolved. Retire each such receipt, so the row
     restores from its route like any other platform session, and move the rest of its conversation
     there with it. Only receipts whose CURRENT target a messaging lane now holds: any other refused
-    receipt stays as it is, logged when it is touched. *store* is the storage interface handle."""
-    for owner, (target, source) in store.bindings.release_handed_off_receipts(epoch=epoch, lanes=_messaging_lanes()).items():
+    receipt stays as it is, logged when it is touched. *store* is the storage interface handle.
+    The lane names come from a plugin manifest scan (file reads): resolved on asyncio.to_thread, so only the
+    bindings write runs on the store's own pool."""
+    lanes = await asyncio.to_thread(_messaging_lanes)
+    handed = await store.aio.bindings.release_handed_off_receipts(epoch=epoch, lanes=lanes)
+    for owner, (target, source) in handed.items():
         logging.getLogger(__name__).info(
             'Local session %s was handed off to %s (row %s); released its local receipt', owner, source, target)
 

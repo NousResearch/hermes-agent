@@ -4,6 +4,7 @@ import { type FC, useMemo } from 'react'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { deriveChangedFiles } from '@/components/assistant-ui/thread/changed-files'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { DiffCount } from '@/components/ui/diff-count'
 import { FadeScroll } from '@/components/ui/fade-scroll'
@@ -12,6 +13,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
+import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { openReviewForPath, revealReview } from '@/store/review'
 
 // ~5 rows. A turn that rewrites twenty files should still read as one card in
@@ -33,11 +35,17 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
   // Review THIS surface's repo: a tile transcript pins the pane to the tile's
   // worktree; the primary passes null (follow the active session, as before).
   const view = useSessionView()
+  // An interim message can settle while this session is still working.
+  // Match the activity indicator, including in a background tile.
+  const busy = useStore(view.$busy)
+  // A reply paused for an automatic continuation is idle but not done: it reads
+  // "Continuing…" (StoppedNotice), and the continuation may edit more files.
+  const paused = useReplyAwaitingContinuation(useStore(view.$storedId), useStore(view.$runtimeId))
   const viewCwd = useStore(view.$cwd)
   const scopeCwd = view.kind === 'primary' ? null : viewCwd || null
   const composerScope = useComposerScope()
 
-  if (files.length === 0) {
+  if (busy || paused || files.length === 0) {
     return null
   }
 
@@ -58,17 +66,20 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
       </div>
       <FadeScroll className="-mx-1.5 mt-1.5 flex flex-col overscroll-y-auto px-1.5" maxHeight={MAX_ROWS_HEIGHT}>
         {files.map(file => (
-          <Tip key={file.path} label={displayPath(file.path)}>
-            <button
-              className="row-hover flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 text-left"
-              onClick={() => void openReviewForPath(file.path, scopeCwd, composerScope.target)}
-              type="button"
-            >
-              <FileTypeIcon className="shrink-0 text-(--ui-text-tertiary)" path={file.path} size="0.875rem" />
-              <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)">{file.name}</span>
-              <DiffCount added={file.added} removed={file.removed} />
-            </button>
-          </Tip>
+          <div className="row-hover flex shrink-0 items-center rounded-md pe-1.5" key={file.path}>
+            <Tip label={displayPath(file.path)}>
+              <button
+                className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1 text-left"
+                onClick={() => void openReviewForPath(file.path, scopeCwd, composerScope.target)}
+                type="button"
+              >
+                <FileTypeIcon className="shrink-0 text-(--ui-text-tertiary)" path={file.path} size="0.875rem" />
+                <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)">{file.name}</span>
+                <DiffCount added={file.added} removed={file.removed} />
+              </button>
+            </Tip>
+            <ShowInFolder className="size-5" path={file.diskPath} />
+          </div>
         ))}
       </FadeScroll>
     </div>

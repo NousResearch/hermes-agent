@@ -15,7 +15,7 @@ import { WEBAPP_LAUNCH_REQUIRED } from './browser-launch-session'
 import { dropBrowserProfilePrefs, migrateBrowserProfilePrefs } from './browser-profile-prefs'
 import { RELAYED_ROSTER_TIMEOUT_MS } from './browser-saved-connections'
 import { UnservedProfileError } from './browser-served-profiles'
-import { BrowserReauthRequiredError } from './browser-transport'
+import { BrowserReauthRequiredError, CloudMachineAsleepError } from './browser-transport'
 
 type RelayWindow = Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
@@ -660,6 +660,26 @@ describe('a Webapp on a machine with saved gateway connections', () => {
     ])
   })
 
+  it('never dials a sleeping Cloud machine’s socket for an automatic redial; the user’s open still does', async () => {
+    const cloud = { ...MINI, cloudAccountId: 'acct', cloudMachineId: 'm1', kind: 'cloud' as const }
+    const requests = servingGateway({ mini: { own: 'default', row: cloud }, miniAsleep: true })
+    const desktop = install()
+    await desktop.connections!.list()
+    const relayTickets = () => requests.filter(entry => entry.search === '?socket=relay').length
+
+    // The store's redial after this gateway restarted (wake: false): refused without minting the
+    // socket's relay ticket, so the relay never mints the machine's ws-ticket that would wake it.
+    await expect(desktop.getGatewayWsUrlFor!({ connectionId: 'mini', profile: 'default', wake: false })).rejects.toThrow(
+      CloudMachineAsleepError
+    )
+    expect(relayTickets()).toBe(0)
+    // The user's open (wake: true) dials it.
+    await expect(
+      desktop.getGatewayWsUrlFor!({ connectionId: 'mini', profile: 'default', wake: true })
+    ).resolves.toMatchObject({ ok: true })
+    expect(relayTickets()).toBe(1)
+  })
+
   it('keeps the agents a Cloud machine last answered with listed once it falls asleep', async () => {
     servingGateway()
     const desktop = install()
@@ -770,6 +790,8 @@ describe('a Webapp on a machine with saved gateway connections', () => {
       connectionKind: 'remote',
       connectionLabel: 'Mini'
     })
+    // The landing machine's own row carries the saved connection's label, so its default agent reads "Hub".
+    expect(roster.agents.find(agent => agent.connectionId === 'local')).toMatchObject({ connectionKind: 'local', connectionLabel: 'Hub' })
   })
 
   it('reaches only its own gateway where the host serves no saved connections', async () => {

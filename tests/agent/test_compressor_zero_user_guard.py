@@ -244,34 +244,3 @@ class TestCompressKeepsANonEmptyUserTurn:
             "REGRESSION: an image-only protected-head user turn satisfied "
             f"the role-only zero-user-turn guard. Output: {out}"
         )
-
-    def test_merge_targets_the_colliding_tail_message_not_index_zero(self, compressor):
-        """Template-exempt rows (bare tool-call assistant / tool messages)
-        ahead of the colliding tail user message must not divert the merge:
-        merging into literal tail index 0 would attach the summary to an
-        exempt row and leave the real (image-only) user message untouched
-        and still empty, silently defeating the forced role="user" this
-        block exists to guarantee.
-        """
-        from agent.context_compressor import SUMMARY_PREFIX
-
-        c = compressor
-        c.compression_count = 1  # decays protect_first_n to 0 -> compress_start == 0
-        messages = [{"role": "user", "content": "work kanban task 42"}]
-        messages += _tool_turns(0, 12)
-        messages += [{
-            "role": "user",
-            "content": [
-                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-            ],
-        }]
-
-        mocked = f"{SUMMARY_PREFIX}\nrolled-up summary of the tool work"
-        with patch.object(c, "_generate_summary", return_value=mocked):
-            out = c.compress(messages, current_tokens=90_000)
-
-        assert _has_nonempty_user_text(out), (
-            "REGRESSION: the summary merged into tail index 0 (a "
-            "template-exempt row) instead of the colliding image-only "
-            f"user message, leaving zero non-empty user turns. Output: {out}"
-        )

@@ -12,6 +12,17 @@ async def test_caption_and_known_image_recover_without_another_webhook(monkeypat
     instance = adapter()
     delivered = []
     attempts = 0
+    ready = False
+
+    async def prepare():
+        nonlocal ready
+        ready = True
+
+    def authorized(*args, **kwargs):
+        return ready
+
+    authorized.prepare = prepare
+    instance.set_authorization_check(authorized)
 
     async def download(*_):
         nonlocal attempts
@@ -23,7 +34,8 @@ async def test_caption_and_known_image_recover_without_another_webhook(monkeypat
         delivered.append(event)
 
     async def wait(_delay):
-        return None
+        nonlocal ready
+        ready = False  # A policy refresh between attempts must settle before the retry.
 
     monkeypatch.setattr(instance, "_download_attachment", download)
     monkeypatch.setattr(instance, "handle_message", accept)

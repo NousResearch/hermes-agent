@@ -12,6 +12,7 @@ import {
   browserApi,
   BrowserApiError,
   type BrowserBootstrap,
+  CloudSignInRequiredError,
   isMachineAsleep,
   websocketUrl
 } from '@/lib/browser-transport'
@@ -217,13 +218,15 @@ export function createBrowserSavedConnections({
       return listInFlight
     }
 
-    const pending = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+    const pending: Promise<DesktopConnectionsRegistry> = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
       .then(read => {
         if (!Array.isArray(read?.connections)) {
           throw new Error('Hermes did not return the saved connections')
         }
 
-        return publish(read)
+        // A successful mutation retired this GET. Its callers need the newer
+        // list too, not a stale snapshot that could close a saved gateway.
+        return listInFlight !== pending && snapshot ? snapshot : publish(read)
       })
       .finally(() => {
         if (listInFlight === pending) {
@@ -238,6 +241,7 @@ export function createBrowserSavedConnections({
 
   const mutated = async <T extends { registry: DesktopConnectionsRegistry }>(request: HermesApiRequest) => {
     const result = await api<T>(request)
+    listInFlight = null
     publish(result.registry)
 
     return result
@@ -383,8 +387,10 @@ export function createBrowserSavedConnections({
         `${row?.label ?? connectionId} did not answer`
       )
     } catch (error) {
-      // A sleeping Cloud machine's refusal stays typed: the roster lists it connect-on-demand.
-      const detail = isMachineAsleep(error) ? null : relayRefusalDetail(error)
+      // Sleeping and sign-in-refused Cloud machines stay typed: the roster keeps their agents listed
+      // instead of dropping them into unreachable 5s retry loops.
+      const detail =
+        isMachineAsleep(error) || error instanceof CloudSignInRequiredError ? null : relayRefusalDetail(error)
 
       if (detail) {
         throw new Error(detail, { cause: error })

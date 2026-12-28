@@ -63,6 +63,36 @@ describe('fleet roster recovery', () => {
     expect($fleetRoster.get()).toBe(recovered)
   })
 
+  it('does not fast-retry a source waiting on user sign-in every 5s', async () => {
+    vi.useFakeTimers()
+
+    const needsSignIn: DesktopAgentRoster = {
+      agents: [],
+      sources: [
+        {
+          connectionId: 'owl',
+          label: 'Owl',
+          kind: 'cloud',
+          reachable: false,
+          needsSignIn: true,
+          error: 'Sign in to Nous again'
+        }
+      ]
+    }
+
+    const getAgentRoster = vi.fn().mockResolvedValueOnce(needsSignIn).mockResolvedValue(recovered)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(55_000)
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenCalledTimes(2)
+  })
+
   it('retries incomplete rosters before the normal stale window without a focus-event hot loop', async () => {
     vi.useFakeTimers()
     const getAgentRoster = vi.fn().mockResolvedValueOnce(unreachable).mockResolvedValue(recovered)

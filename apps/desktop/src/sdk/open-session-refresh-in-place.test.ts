@@ -58,9 +58,11 @@ vi.mock('@/store/session', async () => {
     $currentCwd: atom(''),
     $currentModel: atom(''),
     $gatewayState: atom('open'),
+    $markAllReadVersion: atom(0),
     $messages: atom([]),
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),
+    $sessionOwnerHintsVersion: atom(0),
     $sessions: atom([]),
     $unlistedSessionOwnerRows: atom([]),
     $unreadFinishedSessionIds: atom([]),
@@ -109,6 +111,9 @@ vi.mock('@/store/profile', async () => {
 
   return {
     $activeGatewayProfile: atom('ops'),
+    $newChatConnectionId: atom(null),
+    $newChatProfile: atom(null),
+    $newChatRoute: atom(null),
     $gatewaySwapTarget: atom(null),
     $hydrationSyncProfile: atom(null),
     $profiles: profiles,
@@ -119,6 +124,7 @@ vi.mock('@/store/profile', async () => {
     newSessionInProfile: vi.fn(),
     normalizeProfileKey: (value: null | string | undefined) => (value ?? '').trim() || 'default',
     refreshProfiles: vi.fn(async () => profiles.get()),
+    resolveNewChatOwnerRoute: vi.fn(() => null),
     selectProfile: vi.fn(),
     setActiveProfile: vi.fn(),
     setShowAllProfiles: vi.fn()

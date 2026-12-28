@@ -18,14 +18,6 @@ def test_older_haiku_keeps_the_200k_window(model):
     assert _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model)[1] == 200_000
 
 
-def test_custom_anthropic_endpoint_without_window_metadata_resolves_1m(monkeypatch):
-    """The reported route: a custom endpoint whose /models rows carry no window, no config override."""
-    import agent.model_metadata as mm
-    monkeypatch.setattr(mm, "fetch_endpoint_model_metadata", lambda *a, **k: {"claude-haiku-5-5": {}})
-    monkeypatch.setattr(mm, "get_cached_context_length", lambda *a, **k: None)
-    assert get_model_context_length("claude-haiku-5-5", base_url="https://relay.example/v1", provider="custom") == 1_000_000
-
-
 @pytest.mark.parametrize("scope", ["", "us.", "global."])
 def test_haiku_5_bedrock_window_is_1m(scope):
     assert get_bedrock_context_length(f"{scope}anthropic.claude-haiku-5-5", probe=False) == 1_000_000

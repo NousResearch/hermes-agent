@@ -8,8 +8,8 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage)
+from .common import (OpenModel, PendingApproval, ProfileParams, PromptCacheMiss, SessionLiveInfo, SessionParams,
+                     TranscriptMessage, UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -269,7 +269,8 @@ class SessionActiveListParams(ProfileParams):
 
 
 class SessionActiveItem(Result):
-    """``server._session_live_item``."""
+    """``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the
+    session was created; ``turn_started_at`` when its running turn started (null while idle)."""
 
     current: bool
     id: str
@@ -282,6 +283,7 @@ class SessionActiveItem(Result):
     started_at: float
     status: LiveSessionStatus
     title: str
+    turn_started_at: float | None = None
 
 
 class SessionActiveListResult(Result):
@@ -309,6 +311,9 @@ method("session.delete", params=SessionDeleteParams, result=SessionDeleteResult,
 
 class SessionTitleParams(SessionParams):
     title: str | None = None  # absent: read; present: set (non-empty)
+    # The chat of a Desktop voice call the voice answered itself: the canonical wire carries it as
+    # ``session.mutate rename`` + ``voice_chat`` (``persistence.authority.runtime.Rename``); this wire sets the title.
+    voice_chat: bool | None = None
 
 
 class SessionTitleResult(Result):
@@ -387,7 +392,9 @@ method("session.cwd.set", params=SessionCwdSetParams, result=SessionCwdSetResult
 
 
 class SessionCloseParams(SessionParams):
-    pass
+    # Explicit /new: the replacement's LIVE id, never an unverified stored-id string.
+    # Create it first, then close the predecessor with this reference.
+    reset_to_session_id: str | None = None
 
 
 class SessionCloseResult(Result):
@@ -563,7 +570,7 @@ class PromptCacheWindow(Result):
 
 
 class SessionContextBreakdownResult(Result):
-    """``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
+    """``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
     plus the per-file context manifest (empty until the agent exists)."""
 
     categories: list[ContextCategory]
@@ -576,6 +583,7 @@ class SessionContextBreakdownResult(Result):
     model: str
     context_files: list[ContextFileSource] = []
     prompt_cache: PromptCacheWindow | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 method("session.context_breakdown", params=SessionContextBreakdownParams, result=SessionContextBreakdownResult,
@@ -586,7 +594,7 @@ method("session.context_breakdown", params=SessionContextBreakdownParams, result
 
 
 class CompressionSummary(OpenModel):
-    """``agent.manual_compression_feedback.summarize_manual_compression``."""
+    """``agent.compaction.manual_compression_feedback.summarize_manual_compression``."""
 
     noop: bool = False
     aborted: bool = False
@@ -660,6 +668,9 @@ class CorrectionStatus(WireEnum):
 
 class SessionCorrectionParams(SessionParams):
     text: str
+    voice_aside: VoiceAside | None = None
+    # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
+    attachments: list[dict[str, str]] | None = None
 
 
 class SessionCorrectionResult(Result):

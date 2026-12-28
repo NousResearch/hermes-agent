@@ -27,4 +27,3 @@ export const SOURCE_SWITCH_DIAL_TIMEOUT_MS = 135_000
  * ticket mint (src/store/gateway.ts, electron/oauth-rest-request.ts). A background read never waits.
  */
 export const CLOUD_WAKE_TIMEOUT_MS = 120_000
-

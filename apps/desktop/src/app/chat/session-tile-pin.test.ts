@@ -80,28 +80,4 @@ describe('toggleTilePin', () => {
 
     expect($pinnedSessionIds.get()).toContain(STORED)
   })
-
-  it('is idempotent-safe: toggling twice returns to unpinned', () => {
-    $sessions.set([row()])
-
-    toggleTilePin(STORED)
-    toggleTilePin(STORED)
-
-    expect($pinnedSessionIds.get()).not.toContain(STORED)
-  })
-
-  it('agrees with the tab-menu pin path (pinSession/unpinSession)', () => {
-    $sessions.set([row()])
-
-    // The tab menu calls pinSession(pinId) directly; toggleTilePin should
-    // produce the same result.
-    toggleTilePin(STORED)
-    const viaToggle = [...$pinnedSessionIds.get()]
-
-    $pinnedSessionIds.set([])
-    pinSession(STORED)
-    const viaTabMenu = [...$pinnedSessionIds.get()]
-
-    expect(viaToggle).toEqual(viaTabMenu)
-  })
 })

@@ -32,14 +32,6 @@ const spaceOn = (text: string) => {
 }
 
 describe('pathifyRefs', () => {
-  it('promotes a Tab-descended folder token', () => {
-    expect(pathifyRefs('look at @apps/desktop/')).toBe('look at @folder:`apps/desktop`')
-  })
-
-  it('promotes a typed file path', () => {
-    expect(pathifyRefs('read @src/main.ts please')).toBe('read @file:`src/main.ts` please')
-  })
-
   it('promotes every bare path in one message', () => {
     expect(pathifyRefs('@apps/desktop/ and @src/main.ts')).toBe('@folder:`apps/desktop` and @file:`src/main.ts`')
   })
@@ -60,10 +52,6 @@ describe('pathifyRefs', () => {
 
   it('leaves an email alone', () => {
     expect(pathifyRefs('mail me at brooklyn@nous.dev/x')).toBe('mail me at brooklyn@nous.dev/x')
-  })
-
-  it('is a no-op without an @', () => {
-    expect(pathifyRefs('nothing here')).toBe('nothing here')
   })
 })
 

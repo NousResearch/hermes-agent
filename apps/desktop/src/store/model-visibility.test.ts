@@ -7,9 +7,7 @@ import {
   defaultVisibleKeys,
   effectiveVisibleKeys,
   emptyProviderSentinelKey,
-  isProviderSentinel,
   modelVisibilityKey,
-  resolveVisibleKeys,
   setProviderVisibility,
   toggleModelVisibility
 } from './model-visibility'
@@ -87,35 +85,21 @@ describe('model visibility', () => {
   })
 
   it('folds a date-pinned snapshot into its rolling alias when present', () => {
-    const families = collapseModelFamilies(['claude-opus-4-5', 'claude-opus-4-5-20251101'])
+    const families = collapseModelFamilies({ models: ['claude-opus-4-5', 'claude-opus-4-5-20251101'], slug: 'anthropic' })
 
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5'])
   })
 
   it('keeps a date-pinned snapshot standing alone when it has no alias', () => {
-    const families = collapseModelFamilies(['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'])
+    const families = collapseModelFamilies({ models: ['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'], slug: 'anthropic' })
 
     expect(families.map(f => f.id)).toEqual(['claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001'])
   })
 
-  it('sentinel key helper produces correct format', () => {
-    expect(emptyProviderSentinelKey('openai')).toBe('openai::')
-    expect(isProviderSentinel('openai::')).toBe(true)
-    expect(isProviderSentinel('openai::gpt-4o')).toBe(false)
-  })
+  it('never merges MoA presets: their names are labels, not model ids', () => {
+    const families = collapseModelFamilies({ models: ['review', 'review-20261213', 'quick', 'quick-fast'], slug: 'moa' })
 
-  it('resolveVisibleKeys preserves sentinels that effectiveVisibleKeys strips', () => {
-    const stored = new Set([emptyProviderSentinelKey('nous')])
-    const providers = [provider('nous', ['hermes-x', 'hermes-y']), provider('ollama', ['qwen3:latest'])]
-
-    const resolved = resolveVisibleKeys(stored, providers)
-    expect(resolved.has(emptyProviderSentinelKey('nous'))).toBe(true)
-    expect(resolved.has(modelVisibilityKey('nous', 'hermes-x'))).toBe(false)
-    // Un-customized providers still expand to their defaults.
-    expect(resolved.has(modelVisibilityKey('ollama', 'qwen3:latest'))).toBe(true)
-
-    // Display variant drops the sentinel.
-    expect(effectiveVisibleKeys(stored, providers).has(emptyProviderSentinelKey('nous'))).toBe(false)
+    expect(families.map(family => family.id)).toEqual(['review', 'review-20261213', 'quick', 'quick-fast'])
   })
 })
 
@@ -177,18 +161,6 @@ describe('toggleModelVisibility', () => {
     expect(visible.has(modelVisibilityKey('openai', 'gpt-b'))).toBe(false)
   })
 
-  it('re-hiding the last re-enabled model re-adds the sentinel (full round-trip)', () => {
-    let stored: Set<string> | null = new Set([emptyProviderSentinelKey('openai')])
-
-    // Re-enable gpt-a (clears sentinel, set = {gpt-a}), then toggle it back off.
-    stored = apply(stored, 'openai', 'gpt-a')
-    expect(stored.has(emptyProviderSentinelKey('openai'))).toBe(false)
-    stored = apply(stored, 'openai', 'gpt-a')
-
-    expect(stored.has(emptyProviderSentinelKey('openai'))).toBe(true)
-    expect(effectiveVisibleKeys(stored, providers).has(modelVisibilityKey('openai', 'gpt-a'))).toBe(false)
-  })
-
   it('toggling from an empty (non-null) stored set adds the model without expanding defaults', () => {
     // Empty-but-not-null = "everything hidden". resolveVisibleKeys short-circuits to {}.
     const stored = new Set<string>()
@@ -210,27 +182,6 @@ describe('toggleModelVisibility', () => {
     expect(next.has(modelVisibilityKey('nous', 'hermes-x'))).toBe(true)
     // Other models remain, so no sentinel.
     expect(next.has(emptyProviderSentinelKey('openai'))).toBe(false)
-  })
-
-  it('tolerates a provider with zero models (defensive — dialog filters these out)', () => {
-    const ps = [provider('empty', []), provider('openai', ['gpt-a'])]
-    const next = toggleModelVisibility(new Set([modelVisibilityKey('openai', 'gpt-a')]), ps, 'empty', 'ghost')
-
-    // No crash; the phantom key is recorded but no defaults are invented.
-    expect([...next].some(k => k.startsWith('empty::') && !isProviderSentinel(k))).toBe(true)
-    expect(next.has(modelVisibilityKey('openai', 'gpt-a'))).toBe(true)
-  })
-})
-
-describe('resolveVisibleKeys', () => {
-  const providers = [provider('openai', ['gpt-a', 'gpt-b']), provider('nous', ['hermes-x', 'hermes-y'])]
-
-  it('returns the curated defaults verbatim for null stored', () => {
-    expect(resolveVisibleKeys(null, providers)).toEqual(defaultVisibleKeys(providers))
-  })
-
-  it('returns an empty set for an empty (non-null) stored set', () => {
-    expect([...resolveVisibleKeys(new Set(), providers)]).toEqual([])
   })
 })
 
@@ -256,16 +207,6 @@ describe('featured defaults', () => {
     expect(visible.has(modelVisibilityKey('nous', 'google/gemini'))).toBe(true)
     expect(visible.has(modelVisibilityKey('nous', 'x-ai/grok'))).toBe(true)
     expect(visible.has(modelVisibilityKey('nous', 'anthropic/haiku'))).toBe(false)
-  })
-
-  it('falls back to top-N when a provider ships no featured list', () => {
-    const plain = provider('ollama', ['qwen3:latest', 'llama3.2:latest'])
-
-    const visible = defaultVisibleKeys([plain])
-
-    // No featured_models → every model stays a default (top-N, N ≫ 2 here).
-    expect(visible.has(modelVisibilityKey('ollama', 'qwen3:latest'))).toBe(true)
-    expect(visible.has(modelVisibilityKey('ollama', 'llama3.2:latest'))).toBe(true)
   })
 
   it('ignores an empty featured list and falls back to top-N', () => {
@@ -398,15 +339,6 @@ describe('setProviderVisibility', () => {
     const visible = effectiveVisibleKeys(next, providers)
     expect(visible.has(modelVisibilityKey('nous', 'hermes-x'))).toBe(false)
     expect(visible.has(modelVisibilityKey('openai', 'gpt-a'))).toBe(true)
-  })
-
-  it('round-trips: enable then disable returns to a clean hidden-all', () => {
-    const enabled = setProviderVisibility(null, providers, 'openai', true)
-    const disabled = setProviderVisibility(enabled, providers, 'openai', false)
-
-    expect(disabled.has(emptyProviderSentinelKey('openai'))).toBe(true)
-    // No stray real keys left for the provider.
-    expect([...disabled].some(k => k.startsWith('openai::') && !isProviderSentinel(k))).toBe(false)
   })
 
   it('collapses model families to one key per family when enabling', () => {

@@ -86,6 +86,8 @@ def restart_wait_socket_ticket(runner, method, path, query, body: bytes | None =
         names = parse_socket_ticket_batch(body, default_socket)
     except BatchTicketParseError:
         return False
+    if names is None:  # ``{}`` is the single-ticket query form, like no body.
+        return query_sockets == [GATEWAY_SOCKET]
     return bool(names) and all(name == GATEWAY_SOCKET for name in names)
 
 # The WebSocket verbs an interactive client may still call during that wait: attach to and read the
@@ -100,6 +102,11 @@ RESTART_WAIT_WS_METHODS = frozenset({
     # The folded handshake a reconnecting interactive client opens with: it reads replay and applies
     # the connection's capabilities, what ``session.events.since`` above may already do in the wait.
     "client.hello",
+    # Connection-local handshake/presence verbs: allow a socket connecting during restart-wait to
+    # declare its identity and activity instead of staying permanently anonymous. ``client.capabilities``
+    # is the same declaration unfolded (one seam: connection_capabilities.py); refused, a client without
+    # the fold reads as one that cannot answer the parked prompt.
+    "client.capabilities", "client.activity",
 })
 
 
@@ -171,6 +178,84 @@ def clear_drain_request(*, home: Optional[Path] = None) -> bool:
         if not isinstance(e, FileNotFoundError):
             _log.warning("drain-control: failed to remove %s: %s", path, e)
         return False
+
+
+def request_drain(
+    *, principal: str = "drain-control", suppress_notification: bool = False, home: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Write the drain marker and return the canonical response shared by HTTP and socket callers."""
+    payload = write_drain_request(
+        principal=principal, suppress_notification=bool(suppress_notification), home=home,
+    )
+    return {
+        "ok": True,
+        "action": "drain",
+        "requested_at": payload["requested_at"],
+        "draining": drain_requested(home=home),
+        "suppress_notification": payload["suppress_notification"],
+    }
+
+
+def cancel_drain(*, home: Optional[Path] = None) -> dict[str, Any]:
+    """Remove the drain marker (idempotent) and return the canonical cancel response."""
+    return {"ok": True, "action": "cancel", "was_draining": clear_drain_request(home=home)}
+
+
+DRAIN_REQUEST_VERB = "drain-request"
+DRAIN_CANCEL_VERB = "drain-cancel"
+_DRAIN_REQUEST_PARAMS = frozenset({"principal", "suppress_notification"})
+_DRAIN_CANCEL_PARAMS = frozenset({"principal"})
+_MAX_PRINCIPAL_CHARS = 128
+
+
+def _parse_drain_principal(params: dict[str, Any], default: str) -> str:
+    if "principal" not in params:
+        return default
+    raw = params["principal"]
+    if not isinstance(raw, str):
+        raise ValueError("principal must be a string")
+    if not raw.isprintable():
+        raise ValueError("principal must be a printable string")
+    value = raw.strip()
+    if not value or len(value) > _MAX_PRINCIPAL_CHARS:
+        raise ValueError(f"principal must be 1..{_MAX_PRINCIPAL_CHARS} characters")
+    return value
+
+
+def _reject_unexpected_params(params: dict[str, Any], allowed: frozenset[str], verb: str) -> None:
+    extra = sorted(str(key) for key in params if key not in allowed)
+    if extra:
+        raise ValueError(f"unexpected {verb} parameter(s): {', '.join(extra)}")
+
+
+def drain_control_handlers(home: Optional[Path] = None) -> dict[str, Any]:
+    """Private control-socket handlers for ``drain-request`` and ``drain-cancel`` scoped to *home*."""
+    target_home = Path(home).resolve() if home is not None else None
+
+    def _handle_request(params: dict[str, Any], peer_subject: str) -> dict[str, Any]:
+        _reject_unexpected_params(params, _DRAIN_REQUEST_PARAMS, DRAIN_REQUEST_VERB)
+        principal = _parse_drain_principal(params, peer_subject or "drain-control")
+        suppress = params.get("suppress_notification", False)
+        if not isinstance(suppress, bool):
+            raise ValueError("suppress_notification must be a boolean")
+        result = request_drain(principal=principal, suppress_notification=suppress, home=target_home)
+        _log.info(
+            "Gateway drain BEGIN requested via control socket by %s (peer=%s, suppress_notification=%s)",
+            principal, peer_subject, result["suppress_notification"],
+        )
+        return result
+
+    def _handle_cancel(params: dict[str, Any], peer_subject: str) -> dict[str, Any]:
+        _reject_unexpected_params(params, _DRAIN_CANCEL_PARAMS, DRAIN_CANCEL_VERB)
+        principal = _parse_drain_principal(params, peer_subject or "drain-control")
+        result = cancel_drain(home=target_home)
+        _log.info(
+            "Gateway drain CANCEL requested via control socket by %s (peer=%s, existed=%s)",
+            principal, peer_subject, result["was_draining"],
+        )
+        return result
+
+    return {DRAIN_REQUEST_VERB: _handle_request, DRAIN_CANCEL_VERB: _handle_cancel}
 
 
 def _marker_is_expired(body: dict[str, Any]) -> bool:

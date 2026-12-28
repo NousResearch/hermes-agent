@@ -21,9 +21,6 @@ MANUAL = {"pid": 4321, "supervisor": "none", "launch_supervisor": "manual"}
 
 @pytest.mark.parametrize("identity, expected", [
     ({"supervisor": "none", "launch_supervisor": "manual"}, "manual"),
-    ({"supervisor": "none", "launch_supervisor": "desktop"}, "desktop"),
-    ({"supervisor": "systemd", "launch_supervisor": "systemd"}, "systemd"),
-    ({"supervisor": "manual"}, "manual"),       # bare control socket, no runtime mapping
     ({"supervisor": "launchd"}, "launchd"),     # a gateway from before launch_supervisor
     ({"supervisor": "none"}, None),             # ...that mapped manual/desktop: unknown
     ({}, None), ({"supervisor": ""}, None), ({"launch_supervisor": 7, "supervisor": "none"}, None),

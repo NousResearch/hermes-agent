@@ -417,7 +417,8 @@ def test_fallback_handoff_anchors_reach_the_next_summarizer(fake_llm, fake_clock
     fake_clock.install(context_compressor)
     fake_llm.push_aux(
         Text("FIRST healthy summary"),
-        Error(500, "temporary error"),
+        Error(404, "model not found"),
+        Error(404, "model not found"),
         Text("THIRD summary"),
     )
     messages = compressor.compress(_messages_with_handoff("seed summary"))

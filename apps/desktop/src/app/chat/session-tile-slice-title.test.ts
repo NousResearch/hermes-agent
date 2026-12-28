@@ -2,10 +2,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { $projectTree } from '@/store/projects'
-import { $cronSessions, $messagingSessions, $sessions } from '@/store/session'
+import { $cronSessions, $messagingSessions, $sessions, $unlistedSessionOwnerRows } from '@/store/session'
+import { setPortalPreferred } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
-import { tileStoredRow } from './session-tile'
+import { tileAwaitsTitle, tileStoredRow, tileTitle } from './session-tile'
 
 const STORED = 'tg-chat-1'
 const TITLE = 'Debug the office sensor'
@@ -42,7 +43,9 @@ describe('tileStoredRow resolves across every sidebar slice', () => {
     $sessions.set([])
     $cronSessions.set([])
     $messagingSessions.set([])
+    $unlistedSessionOwnerRows.set([])
     $projectTree.set([])
+    setPortalPreferred(false)
   })
 
   it('resolves a local recents row', () => {
@@ -73,5 +76,26 @@ describe('tileStoredRow resolves across every sidebar slice', () => {
     $messagingSessions.set([row({ id: 'someone-else' })])
 
     expect(tileStoredRow(STORED)).toBeUndefined()
+  })
+
+  it('names an unlisted tab from the Portal draft copy, not the classic placeholder', () => {
+    setPortalPreferred(true)
+
+    expect(tileTitle('no-row-yet')).toBe('Untitled chat')
+  })
+
+  it('keeps a hidden unlisted Bot Chat tile named by its real title', () => {
+    const hidden = row({ hidden: true })
+    $unlistedSessionOwnerRows.set([hidden])
+
+    expect(tileAwaitsTitle(hidden)).toBe(false)
+    expect(tileTitle(STORED)).toBe(TITLE)
+  })
+
+  it('still treats a blank unlisted stub as an unsent draft', () => {
+    const stub = row({ title: null })
+    $unlistedSessionOwnerRows.set([stub])
+
+    expect(tileAwaitsTitle(stub)).toBe(true)
   })
 })

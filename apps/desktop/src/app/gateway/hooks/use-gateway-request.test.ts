@@ -56,6 +56,7 @@ vi.mock('@/hermes', async importOriginal => {
 // out on a loaded runner.
 import '@/store/session-states'
 
+import { USER_STOP } from '@/api/pending-stops'
 import type * as HermesModule from '@/hermes'
 import type { HermesGateway } from '@/hermes'
 import {
@@ -284,6 +285,26 @@ describe('useGatewayRequest', () => {
     expect(primary.request).toHaveBeenCalledTimes(2)
   })
 
+  // The client keys a Stop's captured run by its params object, so a copy would re-read the generation.
+  it("re-sends a person's Stop cut off by a dropped socket with the identical params object", async () => {
+    const primary = makePrimaryGateway()
+    primary.request.mockRejectedValueOnce(new Error('connection closed')).mockResolvedValueOnce({ ok: true })
+
+    setPrimaryGateway(primary as unknown as HermesGateway, 'default')
+    $gateway.set(primary as unknown as HermesGateway)
+    $gatewayState.set('open')
+
+    const { result } = renderHook(() => useGatewayRequest())
+    result.current.gatewayRef.current = null
+
+    await act(async () => {
+      await result.current.requestGateway('session.interrupt', { session_id: 's1', [USER_STOP]: true })
+    })
+
+    expect(primary.request).toHaveBeenCalledTimes(2)
+    expect(primary.request.mock.calls[1][1]).toBe(primary.request.mock.calls[0][1])
+  })
+
   it('reconnects when gateway state is stale-open but the registered socket is closed', async () => {
     const desktop = installPrimaryDesktop('oauth')
     const primary = makePrimaryGateway()
@@ -328,7 +349,7 @@ describe('useGatewayRequest', () => {
     expect(desktop.getConnectionFor).toHaveBeenCalledTimes(2)
     expect(desktop.getConnectionFor).toHaveBeenCalledWith({ connectionId: 'ssh-source', profile: 'research' })
     expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledTimes(2)
-    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'ssh-source', profile: 'research' })
+    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-source', profile: 'research' }))
     expect(desktop.getConnection).not.toHaveBeenCalled()
     expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
     expect(gateway.connect).toHaveBeenLastCalledWith(expect.stringContaining('ticket=fresh-2'))
@@ -1011,5 +1032,22 @@ describe('a write the old backend already received, cut off during a planned tra
     })
 
     expect(unplanned.ran).toEqual({ after: [], before: ['pet.generate'] })
+  })
+
+  it.each([
+    'Hermes gateway connection closed (code 4513: gateway_unavailable: starting)',
+    'Hermes gateway connection closed (code 4514: gateway_lost)',
+    'Hermes gateway connection closed before protocol readiness (code 4513: gateway_unavailable: dial_failed)'
+  ])('still classifies relay close error as a retryable transport error: %s', async relayCut => {
+    const { ran } = twoBackends(relayCut)
+    $profileRemoteOverrides.set({})
+
+    const { result } = renderHook(() => useGatewayRequest())
+
+    await act(async () => {
+      await expect(result.current.requestGateway('session.resume', { session_id: 's1' })).resolves.toEqual({ ok: true })
+    })
+
+    expect(ran).toEqual({ before: ['session.resume'], after: ['session.resume'] })
   })
 })

@@ -13,7 +13,36 @@ import threading
 import time
 from types import SimpleNamespace
 
-from agent.subagents.batch import _Batch, _execute_and_aggregate
+import pytest
+
+from agent.subagents import registry
+from agent.subagents.batch import _Batch, _dispatched_payload, _execute_and_aggregate
+from agent.subagents.live_log import create_live_transcripts
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_docker_live_transcript_visibility(monkeypatch, tmp_path, persistent):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", str(persistent))
+    monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: None)
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
+    batch = _batch(None)
+    batch.live_deleg_id, batch.live_writers, batch.live_paths = create_live_transcripts(batch.task_list, home=tmp_path)
+    assert batch.live_deleg_id and batch.live_writers[0] and batch.live_writers[0].path
+    child = batch.children[0][2]
+    child._live_transcript_path = batch.live_paths[0]
+    record = {"owner_agent_session_id": "parent", "agent": child, "subagent_id": "child"}
+    monkeypatch.setattr(registry, "_active_subagents", {"child": record})
+    listed = registry._list_payload(batch.parent_agent)["subagents"][0]
+    dispatched = _dispatched_payload(batch, [(batch, batch.live_deleg_id)])
+    completed = _execute_and_aggregate(batch)
+    assert batch.live_writers[0].path.is_file()
+    assert bool(dispatched.get("live_transcripts_hint")) == persistent
+    assert bool(dispatched.get("live_transcripts")) == persistent
+    assert bool(listed.get("live_transcript")) == persistent
+    assert bool(completed.get("live_transcripts")) == persistent
+    assert bool(completed["results"][0].get("live_transcript")) == persistent
 
 
 class _CompletingChild:

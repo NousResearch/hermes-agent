@@ -65,6 +65,28 @@ def test_openai_runtime_codex_app_server_survives_the_openai_to_custom_alias_exp
     assert resolved["api_mode"] == "codex_app_server"
 
 
+@pytest.mark.parametrize(("openai_base_url", "priority"), [
+    ("", {"service_tier": "priority"}),  # OpenAI's own host: the tier is sent
+    ("https://gateway.example/v1", None),  # a proxy never receives it
+])
+def test_openai_alias_runtime_gets_fast_only_on_openais_host(monkeypatch, openai_base_url, priority):
+    """``provider: openai`` stays the anonymous ``custom`` runtime (its credentials and identity are
+    the alias path's), yet the tier the turn builds from that runtime reaches OpenAI's own host."""
+    from hermes_cli.models import resolve_fast_mode_overrides
+    monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "openai", "default": "gpt-5.4"})
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    if openai_base_url:
+        monkeypatch.setenv("OPENAI_BASE_URL", openai_base_url)
+    else:
+        monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    runtime = rp.resolve_runtime_provider(requested="openai")
+
+    assert (runtime["provider"], runtime["requested_provider"]) == ("custom", "custom")
+    assert resolve_fast_mode_overrides("gpt-5.4", provider=runtime["provider"], base_url=runtime["base_url"],
+                                       tier="priority") == priority
+
+
 # ── #116055: ``provider: openai`` means the same thing on both auxiliary paths ──────────────────
 
 def test_openai_alias_resolves_identically_on_runtime_and_aux_client_paths(monkeypatch):

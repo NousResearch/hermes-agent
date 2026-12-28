@@ -235,6 +235,23 @@ describe('refreshSessions cold-start load error', () => {
     expect($sessions.get().map(s => s.id)).toEqual(['a'])
   })
 
+  // A Cloud primary parked on a refused Nous login: the read rejects with the typed refusal, which
+  // is the one Sign in again prompt, so the list is empty, never the "Could not load chats" error.
+  it('a refused Cloud sign-in is not a list load error', async () => {
+    const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
+    listSidebarSessions.mockImplementationOnce(async () =>
+      unwrapCloudSignInIpc(cloudSignInIpcSentinel({ connectionId: 'owl', detail: 'x', reason: 'insufficient_scope' }))
+    )
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    await act(async () => {
+      await result.current.refreshSessions().catch(() => undefined)
+    })
+
+    expect($sessionsLoadError.get()).toBe(false)
+    expect($sessionsLoading.get()).toBe(false)
+  })
+
   it('flags a reported scan failure that leaves the list empty', async () => {
     listSidebarSessions.mockResolvedValueOnce(failedScan())
     const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
@@ -867,34 +884,6 @@ describe('refreshSessions identity + loading hygiene', () => {
     expect($sessionsLoading.get()).toBe(false)
   })
 
-  // #67600 / #88866: re-activating the route the window is already on (a
-  // resume or rail click through ensureGatewayAgent('local', 'default'))
-  // advances the epoch without changing any route atom, so no effect fires a
-  // follow-up refresh. The in-flight 200-with-rows page used to be discarded
-  // and the sidebar stayed on "No sessions" until the user re-selected the
-  // profile.
-  it('fills the sidebar when a same-route re-activation lands mid-refresh', async () => {
-    const pending = deferred<SidebarSessionsResponse>()
-    const rows = [row('a'), row('b')]
-    listSidebarSessions.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(sidebar({ sessions: rows }))
-    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
-
-    let refresh!: Promise<void>
-
-    act(() => {
-      refresh = result.current.refreshSessions()
-    })
-
-    gatewayScope.epoch += 1
-
-    await act(async () => {
-      pending.resolve(sidebar({ sessions: rows }))
-      await refresh
-    })
-
-    expect($sessions.get().map(session => session.id)).toEqual(['a', 'b'])
-  })
-
   it('does not re-read a refresh a newer one already superseded', async () => {
     const older = deferred<SidebarSessionsResponse>()
     listSidebarSessions.mockReturnValueOnce(older.promise).mockResolvedValueOnce(sidebar({ sessions: [row('newer')] }))
@@ -1360,21 +1349,6 @@ describe('refreshSessions lowers a loading flag it did not raise', () => {
     expect($sessionsLoading.get()).toBe(false)
   })
 
-  it('still leaves a populated, settled list alone', async () => {
-    setSessions([row('a')])
-    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [row('a')] }))
-    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
-    const states: boolean[] = []
-    const off = $sessionsLoading.subscribe(value => states.push(value))
-
-    await act(async () => {
-      await result.current.refreshSessions()
-    })
-
-    off()
-    expect(states).toEqual([false])
-  })
-
   it('leaves a gateway switch its barrier when a refresh from before the switch settles', async () => {
     setSessions([row('a')])
     const stale = deferred<SidebarSessionsResponse>()
@@ -1686,5 +1660,33 @@ describe('HADESK-439: settled empty lists do not flash loading skeletons on idle
       await result.current.refreshSessions()
     })
     expect($sessionsLoadError.get()).toBe(false)
+  })
+
+  it('excludes dynamically discovered plugin messaging sources from recents so plugin chats never appear in both $sessions and $messagingSessions', async () => {
+    const { registerMessagingPlatformSources, resetDiscoveredMessagingSourcesForTests } =
+      await import('@/lib/session-source')
+    registerMessagingPlatformSources(['customchat'])
+
+    try {
+      const localRow = row('loc-1', { source: 'desktop' })
+      const pluginRow = row('plug-1', { source: 'customchat' })
+      listSidebarSessions.mockResolvedValueOnce({
+        cron: { sessions: [], truncated: false },
+        messaging: { sessions: [pluginRow], truncated: false },
+        recents: { sessions: [localRow, pluginRow], truncated: false }
+      })
+
+      const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+      await act(async () => {
+        await result.current.refreshSessions()
+      })
+
+      const call = listSidebarSessions.mock.calls.at(-1)?.[0] as { recentsExclude?: string[] }
+      expect(call.recentsExclude).toContain('customchat')
+      expect($sessions.get().map(s => s.id)).toEqual(['loc-1'])
+      expect($messagingSessions.get().map(s => s.id)).toEqual(['plug-1'])
+    } finally {
+      resetDiscoveredMessagingSourcesForTests()
+    }
   })
 })

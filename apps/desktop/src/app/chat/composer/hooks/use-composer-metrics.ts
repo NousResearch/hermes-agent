@@ -26,6 +26,7 @@ interface UseComposerMetricsArgs {
   composerSurfaceRef: RefObject<HTMLDivElement | null>
   editorRef: RefObject<HTMLDivElement | null>
   poppedOut: boolean
+  sessionKey?: null | string
 }
 
 /** Every width-driven collapse stage, resolved from the composer's own width. */
@@ -96,11 +97,15 @@ export function useComposerMetrics({
   composerRef,
   composerSurfaceRef,
   editorRef,
-  poppedOut
+  poppedOut,
+  sessionKey
 }: UseComposerMetricsArgs): UseComposerMetricsResult {
   const [expanded, setExpanded] = useState(false)
   const [fit, setFit] = useState<ComposerFit>(ROOMY)
 
+  useEffect(() => {
+    setExpanded(false)
+  }, [sessionKey])
   // Edge signals, not the live text: these only re-render when emptiness / the
   // presence of a non-trailing newline actually flips, so typing within a line
   // costs nothing here.

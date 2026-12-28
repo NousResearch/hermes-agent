@@ -71,14 +71,14 @@ class _PermanentError(Exception):
     """An error type no recovery path classifies as retryable-local."""
 
 
-def _make_local_frame_raiser():
-    """Compile a raiser whose frame filename lives in a local-processing
-    module, so the production traceback classifier (#66267) sees it as a
-    deterministic local bug — without mocking away the classifier itself."""
-    namespace = {}
+def _make_local_frame_raiser(filename: str = "/agent/agent_runtime_helpers.py", module_name: str | None = None):
+    """Compile a raiser whose frame lives in the requested module/filename, so the
+    production traceback classifier (#66267) exercises real frame inspection without
+    mocking away the classifier itself."""
+    namespace = {"__name__": module_name} if module_name else {}
     code = compile(
         "def _raise(exc):\n    raise exc\n",
-        filename="/agent/agent_runtime_helpers.py",
+        filename=filename,
         mode="exec",
     )
     exec(code, namespace)
@@ -203,3 +203,87 @@ class TestOuterErrorRetryBound:
         assert result["turn_exit_reason"].startswith(
             "error_near_max_iterations"
         ), f"legacy near-limit path must govern: {result['turn_exit_reason']}"
+
+    def test_session_rules_turns_local_bug_exits_immediately(self, loop_agent):
+        """A deterministic bug in session_rules.turns (formerly agent.message_content)
+        must stop on the first call instead of burning up to 8 paid API retries."""
+        import session_rules.turns as turns_mod
+
+        raiser = _make_local_frame_raiser(turns_mod.__file__, module_name="session_rules.turns")
+        boom = TypeError("unexpected content block in session_rules.turns")
+
+        with (
+            patch.object(
+                turns_mod,
+                "_starts_with_summary_prefix",
+                side_effect=lambda *a, **k: raiser(boom),
+            ),
+            patch.object(loop_agent, "_persist_session"),
+            patch.object(loop_agent, "_save_trajectory"),
+            patch.object(loop_agent, "_cleanup_task_resources"),
+        ):
+            result = loop_agent.run_conversation("hello")
+
+        assert result["turn_exit_reason"].startswith("local_processing_error"), (
+            f"unexpected exit reason: {result['turn_exit_reason']}"
+        )
+        assert result["api_calls"] == 1
+        assert result["failed"] is False
+
+    def test_unrelated_turns_module_does_not_misclassify_as_local(self, loop_agent):
+        """Qualified module matching must not treat an unrelated */turns.py frame
+        as session_rules.turns."""
+        raiser = _make_local_frame_raiser("/third_party/turns.py", module_name="third_party.turns")
+        boom = _PermanentError("unrelated turns module failure")
+
+        with (
+            patch.object(
+                loop_agent,
+                "_strip_think_blocks",
+                side_effect=lambda text: raiser(boom),
+            ),
+            patch.object(loop_agent, "_persist_session"),
+            patch.object(loop_agent, "_save_trajectory"),
+            patch.object(loop_agent, "_cleanup_task_resources"),
+        ):
+            result = loop_agent.run_conversation("hello")
+
+        assert result["turn_exit_reason"].startswith("repeated_outer_errors"), (
+            f"unexpected exit reason: {result['turn_exit_reason']}"
+        )
+        assert result["api_calls"] == 8
+        assert result["failed"] is True
+
+    def test_remote_transport_error_retries_without_outer_handler(self, loop_agent):
+        """Legitimate transient transport errors from create() are retried in the
+        inner API retry loop and complete without tripping handle_outer_loop_error."""
+        import httpx
+        from tests.agent.test_run_agent import _mock_response
+
+        attempts = {"count": 0}
+
+        def flaky_create(*a, **k):
+            attempts["count"] += 1
+            if attempts["count"] <= 2:
+                raise httpx.ConnectError("transient transport drop")
+            return _mock_response(content="recovered", finish_reason="stop")
+
+        loop_agent.client.chat.completions.create.side_effect = flaky_create
+
+        with (
+            patch("time.sleep"),
+            patch(
+                "agent.conversation_loop.handle_outer_loop_error",
+                autospec=True,
+                side_effect=AssertionError("outer handler must not fire"),
+            ),
+            patch.object(loop_agent, "_persist_session"),
+            patch.object(loop_agent, "_save_trajectory"),
+            patch.object(loop_agent, "_cleanup_task_resources"),
+        ):
+            result = loop_agent.run_conversation("hello")
+
+        assert attempts["count"] == 3
+        assert result["completed"] is True
+        assert result["failed"] is False
+        assert result["turn_exit_reason"].startswith("text_response")

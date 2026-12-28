@@ -1,4 +1,6 @@
+import { isAuthRejectionError } from './backend-health'
 import type { GatewayEndpoint } from './gateway-endpoint'
+import { isLightVariant } from './install-stamp'
 
 interface ResolvedPrimaryRemote {
   authMode?: 'native' | 'oauth' | 'token'
@@ -162,20 +164,33 @@ export async function connectPrimaryRemote<State extends object>(
 
   // Explicit routes and per-profile remote aliases are intent, not stale
   // workspace memory. A failed/unsupported listing is not proof of deletion.
-  if (
+  const restore =
     options.restoreRememberedProfile() &&
     options.profile !== 'default' &&
     ['settings', 'env', 'registry'].includes(remote.source || '') &&
     !remote.ssh?.remoteProfile
-  ) {
+
+  // Health and status may both be public. On Light, surface rejection of a
+  // saved bearer before the renderer can enter its first-run loading state.
+  const verifyToken = isLightVariant() && (remote.authMode ?? 'token') === 'token' && Boolean(remote.token)
+
+  if (restore || verifyToken) {
     const [listing, status] = await Promise.all([
-      options.readProfiles(remote).catch(() => null),
-      options.readStatus?.(remote).catch(() => null) ?? null
+      options.readProfiles(remote).catch(error => {
+        if (verifyToken && isAuthRejectionError(error)) {
+          throw Object.assign(new Error('The remote Hermes gateway rejected access. Check the session token and permissions.'), {
+            isReauthRequired: true
+          })
+        }
+
+        return null
+      }),
+      restore ? options.readStatus?.(remote).catch(() => null) : null
     ])
 
     options.signal?.throwIfAborted()
     options.assertCurrentAttempt()
-    const profiles = installedProfiles(listing)
+    const profiles = restore ? installedProfiles(listing) : null
 
     const target =
       profiles &&

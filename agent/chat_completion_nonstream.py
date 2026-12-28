@@ -20,6 +20,7 @@ class _NonStreamRequest:
         # boundaries but this daemon worker can outlive the turn, so it must know THIS
         # request was force-closed and not surface the transport error as a bug (#6600).
         self.cancelled = False
+        self.retired = False
         # Codex retirement token: the worker checks ``agent._active_codex_stream_request_token``
         # to know it still owns the turn; a watchdog kill clears it so a worker still
         # draining SSE raises instead of returning partial output as "completed"
@@ -55,6 +56,11 @@ class _NonStreamRequest:
         if getattr(self.agent, "_active_codex_stream_request_token", None) is self.codex_token:
             self.agent._active_codex_stream_request_token = None
 
+    def _check_not_retired(self) -> None:
+        if self.cancelled or self.retired:
+            self.clients.close_once("retired_before_dispatch")
+            raise TimeoutError("Non-streaming request timed out: retired before provider send")
+
     def _make_client(self, reason: str, kind: str = "openai"):
         # Per-request clients are registered with the abort machinery so the watchdogs
         # force-close the worker's connection, never the shared client (#67142).
@@ -62,7 +68,9 @@ class _NonStreamRequest:
             client = self.agent._create_request_anthropic_client(reason=reason)
         else:
             client = self.agent._create_request_openai_client(reason=reason, api_kwargs=self.api_kwargs)
-        return self.clients.set_client(client, kind=kind)
+        registered = self.clients.set_client(client, kind=kind)
+        self._check_not_retired()
+        return registered
 
     def _call(self):
         watchdog_state_var = watchdog_context_token = None
@@ -74,7 +82,11 @@ class _NonStreamRequest:
                 watchdog_state_var = _codex_watchdog_state_var
                 watchdog_context_token = watchdog_state_var.set(self.codex_watchdog_state)
             self.result["response"] = h._dispatch_nonstreaming_api_request(
-                self.agent, self.api_kwargs, make_client=self._make_client)
+                self.agent,
+                self.api_kwargs,
+                make_client=self._make_client,
+                check_retired=self._check_not_retired,
+            )
         except Exception as e:
             # Our own force-close caused this error: swallow it, the main
             # thread raises InterruptedError (#6600). Retirement logs at info
@@ -105,6 +117,7 @@ class _NonStreamRequest:
         """Watchdog/interrupt kill: abort the request client (kind-aware, #67142)
         and retire the codex token; the worker sees its own forced close via
         the cancel flags."""
+        self.retired = True
         with h.contextlib.suppress(Exception):
             self.clients.close_once(reason)
         self._retire_codex_request_token()

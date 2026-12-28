@@ -44,6 +44,10 @@ vi.mock('../shell/hooks/use-statusbar-items', () => ({
   useStatusbarItems: () => ({ leftStatusbarItems: [], statusbarItems: [] })
 }))
 vi.mock('../shell/statusbar-controls', () => ({ StatusbarControls: () => null }))
+vi.mock('../shell/approval-owner', () => ({
+  useApprovalOwnerSync: () => {},
+  useFocusedApprovalOwner: () => ({ connectionId: 'local', profile: 'default' })
+}))
 vi.mock('./latest-actions', () => ({ latestChatActions: () => ({}), latestSidebarActions: () => ({}) }))
 vi.mock('./panes', () => ({ setStatusbarItemGroup: vi.fn(), useStatusbarContributions: () => [] }))
 vi.mock('../shell/model-menu-panel', () => ({ ModelMenuPanel: () => null }))
@@ -83,9 +87,14 @@ describe('ChatRoutesSurface late-registered plugin routes', () => {
 
     // The late registration must reach the route table and win over the
     // `:sessionId` dynamic route.
-    expect(screen.getByTestId('late-page')).toBeTruthy()
+    const latePage = screen.getByTestId('late-page')
+    expect(latePage).toBeTruthy()
+    // Contributed plugin pages mount inside a [data-plugin-page] shell with a relative inner host
+    // so Windows/Linux caption controls clear both flow headers and position:absolute top-right pills.
+    const pluginFrame = latePage.closest('[data-plugin-page]')
+    expect(pluginFrame).toBeTruthy()
+    expect(latePage.parentElement?.className).toContain('relative')
     expect(screen.queryByTestId('chat-view')).toBeNull()
-
     act(() => dispose())
   })
 })

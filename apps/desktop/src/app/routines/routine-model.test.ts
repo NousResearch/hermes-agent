@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import type { CronJob, SessionInfo } from '@/hermes'
+import type { CronJob, CronRunRow } from '@/hermes'
 
 import {
   deliveryTargets,
   filterRoutines,
   groupRoutines,
   neighbourInList,
+  nextRunIsExternal,
   outputRunStatus,
   remembersLastRun,
   routineGroup,
@@ -55,6 +56,36 @@ describe('needs attention', () => {
 
   it('never calls a paused routine overdue', () => {
     expect(routineIssue(job({ next_run_at: '2026-11-01T00:00:00Z', state: 'paused' }), NOW)).toBeNull()
+  })
+})
+
+describe('a routine configured to use an external scheduler', () => {
+  const external = (patch: Partial<CronJob> = {}) => job({ external_scheduler: true, ...patch })
+
+  it('has its own neutral group, stays On, and gives way to a failure or a pause', () => {
+    expect([routineGroup(external(), NOW), routineStatus(external(), false, NOW)]).toEqual(['external', 'on'])
+    expect(routineIssue(external(), NOW)).toBeNull()
+    expect(routineGroup(external({ latest_execution: failedRun }), NOW)).toBe('attention')
+    expect(routineGroup(external({ state: 'paused' }), NOW)).toBe('paused')
+  })
+
+  it('explains the next run in every state that has one, and never without one', () => {
+    const states: Partial<CronJob>[] = [{}, { latest_execution: failedRun }, { next_run_at: '2026-11-12T08:00:00Z' }]
+    expect(states.map(patch => nextRunIsExternal(external(patch)))).toEqual([true, true, true])
+
+    const without: Partial<CronJob>[] = [
+      { next_run_at: null },
+      { latest_execution: failedRun, next_run_at: null },
+      { state: 'paused' },
+      { enabled: false, state: null },
+      { latest_execution: failedRun, state: 'completed' },
+      { external_scheduler: false }
+    ]
+    expect(without.map(patch => nextRunIsExternal(external(patch)))).toEqual(without.map(() => false))
+  })
+
+  it('leaves the built-in scheduler and older backends on Scheduled', () => {
+    expect([job({}), job({ external_scheduler: false })].map(record => routineGroup(record, NOW))).toEqual(['scheduled', 'scheduled'])
   })
 })
 
@@ -135,7 +166,7 @@ describe('run limit', () => {
 })
 
 describe('run chips', () => {
-  const run = (patch: Partial<SessionInfo>) => ({ ended_at: 10, id: 'r', source: 'cron', ...patch }) as SessionInfo
+  const run = (patch: Partial<CronRunRow>) => ({ ended_at: 10, id: 'r', source: 'cron', ...patch }) as CronRunRow
 
   it('shows a live run as running and the newest attempt’s recorded outcome, never a guessed success', () => {
     const subject = job({ latest_execution: { delivery_outcome: 'failed', id: 'exec-2', status: 'completed' } })
@@ -147,6 +178,53 @@ describe('run chips', () => {
     )
     expect(runChip(run({ cron_execution_id: 'exec-1' }), subject)).toBeNull()
     expect(runChip(run({}), job({}))).toBeNull()
+  })
+
+  it('uses each older run’s matched outcome instead of the newest attempt or a status-shaped chat title', () => {
+    const subject = job({ latest_execution: { id: 'exec-new', status: 'completed' } })
+
+    expect(
+      runChip(
+        run({
+          cron_execution_id: 'exec-old-failed',
+          execution_outcome: { status: 'failed' },
+          title: 'COMPLETED · a misleading chat title'
+        }),
+        subject
+      )
+    ).toBe('failed')
+    expect(
+      runChip(
+        run({
+          cron_execution_id: 'exec-old-delivery',
+          execution_outcome: { delivery_outcome: 'failed', status: 'completed' },
+          title: 'Older chat'
+        }),
+        subject
+      )
+    ).toBe('delivery')
+    expect(
+      runChip(
+        run({
+          cron_execution_id: 'exec-old-completed',
+          execution_outcome: { status: 'completed' },
+          title: 'Older successful chat'
+        }),
+        subject
+      )
+    ).toBe('succeeded')
+  })
+
+  it('keeps a same-attempt delivery failure when either the row or the job refreshed first', () => {
+    const queued = { delivery_outcome: 'queued', status: 'completed' }
+    const failed = { delivery_outcome: 'failed', status: 'completed' }
+    const chip = (outcome: typeof queued, latest: NonNullable<CronJob['latest_execution']>) =>
+      runChip(run({ cron_execution_id: 'exec-1', execution_outcome: outcome }), job({ latest_execution: latest }))
+
+    expect(chip(queued, { ...failed, id: 'exec-1' })).toBe('delivery')
+    expect(chip(failed, { ...queued, id: 'exec-1' })).toBe('delivery')
+    expect(chip(failed, { id: 'exec-1', status: 'running' })).toBe('delivery')
+    expect(chip(queued, { ...failed, id: 'exec-2' })).toBe('succeeded')
   })
 
   it('reads the status the backend titled a session-less run with', () => {
@@ -189,11 +267,5 @@ describe('run chips', () => {
     }
 
     expect(runChip(run({ title: 'Weekly report · draft' }), job({}))).toBeNull()
-  })
-
-  it('reads an older session row the backend retitled, not just the newest execution', () => {
-    const older = run({ title: 'CANCELLED · Stopped by the user' })
-
-    expect(runChip(older, job({ latest_execution: { id: 'exec-new', status: 'failed' } }))).toBe('stopped')
   })
 })

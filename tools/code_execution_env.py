@@ -239,7 +239,7 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     # script's ``subprocess.run(["uv", ...])`` dies with FileNotFoundError. Appended, not
     # prepended — the same completion the terminal subshell gets, so user entries keep
     # precedence. POSIX-only by construction: the helper is a Windows no-op passthrough.
-    from tools.environments.local import _append_missing_sane_path_entries
+    from terminal_backends.local import _append_missing_sane_path_entries  # health: allow PLC0415 -- the terminal stack is slow to import and only a spawn needs it
 
     child_env["PATH"] = _append_missing_sane_path_entries(child_env.get("PATH", ""))
     return child_env

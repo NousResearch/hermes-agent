@@ -114,10 +114,15 @@ export function boundRetainedTranscript(
     return NOTHING_RELEASED
   }
 
-  // Nothing in flight may be released: a `pending` row has no backend row yet,
-  // so it cannot be fetched back and dropping it would lose content outright.
-  for (let i = 0; i < boundary; i += 1) {
-    if (messages[i].pending) {
+  // A rowId-less redirect may be followed by durable tool work even when it
+  // is not pending. Cutting at that redirect could lose its virtual zero-span
+  // assistant fragment as well, so retain the entire run until acknowledged.
+  for (let i = 0; i <= boundary; i += 1) {
+    if (messages[i].role === 'user' && messages[i].rowId === undefined) {
+      return NOTHING_RELEASED
+    }
+
+    if (i < boundary && messages[i].pending) {
       return NOTHING_RELEASED
     }
   }

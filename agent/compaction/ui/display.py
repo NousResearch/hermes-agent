@@ -24,12 +24,13 @@ import sys
 import threading
 import uuid
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 
 if TYPE_CHECKING:
     from agent import relay_runtime
     from agent.codex_responses_adapter import NativeReplayRoute
+    from agent.compaction.facts import CompactionEvent, CompactionOutcome, ContextSnapshot, OutcomeKind
 
 
 # Old paths a process that started before the update may have loaded each folded stateful module under.
@@ -1116,6 +1117,74 @@ def summarize_manual_compression(
         "token_line": token_line,
         "note": note,
     }
+
+
+# --- typed downstream facts ---------------------------------------------------------------------------
+# Surfaces format ``agent.compaction.facts`` values built here from the records above, never raw record keys
+# or status wording. A guard refusal waits for a later turn and an abort is a candidate the compressor chose
+# not to commit: neither is an error.
+
+_OUTCOME_KIND_BY_RECORD: dict[Any, OutcomeKind] = {
+    "committed": "committed", "blocked": "deferred", "skipped": "skipped", "aborted": "skipped",
+}
+# Failure classes a retry of the same request cannot fix.
+_FATAL_FAILURE_CLASSES = frozenset({"summary_auth_failure", "empty_transcript"})
+
+
+def compaction_outcome_notice(outcome: CompactionOutcome) -> str:
+    """The one-line notice for ``outcome``. Only a ``failed_*`` outcome is framed as a failure."""
+    reason = f" ({outcome.reason})" if outcome.reason else ""
+    if outcome.kind == "committed":
+        return f"Compressed{reason}: ~{outcome.before_tokens:,} → ~{outcome.after_tokens:,} tokens"
+    if outcome.kind == "deferred":
+        return f"Compression deferred{reason}: the conversation continues unchanged."
+    if outcome.kind == "skipped":
+        return f"Compression skipped{reason}: no messages were removed."
+    retry = "Run /new to start a fresh session." if outcome.kind == "failed_fatal" else "Run /compress to retry."
+    return f"⚠ Compression failed{reason}. No messages were dropped. {retry}"
+
+
+def compaction_outcome(payload: dict[str, Any]) -> CompactionOutcome:
+    """The typed outcome of one ``hermes.compaction`` record (``attempt_payload`` and siblings), with its notice."""
+    from agent.compaction.facts import CompactionOutcome
+
+    failure = payload.get("failure_class")
+    failure = failure if isinstance(failure, str) and failure not in ("", "none") else ""
+    kind = _OUTCOME_KIND_BY_RECORD.get(payload.get("outcome")) or (
+        "failed_fatal" if failure in _FATAL_FAILURE_CLASSES else "failed_transient")
+    trigger = payload.get("trigger")
+    reason = (trigger if isinstance(trigger, str) else "") if kind == "committed" else failure
+    outcome = CompactionOutcome.of(
+        kind, reason=reason, before_tokens=_int(payload.get("tokens_before")) or 0,
+        after_tokens=_int(payload.get("tokens_after")) or 0,
+        compression_count=_int(payload.get("compression_count")) or 0,
+    )
+    return replace(outcome, display_notice=compaction_outcome_notice(outcome))
+
+
+def compaction_event(outcome: CompactionOutcome, *, mode: str, timestamp: float) -> CompactionEvent:
+    """The terminal lifecycle edge that reports ``outcome``."""
+    from agent.compaction.facts import CompactionEvent
+
+    return CompactionEvent(outcome.event_kind, mode, outcome.reason, outcome.before_tokens, outcome.after_tokens,
+                           timestamp)
+
+
+def context_snapshot(compressor: Any) -> ContextSnapshot | None:
+    """The typed occupancy reading of ``compressor`` (the figures ``context_usage_fields`` shows, plus the
+    trigger threshold, compression count and engine name); ``None`` without a reading or a window."""
+    from agent.compaction.facts import ContextSnapshot
+
+    used = display_prompt_tokens(compressor)
+    window = _int(getattr(compressor, "context_length", 0)) or 0
+    if not used or window <= 0:
+        return None
+    return ContextSnapshot(
+        prompt_tokens=used, context_window=window,
+        threshold_tokens=_int(getattr(compressor, "threshold_tokens", 0)) or 0, usage_ratio=used / window,
+        compression_count=_int(getattr(compressor, "compression_count", 0)) or 0,
+        strategy=str(getattr(compressor, "name", "") or ""),
+    )
 
 
 # --- agent_init_compression_notice --------------------------------------------------------------------

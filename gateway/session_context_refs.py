@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 
 from gateway.config import Platform
+from gateway.cwd_placeholder import CWD_PLACEHOLDERS
 
 logger = logging.getLogger(__name__)
 
@@ -33,17 +34,36 @@ async def expand_references(text, *, cwd, context_length, plugins=True, own_home
     return (result.message if result.expanded else text), None
 
 
-def _inbound_cwd(runner, source):
-    from gateway.session_policy import policy_for_source
+def _terminal_env(name, default):
     try:
         from terminal_backends.terminal_scope import terminal_env
     except ImportError:
         terminal_env = os.environ.get
+    return terminal_env(name, default)
+
+
+def _sandboxed():
+    return _terminal_env("TERMINAL_ENV", "local").strip().lower() not in ("", "local")
+
+
+def _inbound_cwd(runner, source):
+    from gateway.session_policy import policy_for_source
     # A local session's references resolve in ITS workspace: this runs before the turn binds
     # the policy scope, so TERMINAL_CWD is still the daemon's own.
     if (policy := policy_for_source(runner, source)) is not None:
         return policy.cwd
-    return terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
+    if not _sandboxed():
+        return _terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
+    # A sandbox with no ``terminal.cwd`` starts in a folder of its own, which is no folder on this host.
+    cwd = _terminal_env("TERMINAL_CWD", ".")
+    return _no_host_folder() if cwd.strip() in CWD_PLACEHOLDERS else cwd
+
+
+def _no_host_folder():
+    """A root that holds nothing: this directory is never created. Files Hermes staged itself
+    (``agent.context_references._agent_staged_path``) still attach."""
+    from hermes_constants import get_hermes_home
+    return str(get_hermes_home() / ".no-workspace")
 
 
 async def inbound_references(runner, source, session_key, text):
@@ -55,6 +75,8 @@ async def inbound_references(runner, source, session_key, text):
         from hermes_constants import get_hermes_home
         from tools.session_search_tool import _cross_profile_reads_confined
         cwd = _inbound_cwd(runner, source)
+        if not cwd and _sandboxed():  # empty would resolve to the daemon's own working directory
+            cwd = _no_host_folder()
         own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
     except Exception as exc:

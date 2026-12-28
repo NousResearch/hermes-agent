@@ -1,0 +1,105 @@
+"""Which host folder a chat message's ``@`` references read when the terminal runs in a sandbox.
+
+Regression for #169914: with a non-local backend and no ``terminal.cwd`` the root fell back to the
+gateway user's home, whose files the sandboxed agent cannot see with its own tools.
+"""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agent.runtime_scope import bind_state, scope_for_profile
+from gateway.config import Platform
+from gateway.run import GatewayRunner
+from gateway.run_bootstrap import _start_gateway_resolve_terminal_cwd
+from gateway.session import SessionSource
+
+CHAT = SessionSource(platform=Platform.TELEGRAM, chat_id="123", user_id="123")
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    """The account home: a git checkout with one changed file, which is also the daemon's own cwd."""
+    home = tmp_path / "account"
+    (home / ".hermes").mkdir(parents=True)
+    (home / "notes.txt").write_text("HOME-FILE\n")
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(home), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+    git("init", "-q")
+    git("add", "notes.txt")
+    git("commit", "-qm", "x")
+    (home / "notes.txt").write_text("HOME-FILE changed\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    monkeypatch.delenv("MESSAGING_CWD", raising=False)
+    monkeypatch.chdir(home)
+    return home
+
+
+async def _expand(message):
+    async def context_length(_source, _session_key):
+        return 200_000
+    runner = object.__new__(GatewayRunner)
+    runner._inbound_model_context_length = context_length
+    expanded = await runner._expand_inbound_context_references(CHAT, "key", message)
+    assert expanded is not None
+    return expanded
+
+
+REFERENCES = ["@file:~/notes.txt", "@file:notes.txt", "@folder:.", "@folder:~", "@diff", "@git:1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["docker", "ssh"])
+async def test_a_sandboxed_gateway_without_a_cwd_attaches_nothing_from_the_host_home(host, monkeypatch, backend):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    _start_gateway_resolve_terminal_cwd()
+    for reference in REFERENCES:
+        text = await _expand(reference)
+        assert "Attached Context" not in text and "Context Warnings" in text, reference
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cwd_config, dotenv", [
+    ("", ""), ("  cwd: .\n", ""), ("  cwd: ''\n", ""), ("", "TERMINAL_CWD=.\n"),
+], ids=["unset", "placeholder", "empty", "env-placeholder"])
+async def test_a_sandboxed_served_profile_without_a_cwd_attaches_nothing_from_the_host(host, cwd_config, dotenv):
+    profile = host / ".hermes" / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text(f"terminal:\n  backend: docker\n{cwd_config}")
+    (profile / ".env").write_text(dotenv)
+    with bind_state(scope_for_profile(profile), secrets={}):
+        for reference in REFERENCES:
+            text = await _expand(reference)
+            assert "Attached Context" not in text and "Context Warnings" in text, reference
+
+
+@pytest.mark.asyncio
+async def test_a_sandboxed_gateway_still_attaches_staged_files_and_its_configured_folder(host, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    staged = host / ".hermes" / "attachments" / "upload.txt"
+    staged.parent.mkdir()
+    staged.write_text("UPLOADED")
+    assert "UPLOADED" in await _expand(f"@file:{staged}")
+    project = host / "project"
+    project.mkdir()
+    (project / "readme.txt").write_text("PROJECT-FILE")
+    monkeypatch.setenv("TERMINAL_CWD", str(project))
+    assert "PROJECT-FILE" in await _expand("@file:readme.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend, cwd", [(None, None), ("", None), ("local", None), (" Local ", None), ("local", "")])
+async def test_the_local_backend_keeps_its_root(host, monkeypatch, backend, cwd):
+    if backend is None:
+        monkeypatch.delenv("TERMINAL_ENV", raising=False)
+    else:
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+    if cwd is not None:
+        monkeypatch.setenv("TERMINAL_CWD", cwd)
+    assert "HOME-FILE" in await _expand("@file:notes.txt")

@@ -75,7 +75,7 @@ import {
 } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { useMachineRowFactsOf } from '@/store/machine-status'
-import { notify, notifyError } from '@/store/notifications'
+import { notify, notifyError, readableError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
   $profileColors,
@@ -810,7 +810,7 @@ function EditSoulDialog({
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   // A failed read must not leave an empty editor to save over the file.
-  const [loadFailed, setLoadFailed] = useState(false)
+  const [loadError, setLoadError] = useState<null | string>(null)
 
   useEffect(() => {
     if (!profileName) {
@@ -819,7 +819,7 @@ function EditSoulDialog({
 
     let cancelled = false
     setLoading(true)
-    setLoadFailed(false)
+    setLoadError(null)
     setContent('')
     setOriginal('')
     setConflict(false)
@@ -835,8 +835,7 @@ function EditSoulDialog({
       })
       .catch(err => {
         if (!cancelled) {
-          setLoadFailed(true)
-          notifyError(err, p.failedLoadSoul)
+          setLoadError(readableError(err, p.failedLoadSoul).message)
         }
       })
       .finally(() => !cancelled && setLoading(false))
@@ -890,8 +889,15 @@ function EditSoulDialog({
           />
         )}
         <div className="h-80">
-          {loadFailed && <p className="text-xs text-destructive">{p.failedLoadSoul}</p>}
-          {!loading && !loadFailed && profileName && (
+          {loadError !== null && (
+            <div className="flex items-start gap-2 text-xs text-destructive" role="alert">
+              <span className="min-w-0 flex-1 wrap-anywhere">{loadError}</span>
+              <Button onClick={() => setReload(value => value + 1)} size="xs" variant="ghost">
+                {t.common.retry}
+              </Button>
+            </div>
+          )}
+          {!loading && loadError === null && profileName && (
             <CodeEditor
               filePath="SOUL.md"
               framed
@@ -907,7 +913,7 @@ function EditSoulDialog({
           <Button disabled={saving} onClick={onClose} type="button" variant="ghost">
             {t.common.cancel}
           </Button>
-          <Button disabled={saving || loading || loadFailed} onClick={() => void save()}>
+          <Button disabled={saving || loading || loadError !== null} onClick={() => void save()}>
             {saving ? p.saving : p.saveSoul}
           </Button>
         </DialogFooter>

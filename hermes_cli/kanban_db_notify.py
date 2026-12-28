@@ -252,6 +252,65 @@ def redacted_notify_sub(sub: dict, home_keys: set, homes_ok: bool) -> dict:
     }
 
 
+#: Rows a redacted subscription report returns before it marks ``truncated``:
+#: deterministic order, bounded payload, never a silent drop.
+NOTIFY_SUB_REPORT_CAP = 50
+
+
+def _gateway_home_rows() -> tuple[list[dict], bool]:
+    """``(platform, chat_id, thread_id, name)`` per configured home channel, sorted
+    by platform, plus whether the gateway config was readable at all."""
+    try:
+        from gateway.config import load_gateway_config
+        gw_cfg = load_gateway_config()
+    except Exception:  # health: allow BLE001 -- degradation boundary: an unreadable gateway config yields no home rows and marks ``matches_home`` unknown, never 500 the caller
+        return [], False
+    rows = [
+        {"platform": platform.value, "chat_id": pcfg.home_channel.chat_id,
+         "thread_id": pcfg.home_channel.thread_id or "", "name": pcfg.home_channel.name or "Home"}
+        for platform, pcfg in gw_cfg.platforms.items() if pcfg and pcfg.home_channel]
+    rows.sort(key=lambda r: r["platform"])
+    return rows, True
+
+
+def configured_home_channels() -> list[dict]:
+    """Every platform with a home_channel, from the live GatewayConfig (so env overlays
+    like ``TELEGRAM_HOME_CHANNEL`` are honored), sorted by platform."""
+    return _gateway_home_rows()[0]
+
+
+def _home_channel_keys() -> tuple[set[tuple[str, str, str]], bool]:
+    """Configured-home keys ``(platform, chat_id, thread_id)`` for ``matches_home``
+    comparisons, plus whether the gateway config was readable at all — ``False``
+    marks every ``matches_home`` unknown (``None``) and the report ``info_partial``
+    instead of silently reporting every sub as not-home."""
+    rows, ok = _gateway_home_rows()
+    return {(str(r["platform"]), str(r["chat_id"]), str(r["thread_id"])) for r in rows}, ok
+
+
+def notify_sub_report(conn: sqlite3.Connection, task_id: str, board: Optional[str]) -> dict:
+    """Every notification subscription for *task_id* as one bounded dashboard
+    payload: each row reduced by :func:`redacted_notify_sub` (destination ids and
+    metadata VALUES withheld), in deterministic order.
+
+    ``count`` is the rows returned and ``truncated`` marks overflow; ``info_partial``
+    covers the RETURNED rows — an unreadable gateway config marks every
+    ``matches_home`` unknown rather than a fabricated not-home. A malformed legacy
+    ``created_at`` passes through as stored text and sorts first.
+    """
+    subs = list_notify_subs(conn, task_id)
+    home_keys, homes_ok = _home_channel_keys()
+    subs.sort(key=lambda s: (str(s.get("platform") or ""), _safe_sub_epoch(s.get("created_at")),
+                             str(s.get("chat_id") or ""), str(s.get("thread_id") or "")))
+    rows = [redacted_notify_sub(s, home_keys, homes_ok) for s in subs[:NOTIFY_SUB_REPORT_CAP]]
+    return {
+        "task_id": task_id, "board": board, "count": len(rows),
+        "truncated": len(subs) > NOTIFY_SUB_REPORT_CAP,
+        "info_partial": not homes_ok or any(r["partial"] for r in rows),
+        "subscriptions": rows,
+    }
+
+
 def count_notify_subs(
     db_path: Optional[Path] = None,
     *,

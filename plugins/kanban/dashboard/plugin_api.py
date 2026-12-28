@@ -1251,22 +1251,6 @@ def get_config():
 # Each gateway platform has at most one "home" (chat_id, thread_id, name); a toggle-on writes
 # exactly the notify_subs row ``/kanban create`` would, so the gateway notifier needs no plumbing.
 
-def _configured_home_channels() -> list[dict]:
-    """Every platform with a home_channel, from the live GatewayConfig (so env overlays
-    like ``TELEGRAM_HOME_CHANNEL`` are honored), sorted by platform."""
-    try:
-        from gateway.config import load_gateway_config
-        gw_cfg = load_gateway_config()
-    except Exception:
-        return []
-    result = [
-        {"platform": platform.value, "chat_id": pcfg.home_channel.chat_id,
-         "thread_id": pcfg.home_channel.thread_id or "", "name": pcfg.home_channel.name or "Home"}
-        for platform, pcfg in gw_cfg.platforms.items() if pcfg and pcfg.home_channel]
-    result.sort(key=lambda r: r["platform"])
-    return result
-
-
 def _active_profile_name() -> str:
     """Current Hermes profile name for notify-sub ownership."""
     try:
@@ -1277,7 +1261,7 @@ def _active_profile_name() -> str:
 
 
 def _home_for_platform(platform: str, detail: str) -> dict:
-    home = next((h for h in _configured_home_channels() if h["platform"] == platform), None)
+    home = next((h for h in kbn.configured_home_channels() if h["platform"] == platform), None)
     if not home:
         raise HTTPException(status_code=404, detail=detail)
     return home
@@ -1287,7 +1271,7 @@ def _home_for_platform(platform: str, detail: str) -> dict:
 def get_home_channels(task_id: Optional[str] = Query(None), board: Optional[str] = Query(None)):
     """Every platform with a home channel plus whether *task_id* (if given) is
     subscribed to it; without ``task_id`` every ``subscribed`` is false."""
-    homes = _configured_home_channels()
+    homes = kbn.configured_home_channels()
     subscribed_homes: set[tuple[str, str, str]] = set()
     if task_id:
         with _board_conn(board) as (board, conn):
@@ -1325,58 +1309,24 @@ def unsubscribe_home(task_id: str, platform: str, board: Optional[str] = Query(N
         return {"ok": True, "task_id": task_id, "home_channel": home}
 
 
-_NOTIFY_SUBS_CAP = 50
-
-
-def _home_channel_keys() -> tuple[set[tuple[str, str, str]], bool]:
-    """Configured-home keys ``(platform, chat_id, thread_id)`` for ``matches_home``
-    comparisons, plus whether the gateway config was readable at all — ``False``
-    marks every ``matches_home`` unknown (``None``) and the answer ``info_partial``
-    instead of silently reporting every sub as not-home (``_configured_home_channels``
-    degrades its whole list to ``[]``)."""
-    try:
-        from gateway.config import load_gateway_config
-        gw_cfg = load_gateway_config()
-    except Exception:  # health: allow BLE001 -- degradation boundary: an unreadable gateway config must mark info_partial, never 500 the route
-        return set(), False
-    return {(p.value, str(pc.home_channel.chat_id), str(pc.home_channel.thread_id or ""))
-            for p, pc in gw_cfg.platforms.items() if pc and pc.home_channel}, True
-
-
 @router.get("/tasks/{task_id}/notify-subs")
 def list_task_notify_subs(task_id: str, board: Optional[str] = Query(None)):
     """Every notification subscription for *task_id* — platform, delivery mode,
-    owner, chat type and home match, with destination ids redacted — the read-only
-    verification companion to the home-subscribe trio.
+    owner, chat type and home match — the read-only verification companion to
+    the home-subscribe trio, assembled by ``kanban_db_notify.notify_sub_report``.
 
-    Visibility is admin-wide: every notifier profile's rows on the resolved board,
-    behind the same dashboard auth gate as the trio. The ``notifier_profiles``
-    ownership filter in ``list_notify_subs`` stays unused here: this route reads
-    every row the gate already authorizes (writes remain profile-scoped) rather
-    than widening what the gate permits. ``chat_type`` reports the caller-supplied
-    type the writer mirrors into delivery metadata; a row whose stored ``"dm"`` is
-    only the schema default reports ``null`` + ``partial``. ``info_partial``
-    covers the RETURNED rows; overflow is signalled separately by ``truncated``.
-    Bounded at ``_NOTIFY_SUBS_CAP`` rows in deterministic order; ``count`` is the
-    rows returned. 404 names a missing task (distinguishable from a route-absent
-    404); ``count: 0`` + empty list when the task has no subs; malformed legacy
-    ``created_at`` passes through as stored text and sorts first; unreadable
-    gateway config marks ``matches_home`` unknown and the whole answer
-    ``info_partial``.
+    Visibility is admin-wide behind the dashboard auth gate: it reads every row
+    the gate already authorizes on the resolved board and widens no access.
+    ``chat_type`` is an intentionally exposed verification field (the writer's
+    own metadata copy, never the column default); every other metadata value is
+    withheld to allowlisted keys plus a bounded count. Bounded at
+    ``NOTIFY_SUB_REPORT_CAP`` rows, ``truncated`` marks overflow and
+    ``info_partial`` flags incomplete evidence. 404 names a missing task, so a
+    client can tell it from the route-absent 404 of an older core.
     """
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
-        subs = kbn.list_notify_subs(conn, task_id)
-    home_keys, homes_ok = _home_channel_keys()
-    subs.sort(key=lambda s: (str(s.get("platform") or ""), kbn._safe_sub_epoch(s.get("created_at")),
-                             str(s.get("chat_id") or ""), str(s.get("thread_id") or "")))
-    rows = [kbn.redacted_notify_sub(s, home_keys, homes_ok) for s in subs[:_NOTIFY_SUBS_CAP]]
-    return {
-        "task_id": task_id, "board": board, "count": len(rows),
-        "truncated": len(subs) > _NOTIFY_SUBS_CAP,
-        "info_partial": not homes_ok or any(r["partial"] for r in rows),
-        "subscriptions": rows,
-    }
+        return kbn.notify_sub_report(conn, task_id, board)
 
 
 # --- Stats / assignees / worker log / dispatch / model options ---------------

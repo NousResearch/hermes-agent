@@ -216,7 +216,7 @@ sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 if the listener stops unexpectedly. Import the records from `hermes_sdk.platform`.
 Set `cards=True` only if the transport renders `ApprovalCard` and `ClarifyCard` payloads.
 
-### Read the gateway's current topology
+**Read the gateway's current topology.**
 
 A platform can request a connection-scoped reader by naming the optional keyword
 `gateway_topology` in `connect`. For example, a listener configured for a dedicated gateway
@@ -224,7 +224,7 @@ can decline a multiplexed host:
 
 ```python
 async def connect(self, dispatch, *, report_failure, is_reconnect, gateway_topology=None):
-    current = gateway_topology() if gateway_topology else None
+    current = await gateway_topology() if gateway_topology else None
     if current is None or current.multiplexed or current.primary_profile != self.services.profile:
         await report_failure("Dedicated gateway required", retryable=False)
         return False
@@ -232,15 +232,17 @@ async def connect(self, dispatch, *, report_failure, is_reconnect, gateway_topol
     return await self.start_listener()
 ```
 
-Here `self.services` is the value passed to `create`. On the gateway loop, call the reader again
-before mode-sensitive operations: creating another profile can enable multiplexing without a
-reconnect. The frozen `GatewayTopology` snapshot describes the primary profile and effective
-mode, not the current turn. Compare `revision` only within a connection; it can advance more
-than once during a rescan. It tracks promotion and changes to the recorded served-profile set,
-not authorization or route changes. It does not reserve a port or notify you of changes.
-The reader returns `None` when unwired or retired; older hosts omit the argument entirely.
-For an offline transport test, pass `gateway_topology=lambda: GatewayTopology("default", True, 1)`
-with `GatewayTopology` imported from `hermes_sdk.platform`.
+Here `self.services` is the value passed to `create`. This example deliberately refuses older
+hosts that omit the argument. The reader returns `None` if unwired or the connection has ended.
+Await it again before mode-sensitive work: creating a profile can enable multiplexing without
+reconnecting. Read the attributes, not the concrete type: in-process plugins get a frozen
+`GatewayTopology`; with `plugins.isolation: host` the same fields arrive on a record.
+
+`primary_profile` identifies the gateway's primary profile, not the current turn. `revision` is a
+gateway counter that advances on promotion and changes to the recorded mapping of served names
+to home paths, possibly several times per rescan. Compare only snapshots from the same connection;
+a new connection need not start at zero. A snapshot does not notify you of changes, reserve a
+port, select a route or authorize a request.
 
 For Telegram, pair `button_data(prefix, value)` with `@plugin.button(prefix)`.
 `@plugin.http_route(method, path)` mounts under `/plugins/<id>` on the API server.

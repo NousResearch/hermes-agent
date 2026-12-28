@@ -54,8 +54,11 @@ class Ferry:
     def __init__(self, services):
         self.failures = 0
 
-    async def connect(self, dispatch, *, report_failure, is_reconnect, intake_allowed):
+    async def connect(self, dispatch, *, report_failure, is_reconnect, intake_allowed, gateway_topology=None):
         self.intake_allowed = intake_allowed
+        self.previous = getattr(self, "topology", None)
+        self.topology = gateway_topology
+        self.initial = await gateway_topology() if gateway_topology else None
         return True
 
     async def disconnect(self):
@@ -71,6 +74,11 @@ class Ferry:
         if media is not None:
             row["file"] = [os.path.basename(media.source), os.path.exists(media.source)]
         log.append(row)
+        if message.chat_id == "topology":
+            read = self.previous if message.text == "previous" else self.topology
+            value = self.initial if message.text == "initial" else await read()
+            fields = None if value is None else [value.primary_profile, value.multiplexed, value.revision]
+            return Receipt(True, message_id=json.dumps(fields))
         if message.chat_id == "intake":
             return Receipt(True, message_id=str(await self.intake_allowed(*json.loads(message.text))))
         if message.chat_id == "blocked":
@@ -194,6 +202,37 @@ def _adapter(extra: dict | None = None, name: str = "ferry") -> PluginAdapter:
 
 async def _log(adapter: PluginAdapter) -> list[dict]:
     return json.loads((await adapter.get_chat_info("log"))["name"])
+
+
+@pytest.mark.asyncio
+async def test_gateway_topology_reader_follows_the_connection(ferry, monkeypatch):
+    from hermes_sdk.platform import GatewayTopology
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: SimpleNamespace(_gateway_loop=loop))
+    current = GatewayTopology("default", False, 0)
+
+    def snapshot():
+        assert asyncio.get_running_loop() is loop
+        return current
+
+    async def ask(which="current"):
+        result = await ferry.send("topology", which)
+        assert result.success, result.error
+        return json.loads(result.message_id)
+
+    ferry._set_gateway_topology_reader(snapshot)
+    assert await ferry.connect()
+    assert await ask() == ["default", False, 0]
+    current = GatewayTopology("default", True, 3)
+    assert await ask("initial") == ["default", False, 0]
+    assert await ask() == ["default", True, 3]
+    await ferry.disconnect()
+    assert await ask() is None
+    assert await ferry.connect(is_reconnect=True)
+    assert await ask("previous") is None
+    assert await ask() == ["default", True, 3]
+    await ferry.disconnect()
 
 
 def test_the_declaration_reaches_setup_dashboard_and_routing(ferry):

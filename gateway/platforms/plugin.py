@@ -190,7 +190,8 @@ class PluginAdapter(BasePlatformAdapter):
             with owner_scope():
                 return self._connection is connection and self._admits(user_id, chat_type, chat_id or "")
 
-        def gateway_topology() -> GatewayTopology | None:
+        # Hosted async callbacks run on the gateway loop, not on the RPC worker thread.
+        async def gateway_topology() -> GatewayTopology | None:
             if self._connection is not connection or self._topology_reader is None:
                 return None
             return self._topology_reader()

@@ -258,8 +258,10 @@ class GatewayTopology:
 
     `primary_profile` owns the gateway's primary adapters, not necessarily the current turn.
     `multiplexed` can be true even with only one profile. Read again before mode-sensitive work.
-    Compare `revision` only within a connection: it changes on promotion to multiplexing and on
-    changes to the recorded set of served profiles. It is not a route, a lease or authorization.
+    `revision` is a gateway counter. It advances on promotion to multiplexing and changes to the
+    recorded mapping of served profile names to home paths. Compare only within a connection.
+    A hosted plugin receives a record with the same attributes, not the frozen dataclass itself.
+    The snapshot is not a route, a lease or authorization.
     """
 
     primary_profile: str
@@ -272,10 +274,10 @@ class PlatformAdapter(Protocol):
     """The transport a messaging platform plugin implements.
 
     `connect` can also declare the keyword arguments `report_status` (`ReportStatus`), `authorized`
-    (`Authorized`), `intake_allowed` (`IntakeAllowed`) and `gateway_topology` (a synchronous
-    callable returning `GatewayTopology | None`). Hermes passes each only to transports that name
-    it. Call `gateway_topology()` on the gateway loop for a fresh snapshot; it returns `None`
-    without a runner or after the connection ends. Default the argument to `None` for older hosts.
+    (`Authorized`), `intake_allowed` (`IntakeAllowed`) and `gateway_topology`. Hermes passes each
+    only to transports that name it. Use `await gateway_topology()` for a fresh snapshot with
+    the fields of `GatewayTopology`, or `None` without a reader wired by the gateway or after
+    the connection ends. Default the argument to `None` for older hosts.
     """
 
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:

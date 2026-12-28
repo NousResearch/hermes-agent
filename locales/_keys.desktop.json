@@ -1325,6 +1325,8 @@
     "composer.queueSteer",
     "composer.queueStuckBody",
     "composer.queueStuckTitle",
+    "composer.queueUnsavedBody",
+    "composer.queueUnsavedTitle",
     "composer.queued",
     "composer.queuedAutomatic",
     "composer.queuedForRun",

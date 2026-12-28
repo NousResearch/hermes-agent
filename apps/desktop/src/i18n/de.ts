@@ -4389,6 +4389,9 @@ export const deOverrides = {
     queueStuckTitle: 'Eingereihte Nachricht nicht gesendet',
     queueStuckBody:
       'Ein eingereihter Turn konnte nicht gesendet werden. Er ist noch in der Warteschlange — versuchen Sie, ihn erneut zu senden.',
+    queueUnsavedTitle: 'Eingereihte Nachricht nicht gespeichert',
+    queueUnsavedBody:
+      'Hermes konnte Ihre eingereihte Nachricht auf diesem Gerät nicht speichern. Sie wird trotzdem gesendet, aber lassen Sie Hermes bis dahin geöffnet, sonst geht die Nachricht verloren.',
     queueDroppedTitle: 'Eingereihte Eingabe verworfen',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da seine Sitzung nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',

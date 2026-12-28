@@ -25,6 +25,7 @@ from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
+from hermes_cli.runtime_provider_custom import custom_provider_slug, custom_spelling, runs_endpoint, selectable_entry_id
 
 
 logger = logging.getLogger(__name__)
@@ -387,7 +388,6 @@ def resolve_startup_model_route(
     # the model name and the whole prompt goes to its endpoint before it 404s (#73943). The
     # configured ids come from the caller's config, the same source the ``/`` branch below uses.
     from hermes_cli.models import parse_model_input
-    from hermes_cli.runtime_provider_custom import custom_provider_slug, selectable_entry_id
     custom_ids = {selectable_entry_id(str(entry.get("name") or key), str(key), user_providers)
                   for key, entry in (user_providers or {}).items() if isinstance(entry, dict)}
     custom_ids.update(custom_provider_slug(str(entry.get("name") or ""))
@@ -1018,8 +1018,8 @@ def _current_provider_match(st: _Switch, cfg_matches: dict[str, str]) -> Optiona
         return st.current_provider
     current = _clean(st.current_provider).lower()
     providers = st.user_providers if isinstance(st.user_providers, dict) else {}
-    if isinstance(providers.get(current), dict):
-        return current if current in cfg_matches else None  # its own entry: an alias of the key is another one
+    if runs_endpoint(current, providers):  # its own entry: an alias of the key is another one
+        return next((slug for slug in cfg_matches if slug.lower() == current), None)
     return next((slug for slug in cfg_matches if isinstance(providers.get(slug), dict)
                  and current in custom_provider_aliases(str(providers[slug].get("name") or ""), slug)), None)
 
@@ -1435,7 +1435,7 @@ def _route_from_model_input(st: _Switch) -> Optional[ModelSwitchResult]:
     if isinstance(config_routed, ModelSwitchResult):
         return config_routed
     is_custom = (
-        current_provider in {"custom", "local"} or current_provider.startswith("custom:")
+        current_provider in {"custom", "local"} or custom_spelling(current_provider, st.user_providers).startswith("custom:")
         or base_url_hostname(st.current_base_url or "") in ("localhost", "127.0.0.1"))
     if not config_routed and not is_custom:  # e
         detected = detect_provider_for_model(st.new_model, current_provider)
@@ -1448,7 +1448,7 @@ def _switch_provider_label(st: _Switch) -> str:
     label = get_label(st.target_provider)
     if st.target_provider == "custom" and st.current_base_url:
         label = "Custom endpoint"
-    if st.target_provider.startswith("custom:"):
+    if custom_spelling(st.target_provider, st.user_providers).startswith("custom:"):
         custom_pdef = resolve_provider_full(st.target_provider, st.user_providers, st.custom_providers)
         if custom_pdef is not None:
             label = custom_pdef.name
@@ -1653,8 +1653,9 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     accept config-declared models the remote catalog lacks."""
     from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
-    st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
-    st.new_model = normalize_model_for_provider(st.new_model, st.target_provider)
+    spelled = custom_spelling(st.target_provider, st.user_providers)
+    st.new_model = normalize_model_for_provider(
+        _resolve_named_custom_model_id(st.new_model, spelled, st.custom_providers), spelled)
 
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if is_known_non_chat_model(st.new_model):

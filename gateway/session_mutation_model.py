@@ -340,9 +340,10 @@ def _freeze_selected_provider(config, frozen, provider):
     retired, moved = {(section, index)}, {}
     if section == 'providers':
         previous = frozen.get(section) if isinstance(frozen.get(section), dict) else {}
-        # ``relay`` and ``custom:relay`` share a slug; while the config holds both they are two providers.
+        # ``relay`` and ``custom:relay`` share a slug; while both run an endpoint they are two providers.
+        from hermes_cli.runtime_provider_custom import runs_endpoint
         stale = {key for key in previous if _provider_key_slug(key) == _provider_key_slug(index)
-                 and (key == index or key not in entries)}
+                 and (key == index or not (key in entries and runs_endpoint(key, entries)))}
         frozen[section] = {**{k: v for k, v in previous.items() if k not in stale}, index: copied}
         retired |= {(section, key) for key in stale}
     else:

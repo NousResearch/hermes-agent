@@ -1002,7 +1002,8 @@ def detect_static_provider_for_model(
     model_name: str, current_provider: str) -> Optional[tuple[str, str]]:
     """Auto-detect a provider from static catalogs only → ``(provider_id, model_name)`` (the name may
     be remapped by a static alias or a bare provider name), or ``None`` without a confident match."""
-    name = (model_name or "").strip()
+    from hermes_cli.models_detect import custom_current
+    name, current_provider = (model_name or "").strip(), custom_current(current_provider)
     if not name:
         return None
 
@@ -1101,9 +1102,9 @@ def detect_provider_for_model(
     NAMED the provider (``/model nous``), or there is no current provider yet (``auto``) — then the
     first guess is returned so the credential step fails loudly instead of silently ignoring input."""
     from hermes_cli.models_detect import (
-        current_provider_catalog_match, current_provider_owns_vendor, provider_has_credentials)
+        current_provider_catalog_match, current_provider_owns_vendor, custom_current, provider_has_credentials)
 
-    name = (model_name or "").strip()
+    name, current_provider = (model_name or "").strip(), custom_current(current_provider)
     if not name:
         return None
 

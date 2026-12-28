@@ -259,7 +259,11 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
     from hermes_cli.inventory import build_models_payload, load_picker_context
     from hermes_cli.models import _configured_custom_provider_ids, normalize_provider, provider_label
 
-    normalized_provider = normalize_provider(provider)
+    # From the config, not the listed catalogs: an entry whose server is down lists nothing but can be current.
+    bare_entries = frozenset(i for i in _configured_custom_provider_ids() if i != "custom" and not i.startswith("custom:"))
+    current_choice_provider = str(provider or "").strip().lower()
+    # An entry's bare key is no alias of a built-in (``chatgpt`` -> ``openai-codex``).
+    normalized_provider = current_choice_provider if current_choice_provider in bare_entries else normalize_provider(provider)
     context = load_picker_context().with_overrides(
         current_provider=normalized_provider, current_model=model, current_base_url=base_url,
     )
@@ -271,9 +275,6 @@ def build_model_state(model: str, provider: str, base_url: str) -> SessionModelS
 
     named_catalogs = _named_custom_provider_catalogs()
     named_slugs = {str(slug).strip().lower() for slug, _label, _models in named_catalogs}
-    # From the config, not the listed catalogs: an entry whose server is down lists nothing but can be current.
-    bare_entries = frozenset(i for i in _configured_custom_provider_ids() if i != "custom" and not i.startswith("custom:"))
-    current_choice_provider = str(provider or "").strip().lower()
     current_base = base_url.strip().rstrip("/").lower()
     # ``build_models_payload`` represents configured ``providers:`` entries by their raw
     # config key. ACP ids must instead use the durable ``custom:<key>`` identity so the

@@ -21,6 +21,18 @@ from typing import Optional
 _SKIP = frozenset({"", "auto", "openrouter", "custom"})
 
 
+def custom_current(current_provider: str) -> str:
+    """*current_provider* as the rules here read it: an endpoint entry saved under its bare key is custom."""
+    if not current_provider or current_provider.startswith("custom:"):
+        return current_provider
+    from hermes_cli.config import load_config
+    from hermes_cli.runtime_provider_custom import custom_spelling
+    try:
+        return custom_spelling(current_provider, load_config().get("providers"))
+    except Exception:  # health: allow BLE001 -- an unreadable config names no entry; detection reads the catalogs
+        return current_provider
+
+
 def current_provider_catalog_match(model_name: str, current_provider: str) -> Optional[str]:
     """Return the current provider's own spelling of *model_name* when its live (disk-cached)
     catalog serves it — exact id, or the bare part after ``vendor/`` — else ``None``.

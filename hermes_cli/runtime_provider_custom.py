@@ -287,19 +287,26 @@ def persisted_provider_id(provider: str, providers: Any) -> str:
     return provider if owner is None else selectable_entry_id(owner, owner, providers)
 
 
+def runs_endpoint(name: str, providers: Any) -> bool:
+    """Whether an enabled ``providers:`` entry keyed ``name`` declares an address: only such an entry claims a name."""
+    from hermes_cli.config import is_provider_enabled
+    return isinstance(providers, dict) and any(isinstance(v, dict) and is_provider_enabled(v) and _declares_address(v)
+                                               for v in builtin_named_entries(name, providers).values())
+
+
+def custom_spelling(name: str, providers: Any) -> str:
+    """``name``, or ``custom:<name>`` when it is the bare key an entry is saved under (:func:`selectable_entry_id`):
+    for checks that tell a custom endpoint from a built-in by its prefix. Never resolve it: another entry owns it."""
+    key = _normalize_custom_provider_name(str(name or ""))
+    return f"custom:{key}" if key and not key.startswith("custom:") and selectable_entry_id(key, key, providers) == key else name
+
+
 def selectable_entry_id(display_name: str, provider_key: str, providers: Any) -> str:
     """The identity that resolves back to this entry: its ``custom:`` slug, or its bare config key when
     another endpoint entry is keyed exactly that slug and so owns the name (#148352). A disabled or
     settings-only block has no identity of its own, so it never claims the bare key."""
-    from hermes_cli.config import is_provider_enabled
     slug, key = custom_provider_slug(display_name, provider_key), _normalize_custom_provider_name(provider_key)
-    if not key or key == slug or not isinstance(providers, dict):
-        return slug
-
-    def runs(name: str) -> bool:
-        return any(isinstance(v, dict) and is_provider_enabled(v) and _declares_address(v)
-                   for v in builtin_named_entries(name, providers).values())
-    return key if runs(slug) and runs(key) else slug
+    return key if key and key != slug and runs_endpoint(slug, providers) and runs_endpoint(key, providers) else slug
 
 
 def _match_new_style_provider(

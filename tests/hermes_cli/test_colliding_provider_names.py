@@ -260,7 +260,7 @@ def test_freezing_a_pick_keeps_the_other_entry(picked, prefixed_first):
 
 
 @ORDERS
-@pytest.mark.parametrize("name", ["relay", "openai", "deepseek", "ollama", "relay:team"])
+@pytest.mark.parametrize("name", ["relay", "openai", "deepseek", "ollama", "chatgpt", "relay:team"])
 def test_editor_model_choices_name_the_entry_that_lists_them(name, prefixed_first):
     from acp_adapter.model_catalog import build_model_state
     from hermes_cli.model_switch import resolve_startup_model_route
@@ -496,3 +496,59 @@ def test_an_entry_that_lists_no_models_stays_the_current_choice(name, prefixed_f
 
     _write(_rows(name, a={"discover_models": False}, b={"discover_models": False, "models": {}}), prefixed_first)
     assert build_model_state("m", name, "").current_model_id == f"{name}:m"
+
+
+def _switch(config, model, current, **kwargs):
+    from hermes_cli.config import get_compatible_custom_providers
+    from hermes_cli.model_switch import switch_model
+    result = switch_model(model, current, "x", user_providers=config["providers"],
+                          custom_providers=get_compatible_custom_providers(config), **kwargs)
+    assert result.success, result.error_message
+    return result
+
+
+@ORDERS
+@pytest.mark.parametrize("name", ["relay", "openai", "openrouter", "anthropic"])
+def test_an_entry_saved_under_its_bare_key_stays_a_custom_endpoint(name, prefixed_first, monkeypatch):
+    """An undeclared model never leaves it for a built-in, and its model ids are sent as written."""
+    from hermes_cli.models import detect_provider_for_model, detect_static_provider_for_model
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "tok-test-ambient-builtin")
+    config = _write(_rows(name, a={"name": "Side A"}, b={"name": "Side B"}), prefixed_first)
+    for current, url, label in ((name, B_URL, "Side B"), (f"custom:{name}", A_URL, "Side A")):
+        assert detect_provider_for_model("deepseek-chat", current) is None
+        assert detect_static_provider_for_model("deepseek-chat", current) is None
+        for typed, sent in (("deepseek-chat", "deepseek-chat"), ("gpt-4o", "gpt-4o"), ("claude-3.5-test", "claude-3.5-test")):
+            result = _switch(config, typed, current)
+            assert (_resolved(result.target_provider)[0], result.new_model, result.provider_label) == (url, sent, label)
+        assert _switch(config, f"{name}/m", current, explicit_provider=current).new_model == "m"
+
+
+@pytest.mark.parametrize("name", ["openai", "deepseek"])
+def test_a_settings_only_block_keeps_the_builtins_detection(name, monkeypatch):
+    from hermes_cli.models_detect import custom_current
+
+    _write([_rows(name)[0], (name, {"request_timeout_seconds": 300})])
+    assert custom_current(name) == name
+
+
+@pytest.mark.parametrize("block", [{"request_timeout_seconds": 300}, {"api": B_URL, "enabled": False}])
+def test_a_block_that_routes_nowhere_does_not_claim_the_current_provider(block):
+    config = _write([("custom:relay", {"api": A_URL, "api_key": KEYS[A_URL], "models": {"m": {}}}), ("relay", block),
+                     ("other", {"api": B_URL, "api_key": KEYS[B_URL], "models": {"m": {}}})])
+    assert _switch(config, "m", "relay").target_provider == "relay"
+
+
+def test_a_current_provider_keyed_in_mixed_case_is_kept():
+    config = _write([("Relay", {"api": A_URL, "api_key": KEYS[A_URL], "models": {"m": {}}}),
+                     ("other", {"api": B_URL, "api_key": KEYS[B_URL], "models": {"m": {}}})])
+    assert _switch(config, "m", "relay").base_url == A_URL
+
+
+@pytest.mark.parametrize("block", [{"request_timeout_seconds": 300}, {"api": A_URL, "enabled": False}])
+def test_freezing_a_pick_drops_an_entry_the_profile_turned_off(block):
+    from gateway.session_mutation_model import _freeze_selected_provider
+
+    frozen = {"providers": {"custom:relay": {"api": A_URL}}}
+    _freeze_selected_provider(_write([("custom:relay", block), _rows("relay")[1]]), frozen, "relay")
+    assert list(frozen["providers"]) == ["relay"]

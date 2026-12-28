@@ -1300,6 +1300,10 @@ async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollS
   }
 }
 
+/** What the updater printed last: it changing is proof the update is still running, whatever the
+ *  backend (which may have restarted and lost track of the process) says about it. */
+const updateProgress = (polled: BackendPollStatus): string => [polled.lines.length, ...polled.lines.slice(-20)].join('\n')
+
 const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
   Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
 
@@ -1311,6 +1315,7 @@ async function followBackendUpdate(
   let actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
   let deadline = actionDeadline
   let reconnecting = false
+  let progress = ''
   let observedCancel = isBackendCancelPendingExit(ctx.actionId)
 
   while (Date.now() < deadline) {
@@ -1336,17 +1341,21 @@ async function followBackendUpdate(
     }
 
     last = polled
+    if (updateProgress(last) !== progress) { actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
+    progress = updateProgress(last)
+    // It answers again, so the wait for its return is over, even when the restarted backend no
+    // longer tracks the running updater and reports neither "running" nor a result.
+    deadline = actionDeadline
+    if (reconnecting) {
+      reconnecting = false
+      setBackendApplyStage('pull', 'updates.applyStatus.pulling')
+    }
     if (last.cancelling) { observedCancel = true }
     ingestBackendActionStatus(last)
     ingestBackendWaitStatus(last)
 
     if (last.running || last.cancelling) {
       if (last.waiting_for_idle) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
-      if (reconnecting) {
-        reconnecting = false
-        deadline = actionDeadline
-        setBackendApplyStage('pull', 'updates.applyStatus.pulling')
-      }
       continue
     }
 
@@ -1364,7 +1373,10 @@ async function followBackendUpdate(
   if (hasObservedBackendCancel(observedCancel, ctx.actionId)) { return finishObservedBackendCancel() }
 
   return failBackendApply(
-    { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
+    {
+      shown: translateNow(reconnecting ? 'updates.applyStatus.noReturn' : 'updates.applyStatus.failed'),
+      result: 'Backend update failed.'
+    },
     last,
     ctx.actionId
   )

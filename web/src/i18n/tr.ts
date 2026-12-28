@@ -799,6 +799,12 @@ export const tr: Translations = {
     logTruncated: "(son 100 KB gösteriliyor — tam günlük şurada: ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `${name} için önceki oturumunuz hâlâ kullanılıyor.`,
+    keep: "Koru",
+    signOut: "Oturumu kapat",
+    signedOut: (name: string) => `${name} oturumu kapatıldı.`,
+  },
   channelsCatalog: {
     title: "Kurulabilir",
     hint: "Hermes eklenti kataloğundaki mesajlaşma platformları. Birini kurmak eklentisini ekler ve etkinleştirir, ardından kurulumunu açar.",

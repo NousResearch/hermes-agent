@@ -12,8 +12,9 @@ import subprocess
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Awaitable, Callable, Sequence
+from urllib.parse import unquote, urlsplit
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -385,6 +386,8 @@ async def _expand_reference(
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
             return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
+            if _is_binary_download(ref.target):
+                return None, _binary_url_block(ref)
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
                 return f"{ref.raw}: no content extracted", None
@@ -581,6 +584,30 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
+
+
+# Downloads no page extractor can read: model weights, archives, disk images, installers. A web backend
+# spends its whole page timeout (60 s) on one while the turn waits (#173175). Documents, images and media are
+# not here: some backends do read those. Nor is .so: manual pages (/man/ld.so) and domain lookups end in it.
+_BINARY_DOWNLOAD_SUFFIXES = frozenset(
+    ".safetensors .gguf .ggml .bin .pt .pth .ckpt .onnx .npz .npy .pkl .h5 .tflite .mlmodel .parquet "
+    ".zip .7z .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .lz4 .iso .img .dmg .pkg .deb .rpm .msi .exe .apk "
+    ".appimage .whl .jar .dll .dylib".split())
+
+
+def _is_binary_download(url: str) -> bool:
+    """Whether *url* names a file of a kind that is never a readable page. A code host's viewer
+    (``/blob/`` on GitHub, GitLab and Hugging Face) and a wiki article are pages whatever name they end in."""
+    path = unquote(urlsplit(url).path)
+    if "/blob/" in path or "/wiki/" in path:
+        return False
+    return PurePosixPath(path).suffix.lower() in _BINARY_DOWNLOAD_SUFFIXES
+
+
+def _binary_url_block(ref: ContextReference) -> str:
+    """The ``@file:`` binary note for a link: say what it is instead of waiting on a fetch that fails."""
+    return (f"📎 {ref.raw} — binary download, not fetched as a web page. Use your tools to download or inspect "
+            "it if the task needs its contents; do not tell the user the file type is unsupported.")
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:

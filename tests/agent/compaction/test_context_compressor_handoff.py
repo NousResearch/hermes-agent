@@ -5,7 +5,7 @@ from __future__ import annotations
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent.compaction.context_compressor_handoff import HandoffAndInflightMixin
+from agent.compaction.assembly import HandoffAndInflightMixin
 from agent.context_compressor import ContextCompressor
 
 

@@ -799,6 +799,12 @@ export const af: Translations = {
     logTruncated: "(toon laaste 100 KB — volledige log by ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Jou vorige aanmelding by ${name} is steeds in gebruik.`,
+    keep: "Hou",
+    signOut: "Meld af",
+    signedOut: (name: string) => `Afgemeld van ${name}.`,
+  },
   channelsCatalog: {
     title: "Beskikbaar om te installeer",
     hint: "Boodskapplatforms uit die Hermes-inpropkatalogus. Installering voeg die inprop by en aktiveer dit, en maak dan die opstelling oop.",

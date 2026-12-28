@@ -1853,7 +1853,7 @@ def _force_kill_survivors(survivors, *, kill=None) -> None:
 from hermes_cli.gateway_profile_lifecycle import mark_planned_stop as _mark_planned_stop
 
 
-def stop_profile_gateway(expected_pid: int | None = None) -> bool:
+def stop_profile_gateway(expected_pid: int | None = None, *, restart: bool = False) -> bool:
     """Stop only this profile's gateway via its PID file; True if a process was stopped. Without a supervisor
     the pidfile can be stale while a live orphan holds the webhook port, so fall back to the orphan-aware scan.
     After the kill, sweep orphans whose pidfile entry a prior restart overwrote: one live gateway (#75936).
@@ -1884,10 +1884,10 @@ def stop_profile_gateway(expected_pid: int | None = None) -> bool:
         # Capture identity BEFORE the drain (as _escalate_wedged_gateway does): if the PID is
         # recycled during the wait, terminate_pid's start-time mismatch refuses the taskkill.
         expected_start_time = get_process_start_time(pid)
-        if not _drain_gateway_pid(pid, _windows_stop_drain_timeout()):
+        if not _drain_gateway_pid(pid, _windows_stop_drain_timeout(), restart=restart):
             _force_terminate_known_gateway_pids({pid: expected_start_time})
     else:
-        _mark_planned_stop(pid)
+        _mark_planned_stop(pid, restart=restart)
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -2937,28 +2937,27 @@ def _systemd_watchdog_seconds(hermes_home: str | Path, uid: int | None = None) -
 
 
 def _pm_managed_node_dirs(home: Path) -> list[str]:
-    """Node dirs pm's installed-state records under *home*'s store, resolved
+    """Node dirs pm's installed-state records for *home*'s service, resolved
     via ``Facts.env_for`` (``{{store}}`` templates against the store beside
     the recorded facts). Only dirs present on disk count; a record whose
     store dirs are gone vouches for nothing.
     """
+    from hermes_cli._launchers import service_tool_stores
     from pm.lock import Facts
 
-    store = Path(home) / "tools"
-    facts = Facts(store / "facts.json")
-    dirs: list[str] = []
-    for name in ("node", "npm", "npx"):
-        for value in facts.env_for(name, store).get("PATH") or []:
-            if value and Path(value).is_dir():
-                dirs.append(str(value))
-    return dirs
+    for store in service_tool_stores(PROJECT_ROOT, home):
+        facts = Facts(store / "facts.json")
+        found = [value for name in ("node", "npm", "npx") for value in facts.env_for(name, store).get("PATH") or []]
+        if dirs := [str(value) for value in found if value and Path(value).is_dir()]:
+            return dirs
+    return []
 
 
 def _append_node_dir_for_service(path_entries: list[str], hermes_root: Path | None = None) -> None:
     """Append the Node dir a service unit should use.
 
-    PM's installed-state is the owner: facts.json under the target hermes
-    home's store records node/npm PATH entries, and those dirs — resolved via
+    PM's installed-state is the owner: facts.json in the service's store
+    (``service_tool_stores``) records node/npm PATH entries, and those dirs — resolved via
     Facts.env_for — are used verbatim. With managed Node recorded, consulting
     the invoker's PATH would make a system unit depend on who ran sudo, so
     lookup stops there. The legacy ``<hermes>/node`` tree is the only fallback,
@@ -5325,7 +5324,7 @@ def _cmd_restart(args):
         return
     refuse_restart_of_service_managed_gateway(supervised_pid)
 
-    if stop_profile_gateway():
+    if stop_profile_gateway(restart=True):  # drains as a restart: state and chat notices say so
         print("✓ Stopped gateway for this profile")
     _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
     _wait_for_api_server_port_free()

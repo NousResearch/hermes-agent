@@ -115,7 +115,7 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 
 # Operations whose refusal may leave the store usable. A capacity refusal on
 # these operations is safe to release because the operation's own caller keeps
-# the original transcript when the write is refused (context_compressor_prune:
+# the original transcript when the write is refused (agent.compaction.stubs:
 # "keeping the original transcript"), so no durable row is lost.
 #
 # A refused ``transcript.append`` must stay sticky: the refused row never
@@ -327,7 +327,7 @@ class WorkerRPC:
             return response['result']
 
 
-from agent.compaction.runtime_session_compression import RuntimeSessionCompressionMixin
+from agent.compaction.turn.runtime_bridge import RuntimeSessionCompressionMixin
 
 
 from agent.runtime_session_lifecycle import RuntimeSessionLifecycleMixin

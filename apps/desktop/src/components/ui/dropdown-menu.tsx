@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/menu'
 import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
+import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -467,6 +468,7 @@ function DropdownMenuContent({
   avoidCollisions,
   className,
   collisionPadding = 8,
+  onCloseAutoFocus,
   onFocusOutside,
   onInteractOutside,
   onPointerDownOutside,
@@ -508,6 +510,15 @@ function DropdownMenuContent({
             // and its top stays below the window controls (macOS traffic lights).
             collisionPadding={padding}
             data-slot="dropdown-menu-content"
+            // Radix hands focus to the trigger once the menu has faded out. By then the user can be
+            // typing in the message, and the trigger would swallow the rest of the word.
+            onCloseAutoFocus={event => {
+              onCloseAutoFocus?.(event)
+
+              if (isEditableTarget(window.document.activeElement)) {
+                event.preventDefault()
+              }
+            }}
             onFocusOutside={event => {
               if (isModelPickerPortal(event.target)) {
                 event.preventDefault()

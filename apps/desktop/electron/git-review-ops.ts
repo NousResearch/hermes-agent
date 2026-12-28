@@ -168,6 +168,10 @@ function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.Proces
   const unsafeBinary = Boolean(gitBin) || Array.isArray(binary)
 
   const git = simpleGit({
+    // simple-git's config guard warns on every `-c` key outside its known-safe list, and blocks
+    // them by default in the next major. These pins are Hermes' own — the same `config` array
+    // passed below — so authorize exactly their keys, derived from it so the lists cannot drift.
+    allowConfig: config.map(entry => entry.split('=')[0].trim()).filter(Boolean),
     allowEnvironment: [...SIMPLE_GIT_ALLOWED_ENV, ...(read?.pinned ?? [])],
     baseDir: cwd,
     binary,

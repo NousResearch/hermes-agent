@@ -24,6 +24,7 @@ from hermes_cli.gateway_connections_ssh_transport import (
     _SshTimeout,
     build_exec_args,
     classify_ssh_error,
+    login_shell_quote,
     resolve_ssh_binary,
     run_ssh,
     ssh_error_message,
@@ -31,12 +32,13 @@ from hermes_cli.gateway_connections_ssh_transport import (
     validate_ssh_target,
 )
 from hermes_cli.machine_facts import facts_probe_command, hardware_summary, parse_facts, split_probe_output
+from hermes_cli.machine_notes import HERMES_PRESENCE_SH, hermes_presence
 from tools.user_device.machines import machine_target
 
 _PROBE_SCRIPT = (
     "uname -s; uname -m; hostname; "
     "command -v hermes 2>/dev/null || true; "
-) + facts_probe_command()
+) + facts_probe_command() + f"; sh -c {login_shell_quote(HERMES_PRESENCE_SH)}"
 
 
 def _validate_port(port: object) -> int:
@@ -147,6 +149,8 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         kind = classify_ssh_error(result.stderr)
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint, result.stderr)}
     lines, fact_lines = split_probe_output(result.stdout)
+    present = hermes_presence(lines[-1:])
+    lines = lines if present is None else lines[:-1]
     remote_os = lines[0] if len(lines) > 0 else ""
     arch = lines[1] if len(lines) > 1 else ""
     hostname = lines[2] if len(lines) > 2 else ""
@@ -159,6 +163,7 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         "hostname": hostname,
         "hermes_installed": bool(hermes_path),
         "hermes_path": hermes_path,
+        "hermes_present": present,
         "facts": parse_facts(remote_os, arch, hostname, fact_lines),
     }
 
@@ -167,7 +172,7 @@ def probe_and_save_facts(entry: dict[str, Any]) -> dict[str, Any]:
     """Probe *entry* and keep what it reported for new chats; an unreachable machine keeps its last facts."""
     result = probe_ssh_machine(entry)
     if result["ok"] and result["os"]:
-        store.save_machine_facts(entry, result["facts"])
+        store.save_machine_facts(entry, result["facts"], result["hermes_present"])
     return result
 
 
@@ -193,6 +198,7 @@ def _cmd_list(args) -> int:
             "target": _format_target(entry),
             "primary": is_primary,
             "agent_exec": agent_exec,
+            "agent_tools_only": entry.get("agentToolsOnly") is True,
             "description": entry.get("description", ""),
             "facts": entry.get("facts", {}),
         })
@@ -201,6 +207,8 @@ def _cmd_list(args) -> int:
             flags.append("primary")
         if entry["kind"] == "ssh":
             flags.append("agent:on" if agent_exec else "agent:off")
+            if entry.get("agentToolsOnly"):
+                flags.append("tools only")
         suffix = f"  [{', '.join(flags)}]" if flags else ""
         lines.append(f"{entry['id']:<18} {entry['kind']:<7} {_format_target(entry)}{suffix}")
         details = [hardware_summary(entry.get("facts")), entry.get("description", "")]

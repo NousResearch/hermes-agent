@@ -103,7 +103,7 @@ def compress_now(
     summary window exists."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.compaction.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.ui.display import summarize_manual_compression
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
 
@@ -178,7 +178,7 @@ def render_compress_result(result: CompressResult, *, prefix: str = "") -> list[
     if result.status == "preview":
         return [f"{prefix}{line}" for line in result.lines]
     if result.status == "lock_skipped":
-        from agent.compaction.manual_compression_feedback import describe_compression_lock_skip
+        from agent.compaction.ui.display import describe_compression_lock_skip
         return [f"{prefix}{describe_compression_lock_skip(result.lock_holder or True)}"]
     if result.status == "nothing_to_do":
         return [f"{prefix}Nothing to compress yet."]

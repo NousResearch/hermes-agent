@@ -1299,6 +1299,7 @@
     "composer.openDirective",
     "composer.pasteImage",
     "composer.placeholderFollowUp",
+    "composer.placeholderPreparingPlugins",
     "composer.placeholderReconnecting",
     "composer.placeholderStarting",
     "composer.portalPlaceholders",

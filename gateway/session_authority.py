@@ -1365,27 +1365,27 @@ class SessionAuthority:
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
                 returned = self._execution_returned(ref, generation)
-                # A returned turn's finished agent is not stopped, only the children it registered
-                # (background reviews, plugin forks), which can outlive its turn.
+                # Of a returned turn, only the children it registered (reviews, plugin forks) are stopped.
                 parent = agent if returned and adopted_generation == generation else None
                 if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
-                        # Accepted for this exact claim before its turn adopted an agent: whatever agent
-                        # the turn adopts for this generation must not run the work as if no Stop arrived.
+                        # Accepted before its turn adopted an agent: the one it adopts must obey this Stop.
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
                 # Read here: once the lock is released the turn's adoption may consume both latches.
                 stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
-        # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
         from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
-        if agent is not None:
+        if agent is not None:  # aborts compression too; before any await, so a hold error never skips it
             request_hard_interrupt(agent)
         if parent is not None:
             request_children_hard_interrupt(parent)
+        if stopped:  # a turn still in setup (slow ``@url:`` references) has no agent to obey the latch
+            from gateway.run_turn_setup_guard import cancel_preagent_setup
+            cancel_preagent_setup(self.runner, live.route)
         if on_stopped is not None:
             on_stopped(stopped)  # delivered/latched for *generation*; strictly before wait_for_hold_stop awaits
         if handle.execution_state == 'running':

@@ -1,12 +1,4 @@
-"""Read-side recovery for sessions an older build already rotated, for ``agent.conversation_compression``.
-
-Compaction no longer publishes continuation sessions, but a ``state.db`` written by an older release (or a
-mixed-version worker that still sends ``compression.publish``) can hold a parent ended with
-``end_reason='compression'``. An agent still bound to such a parent must move onto the live continuation before it
-builds context or compacts, or reopen the parent when it is an orphan (no continuation, no live compression lease).
-Nothing here creates a session. Split from the facade (FILE_LINES cap), which re-exports every name; names tests
-patch on ``agent.conversation_compression`` are read through :func:`_facade` at call time.
-"""
+"""Recovery of a session that compression rotated in another process."""
 
 from __future__ import annotations
 
@@ -16,14 +8,20 @@ import os
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.compaction._engine_bindings import context_engine_persistence, context_engine_session_db
-from agent.compaction.conversation_compression_lease import _CompressionLease
-from agent.compaction.conversation_compression_store import _read_conversation
-from agent.compaction.conversation_compression_telemetry import _emit_bypassed_attempt_telemetry
-from storage_user_copy import error_type_name
-
 if TYPE_CHECKING:
+    from agent.compaction.persistence.locks import _CompressionLease
     from agent.conversation_compression import _Attempt
+
+
+# --- conversation_compression_recovery ------------------------------------------------------------
+# Read-side recovery for sessions an older build already rotated, for ``agent.conversation_compression``.
+#
+# Compaction no longer publishes continuation sessions, but a ``state.db`` written by an older release (or a
+# mixed-version worker that still sends ``compression.publish``) can hold a parent ended with
+# ``end_reason='compression'``. An agent still bound to such a parent must move onto the live continuation before it
+# builds context or compacts, or reopen the parent when it is an orphan (no continuation, no live compression lease).
+# Nothing here creates a session. Split from the facade (FILE_LINES cap), which re-exports every name; names tests
+# patch on ``agent.conversation_compression`` are read through :func:`_facade` at call time.
 
 logger = logging.getLogger("agent.conversation_compression")
 
@@ -98,6 +96,11 @@ def _adopt_live_compression_child(
     Resolve and load first, then mutate the agent, so ambiguous lineage or an unreadable handoff fails closed.
     The transitive tip walk recovers lineages with several hops (root -> mid -> tip, #82001), and a tip is adopted
     only while its row is still live and the walk still names it after the load."""
+    from agent.compaction._engine_bindings import (
+        context_engine_persistence,
+        context_engine_session_db,
+    )
+    from agent.compaction.persistence.store import _read_conversation
     if store is not None:
         def resolver(_db: Any, sid: str) -> str:
             return store.lineage.tip(sid)
@@ -171,6 +174,7 @@ def recover_rotated_compression_session(agent: Any) -> Optional[list[dict[str, A
     Adopts the live continuation (returning its transcript for the turn to use), or reopens the parent when it is an
     orphan with no continuation and no live compression lease. A parent whose lease is still held (an older writer
     mid-publication) is polled briefly instead of being observed in its parent-ended/child-empty middle state."""
+    from storage_user_copy import error_type_name
     session_db = getattr(agent, "_session_db", None)
     session_id = getattr(agent, "session_id", None) or ""
     if session_db is None or not session_id:
@@ -211,6 +215,10 @@ def _adopt_if_parent_rotated(
 
     Adopts its live continuation (no summary call) or sits out. Returns the ``compress_context`` result to hand back,
     or None to proceed; each returning exit releases the lease and logs its own attempt record."""
+    from agent.compaction.ui.telemetry import (
+        _emit_bypassed_attempt_telemetry,
+    )
+    from storage_user_copy import error_type_name
     if lease.db is None or not lease.sid:
         return None
     try:

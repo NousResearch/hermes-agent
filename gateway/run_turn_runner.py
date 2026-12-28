@@ -24,7 +24,7 @@ from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
 from agent.compaction.assembly import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
-from agent.turn_facade_lease import STOPPED_BEFORE_START
+from agent.turn_facade_lease import STOPPED_BEFORE_START, STOPPED_BEFORE_START_EXIT
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
@@ -1599,7 +1599,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
-                        "completed": False, "interrupted": True, "agent_persisted": False}
+                        "completed": False, "interrupted": True, "agent_persisted": False,
+                        "turn_exit_reason": STOPPED_BEFORE_START_EXIT}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
             # Every return of a built agent says who wrote the turn. A result without the flag ended

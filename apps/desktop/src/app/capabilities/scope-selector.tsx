@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -124,6 +124,16 @@ export function useCapabilityScope({
     staleTime: 60_000,
     enabled: !fixedProfile && multiConnection
   })
+
+  // The sidebar's agents follow this event too: an agent created on another machine is offered in both.
+  const queryClient = useQueryClient()
+  useEffect(
+    () =>
+      window.hermesDesktop?.onAgentRosterChanged?.(
+        () => void queryClient.invalidateQueries({ queryKey: ['capabilities-agent-roster'] })
+      ),
+    [queryClient]
+  )
 
   // The redesign reads and writes a roster alias on the profile it serves from; classic keeps
   // addressing the alias by its own name.

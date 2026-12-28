@@ -279,7 +279,7 @@ hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open bri
 - The expression is the pinned zone's **wall clock**: `0 9 * * *` fires at 09:00 in that zone, and stays at 09:00 across that zone's DST changes.
 - Omit it (or pass `--timezone ""` on edit) to inherit the agent timezone. A job without the field behaves exactly as before.
 - An offset-less one-shot timestamp (`2026-06-01T09:00:00`) is also read in the job's zone; a timestamp that carries its own offset is already an instant.
-- Changing the zone recomputes `next_run_at` immediately, so the next fire happens at the new zone's wall clock.
+- Changing the zone recomputes `next_run_at` immediately, so the next fire happens at the new zone's wall clock. A one-shot given without an offset moves too: `2026-06-01T09:00:00` becomes 09:00 in the new zone. If that time is already over there, the edit is refused. A one-shot whose timestamp carries its own offset, one given as a delay (`in 2h`), and one that has already started keep their time.
 - An `interval` job has a fixed duration and no wall clock, so a pin has no effect on it.
 - The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob_manage(action="list")` show the pinned zone next to the schedule.
 

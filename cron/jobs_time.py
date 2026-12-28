@@ -29,6 +29,8 @@ logger = logging.getLogger(__name__)
 TIMEZONE_KEY = "timezone"
 GRACE_KEY = "grace_minutes"
 JITTER_KEY = "jitter_seconds"
+# On a one-shot's ``schedule``: ``run_at`` was given without an offset, so it is the job zone's wall clock.
+WALL_CLOCK_KEY = "wall_clock"
 
 # ``0`` is a real value ("skip a missed occurrence instead of running it late"); a whole day is
 # the most a late run can usefully be.
@@ -251,3 +253,23 @@ def repeated_hour_second_pass(croniter: Any, expr: str, base_local: datetime, zo
             return candidate
         wall = it.get_next(datetime)
     return None
+
+
+def rezone_oneshot(job: dict[str, Any], updated: dict[str, Any]) -> None:
+    """A timezone-only edit re-reads a one-shot given as a bare wall clock ("09:00") in the new zone,
+    exactly as creating it there would, including the refusal of a time that is already over.
+
+    A time given with its own offset, or as a delay ("in 2h"), is an instant and stays. So does an
+    occurrence that was already handed to a run: moving it would make the same reminder fire twice."""
+    from cron.extra_fire import restore_target  # late imports: cron.jobs imports this module
+    from cron.jobs import _hermes_now, _next_run_or_reject_past_oneshot
+
+    schedule = updated.get("schedule") or {}
+    if not schedule.get(WALL_CLOCK_KEY) or zone_for_job(job) == zone_for_job(updated):
+        return
+    if job.get("fire_claim") or job.get("run_claim") or restore_target(job) != schedule["run_at"]:
+        return
+    run_at = datetime.fromisoformat(schedule["run_at"]).replace(tzinfo=zone_for_job(updated) or _hermes_now().tzinfo)
+    updated["schedule"] = {**schedule, "run_at": run_at.isoformat()}
+    updated["next_run_at"] = _next_run_or_reject_past_oneshot(
+        updated["schedule"], updated.get("name", ""), None, "update ", updated.get(TIMEZONE_KEY))

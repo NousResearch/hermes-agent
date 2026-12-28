@@ -4141,7 +4141,6 @@ export const ruOverrides = {
       loadingResponse: 'Hermes загружает ответ',
       waitingForModel: model => `Ожидание ${model}`,
       waitingForResponse: 'Ожидание ответа',
-      waitingFirstToken: model => `Ожидание ${model} · первый токен`,
       waitingSlowModel: model => `Ожидание ${model} · дольше обычного`,
       waitingSlowResponse: 'Дольше обычного',
       stillThinking: 'Всё ещё думает',

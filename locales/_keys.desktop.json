@@ -505,7 +505,6 @@
     "assistant.thread.today",
     "assistant.thread.turnDuration",
     "assistant.thread.unpinPrompts",
-    "assistant.thread.waitingFirstToken",
     "assistant.thread.waitingForModel",
     "assistant.thread.waitingForResponse",
     "assistant.thread.waitingSlowModel",

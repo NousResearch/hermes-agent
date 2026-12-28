@@ -307,7 +307,12 @@ describe('ComposerStatusStack background process bar sync', () => {
 
     // session.activate started BEFORE the mount seed and recovered no gone latch.
     act(() => {
-      resetBackgroundPollingGuardAfterRebind('session.activate', { session_id: SID }, { session_id: SID }, activateStartedAt)
+      resetBackgroundPollingGuardAfterRebind(
+        'session.activate',
+        { session_id: SID },
+        { session_id: SID },
+        activateStartedAt
+      )
     })
     await act(async () => {
       await Promise.resolve()
@@ -317,7 +322,12 @@ describe('ComposerStatusStack background process bar sync', () => {
     // A later rebind starting AFTER the seed still triggers a fresh read.
     const laterRebindStartedAt = nextSessionClock()
     act(() => {
-      resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: SID }, { session_id: SID }, laterRebindStartedAt)
+      resetBackgroundPollingGuardAfterRebind(
+        'session.resume',
+        { session_id: SID },
+        { session_id: SID },
+        laterRebindStartedAt
+      )
     })
     await act(async () => {
       await Promise.resolve()

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps } from './registry-local-backend'
 
-interface Entry { connectionPromise: Promise<any> | null }
+interface Entry {
+  connectionPromise: Promise<any> | null
+}
 
 // Inert deps: no process, no filesystem, no dial leaves this map. Each call is recorded.
 function deps(overrides: Partial<RegistryLocalBackendDeps<Entry>> = {}) {

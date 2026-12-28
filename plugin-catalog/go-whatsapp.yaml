@@ -9,8 +9,11 @@ description: >-
   device listing, pairing and removal. Connect an existing server or explicitly
   install pinned v10.10.0 as an authenticated loopback-only user service on Linux
   x86_64, macOS x86_64/arm64 or Windows x86_64. Credentials come from the active
-  profile. Agents can send messages and change linked-account state; protect
-  session databases. Opt-in watches inject direct text and attachment notices
+  profile. Before upgrading, back up databases, attachments and the service
+  environment together. Startup migrates storage; switching binaries alone
+  cannot roll it back. Disclosure: Agents can send messages and change
+  linked-account state; session databases grant account access.
+  Opt-in watches inject direct text and attachment notices
   from one chat into its session. Requires a signed route, injection permission
   and in-process execution. No webhook setup or implicit permission to reply.
   Opt-in calls require a dedicated account and instance: experimental VoIP is

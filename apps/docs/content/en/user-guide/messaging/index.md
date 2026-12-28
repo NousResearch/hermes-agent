@@ -60,7 +60,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | Microsoft Teams | — | ✅ | — | ✅ | — | ✅ | — |
 | LINE | — | ✅ | ✅ | — | — | ✅ | — |
 | ntfy | — | — | — | — | — | — | — |
-| Raft | — | — | — | — | — | — | — |
+| Raft (Labs plugin) | — | — | — | — | — | — | — |
 | IRC | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
 | SimpleX | ✅ | ✅ | ✅ | — | — | ✅ | — |
@@ -939,7 +939,7 @@ Each platform has its own toolset:
 | Microsoft Teams | `hermes-teams` | Full tools including terminal |
 | API Server | `hermes-api-server` | Full tools (drops `clarify`, `text_to_speech` — programmatic access doesn't have an interactive user) |
 | Webhooks | `hermes-webhook` | Full tools including terminal |
-| Raft | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O |
+| Raft (Labs plugin) | `hermes-raft` | Wake-only channel; agent uses Raft CLI for message I/O, from the `raft` Hermes Labs plugin |
 
 ## Operating a multi-platform gateway
 
@@ -1208,7 +1208,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [ntfy Setup](ntfy.md)
 - [SimpleX Chat Setup](simplex.md)
 - [Open WebUI + API Server](open-webui.md)
-- [Raft Setup](raft.md)
+- [Raft](raft.md) (Hermes Labs plugin)
 - [IRC Setup](irc.md)
 - [Buzz Setup](buzz.md)
 - [A2A (Agent-to-Agent) Setup](a2a.md)

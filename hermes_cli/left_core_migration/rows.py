@@ -141,13 +141,13 @@ class LeftCoreFeature:
 
 def _labs_platform(platform: str, label: str, *, cred_sets: tuple, **fields) -> LeftCoreFeature:
     """The row of a bundled gateway platform that left core for a Hermes Labs plugin of the same name at config
-    v62. Core ran it for a home whose block is on or that has one of *cred_sets* (:func:`platform_in_use`), and
+    v66. Core ran it for a home whose block is on or that has one of *cred_sets* (:func:`platform_in_use`), and
     its ``hermes-<platform>`` toolset carried only core tools."""
     keys = (f"platforms/{platform}", f"{platform}-platform")
     return LeftCoreFeature(
         plugin=platform, label=label, platform=platform, plugin_key=keys[0], plugin_names=keys[1:],
         in_use=platform_in_use(platform, plugin_keys=keys, cred_sets=cred_sets, toolsets=(f"hermes-{platform}",)),
-        notice=labs_notice(label), left_at=62, labs=True, **fields)
+        notice=labs_notice(label), left_at=66, labs=True, **fields)
 
 
 LEFT_CORE: tuple[LeftCoreFeature, ...] = (
@@ -293,6 +293,12 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         private_env=("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_AGENT_ID"),
         platform="wecom_callback", enable_env=("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"),
         notice=labs_notice("WeCom"), left_at=55, labs=True,
+    ),
+    # Raft: core ran the adapter on RAFT_PROFILE alone. Nothing secret: the Raft CLI holds its own login, and
+    # core never stripped RAFT_PROFILE from children.
+    _labs_platform(
+        "raft", "Raft", cred_sets=((("bridge_token", "RAFT_PROFILE"),), (("enabled",),)),
+        unchanged="RAFT_PROFILE and platforms.raft are unchanged", enable_env=("RAFT_PROFILE",),
     ),
     LeftCoreFeature(
         plugin="weixin", label="Weixin", in_use=weixin_in_use, plugin_key="platforms/weixin",

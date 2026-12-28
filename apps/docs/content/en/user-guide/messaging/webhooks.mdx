@@ -580,7 +580,16 @@ The agent can create subscriptions via the terminal tool when guided by the `web
 
 ## Per-route toolsets [#per-route-toolsets]
 
-Webhook agent runs default to a deliberately constrained toolset (`web_search`, `web_extract`, `vision_analyze`, `clarify`) because webhook payloads can carry untrusted third-party content — a public PR title or issue comment should never be able to prompt-inject its way into your terminal.
+Webhook agent runs default to a deliberately constrained set of built-in tools (`web_search`, `web_extract`, `vision_analyze`, `clarify`) because webhook payloads can carry untrusted third-party content — a public PR title or issue comment should never be able to prompt-inject its way into your terminal.
+
+**MCP servers are not part of that restriction.** Every MCP server you have enabled is also available to webhook runs, unless the toolset list names specific servers. If a server can run commands, read files or change data, a webhook payload could try to use it. To leave all MCP servers out:
+
+```yaml
+platform_toolsets:
+  webhook: [hermes-webhook, no_mcp]
+```
+
+To allow only some, name them instead: `webhook: [hermes-webhook, github]`. A route's own `toolsets` list follows the same rule.
 
 For **trusted** routes — a localhost monitoring daemon pushing system alerts, an internal CI system — you can grant a wider toolset to that route only, without widening every other webhook route:
 

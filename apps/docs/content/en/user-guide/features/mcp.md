@@ -1045,8 +1045,7 @@ failures are retried with back-off. Turning the route off in the webhook dashboa
 subscription lapse, and turning it back on resubscribes it. If the server ends a subscription,
 Hermes removes the route and tells the `deliver` target. Events only arrive while
 `hermes gateway run` is running. The event payload reaches the run whole; one
-too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same
-constrained webhook toolset as other webhook routes.
+too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same constrained built-in tools as other webhook routes, plus your enabled MCP servers (see [Per-route toolsets](../messaging/webhooks.mdx#per-route-toolsets) to limit them).
 The listener's per-route rate limit (`platforms.webhook.extra.rate_limit`, 30 a minute by default)
 applies to event deliveries too; raise it for a busy event type, since a server may not retry a
 rejected delivery.

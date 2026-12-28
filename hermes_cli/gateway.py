@@ -75,7 +75,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
 from hermes_cli.gateway_ld_library_path import durable_ld_library_path
-from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user, unknown_group
+from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, account_identity, account_ids, render_systemd_unit, resolved_unit_account, unit_service_user, unknown_group, unit_comparison_text
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
 
@@ -3091,21 +3091,6 @@ def _normalize_service_definition(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.strip().splitlines())
 
 
-# Directives older systemd silently strips; ignored in stale-checks so such units aren't flagged forever.
-_SYSTEMD_OPTIONAL_DIRECTIVES = ("RestartMaxDelaySec", "RestartSteps")
-
-
-def _strip_optional_systemd_directives(text: str) -> str:
-    """Remove systemd directives that older hosts silently drop."""
-    filtered = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        is_directive = stripped and not stripped.startswith("#")
-        if not (is_directive and stripped.split("=", 1)[0].strip() in _SYSTEMD_OPTIONAL_DIRECTIVES):
-            filtered.append(line)
-    return "\n".join(filtered)
-
-
 def _normalize_launchd_plist_for_comparison(text: str) -> str:
     """Normalize plist text for staleness checks. The Hermes-owned PATH prefix (venv/node bin dirs and
     the pm-managed Node) is deterministic and IS compared; only the invoking shell's PATH tail is
@@ -3125,8 +3110,11 @@ def systemd_unit_is_current(system: bool = False) -> bool:
         return False  # an installed account it cannot read or resolve here is not confirmed current
     installed = unit_path.read_text(encoding="utf-8-sig")
     expected = generate_systemd_unit(system=system, run_as_user=account[0] if account else None)
-    # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
-    norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
+    wsl = system and is_wsl()
+
+    def norm(text: str) -> str:
+        return _normalize_service_definition(unit_comparison_text(text, system=system, wsl=wsl))
+
     return norm(installed) == norm(expected)
 
 

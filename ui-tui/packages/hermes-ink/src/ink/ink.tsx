@@ -96,6 +96,7 @@ import {
   DBP,
   DISABLE_FOCUS_AND_SCHEME_REPORTS,
   DISABLE_MOUSE_TRACKING,
+  ENABLE_FOCUS_AND_SCHEME_REPORTS,
   enableMouseTrackingFor,
   ENTER_ALT_SCREEN,
   EXIT_ALT_SCREEN,
@@ -685,8 +686,7 @@ export default class Ink {
         // disable mouse (no-op if off)
         (this.altScreenActive ? '' : '\x1b[?1049h') +
         // enter alt (already in alt if fullscreen)
-        '\x1b[?1004l' +
-        // disable focus reporting
+        DISABLE_FOCUS_AND_SCHEME_REPORTS +
         '\x1b[0m' +
         // reset attributes
         '\x1b[?25h' +
@@ -741,7 +741,7 @@ export default class Ink {
     // ctrl+shift+<letter> from ctrl+<letter>. Pop-before-push keeps the
     // Kitty stack balanced; the pop is a no-op unless we still hold an entry.
     this.options.stdout.write(
-      '\x1b[?1004h' +
+      ENABLE_FOCUS_AND_SCHEME_REPORTS +
         (supportsExtendedKeys() ? kittyKeyboard.reassert(skipKittyKeyboardProtocol()) + ENABLE_MODIFY_OTHER_KEYS : '')
     )
   }

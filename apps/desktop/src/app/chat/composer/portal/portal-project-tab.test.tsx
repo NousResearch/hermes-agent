@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SessionViewProvider } from '@/app/chat/session-view'
+import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { I18nProvider } from '@/i18n'
 import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { setInterfaceMode } from '@/store/interface-mode'
@@ -253,4 +254,15 @@ it('leaves an unsent tab in the subfolder chosen when an older gateway files by 
 
   const moves = gateway.request.mock.calls.filter(call => call[2] === 'session.workspace.move')
   expect(moves.at(-1)![3]).toMatchObject({ cwd: '/work/shop/api', session_key: 'tab-2' })
+})
+
+it('hands a filed tab to its new project’s "+", and back to New chat once it has none', async () => {
+  recordPortalBackendProjectSupport(OWNER, true)
+  const chat = { owner: OWNER, runtimeId: 'rt', storedId: 'tab-3' }
+
+  await applyDraftProject(chat, ROWS[0])
+  expect(newChatProject('tab-3')).toBe('p_shop')
+
+  await applyDraftProject(chat, null)
+  expect(newChatProject('tab-3')).toBeUndefined()
 })

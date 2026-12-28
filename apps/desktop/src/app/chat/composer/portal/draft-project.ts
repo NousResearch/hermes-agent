@@ -1,4 +1,5 @@
 import { applyFreshDraftWorkspace } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
+import { noteNewChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { settleDraftFolder } from '@/app/session/workspace-session-target'
 import { pathLeaf } from '@/lib/display-path'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -72,12 +73,16 @@ export async function applyDraftProject(
   }
 
   // An older gateway files by folder, so it is handed the folder chosen, not the project's own.
-  await moveSessionToPortalProjectSynced(
+  const filed = await moveSessionToPortalProjectSynced(
     owner,
     storedId,
     project && { backend: project.backend, id: project.id, path: folder },
     { detach: true }
   )
+
+  if (filed) {
+    noteNewChatProject(storedId, project?.id ?? null)
+  }
 }
 
 /** The project a picked folder belongs to, created from the folder's name when no project holds it yet. Null when

@@ -160,6 +160,15 @@ export function createGatewaySessionForSend(
 // The project each New chat opened in this run was started for, by stored id.
 const newChatProjects = new Map<string, string>()
 
+/** An unsent chat was filed in another project (null: none), so a "+" goes back to it from there. */
+export function noteNewChatProject(storedSessionId: string, projectId: null | string): void {
+  if (projectId) {
+    newChatProjects.set(storedSessionId, projectId)
+  } else {
+    newChatProjects.delete(storedSessionId)
+  }
+}
+
 /** The project a chat was started for with that project's New chat, if any. */
 export function newChatProject(storedSessionId: string): string | undefined {
   return newChatProjects.get(storedSessionId)

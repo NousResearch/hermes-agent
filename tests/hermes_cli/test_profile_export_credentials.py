@@ -470,6 +470,110 @@ def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, mon
     assert files["config.yaml"].decode("utf-8") == config
 
 
+@pytest.mark.parametrize("base_url", ["", "model:\n  base_url: https://llm.example.test/v1\n"])
+@pytest.mark.parametrize(("field", "expected"), [
+    *((f"{key}: {_OPAQUE}", {key: "***"}) for key in (
+        "access_key", "encrypt_key", "bearer", "key_material", "symmetric_key", "encryptKey", "X-Api-Key")),
+    ("password: https://example.test/my-private-passphrase", {"password": "***"}),
+    ("X-Api-Key: 123456", {"X-Api-Key": "***"}),
+    ("api_key: !!str 123", {"api_key": "***"}),
+    ("api_key: 0x" + "f" * 4000, {"api_key": "***"}),
+    ("password: 2025-02-28", {"password": "***"}),
+    (f"Authorization: '\"{_OPAQUE}\"'", {"Authorization": "***"}),
+    (f"api_key: [{_OPAQUE}, short12]", {"api_key": ["***", "***"]}),
+    ("api_keys: [short12]", {"api_keys": ["***"]}),
+    ("stop_tokens: ['</s>']", {"stop_tokens": ["</s>"]}),
+    ("args: ['-y', 'some-mcp', '--password', 'short12']", {"args": ["-y", "some-mcp", "--password", "***"]}),
+    ("args: ['-y', '--pass', 'short12']", {"args": ["-y", "--pass", "***"]}),
+    ("args: ['--pass', 'short12', '--token=short12']", {"args": ["--pass", "***", "--token=***"]}),
+    ("args: ['-c', 'run # --password short12', 'z']", {"args": ["-c", "run # --password ***", "z"]}),
+    ("headers: {X-Api-Key: [short12]}\nprompt: |\n  a\n  - ***",
+     {"headers": {"X-Api-Key": ["***"]}, "prompt": "a\n- ***\n"}),
+    ("args: [--no-password, -h, db]", {"args": ["--no-password", "-h", "db"]}),
+    ("env: {GOOGLE_APPLICATION_CREDENTIALS: /home/u/.config/gcloud/sa.json}",
+     {"env": {"GOOGLE_APPLICATION_CREDENTIALS": "/home/u/.config/gcloud/sa.json"}}),
+    ("token: /8f3kd9sKd0alsQ7mZx41", {"token": "***"}),
+    ("token: default\napi_key: Bearer ${MY_KEY}", {"token": "default", "api_key": "Bearer ${MY_KEY}"}),
+    (f"api_key: {{primary: [{_OPAQUE}]}}", {"api_key": {"primary": ["***"]}}),
+    ("args: ['--token=short12', '--verbose']", {"args": ["--token=***", "--verbose"]}),
+    ("args:\n  - --api-key\n  - short12", {"args": ["--api-key", "***"]}),
+    (f"run: {{args: ['--token', '{_OPAQUE}'], api_key: [short12]}}",
+     {"run": {"args": ["--token", "***"], "api_key": ["***"]}}),
+    (f"tokens: {{alice: {_OPAQUE}}}", {"tokens": {"alice": "***"}}),
+    (f"api_key: {{primary: {_OPAQUE}, source: env, id: MY_OTHER_PROVIDER_API_KEY}}",
+     {"api_key": {"primary": "***", "source": "env", "id": "MY_OTHER_PROVIDER_API_KEY"}}),
+    ("secret: {value: short12, enabled: true, endpoint: https://e.example.test/a}",
+     {"secret": {"value": "***", "enabled": True, "endpoint": "https://e.example.test/a"}}),
+    ("secret: {value: short12, endpoint: vault1.example.test:8200}",
+     {"secret": {"value": "***", "endpoint": "vault1.example.test:8200"}}),
+    ("secrets: {sources: [my_company_vault_source], bitwarden: {project_id: 3f2a9c1e-1b2c-4d5e-8f90-a1b2c3d4e5f6}}",
+     {"secrets": {"sources": ["my_company_vault_source"],
+                  "bitwarden": {"project_id": "3f2a9c1e-1b2c-4d5e-8f90-a1b2c3d4e5f6"}}}),
+    (f"shared: &k [{_OPAQUE}]\napi_key: *k", {"shared": ["***"], "api_key": ["***"]}),
+    ("Authorization: Bearer ${MY_TOKEN}\nnext: 1", {"Authorization": "Bearer ${MY_TOKEN}", "next": 1}),
+    ("api_key: !!str ${MY_KEY}", {"api_key": "${MY_KEY}"}),
+    ("env: {SRV_TOKEN: op://vault/item/field}", {"env": {"SRV_TOKEN": "op://vault/item/field"}}),
+    ("onepassword: {account: my.1password.com, enabled: true}",
+     {"onepassword": {"account": "my.1password.com", "enabled": True}}),
+    ("api_key: ''\nmax_tokens: 4096", {"api_key": "", "max_tokens": 4096}),
+])
+def test_export_judges_a_config_field_on_its_key_and_parsed_value(tmp_path, monkeypatch, field, expected, base_url):
+    """A literal under a credential key is masked whatever its content, type or nesting; references and
+    the settings beside it are kept, and the exported file reads back with the same fields."""
+    import hermes_yaml
+
+    _scrubme(tmp_path, monkeypatch, f"{field}\n{base_url}")
+
+    text = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["config.yaml"].decode("utf-8")
+
+    config = hermes_yaml.safe_load(text)
+    config.pop("model", None)
+    assert config == expected
+
+
+def test_export_scrubs_the_rest_of_a_config_beside_a_masked_list(tmp_path, monkeypatch):
+    """The key-name rules of the text pass would cut the list open, so their result is dropped; comments,
+    key names, numbers and values under a custom tag are scrubbed anyway."""
+    from hermes_yaml import roundtrip_yaml
+
+    phone = "+1555" + "0123456"
+    assigned = f"db_password={_OPAQUE}"
+    key_block = "\n  ".join(["-----BEGIN " + "PRIVATE KEY-----", _OPAQUE * 2, "-----END " + "PRIVATE KEY-----"])
+    _scrubme(tmp_path, monkeypatch, (
+        f"# old {assigned}\napi_key: [short12]  # was {assigned}\nnote: |  # as {assigned}\n  use {assigned}\n  password: short12\n  {key_block}\n"
+        f"{_LEAKED_KEY}: named\naccount: {phone}\ntagged: !mine {_LEAKED_KEY}\nargs: ['--token=short12']\n"))
+
+    text = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["config.yaml"].decode("utf-8")
+
+    for secret in (_LEAKED_KEY, _OPAQUE, "short12", phone[1:]):
+        assert secret not in text
+    assert "# old " in text and "# was " in text and "note: |" in text
+    config = roundtrip_yaml().load(text)
+    assert len(config) == 6 and config["api_key"] == ["***"] and config["args"] == ["--token=***"]
+
+
+@pytest.mark.parametrize("config", [
+    "a: !!bool foo\n", "? [[a]]\n: b\n", "&r\nself: *r\n", "!!omap [a: " * 400 + "x" + "]" * 400 + "\n",
+])
+def test_export_survives_a_config_that_cannot_be_rewritten(tmp_path, monkeypatch, config):
+    """No config stops an export, and its credentials are still masked when it holds a URL."""
+    key_block = "\n  ".join(["-----BEGIN " + "PRIVATE KEY-----", _OPAQUE * 2, "-----END " + "PRIVATE KEY-----"])
+    _scrubme(tmp_path, monkeypatch,
+             f"{config}api_key: {_OPAQUE}\npem: |\n  {key_block}\nbase_url: https://llm.example.test/v1\n")
+
+    text = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["config.yaml"].decode("utf-8")
+
+    assert _OPAQUE not in text and "https://llm.example.test/v1" in text
+
+
+def test_export_survives_deeply_nested_json(tmp_path, monkeypatch):
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    nested = b"[" * 100_000 + b"]" * 100_000
+    (profile_dir / "nested").write_bytes(nested)
+
+    assert _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))["nested"] == nested
+
+
 @pytest.mark.require_symlinks
 def test_export_keeps_a_link_with_an_unlisted_name_a_link(tmp_path, monkeypatch):
     """Scrubbing a link would pack a copy of its target, here a file outside the profile. A file

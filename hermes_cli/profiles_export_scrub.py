@@ -91,49 +91,174 @@ def _mask_secret_envelopes(text: str) -> str:
     no secret: the text redactor cannot see them, so JSON documents are masked structurally."""
     try:
         doc = json.loads(text)
-    except ValueError:
+        masked = _masked_envelopes(doc)
+        return text if masked == doc else json.dumps(masked, indent=2)
+    except (ValueError, RecursionError):  # not JSON, or nested too deep to walk
         return text
-    masked = _masked_envelopes(doc)
-    return text if masked == doc else json.dumps(masked, indent=2)
 
 
-def _mask_config_credentials(text: str) -> str:
+# What a credential field may hold that is no credential: nothing, a reference config loading resolves
+# (``${VAR}``, ``Bearer ${VAR}``, ``op://…``), a template or env lookup, a docs sample, a switch.
+# ``$VAR`` is not on the list: config loading does not expand it, so there it is the literal value.
+_NOT_A_CREDENTIAL_RE = re.compile(
+    r"\s*|\*\*\*|(?:[a-z]+\s+)?(?:\$\{[^}]+\}|\{\{[^}]+\}\})|op://.+|(?:os\.(?:getenv|environ)|process\.env)\b.*"
+    r"|<[a-z]+(?:[ _-][a-z]+)*>|true|false|yes|no|on|off|null|none|default", re.IGNORECASE)
+# Beside a credential: the name of an env var, a host with or without a port.
+_NAME_OR_HOST_RE = re.compile(
+    r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?:\.[A-Za-z]{2,10}(?::\d+)?|:\d+)")
+# A mask the text pass left as a list item or field: unquoted, ``***`` reads as an alias.
+_BARE_MASK_RE = re.compile(r"((?:^|[\[{,:-])[ \t]*)\*\*\*(?=[ \t]*(?:[,\]}]|$))", re.MULTILINE)
+_NAMED, _GROUPED = "named", "grouped"  # a value under a credential key; one beside it in the same group
+
+
+def _credential_role(key: object, value: object, parent: str) -> str:
+    """How a mapping entry relates to a credential key: ``_NAMED``, ``_GROUPED`` or ``""``. A mapping
+    or list under such a key, or its plural, groups credentials with their settings
+    (``secret: {value: …, enabled: true}``, ``tokens: {alice: …}``)."""
+    from agent.redact import is_secret_field_name
+    name = str(key).replace("-", "_")
+    group = isinstance(value, (dict, list))
+    if is_secret_field_name(name.removesuffix("_hash")) or (parent == _NAMED and name == "value"):
+        return _NAMED
+    if group and is_secret_field_name(name.removesuffix("s")):
+        # A list of ``api_keys`` holds nothing else; ``stop_tokens: ["</s>"]`` are no credentials.
+        return _GROUPED if isinstance(value, dict) or name.lower().endswith("tokens") else _NAMED
+    return _GROUPED if parent == _NAMED or (parent and not group) else ""
+
+
+class _ConfigScrub:
+    """Masks a loaded config in place. *text* is the file it came from: a URL anywhere in it switches the
+    redactor's key-name rules off, and they stay off for the fields that name no credential, so that
+    ``password_store: auto`` is kept."""
+
+    def __init__(self, text: str) -> None:
+        self.changed = False
+        self._context = "\n://" if "://" in text else ""
+
+    def walk(self, node, role: str = "") -> None:
+        for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
+            name, prefix, own = "", "", role
+            if isinstance(node, dict):
+                name, prefix, own = str(key), f"{key}: ", _credential_role(key, value, role)
+            elif key and str(node[key - 1]).startswith("-"):  # ``["--api-key", "…"]``
+                prefix = f"{node[key - 1]} "
+            if isinstance(value, (dict, list)):
+                self.walk(value, own)
+                continue
+            masked = "***" if _is_literal_credential(name, value, own) else self._by_text(value, prefix)
+            if masked is not value:
+                node[key] = masked
+                self.changed = True
+
+    def _by_text(self, value, prefix: str):
+        """*value* after the text pass, read behind its key or flag; the same object if untouched."""
+        from agent.redact import redact_sensitive_text
+        if not isinstance(value, str):
+            return value
+        line = f"{prefix}{value}{self._context}"
+        redacted = redact_sensitive_text(line, force=True)
+        if redacted == line or _NOT_A_CREDENTIAL_RE.fullmatch(value):
+            return value
+        return redacted[len(prefix):len(redacted) - len(self._context)]
+
+
+def _is_literal_credential(name: str, value: object, role: str) -> bool:
+    """A named scalar is a credential whatever it looks like, but for the _NOT_A_CREDENTIAL_RE forms and
+    what the redactor takes for the path of a credential file; a grouped one (``endpoint``, ``source``)
+    only when the redactor takes it for an opaque token."""
+    from agent.redact import redact_sensitive_text
+    if not role or value is None or isinstance(value, bool):
+        return False
+    text = getattr(value, "value", value)  # ``!!str 123`` loads as a TaggedScalar
+    if role == _NAMED and isinstance(text, str) and text.startswith(("/", "~/")):
+        line = f"{name or 'token'}: {text}"
+    elif role == _NAMED:
+        return not (isinstance(text, str) and _NOT_A_CREDENTIAL_RE.fullmatch(text))
+    else:
+        line = f"token: {text}" if isinstance(text, str) and not _NAME_OR_HOST_RE.fullmatch(text) else ""
+    return redact_sensitive_text(line, force=True) != line
+
+
+def _scrub_config(text: str) -> str:
     """config.yaml keeps credentials under plain keys (``api_key``, ``password_hash``, ``secret``) that
     only the redactor's key-name pass sees, and that pass skips any text holding a URL, where
     ``token=`` may be a query param meant to pass through. A config nearly always holds one
-    (``base_url``), so each credential field is judged as a ``key: value`` line of its own, which
-    keeps the redactor's exemptions (``${VAR}``, env lookups, ``true``, placeholders). The
-    round-trip keeps comments and layout, and a masked value stays valid YAML. An unparseable
-    file is left to the text pass."""
+    (``base_url``), so each field is judged on its key and parsed value. The round-trip keeps
+    comments and layout, and a masked value stays valid YAML."""
     import hermes_yaml
-    from agent.redact import is_secret_field_name, redact_sensitive_text
+    from agent.redact import redact_sensitive_text
 
-    def names_credential(key: object) -> bool:  # a credential field, or the stored hash of one
-        return is_secret_field_name(key) or (
-            isinstance(key, str) and is_secret_field_name(key.removesuffix("_hash")))
-
-    def mask(node) -> bool:
-        changed = False
-        for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
-            if isinstance(value, (dict, list)):
-                changed |= mask(value)
-            elif names_credential(key) and isinstance(value, (str, int, float)) and not isinstance(value, bool):
-                line = f"{key}: {value}"
-                if redact_sensitive_text(line, force=True) != line:
-                    node[key] = "***"  # whole value: a second pass over a head/tail mask would differ
-                    changed = True
-        return changed
-
-    yaml = hermes_yaml.roundtrip_yaml()
     try:
-        doc = yaml.load(text)
-    except (ValueError, RecursionError, hermes_yaml.YAMLError):  # ValueError: a scalar it cannot build (2025-02-29)
+        # Before the round-trip, which writes ``+15550100`` (a number to YAML) without its plus.
+        text = _text_pass(text, key_names=False)
+        doc = hermes_yaml.roundtrip_yaml().load(text)
+        if isinstance(doc, (dict, list)):
+            scrub = _ConfigScrub(text)
+            scrub.walk(doc)
+            if scrub.changed:
+                out = StringIO()
+                hermes_yaml.roundtrip_yaml().dump(doc, out)
+                text = out.getvalue()
+        return _text_pass(text, key_names=True)
+    except Exception:  # health: allow BLE001 -- ruamel raises built-in errors of many kinds, an alias cycle recurses; no config may stop an export
+        # Line by line, so that a URL switches the key-name rules off for its own line only.
+        return "\n".join(redact_sensitive_text(line, force=True)
+                         for line in redact_sensitive_text(text, force=True).split("\n"))
+
+
+def _text_pass(text: str, *, key_names: bool) -> str:
+    """*text* redacted as text, but for the lines where that breaks the YAML: a value is read up to the next
+    space, which cuts ``api_key: ['***']`` or ``['--token=…']`` open. The walk judges those values."""
+    from agent.redact import redact_sensitive_text
+
+    def redact(part: str) -> str:
+        return redact_sensitive_text(part, force=True, code_file=not key_names)
+
+    redacted = redact(text)
+    if redacted == text:
         return text
-    if not isinstance(doc, (dict, list)) or not mask(doc):
-        return text
-    out = StringIO()
-    yaml.dump(doc, out)
-    return out.getvalue()
+    shape = _yaml_shape(text)
+    if _yaml_shape(redacted) == shape:
+        return redacted
+    lines, masked = text.split("\n"), redacted.split("\n")
+    if len(lines) != len(masked):  # a key block became one line
+        masked = [redact(line) for line in lines]
+    masked = [new if new == old else _BARE_MASK_RE.sub(r"\1'***'", new) for old, new in zip(lines, masked)]
+
+    def settle(changes: dict[int, str]) -> None:
+        """Take the changed lines that keep the shape, in halves: one breaking line rejects its half only."""
+        if _yaml_shape("\n".join(changes.get(i, line) for i, line in enumerate(lines))) == shape:
+            for i, line in changes.items():
+                lines[i] = line
+        elif len(changes) > 1:
+            half = len(changes) // 2
+            settle(dict(list(changes.items())[:half]))
+            settle(dict(list(changes.items())[half:]))
+        else:
+            for i, line in changes.items():
+                value, mark, comment = lines[i].partition(" #")
+                only_comment = value + mark + redact(comment)
+                if only_comment != line:
+                    settle({i: only_comment})
+
+    settle({i: line for i, line in enumerate(masked) if line != lines[i]})
+    return "\n".join(lines)
+
+
+def _yaml_shape(text: str):
+    """The nesting of a YAML text: how many fields and items it holds at every level, not what they say.
+    ``False`` when it does not parse."""
+    import hermes_yaml
+
+    def shape(node):
+        if isinstance(node, (dict, list)):
+            return [shape(value) for value in (node.values() if isinstance(node, dict) else node)]
+        return None
+
+    try:
+        return shape(hermes_yaml.roundtrip_yaml().load(text))
+    except hermes_yaml.YAMLError:
+        return False
 
 
 def scrub_export_secrets(staged: Path) -> None:
@@ -160,9 +285,7 @@ def scrub_export_secrets(staged: Path) -> None:
         if path == staged / "skills" / ".bundled_manifest" and _BUNDLED_MANIFEST_RE.fullmatch(text):
             continue
         masked = _mask_secret_envelopes(text)
-        if _is_config_yaml(path):
-            masked = _mask_config_credentials(masked)
-        redacted = redact_sensitive_text(masked, force=True)
+        redacted = _scrub_config(masked) if _is_config_yaml(path) else redact_sensitive_text(masked, force=True)
         if redacted == text:
             continue
         # Only the masked values may differ from the source: its BOM and CRLF line endings stay.

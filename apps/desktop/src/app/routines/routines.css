@@ -88,7 +88,7 @@
 
 .routines-row {
   display: flex;
-  width: 100%;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   align-items: center;
@@ -101,7 +101,14 @@
   cursor: pointer;
 }
 
-.routines-row + .routines-row {
+.routines-row-item {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.routines-row-item + .routines-row-item {
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
@@ -152,7 +159,7 @@
   transition: color var(--portal-motion-fast) var(--portal-ease);
 }
 
-.routines-row:hover .routines-row-chevron {
+.routines-row-item:hover .routines-row-chevron {
   color: var(--portal-nav-ink-active);
 }
 

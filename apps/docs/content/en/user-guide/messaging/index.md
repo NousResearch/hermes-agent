@@ -573,7 +573,7 @@ gateway:
         group_user_allowed_commands: [status]
 ```
 
-**Backward compat:** if `allow_admin_from` is not set for a scope, the tier split is disabled for that scope and every allowed user has full access. Existing installs keep working with no changes — opt in when you want the distinction.
+**Backward compat:** if `allow_admin_from` is not set for a scope, the tier split is disabled for that scope and every allowed user has full access. Existing installs without that key keep working with no changes — opt in when you want the distinction. An empty list (`allow_admin_from: []`) is set: it restricts the scope with nobody as admin, so everyone gets only `/help`, `/whoami` and the commands in `user_allowed_commands`. A key with no value counts as not set.
 
 **Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both.
 

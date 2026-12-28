@@ -400,7 +400,11 @@ def _(rid, params: dict) -> dict:
             for md in (iter_skill_index_files(skills_root, "SKILL.md") if skills_root.is_dir() else ())]
         toolsets_out, pinned_set = _describe_toolsets(cfg)
         soul_path = profile_dir / "SOUL.md"
-        soul = _try(lambda: soul_path.read_text(encoding="utf-8-sig", errors="replace") if soul_path.is_file() else "", "")
+        # A failed read is an error, never "": an editor would save that empty text over the real file.
+        try:
+            soul = soul_path.read_text(encoding="utf-8-sig", errors="replace") if soul_path.is_file() else ""
+        except OSError as e:
+            raise OSError(f"Could not read SOUL.md: {e}") from e
         mcp_cfg = cfg.get("mcp_servers")
         mcp_out = _try(lambda m=mcp_cfg: [
             {"name": str(srv_name), "enabled": _mcp_entry_enabled(entry),

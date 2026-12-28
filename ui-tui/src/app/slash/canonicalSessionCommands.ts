@@ -227,7 +227,6 @@ export function rewindBusyText(error: unknown, intent: 'retry' | 'rewind' | 'und
 
 interface CommittedResult {
   api_calls?: number
-  estimated_cost_usd?: number
   input_tokens?: number
   model?: string
   output_tokens?: number

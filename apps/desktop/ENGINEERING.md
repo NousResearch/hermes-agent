@@ -260,7 +260,8 @@ button) reach the OS browser through one explicit bridge instead:
 - `main.ts` installs `electron/preview-guest-preload-entry.ts` via
   `will-attach-webview`, keyed on the `persist:hermes-preview` partition only.
   It is the app's only guest preload; a new webview does not inherit it unless
-  it opts into that partition.
+  it opts into that partition, and a preload named in the element's own
+  attributes is dropped. The same hook keeps `webSecurity` on for every guest.
 - The preload runs in the isolated world, exposes nothing to the page, and
   forwards only a **trusted** (`event.isTrusted`) primary-button click on an
   `a[target="_blank"]` to the host via `ipcRenderer.sendToHost`. A synthetic

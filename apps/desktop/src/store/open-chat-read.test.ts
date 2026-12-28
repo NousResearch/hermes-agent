@@ -16,7 +16,13 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 
 import { watchOpenChatRead } from './open-chat-read'
-import { $messagingSessions, $selectedStoredSessionId, $sessions, setSelectedStoredSessionId, setSessions } from './session'
+import {
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessions,
+  setSelectedStoredSessionId,
+  setSessions
+} from './session'
 import { $sessionTiles, clearAllSessionStates } from './session-states'
 import { $unreadWriteGuard, markSessionUnread } from './session-unread-remote'
 
@@ -27,7 +33,8 @@ watchOpenChatRead()
 
 let chat = 0
 let id = ''
-const row = (over: Partial<SessionInfo> = {}) => makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
+const row = (over: Partial<SessionInfo> = {}) =>
+  makeSessionInfo({ id, last_read_at: 10, message_count: 2, unread: false, ...over })
 const settle = () => new Promise(resolve => setTimeout(resolve))
 const PREVIEW = 'preview-tile:file:test'
 

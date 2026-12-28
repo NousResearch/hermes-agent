@@ -168,7 +168,13 @@ it('keeps a pricing refetch from publishing pre-switch usage while rejection is 
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.23 }] })
 })
 
-function receipt(client: QueryClient, sid: string, payload: Record<string, unknown>, connectionId = 'source', profile = 'beta') {
+function receipt(
+  client: QueryClient,
+  sid: string,
+  payload: Record<string, unknown>,
+  connectionId = 'source',
+  profile = 'beta'
+) {
   const refusal = payload.status === 'refused'
   const ctx = {
     deps: {

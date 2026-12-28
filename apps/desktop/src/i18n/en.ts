@@ -39,12 +39,14 @@ import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
+import { enReviewContext } from './en_review_context'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enVersionHistory } from './en_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -131,7 +133,7 @@ export const en: Translations = {
       reason: {
         finishSignIn: 'Finish the sign-in in your browser.',
         reconnect: 'Reconnect to keep this app working.',
-        serverError: 'The server refused the connection.',
+        serverError: 'Hermes could not connect to this server.',
         serverNeedsAuth: 'Sign in to let this server answer.'
       }
     },
@@ -381,8 +383,8 @@ export const en: Translations = {
   },
 
   fileMenu: {
-    revealFinder: 'Reveal in Finder',
-    revealExplorer: 'Reveal in File Explorer',
+    revealFinder: 'Show in Finder',
+    revealExplorer: 'Show in Explorer',
     revealFileManager: 'Open containing folder',
     revealInSidebar: 'Reveal in filetree',
     copyPath: 'Copy path',
@@ -3844,6 +3846,9 @@ export const en: Translations = {
     queueResumeTip: 'Paused by Stop — resume sending the queued turns',
     queueStuckTitle: 'Queued message not sent',
     queueStuckBody: 'A queued turn kept failing to send. It is still in the queue — try sending it again.',
+    queueUnsavedTitle: 'Queued message not saved',
+    queueUnsavedBody:
+      "Hermes couldn't save your queued message on this device. It will still be sent, but keep Hermes open until then or the message will be lost.",
     queueDroppedTitle: 'Queued prompt dropped',
     queueDroppedBody:
       'This background queue entry was dropped because its session could not be resumed after repeated attempts. Nothing else in the queue was affected.',
@@ -4079,6 +4084,7 @@ export const en: Translations = {
       pinnedTo: title => `Pinned to ${title}`,
       pinnedToOtherChat: 'Pinned to another chat',
       readOnlyScope: 'Read-only view — stage, revert, and commit apply to Uncommitted',
+      ...enReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Message (${shortcut} to commit)`,
@@ -4821,7 +4827,8 @@ export const en: Translations = {
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
     web: enPreviewWeb,
-    reportExport: enReportExport
+    reportExport: enReportExport,
+    versionHistory: enVersionHistory
   },
 
   interfaceMode: {

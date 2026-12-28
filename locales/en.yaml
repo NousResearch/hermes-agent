@@ -271,6 +271,7 @@ gateway:
     ping:
       completed: "✔ {head} done — {title}{handoff}"
       review_requested: "👀 {head} ready for review — {title}{handoff}"
+      missing_files: "⚠️ Not attached, no such file in the task's workspace: {files}"
       changes_default_reason: "reviewer feedback requires changes"
       reviewer_suffix: " — reviewer @{reviewer}"
       implementer_suffix: " → implementer @{implementer}"

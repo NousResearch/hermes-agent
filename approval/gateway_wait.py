@@ -26,10 +26,12 @@ logger = logging.getLogger("approval.gate")
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
-                 "observers", "owner", "reason", "result", "settle", "text_deny_only")
+                 "name_required", "observers", "owner", "reason", "result", "settle", "text_deny_only")
 
     def __init__(self, data: dict):
         self.owner = None
+        # A stop withdrew a required approval beside this suggestion: an unnamed approve must not answer it.
+        self.name_required = False
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))

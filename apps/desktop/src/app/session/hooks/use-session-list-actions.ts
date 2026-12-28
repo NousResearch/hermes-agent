@@ -53,8 +53,10 @@ import {
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
+import { keepUnchangedRows } from '@/store/session-row-identity'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
 import { recordSessionWindows } from '@/store/session-windows'
+import { isOpenDraftRow } from '@/store/sidebar-draft-rows'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -520,7 +522,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       setMessagingSessions(prev => {
         const previousInPlatform = prev.filter(inPlatform)
 
-        return [
+        return keepUnchangedRows(prev, [
           ...prev.filter(s => !inPlatform(s)),
           ...mergeSessionPage(
             previousInPlatform,
@@ -533,7 +535,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             }),
             sessionsToKeep(displayProfile)
           )
-        ]
+        ])
       })
 
       const total = result.total ?? incoming.length
@@ -735,16 +737,17 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // the keep set once the tombstone prune has cleared membership).
             const merged = dropRemovalRaced(
               // Rows saved by an earlier launch outlive the picture they came from when the first list
-              // fails or is superseded. Only a row this launch listed may stay for being pinned or open.
+              // fails or is superseded. Only a row this launch listed may stay for being pinned or open,
+              // or an unsent chat, which no list ever names.
               mergeSessionPage(
-                previous.filter(row => !isSidebarSnapshotRow(row)),
+                prev.filter(row => isOpenDraftRow(row) || (!snapshot.painted && !isSidebarSnapshotRow(row))),
                 incoming,
-                sessionsToKeep(sessionProfile)
+                new Set([...sessionsToKeep(sessionProfile), ...prev.filter(isOpenDraftRow).map(row => row.id)])
               ),
               removalSnapshot
             )
             carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)
-            const next = keepLandedPortalMemberships(merged, membershipEpoch)
+            const next = keepUnchangedRows(previous, keepLandedPortalMemberships(merged, membershipEpoch))
 
             committedRecents = next
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 from contextlib import closing
@@ -116,3 +117,26 @@ def test_current_store_notifies_on_committed_list_changes_without_scanning_histo
             writer.commit()
             assert server._sessions_sig() != renamed
     assert not digests, 'watcher scanned the full session projection on a current schema'
+
+
+def test_sessions_signature_sees_a_commit_in_a_linked_store_while_its_writer_stays_open(tmp_path, monkeypatch):
+    """SQLite keeps the WAL beside the real file, not beside the link a profile's state.db may be."""
+    real = tmp_path / "elsewhere" / "chats.db"
+    home = tmp_path / "home"
+    real.parent.mkdir()
+    home.mkdir()
+    _seed_store(real)
+    (home / "state.db").symlink_to(real)
+    monkeypatch.setattr(server, "_watcher_home", lambda: home)
+    monkeypatch.setattr(server, "_served_profile_homes", [])
+
+    with closing(sqlite3.connect(home / "state.db", isolation_level=None)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("UPDATE sessions SET title = 'First' WHERE id = 'session-1'")
+        then = time.time() - 60  # outside the window in which every pass reads the store again
+        for file in (real, real.with_name("chats.db-wal")):
+            os.utime(file, (then, then))
+        before = server._sessions_sig()
+        assert server._sessions_sig() == before
+        writer.execute("UPDATE sessions SET title = 'Second' WHERE id = 'session-1'")
+        assert server._sessions_sig() != before

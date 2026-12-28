@@ -154,6 +154,11 @@ class DurableTurnLease:
         logger.info("Released session turn lease after a refused release: %s", self.session_id)
         return False
 
+    def is_owned(self) -> bool:
+        """Whether no other process can have taken the row yet: it is reclaimable only past its expiry, which the
+        deadline never overstates. True does not mean the turn may continue; an interrupt says that."""
+        return time.time() < self._authority_deadline
+
     def is_turn_active(self) -> bool:
         with self._lock:
             return self.turn_active

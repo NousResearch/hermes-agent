@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from agent.image_replay import retain_tool_image
 from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
@@ -356,8 +357,11 @@ def _native_screenshot_result(result: dict[str, Any], path: str) -> Optional[dic
         data_url = _resize_image_for_vision(Path(path), mime_type="image/png",
                                             max_base64_bytes=resolve_embed_target_bytes(),
                                             max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
+        data_url, replay_hint = retain_tool_image(data_url)  # turns rebuilt from the DB re-attach it
         text = json.dumps(result, ensure_ascii=False)
         attached = text + "\n\nThe screenshot from this call is attached — inspect it with your native vision."
+        if replay_hint:
+            attached += f"\n\n{replay_hint}"
         return {"_multimodal": True, "text_summary": text, "meta": {"screenshot_path": path, "native_vision": True},
                 "content": [{"type": "text", "text": attached}, {"type": "image_url", "image_url": {"url": data_url}}]}
     except Exception as e:

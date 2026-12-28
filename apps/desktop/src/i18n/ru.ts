@@ -29,10 +29,12 @@ import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruPromptCache } from './ru_prompt_cache'
 import { ruReportExport } from './ru_report_export'
+import { ruReviewContext } from './ru_review_context'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
+import { ruVersionHistory } from './ru_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
@@ -3188,6 +3190,9 @@ export const ruOverrides = {
     queueStuckTitle: 'Сообщение из очереди не отправлено',
     queueStuckBody:
       'Ход из очереди несколько раз не удалось отправить. Он всё ещё в очереди — попробуйте отправить снова.',
+    queueUnsavedTitle: 'Сообщение из очереди не сохранено',
+    queueUnsavedBody:
+      'Hermes не удалось сохранить сообщение из очереди на этом устройстве. Оно всё равно будет отправлено, но до отправки не закрывайте Hermes, иначе сообщение пропадёт.',
     queueDroppedTitle: 'Элемент очереди отброшен',
     queueDroppedBody:
       'Эта фоновая запись была отброшена: её сеанс не удалось возобновить после нескольких попыток. Остальная очередь не затронута.',
@@ -3384,6 +3389,7 @@ export const ruOverrides = {
       scopeLastTurn: 'Последний ход',
       pinnedTo: title => `Закреплено за чатом «${title}»`,
       pinnedToOtherChat: 'Закреплено за другим чатом',
+      ...ruReviewContext,
       commit: 'Коммит',
       commitAndPush: 'Коммит и Push',
       commitPlaceholder: shortcut => `Сообщение (${shortcut} — коммит)`,
@@ -3992,7 +3998,8 @@ export const ruOverrides = {
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
     web: ruPreviewWeb,
-    reportExport: ruReportExport
+    reportExport: ruReportExport,
+    versionHistory: ruVersionHistory
   },
   interfaceMode: {
     title: 'Режим интерфейса',

@@ -39,6 +39,38 @@ def test_a_second_catalog_read_parses_only_the_edited_entry(tmp_path, monkeypatc
     assert {e.name: e.description for e in second} == {"alpha": "one", "beta": "two, edited", "gamma": "one"}
 
 
+def test_the_cached_live_removals_are_parsed_once_per_file_version(tmp_path, monkeypatch):
+    """A plugin load asks for the kill list once per installed plugin; each ask parsed the whole live catalog."""
+    import json
+
+    cache = tmp_path / "plugin-catalog.json"
+    monkeypatch.setattr(catalog, "_live_cache_path", lambda: cache)
+    monkeypatch.setattr(catalog, "load_removed_list", list)
+    parses: list[str] = []
+    real = catalog.json.loads
+    monkeypatch.setattr(catalog.json, "loads", lambda text: parses.append(text) or real(text))
+
+    def names():
+        return [entry.name for entry in catalog.cached_removed_entries()]
+
+    assert names() == []  # no live copy yet
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "evil"}]}), encoding="utf-8")
+    assert [names(), names()] == [["evil"], ["evil"]] and len(parses) == 1
+
+    # A recall that arrives later blocks at the next ask, whatever was remembered.
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "evil"}, {"name": "worse"}]}), encoding="utf-8")
+    assert names() == ["evil", "worse"]
+
+    # A read that fails is not remembered as "nothing was recalled".
+    cache.write_text(json.dumps({"entries": [], "removed": [{"name": "third"}]}), encoding="utf-8")
+    with monkeypatch.context() as broken:
+        broken.setattr(catalog, "_stale_live_cache", lambda _path: None)
+        assert names() == []
+    assert names() == ["third"]
+    cache.unlink()
+    assert names() == []
+
+
 def test_threads_reading_the_catalog_at_once_parse_each_entry_once(tmp_path, monkeypatch):
     """Gateway start reads the catalog on several threads at once (the launch recovery and one per served
     profile): a reader that reaches a file another thread is still parsing waits for it, never parses it again."""
@@ -187,3 +219,24 @@ def test_a_catalog_dir_the_caller_names_is_not_stored(tmp_path, monkeypatch):
     parsed.clear()
     catalog.load_catalog(root)
     assert len(parsed) == 3
+
+
+def test_a_named_profiles_process_reads_the_catalog_another_profile_parsed(tmp_path, monkeypatch):
+    """The store holds the checkout's own files, so each profile's first start does not parse them again."""
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    _root, parsed = _shipped_catalog(tmp_path, monkeypatch)
+    _next_process(monkeypatch)
+    catalog.load_catalog()
+    profile = get_hermes_home() / "profiles" / "work"
+    profile.mkdir(parents=True)
+    _next_process(monkeypatch)
+    parsed.clear()
+
+    token = set_hermes_home_override(profile)
+    try:
+        entries = catalog.load_catalog()
+    finally:
+        reset_hermes_home_override(token)
+
+    assert parsed == [] and [e.name for e in entries] == ["alpha", "beta", "gamma"]

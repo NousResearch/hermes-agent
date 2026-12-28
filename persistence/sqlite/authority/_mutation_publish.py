@@ -31,13 +31,13 @@ def _profile_from_session_key(session_key):
     return "main" if namespace == "main~" else namespace
 
 
-def compress_in_transaction(holder, conn, session_id, payload, prepared):
+def compress_in_transaction(holder, conn, session_id, payload, prepared, display_check=None):
     snapshot = validate_prepared(holder, conn, session_id, prepared)
     target = snapshot['target']
     from ..workers._compression import archive_on_connection
     # No worker/turn/compactor can be active: validate_prepared checks those
     # obligations on this exact connection. No separate transaction runs. Compaction is always in place.
-    archive_on_connection(holder, conn, target, prepared['messages'])
+    archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check)
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return {session_id, target}, {'target_session_id': target, 'previous_target_session_id': target,

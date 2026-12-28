@@ -28,8 +28,10 @@ _lock = threading.Lock()
 
 
 def store_path() -> Path:
-    from hermes_constants import get_hermes_home
-    return get_hermes_home() / "cache" / STORE_NAME
+    """One store for every profile: it holds only the checkout's own files, nothing a profile configures. Kept per
+    profile home, the first process start of each profile parsed the whole catalog again."""
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+    return get_default_hermes_root(home=get_hermes_home()) / "cache" / STORE_NAME
 
 
 def _read(root: Path) -> dict[str, tuple[tuple, Any]]:

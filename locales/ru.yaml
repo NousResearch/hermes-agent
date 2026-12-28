@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} готово — {title}{handoff}"
       review_requested: "👀 {head} готово к ревью — {title}{handoff}"
+      missing_files: "⚠️ Не прикреплено, такого файла нет в рабочей папке задачи: {files}"
       changes_default_reason: "по замечаниям ревьюера требуются изменения"
       reviewer_suffix: " — ревьюер @{reviewer}"
       implementer_suffix: " → исполнитель @{implementer}"

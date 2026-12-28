@@ -377,7 +377,8 @@ class SQLiteMessageRepository:
             ).rowcount == 1
 
         with _refusals(holder, session_id):
-            return holder._execute_write(_do)
+            # A refusal here ends the turn, as for the transcript rows: wait as long as they do.
+            return holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
     def tool_attempt_counts(self, session_id: SessionId, message_uid: str) -> dict[str, int]:
         holder = self._store.holder()

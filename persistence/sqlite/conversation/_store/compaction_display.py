@@ -66,14 +66,17 @@ def _reply_uids(row) -> list[str]:
 
 
 def _archived_replies(conn, session_id: str, join) -> list[int]:
-    """Never retire a message by text alone, or guess between multiple copies of a UID."""
+    """Never retire a message by text alone, or guess between multiple copies of a UID.
+
+    Older versions stored a join as the visible reply. That row is a source like any other; only a
+    model-only join, shown through its own sources, is not."""
     uids = _reply_uids(join)
-    rows = conn.execute(
-        "SELECT id, message_uid, absorbed_message_uids, content FROM messages "
+    rows = [row for row in conn.execute(
+        "SELECT id, message_uid, absorbed_message_uids, content, display_metadata FROM messages "
         "WHERE session_id = ? AND active = 0 AND compacted = 1 AND role = 'assistant' AND tool_calls IS NULL "
         "AND _compressed_summary = 0 "
-        "AND message_uid IN (SELECT value FROM json_each(?)) AND absorbed_message_uids IS NULL ORDER BY id",
-        (session_id, json.dumps(uids))).fetchall()
+        "AND message_uid IN (SELECT value FROM json_each(?)) ORDER BY id",
+        (session_id, json.dumps(uids))) if not _model_join(row)]
     if len(rows) > 1 and _matches_repaired_replies(join["content"], uids, rows):
         return [row["id"] for row in rows]
     return []

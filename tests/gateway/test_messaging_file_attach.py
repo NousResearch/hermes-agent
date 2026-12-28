@@ -291,6 +291,23 @@ async def test_a_sandbox_without_a_cwd_copies_a_picked_home_file(tmp_path, monke
 
 
 @pytest.mark.asyncio
+async def test_a_file_in_the_mounted_launch_folder_is_referenced_in_place(tmp_path, monkeypatch):
+    """Docker binds the folder the gateway was started in, so the agent sees later edits to the picked file."""
+    launch = tmp_path / 'launch'
+    launch.mkdir()
+    (launch / 'notes.txt').write_text('as picked')
+    monkeypatch.chdir(launch)
+    terminal = {'backend': 'docker', 'docker_mount_cwd_to_workspace': True}
+    async with _messaging(tmp_path, monkeypatch, terminal=terminal, multiplex=True) as env:
+        conn = env.connect()
+        await env.resume(conn)
+        reply = await env.attach(conn, path=str(launch / 'notes.txt'), data_url='')
+        assert 'result' in reply and not reply['result']['uploaded'], reply
+        (launch / 'notes.txt').write_text('as edited')
+        assert 'as edited' in await env.turn_text(reply['result']['ref_text'])
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('case,reason', [
     ('unserved-route', 'profile_mismatch'),
     ('unreadable-policy', 'storage_unavailable'),

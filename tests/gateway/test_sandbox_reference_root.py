@@ -126,3 +126,66 @@ async def test_an_ssh_home_folder_is_the_remote_users_home(host, monkeypatch, cw
     with bind_state(scope_for_profile(profile), secrets={}):
         text = await _expand("@file:notes.txt")
         assert "Attached Context" not in text and "Context Warnings" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend", ["docker", "ssh"])
+@pytest.mark.parametrize("cwd", ["project", "./", "./.", "  "])
+async def test_a_relative_folder_is_not_read_from_the_gateways_working_directory(host, monkeypatch, backend, cwd):
+    """ssh reads it in the remote user's home, a container ignores it: neither means this process's cwd."""
+    (host / "project").mkdir()
+    (host / "project" / "notes.txt").write_text("PROJECT-FILE")
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CWD", cwd)
+    for reference in ["@file:notes.txt", "@folder:.", "@diff"]:
+        text = await _expand(reference)
+        assert "Attached Context" not in text and "Context Warnings" in text, reference
+
+
+@pytest.fixture
+def mounting(host, monkeypatch):
+    """Docker binds the folder the gateway was started in (``docker_mount_cwd_to_workspace``)."""
+    project = host / "project"
+    (project / "sub").mkdir(parents=True)
+    (project / "notes.txt").write_text("PROJECT-FILE")
+    (project / "sub" / "notes.txt").write_text("SUB-FILE")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+    monkeypatch.chdir(project)
+    return project
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cwd, attached", [
+    (None, "PROJECT-FILE"), ("", "PROJECT-FILE"), ("./", "PROJECT-FILE"), ("sub", "SUB-FILE"),
+])
+async def test_a_mounted_launch_folder_is_still_read(host, mounting, monkeypatch, cwd, attached):
+    if cwd is not None:
+        monkeypatch.setenv("TERMINAL_CWD", cwd)
+    assert attached in await _expand("@file:notes.txt")
+    outside = await _expand("@file:~/notes.txt")
+    assert "Attached Context" not in outside and "Context Warnings" in outside
+
+
+@pytest.mark.asyncio
+async def test_a_served_profiles_mounted_launch_folder_is_still_read(host, mounting, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE")
+    profile = host / ".hermes" / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text("terminal:\n  backend: docker\n  docker_mount_cwd_to_workspace: true\n")
+    with bind_state(scope_for_profile(profile), secrets={}):
+        assert "PROJECT-FILE" in await _expand("@file:~/project/notes.txt")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["home", "per-session", "ssh"])
+async def test_a_launch_folder_docker_does_not_mount_is_not_read(host, mounting, monkeypatch, case):
+    if case == "home":  # the terminal refuses to bind a home
+        monkeypatch.chdir(host)
+    elif case == "per-session":  # only a workspace the session itself registered is bound
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    else:
+        monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    text = await _expand("@file:notes.txt")
+    assert "Attached Context" not in text and "Context Warnings" in text

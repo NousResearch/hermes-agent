@@ -12,7 +12,6 @@ from functools import partial
 from pathlib import Path
 
 from gateway.config import Platform
-from gateway.cwd_placeholder import CWD_PLACEHOLDERS
 from hermes_cli.terminal_env import is_ssh_remote_tilde_cwd
 
 logger = logging.getLogger(__name__)
@@ -57,10 +56,27 @@ def _inbound_cwd(runner, source):
         return _terminal_env("TERMINAL_CWD", os.path.expanduser("~"))
     # A sandbox with no ``terminal.cwd`` starts in a folder of its own, which is no folder on this host.
     # Nor does ssh's ``~``: it is the remote user's home, which the callers would expand to this one's.
+    # Any other relative path is the sandbox's too; the callers would read it below this process's cwd.
     cwd = _terminal_env("TERMINAL_CWD", ".")
-    if cwd.strip() in CWD_PLACEHOLDERS or is_ssh_remote_tilde_cwd(_terminal_env("TERMINAL_ENV", "local"), cwd.strip()):
-        return _no_host_folder()
+    if not cwd:  # refused by ``_messaging_attachment_cwd``
+        return cwd
+    if (is_ssh_remote_tilde_cwd(_terminal_env("TERMINAL_ENV", "local"), cwd.strip())
+            or not os.path.isabs(os.path.expanduser(cwd))):
+        return _docker_mounted_launch_folder() or _no_host_folder()
     return cwd
+
+
+def _docker_mounted_launch_folder():
+    """The host folder Docker binds for an unset, empty or relative ``terminal.cwd``, taken from this process's
+    cwd (``docker_mount_cwd_to_workspace``), or None. The agent sees its files, so references may too.
+    A per-session container binds only a workspace its session registered, which a chat has not."""
+    from gateway.platforms.base import _docker_persistent_active
+    from gateway.platforms.docker_media_paths import _cwd_mount_enabled, _mounted_workspace_cwd
+    from tools.terminal_tool import _resolve_config_cwd
+    if not (_docker_persistent_active() and _cwd_mount_enabled()):
+        return None
+    _, launch_cwd = _resolve_config_cwd("docker", True)
+    return next(map(str, _mounted_workspace_cwd(launch_cwd)), None) if launch_cwd else None
 
 
 def _no_host_folder():
@@ -80,7 +96,7 @@ async def inbound_references(runner, source, session_key, text):
         from tools.session_search_tool import _cross_profile_reads_confined
         cwd = _inbound_cwd(runner, source)
         if not cwd and _sandboxed():  # empty would resolve to the daemon's own working directory
-            cwd = _no_host_folder()
+            cwd = _docker_mounted_launch_folder() or _no_host_folder()
         own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
     except Exception as exc:

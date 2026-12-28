@@ -23,7 +23,9 @@ import {
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
+import { sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
+import { renameTargetTaken } from './plugin-files-ops'
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -282,7 +284,7 @@ export function registerFsIpc({
       return { path: dst }
     }
 
-    if (fs.existsSync(dst)) {
+    if (await renameTargetTaken(src, dst)) {
       throw new Error(`"${name}" already exists`)
     }
 
@@ -318,6 +320,18 @@ export function registerFsIpc({
     // instead of emptying the file; then written in place, so hard links, ACLs
     // and xattrs survive. A symlink keeps its link; the real file is written.
     const target = await realSaveTarget(resolved)
+    // The same names file reads refuse, on the name as asked for and on the file it lands on:
+    // a link's target, or a new file's place under the real parent folder.
+    const parent = await fs.promises.realpath(path.dirname(target)).catch(() => null)
+    const landing = parent ? path.join(parent, path.basename(target)) : target
+    const blocked = sensitiveFileBlockReason(resolved) ?? sensitiveFileBlockReason(landing)
+
+    if (blocked) {
+      throw Object.assign(new Error(`Write text file blocked for sensitive file: ${blocked}`), {
+        code: 'sensitive-file'
+      })
+    }
+
     const existing = await fs.promises.stat(target).catch(() => null)
 
     if (existing && !existing.isFile()) {

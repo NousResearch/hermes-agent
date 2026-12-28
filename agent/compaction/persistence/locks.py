@@ -604,11 +604,11 @@ class _CompressionActivityHeartbeat:
                 if current in (ActivityProvenance.AGENT_COMPRESSION_TIMEOUT, ActivityProvenance.AGENT_COMPRESSION_COOLDOWN):
                     self._suppressed = True
                     return
-            touch = getattr(self._agent, "_touch_activity", None)
-            if callable(touch):
+            from agent.compaction.protocols import ActivitySink
+            if isinstance(agent := self._agent, ActivitySink):
                 if not allow_terminal_overwrite and self._should_suppress():
                     return
-                touch(
+                agent._touch_activity(
                     desc,
                     provenance=ActivityProvenance.AGENT_COMPRESSION,
                     force_persist=force_persist,
@@ -618,13 +618,13 @@ class _CompressionActivityHeartbeat:
     def _emit_progress_status(self) -> None:
         if not self._emit_client_status:
             return
-        emit = getattr(self._agent, "_emit_status", None)
-        if not callable(emit):
+        from agent.compaction.protocols import StatusSink
+        if not isinstance(agent := self._agent, StatusSink):
             return
         from agent.context_engine import CompactionProgressText
 
         try:
-            emit(CompactionProgressText(
+            agent._emit_status(CompactionProgressText(
                 f"🗜️ {COMPACTION_STATUS_MARKER} — still summarizing earlier conversation so I can continue..."
             ))
         except Exception:
@@ -1037,7 +1037,7 @@ def _stall_retry_routes(escalate_deterministic: bool) -> list:
     stall-class backoff has already burned a window in this session) the deterministic fallback summary."""
     routes = [route for route in (_facade().resolve_compression_fallback_route(),) if route is not None]
     if escalate_deterministic:
-        from agent.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
+        from agent.compaction.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
         routes.append(dict(DETERMINISTIC_SUMMARY_ROUTE))
     return routes
 
@@ -1148,7 +1148,7 @@ def _run_pinned_compression_retry(
     compressor = getattr(telemetry_agent, "context_compressor", None)
     streak_before = getattr(compressor, "_fallback_compression_streak", 0)
     try:
-        from agent.context_compressor import pin_summary_route
+        from agent.compaction.context_compressor import pin_summary_route
         with pin_summary_route(route):
             result_msgs, result_prompt = _facade().run_compress_context_with_progress_timeout(
                 worker=worker, messages=messages, system_prompt_fallback=system_prompt_fallback,

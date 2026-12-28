@@ -10,13 +10,15 @@
 
 import * as sdk from '@hermes/plugin-sdk'
 import {
+  Button,
   Checkbox,
   GlyphSpinner,
   host,
   Input,
   queryClient,
   surfaceModelSwitchConfirm,
-  Textarea
+  Textarea,
+  useI18n
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
@@ -25,6 +27,7 @@ import { CapabilitiesFrame, labeled } from './dialog-parts'
 import { botsText, useBots } from './i18n'
 import { ModelPicker } from './model-picker'
 import { botBackendProfileScope, requestForBot, resolveBotConnectionRoute } from './routing'
+import { rpcMethodMissing } from './rpc-errors'
 import { ensureMessagingProtocol } from './soul'
 import type { RosterRow } from './types'
 
@@ -121,9 +124,10 @@ interface AdvancedProfileConfigProps {
 }
 
 export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileConfigProps) {
+  const { t } = useI18n()
   const b = useBots()
   const [loaded, setLoaded] = useState(false)
-  const [unsupported, setUnsupported] = useState(false)
+  const [loadError, setLoadError] = useState<unknown>(null)
   const [skillFilter, setSkillFilter] = useState('')
   // Component body = render path: degrade an orphaned row to the bot's own
   // name scope instead of throwing into the dialog's error boundary.
@@ -161,11 +165,31 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           loaded: true
         }))
       })
-      .catch(() => setUnsupported(true))
+      .catch(err => setLoadError(err ?? new Error(t.profiles.failedLoadSoul)))
   }
 
-  if (unsupported) {
+  if (rpcMethodMissing(loadError)) {
     return <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.fullConfigHint}</div>
+  }
+
+  if (loadError !== null) {
+    return (
+      <div className="flex items-start gap-2 text-xs text-destructive" role="alert">
+        <span className="min-w-0 flex-1 wrap-anywhere">
+          {loadError instanceof Error ? loadError.message : String(loadError)}
+        </span>
+        <Button
+          onClick={() => {
+            setLoadError(null)
+            setLoaded(false)
+          }}
+          size="xs"
+          variant="ghost"
+        >
+          {t.common.retry}
+        </Button>
+      </div>
+    )
   }
 
   if (!state.loaded) {

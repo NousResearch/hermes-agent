@@ -46,7 +46,7 @@ def engine_policy(engine: Any) -> CompactionPolicy:
 
 
 def agent_compaction_session(agent: Any) -> CompactionSession:
-    """The session that decides for ``agent.context_compressor``, synced to its current window.
+    """The session that decides for ``agent.compaction.context_compressor``, synced to its current window.
 
     An engine outside the ``ContextEngine`` contract has nowhere to keep latches, so it gets a
     one-shot session over its declared window (enough for stateless window clamping)."""
@@ -146,10 +146,10 @@ def _report_compression_timeout(
             "Context compression made no progress for %.1fs (total wait %.1fs, ceiling %.1fs); continuing without compression",
             since_progress, waited, total_ceiling,
         )
-    touch = getattr(agent, "_touch_activity", None)
-    if callable(touch):
+    from agent.compaction.protocols import ActivitySink, WarningSink
+    if isinstance(agent, ActivitySink):
         try:
-            touch(
+            agent._touch_activity(
                 "context compression timed out", provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
                 **({} if persist_activity else {"persist": False}),
             )
@@ -165,18 +165,17 @@ def _report_compression_timeout(
                 record("host compress_context timeout (no summary progress)", failure_kind="stalled")
         except Exception:
             logger.debug("failed to record compress_context timeout cooldown", exc_info=True)
-    emit = getattr(agent, "_emit_warning", None)
-    if not callable(emit):
+    if not isinstance(agent, WarningSink):
         return
     if total_exhausted:
         progress = " after summary output was observed" if progress_observed else ""
-        emit(
+        agent._emit_warning(
             "⚠ Context compression reached its total ceiling "
             f"after {waited:.1f}s{progress}. No messages were "
             "dropped — continuing without compression. Run /compress to retry or /new for a clean session."
         )
     else:
-        emit(
+        agent._emit_warning(
             f"⚠ Context compression timed out after {idle:.1f}s with no output from the summary "
             "model. No messages were dropped — continuing without compression. Run /compress to retry, /new "
             "for a clean session, or check auxiliary.compression."
@@ -185,9 +184,9 @@ def _report_compression_timeout(
 
 def _warn_commit_overrun(agent, waited: float, ceiling: float) -> None:
     """Commit-phase ceiling breach: the SessionDB mutation must complete, so only surface it."""
-    emit = getattr(agent, "_emit_warning", None)
-    if callable(emit):
-        emit(
+    from agent.compaction.protocols import WarningSink
+    if isinstance(agent, WarningSink):
+        agent._emit_warning(
             f"⚠ Context compression commit is taking unusually long ({waited:.0f}s, ceiling {ceiling:.0f}s). "
             "Waiting for it to finish safely — if this persists, check SessionDB health (disk / lock contention)."
         )
@@ -198,7 +197,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
     Matched by scoped identity; timestamp-less repeated content is ambiguous, so every scoped match is
     stamped. Imported UNCONDITIONALLY: a silent fallback literal would split the stamping key from the flush's
     and resurrect the duplicate-row bug."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.compaction.conversation_compression import _stamp_scoped_twins
     if not isinstance(target_messages, list) or not isinstance(source_messages, list):
         return

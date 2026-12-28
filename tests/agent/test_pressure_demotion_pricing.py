@@ -4,11 +4,11 @@ from unittest.mock import patch
 
 import pytest
 
-import agent.context_compressor as cc
+import agent.compaction.context_compressor as cc
 
 
 def _compressor():
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         return cc.ContextCompressor(model="openai/gpt-test", quiet_mode=True, config_context_length=200_000)
 
 

@@ -35,6 +35,7 @@ import {
   sessionMutationOwnerPin,
   sessionReadOwnerPin
 } from './client'
+import { requireHistoryReads } from './history-reads'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
 
@@ -706,6 +707,7 @@ export function getSessionMessages(
     offset?: number
     order?: 'latest' | 'oldest'
     includeCompacted?: boolean
+    omitToolOutputs?: boolean
     toolPreviewChars?: number
   } = {},
   options: { passive?: boolean } = {}
@@ -737,6 +739,10 @@ export function getSessionMessages(
 
   if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {
     query.set('tool_preview_chars', String(page.toolPreviewChars))
+  }
+
+  if (page.omitToolOutputs) {
+    query.set('omit_tool_outputs', 'true')
   }
 
   if (page.beforeCursor) {
@@ -1103,13 +1109,15 @@ export class TranscriptTooLargeError extends Error {
   }
 }
 
+/** `omitToolOutputs`: a text-only read. The backend leaves plain tool results out and serves larger pages; one
+ *  that cannot is refused on the first page (`HistoryReadsUnsupportedError`). */
 export async function getAllSessionMessages(
   id: string,
   profile?: ProfileScope,
-  options: { maxJsonChars?: number; passive?: boolean } = {}
+  options: { maxJsonChars?: number; omitToolOutputs?: boolean; passive?: boolean } = {}
 ): Promise<SessionMessagesResponse> {
   const messages: SessionMessage[] = []
-  const pageSize = 500
+  const pageSize = options.omitToolOutputs ? 5000 : 500
   const maxJsonChars = options.maxJsonChars ?? 32_000_000
   let jsonChars = 0
   let offset = 0
@@ -1123,10 +1131,15 @@ export async function getAllSessionMessages(
         limit: pageSize,
         offset,
         order: 'oldest',
-        includeCompacted: true
+        includeCompacted: true,
+        ...(options.omitToolOutputs ? { omitToolOutputs: true, toolPreviewChars: 1 } : {})
       },
       { passive: options.passive }
     )
+
+    if (options.omitToolOutputs) {
+      requireHistoryReads(page)
+    }
 
     resolvedSessionId = page.session_id
     jsonChars += (JSON.stringify(page.messages) ?? '').length

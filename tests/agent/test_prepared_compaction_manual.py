@@ -61,7 +61,7 @@ def test_plain_manual_compress_splices_the_prepared_summary(tmp_path, monkeypatc
         cc.prepared_compaction = cc.prepared_compaction or PreparedCompaction()
         cc.last_prompt_tokens = cc.threshold_tokens - 1
         history = conversation(db, "sid")
-        with (patch("agent.context_compressor.call_llm", side_effect=_summary_model),
+        with (patch("agent.compaction.context_compressor.call_llm", side_effect=_summary_model),
               patch.object(PreparedCompaction, "_await", _await)):
             thread = pc.maybe_prepare(agent, history, origin="turn-end")
             assert thread is not None

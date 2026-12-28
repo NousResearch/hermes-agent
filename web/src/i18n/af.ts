@@ -217,7 +217,6 @@ export const af: Translations = {
 
   models: {
     modelsUsed: "Modelle Gebruik",
-    estimatedCost: "Geskatte Koste",
     tokens: "tokens",
     sessions: "sessies",
     avgPerSession: "gem./sessie",

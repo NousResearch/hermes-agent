@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor, _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import ContextCompressor, _DB_PERSISTED_MARKER
 from agent.compaction.conversation_compression import CompressionCommitFence
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from persistence.conversation.messages import ConversationRequest, TranscriptView
@@ -81,7 +81,7 @@ def _count_rows(rows, *, content: Any = None, role: str | None = None):
 
 def _bound_context_compressor(db, session_id: str) -> ContextCompressor:
     with patch(
-        "agent.context_compressor.get_model_context_length",
+        "agent.compaction.context_compressor.get_model_context_length",
         return_value=100_000,
     ):
         compressor = ContextCompressor(
@@ -326,7 +326,7 @@ class TestFallbackStreakFollowsCompactionBoundary:
         parent = "PARENT_FALLBACK_ROT"
         seed_session(db, parent, "telegram")
         with patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=100_000,
         ):
             compressor = ContextCompressor(
@@ -378,7 +378,7 @@ class TestFallbackStreakFollowsCompactionBoundary:
         agent = _build_agent_with_db(db, parent, platform="telegram")
 
         with patch(
-            "agent.context_compressor.get_model_context_length",
+            "agent.compaction.context_compressor.get_model_context_length",
             return_value=100_000,
         ):
             compressor = ContextCompressor(

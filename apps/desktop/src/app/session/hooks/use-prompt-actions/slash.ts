@@ -25,14 +25,14 @@ import {
   resolveDesktopCommand,
   submittedDesktopSlashName
 } from '@/lib/desktop-slash-commands'
-import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { gatewayRefusalDetail, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
-import { type ComposerAttachment, setComposerDraft } from '@/store/composer'
+import type { ComposerAttachment } from '@/store/composer'
 import { beginProfilePick } from '@/store/default-profile'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -63,6 +63,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
@@ -74,6 +75,7 @@ import {
   type WakeStatusResponse,
   type WakeStopResponse
 } from '@/store/wake-word'
+import type { SessionInfo } from '@/types/hermes'
 
 import type {
   BrowserManageResponse,
@@ -84,6 +86,8 @@ import type {
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import type { BranchTarget } from '../use-session-actions/options'
+import { rememberedOwnerForResume } from '../use-session-actions/remembered-owner'
+import { probeStoredSession } from '../use-session-actions/utils'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
@@ -93,7 +97,7 @@ import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { stopInterruptParams } from './stop-turn'
-import { captureSubmissionDestination } from './submission-destination'
+import { captureSubmissionDestination, destinationAfterCreate } from './submission-destination'
 import {
   type GatewayRequest,
   isSessionIdCandidate,
@@ -187,9 +191,10 @@ interface SlashCommandDeps {
     options?: { onProgress?: (state: string) => void; sessionId?: string }
   ) => Promise<{ ok: boolean; error?: string }>
   openMemoryGraph: () => void
+  /** Puts a saved chat in front, as picking it in the Chats window does. */
+  openPickedSession: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: GatewayRequest
-  resumeStoredSession: (storedSessionId: string) => Promise<void> | void
   selectedStoredSessionIdRef: MutableRefObject<string | null>
   startFreshSessionDraft: (options?: { title?: string }) => void
   submitPromptText: (rawText: string, options?: SubmitTextOptions) => Promise<boolean>
@@ -270,6 +275,10 @@ const BUSY_KICKOFF_TEXT = {
   busy: 'session busy — stop the current reply first (Stop button or Esc), then send this command'
 } as const
 
+/** A refused command's line: the gateway's own sentence (where the command runs) when it sent one. */
+const slashErrorText = (err: unknown) =>
+  `error: ${gatewayRefusalDetail(err) || (err instanceof Error ? err.message : String(err))}`
+
 const isAttachedFork = (ctx: SlashActionCtx) => ctx.attachments?.length && ['review', 'refine'].includes(ctx.name)
 
 // The gateway resolves a quick alias itself (`/rv` -> `/review`); Desktop only sees the typed name. An
@@ -285,7 +294,7 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
   // One invocation's attachment bookkeeping, shared with alias re-entry through this
   // closure. `consumed`: a kickoff submit/queue or a side RPC took them. `rejected`: a
   // kickoff submit refused, so the caller's rejected-send restore owns them.
-  // `returnText`: an unsent side command's own words (see SessionCommandEnv.returnUnsent).
+  // `returnText`: words handed back to the draft (see SessionCommandEnv.returnUnsent).
   const attachmentState: { consumed: boolean; prefill: boolean; rejected: boolean; returnText?: string } = {
     consumed: !invocationAttachments,
     prefill: false,
@@ -341,9 +350,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     handleSkinCommand,
     handoffSession,
     openMemoryGraph,
+    openPickedSession,
     refreshSessions,
     requestGateway: ambientRequestGateway,
-    resumeStoredSession,
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
     submitPromptText: ambientSubmitPromptText,
@@ -372,10 +381,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           ? ($sessionStates.get()[options.sessionId]?.storedSessionId ?? null)
           : (initialRoutedId ?? initialSelectedId))
 
-      const destination =
+      let destination =
         options?.destination ?? captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway)
 
-      const requestGateway = destination.requestGateway
+      let requestGateway = destination.requestGateway
 
       const retryOptions: SubmitTextOptions = { ...forwardableOptions(options), retryText: rawCommand }
 
@@ -433,11 +442,20 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // A command on a fresh draft mints the chat: hand the composer its new scope, so a
           // restore (unconsumed attachments, a rejected kickoff) and its exact-invocation retry
           // land on that chat instead of the abandoned draft bucket, which would re-run the command.
-          createSession: () =>
-            createBackendSessionForSend(
+          createSession: async () => {
+            const createdId = await createBackendSessionForSend(
               preview,
               options?.onComposerScopeAssigned ? { onComposerScopeAssigned: options.onComposerScopeAssigned } : undefined
-            ),
+            )
+
+            // As in submit.ts: the create may activate the new chat's profile, so follow its published owner.
+            if (createdId) {
+              destination = destinationAfterCreate(destination, createdId, ambientRequestGateway)
+              requestGateway = destination.requestGateway
+            }
+
+            return createdId
+          },
           explicitRuntimeId: sessionHint,
           getRuntimeIdForStoredSession,
           requestGateway,
@@ -555,7 +573,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return false
           }
 
-          renderSlashOutput(`error: ${message}`)
+          renderSlashOutput(slashErrorText(error))
         }
 
         return true
@@ -646,7 +664,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // the composer for editing instead of submitting it immediately.
           if (dispatch.type === 'prefill') {
             if (message) {
-              setComposerDraft(message)
+              returnUnsent(message)
             }
 
             // Nothing was sent: the attachments go back to the caller beside the draft.
@@ -801,7 +819,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(`error: ${dispatchMessage}`)
+          renderSlashOutput(slashErrorText(err))
         }
       }
 
@@ -849,7 +867,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+          renderSlashOutput(slashErrorText(err))
         }
       }
 
@@ -858,20 +876,32 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // new branch in a dispatch ladder.
       const actionHandlers: Record<DesktopActionId, (ctx: SlashActionCtx) => Promise<void>> = {
         ...sessionCommandHandlers<SlashActionCtx>({
-          activeSessionIdRef,
           busyRef,
           attachments: invocationAttachments,
-          destination,
+          get destination() {
+            return destination
+          },
           onMessageAccepted: markAttachmentsConsumed,
           prepareSlashMessage,
           returnUnsent,
-          requestGateway,
+          get requestGateway() {
+            return requestGateway
+          },
           runExec,
           submitPromptText,
           updateSessionState,
           withSlashOutput
         }),
-        ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
+        ...desktopReadCommandHandlers<SlashActionCtx>({
+          get owner() {
+            return destination.owner
+          },
+          get requestGateway() {
+            return requestGateway
+          },
+          updateSessionState,
+          withSlashOutput
+        }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,
@@ -995,7 +1025,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /background (alias /bg) starts a detached background turn via the
@@ -1048,7 +1078,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /compress (alias /compact) runs the gateway's dedicated
@@ -1243,7 +1273,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           } finally {
             compressInFlightRef.current.delete(sessionId)
           }
@@ -1291,7 +1321,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /yolo maps to the status-bar YOLO control — a per-session approval
@@ -1378,7 +1408,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             renderSlashOutput(renderWakeStatus(await status()))
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /handoff hands this session to a messaging platform. The platform is
@@ -1523,7 +1553,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                 : translateNow('promptNotices.sessionCommands.titleCleared')
             )
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         help: async ctx => {
@@ -1540,7 +1570,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             renderSlashOutput(renderCommandsCatalog(catalog, copy))
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /journey (aliases /learning, /memory-graph) opens the memory graph
@@ -1701,7 +1731,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               renderSlashOutput('next browser tool call will use this CDP endpoint')
             }
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         }
       }
@@ -1740,18 +1770,24 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           sessions.find(session => (session.preview ?? '').toLowerCase().includes(lower))
 
         if (!match) {
-          if (isSessionIdCandidate(query)) {
-            await resumeStoredSession(query)
+          const focused = $focusedStoredSessionId.get()
 
-            return
+          // Opening an id nobody has would trade the current chat for a blank one, so look it up first.
+          const found = isSessionIdCandidate(query)
+            ? await probeStoredSession(query, rememberedOwnerForResume(query))
+            : undefined
+
+          if (!found || found.status === 'gone') {
+            notify({ kind: 'error', message: copy.resumeFailed })
+          } else if ($focusedStoredSessionId.get() === focused) {
+            // The lookup can be slow: a user who moved to another chat meanwhile stays there.
+            openPickedSession(query, found.status === 'found' ? found.session : undefined)
           }
-
-          notify({ kind: 'error', message: copy.resumeFailed })
 
           return
         }
 
-        await resumeStoredSession(match.id)
+        openPickedSession(match.id, match)
       }
 
       // The whole dispatcher: resolve the command's desktop surface, then act on
@@ -1771,8 +1807,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // messages) — so without this restore, any payload after a degenerate
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
           if (typedCommand.replace(/^\/+/, '').trim()) {
-            setComposerDraft(typedCommand)
-            attachmentState.prefill = true
+            returnUnsent(typedCommand)
           }
 
           const sessionId = await ensureSessionId(sessionHint)
@@ -1865,9 +1900,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       handleSkinCommand,
       handoffSession,
       openMemoryGraph,
+      openPickedSession,
       refreshSessions,
       ambientRequestGateway,
-      resumeStoredSession,
       selectedStoredSessionIdRef,
       startFreshSessionDraft,
       ambientSubmitPromptText,

@@ -17,10 +17,12 @@ Run with the BUNDLED payload python, by the desktop app, before it quits for the
 
     python.exe -P -m hermes_cli.windows_package_update_gateways pause --owner-pid <pid> --record <file> [--wait-seconds <s>]
     python.exe -P -m hermes_cli.windows_package_update_gateways cancel --record <file>
+    python.exe -P -m hermes_cli.windows_package_update_gateways active-work
 
-``cancel`` undoes a pause when the update fails before the app quits, and starts again a gateway
-whose stop had already begun. Both print one JSON line and exit 0; a gateway that does not answer is
-reported, never stopped here.
+``active-work`` names what those gateways are doing, for the app to show before it quits. ``cancel``
+undoes a pause when the update fails before the app quits, and starts again a gateway whose stop had
+already begun. Each prints one JSON line and exits 0; a gateway that does not answer is reported, never
+stopped here.
 """
 
 from __future__ import annotations
@@ -222,6 +224,24 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
 # the local gateway, and it ensures no other profile's.
 _EXIT_WAIT_SECONDS = 15.0
 _RESTART_TIMEOUT_SECONDS = 30.0
+# Desktop stops this command after five seconds, Python's start included. A busy gateway can answer late.
+_ACTIVE_WORK_SECONDS = 5.0
+# Kept back with several gateways, to report the ones that answered when another does not.
+_ACTIVE_WORK_REPORT_SECONDS = 0.5
+
+
+def active_work() -> dict:
+    """What the gateways ``pause`` would wait for are doing now. Only asks: nothing is paused or started."""
+    from hermes_cli.gateway import find_profile_gateway_processes
+    from hermes_cli.web_routers.update_wait import collect_gateway_active_work
+
+    own_package = package_full_name(sys.executable, os.environ)
+    if own_package is None:
+        return {"active_work": []}
+    gateways = package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ)
+    spent = time.time() - (_process_started(os.getpid()) or time.time())
+    left = _ACTIVE_WORK_SECONDS - spent - (_ACTIVE_WORK_REPORT_SECONDS if len(gateways) > 1 else 0)
+    return {"active_work": collect_gateway_active_work([gateway.home for gateway in gateways], timeout=max(1.0, left))}
 
 
 def _restart_exited(pid: int, started: float | None, home: Path, *, idle_exit: bool = False,
@@ -310,9 +330,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     pause_verb.add_argument("--wait-seconds", type=float, default=0.0)
     cancel_verb = verbs.add_parser("cancel")
     cancel_verb.add_argument("--record", type=Path, required=True)
+    verbs.add_parser("active-work")
     args = parser.parse_args(argv)
-    result = (pause(args.owner_pid, args.record, wait_seconds=args.wait_seconds) if args.verb == "pause"
-              else cancel(args.record))
+    if args.verb == "active-work":
+        result = active_work()
+    else:
+        result = (pause(args.owner_pid, args.record, wait_seconds=args.wait_seconds) if args.verb == "pause"
+                  else cancel(args.record))
     print(json.dumps(result))
     return 0
 

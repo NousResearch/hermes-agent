@@ -816,8 +816,9 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
   leaveFallbackMode()
   setScopeCwdSilently(isTilePin ? trimmed : null)
   setReviewOwner(target)
+  // Picking the Review tab runs this again while it is open: still a use, not another opening.
+  recordFeatureUse('review_pane', Date.now(), !$reviewOpen.get())
   setReviewOpenSilently(true)
-  recordFeatureUse('review_pane')
   void refreshReview()
   void refreshShipInfo()
 }

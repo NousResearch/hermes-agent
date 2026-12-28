@@ -1016,6 +1016,16 @@ class ResponsesRouteFlags(NamedTuple):
     endpoint: ResponsesEndpointQuirks
 
 
+def responses_wire_route(agent):
+    from agent.compaction.modes.native import native_compaction_context_management
+    is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
+    context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
+        is_xai_responses=is_xai_responses, endpoint=endpoint)
+    return endpoint, dict(is_codex_backend=is_codex_backend, is_xai_responses=is_xai_responses,
+        replay_encrypted_reasoning=bool(getattr(agent, "_codex_reasoning_replay_enabled", True)),
+        context_management=context_management)
+
+
 def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
     """Classify the agent's Responses route from provider + base URL. Host checks are
     exact-host-or-subdomain, never substring (``evil.com/chatgpt.com`` is not ChatGPT)."""

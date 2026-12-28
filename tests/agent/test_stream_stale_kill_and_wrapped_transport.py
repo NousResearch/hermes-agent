@@ -235,6 +235,13 @@ def test_wrapped_ssl_cert_verify_error_fails_fast_even_when_wrapper_hides_cause_
             classified = classify_api_error(wrapped, provider="gemini", model="gemini-4-neon")
             assert classified.reason is FailoverReason.ssl_cert_verification
             assert classified.retryable is False
+            call = _bare_call(attempt=1)
+            call._stale_kill = (1, 185.0, 180.0)
+            assert call._as_stale_kill_error(wrapped) is wrapped
+            call._retry_after_drop = MagicMock()
+            assert not call._handle_stream_error(wrapped, 0, 2)
+            call._retry_after_drop.assert_not_called()
+            assert call.result["error"] is wrapped
 
 
 def test_explicit_cause_depth_limit_includes_the_outer_error():

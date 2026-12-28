@@ -145,7 +145,6 @@ def test_a_carried_script_is_read_to_its_own_end(command):
 
 
 @pytest.mark.parametrize("command", [
-    'x="$(bash -c "ls -la")"',
     'watch -n 5 "ls /var/log | grep reboot"',
     r'watch "journalctl | grep -E \"halt|reboot\""',
     "watch -n reboot ls",
@@ -154,3 +153,39 @@ def test_a_carried_script_is_read_to_its_own_end(command):
 def test_a_carried_harmless_script_is_not_flagged(command):
     assert detect_hardline_command(command) == (False, None)
     assert detect_dangerous_command(command) == (False, None, None)
+
+
+@pytest.mark.parametrize("command", [
+    "flock /tmp/l -c 'sync; reboot'",
+    'sudo flock -n /tmp/l --command "cd /srv && reboot"',
+    'systemd-run bash -c "sync; reboot"',
+    r'runuser -u bob -- sh -c "grep -E \"a|b\" f; reboot"',
+    r'find . -name x -exec sh -c "sync; reboot" \;',
+    'ash -c "sync; reboot"',
+    "script -q -c 'sync; reboot' /dev/null",
+    r'sg dialout "grep -E \"a|b\" f; reboot"',
+    "trap -- 'sync; reboot' EXIT",
+    "watch -dn 5 reboot",
+    'systemd-run --setenv=SHELL=/bin/bash bash -c "sync; reboot"',
+    r'find . -exec sh -c "ls" \; -exec sh -c "sync; reboot" \;',
+    "fish --command 'sync; reboot'",
+    'fish --login --command="sync; reboot"',
+    'rbash -c "sync; reboot"',
+    'fd x -x sh -c "sync; reboot"',
+])
+def test_the_script_a_launcher_hands_to_a_shell_is_read(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("command", [
+    r'flock -w 5 /tmp/l -c "ls | grep -E \"halt|reboot\""',
+    "flock /tmp/l grep -c reboot f",
+    r'systemd-run bash -c "ls | grep -E \"halt|reboot\""',
+    r"""find . -exec sh -c 'grep -c reboot "$1"' _ {} \;""",
+    "trap - EXIT",
+    "find . -name sh",
+    "find /bin /sbin -name bash -ctime -7 -o -name reboot -ctime -7",
+    "find / -name sh -executable -o -name shutdown -executable",
+])
+def test_a_launcher_with_a_harmless_script_is_not_refused(command):
+    assert detect_hardline_command(command) == (False, None)

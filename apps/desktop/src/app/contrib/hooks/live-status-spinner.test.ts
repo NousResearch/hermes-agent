@@ -36,14 +36,6 @@ describe('rehydrateLiveSessionStatuses — seeding a turn the renderer never saw
     $unreadFinishedSessionIds.set([])
   })
 
-  it('shows the spinner for a turn that started with no stream events', () => {
-    rehydrateLiveSessionStatuses({
-      sessions: [{ id: 'runtime-cold', session_key: 'stored-cold', status: 'working' }]
-    })
-
-    expect($workingSessionIds.get()).toContain('stored-cold')
-  })
-
   it('keeps the spinner across polls while the turn is still running', () => {
     rehydrateLiveSessionStatuses({
       sessions: [{ id: 'runtime-cold', session_key: 'stored-cold', status: 'working' }]

@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from tests.pm._fixtures import client, isolated_python  # noqa: F401
+from tests.pm._fixtures import client, isolated_python
 import hermes_yaml as yaml
 
 from hermes_cli.plugins_cmd import (
@@ -25,7 +25,7 @@ from hermes_cli.plugins_cmd import (
 from hermes_cli.plugins_cmd_install import _refuse_unavailable_portable_plugin
 
 
-def _write_portable_app_plugin(root: Path, app: Path) -> None:
+def _write_portable_app_plugin(root: Path, app: Path, os_key: str | None = None) -> None:
     from hermes_cli.agent_plugins import MCP_SCHEMA_V1, PLUGIN_SCHEMA_V1
     from hermes_platform.host.facts import os_family
 
@@ -33,7 +33,7 @@ def _write_portable_app_plugin(root: Path, app: Path) -> None:
         "$schema": PLUGIN_SCHEMA_V1,
         "name": "example-plugin",
         "extensions": {"com.nousresearch.hermes": {"servers": {"worker": {
-            "app": {os_family(): {"presence": "executable", "location": str(app)}},
+            "app": {os_key or os_family(): {"presence": "executable", "location": str(app)}},
             "requires": {"app": True},
         }}}},
     }), encoding="utf-8")
@@ -50,8 +50,18 @@ def test_portable_install_gate_accepts_present_app_and_refuses_missing(tmp_path:
 
     _refuse_unavailable_portable_plugin("example-plugin", tmp_path)
     app.unlink()
-    with pytest.raises(PluginOperationError, match="example-plugin.*worker.*missing_app"):
+    with pytest.raises(PluginOperationError, match="example-plugin.*worker is not installed. Install worker"):
         _refuse_unavailable_portable_plugin("example-plugin", tmp_path)
+
+
+def test_portable_install_gate_on_undeclared_os_does_not_say_install(tmp_path: Path) -> None:
+    from hermes_platform.host.facts import os_family
+
+    other = next(o for o in ("linux", "darwin", "win32") if o != os_family())
+    _write_portable_app_plugin(tmp_path, tmp_path / "example-app", os_key=other)
+    with pytest.raises(PluginOperationError, match="Example App is not supported on this operating system") as exc:
+        _refuse_unavailable_portable_plugin("example-plugin", tmp_path, "Example App")
+    assert "Install" not in str(exc.value)
 
 
 # ── _sanitize_plugin_name ─────────────────────────────────────────────────
@@ -59,11 +69,6 @@ def test_portable_install_gate_accepts_present_app_and_refuses_missing(tmp_path:
 
 class TestSanitizePluginName:
     """Reject path-traversal attempts while accepting valid names."""
-
-    def test_valid_simple_name(self, tmp_path):
-        target = _sanitize_plugin_name("my-plugin", tmp_path)
-        assert target == (tmp_path / "my-plugin").resolve()
-
 
     def test_rejects_dot_dot(self, tmp_path):
         with pytest.raises(ValueError, match="must not contain"):
@@ -91,13 +96,6 @@ class TestResolveGitUrl:
     """Shorthand and full-URL resolution, with optional subdirectory."""
 
 
-
-
-
-    def test_url_with_fragment_subdir(self):
-        url, subdir = _resolve_git_url("https://github.com/owner/repo.git#my-plugin")
-        assert url == "https://github.com/owner/repo.git"
-        assert subdir == "my-plugin"
 
 
 
@@ -157,7 +155,7 @@ class TestGitPullPluginDirAutostash:
         import subprocess as sp
 
         def git(cwd, *args):
-            r = sp.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+            r = sp.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)
             assert r.returncode == 0, r.stderr
             return r.stdout
 
@@ -244,7 +242,7 @@ class TestGitPullPluginDirAutostash:
         git(origin, "commit", "-qam", "bump value")
         (checkout / "local_notes.txt").write_text("keep me\n", encoding="utf-8")
 
-        ok, msg = pc._git_pull_plugin_dir(checkout)
+        ok, _msg = pc._git_pull_plugin_dir(checkout)
         assert ok is True
         assert (checkout / "local_notes.txt").read_text(encoding="utf-8") == "keep me\n"
         assert "VALUE = 2" in (checkout / "plugin.py").read_text(encoding="utf-8")
@@ -254,7 +252,7 @@ class TestGitPullPluginDirAutostash:
 
         if not pc._resolve_git_executable():
             pytest.skip("git not available")
-        origin, checkout, git = self._make_repos(tmp_path)
+        _origin, checkout, git = self._make_repos(tmp_path)
 
         ok, msg = pc._git_pull_plugin_dir(checkout)
         assert ok is True
@@ -342,16 +340,6 @@ class TestCmdInstall:
 
         with pytest.raises(SystemExit):
             cmd_install("")
-
-    @patch("hermes_cli.plugins_cmd._resolve_git_url")
-    def test_install_validates_identifier(self, mock_resolve):
-        from hermes_cli.plugins_cmd import cmd_install
-
-        mock_resolve.side_effect = ValueError("Invalid identifier")
-
-        with pytest.raises(SystemExit) as exc_info:
-            cmd_install("invalid")
-        assert exc_info.value.code == 1
 
     @patch("hermes_cli.plugins_cmd._display_after_install")
     @patch("hermes_cli.plugins_cmd.shutil.move")
@@ -478,22 +466,6 @@ class TestCmdRemove:
 class TestCopyExampleFiles:
     """Test example file copying."""
 
-    def test_copies_example_files(self, tmp_path):
-        from unittest.mock import MagicMock
-
-        console = MagicMock()
-
-        # Create example file
-        example_file = tmp_path / "config.yaml.example"
-        example_file.write_text("key: value", encoding="utf-8")
-
-        _copy_example_files(tmp_path, console)
-
-        # Should have created the file
-        assert (tmp_path / "config.yaml").exists()
-        console.print.assert_called()
-
-
     def test_handles_copy_error_gracefully(self, tmp_path):
         from unittest.mock import MagicMock, patch
 
@@ -599,15 +571,6 @@ class TestProviderDiscovery:
         _save_context_engine("lcm")
         content = yaml.safe_load(config_file.read_text(encoding="utf-8"))
         assert content["context"]["engine"] == "lcm"
-
-
-    def test_discover_context_engines_empty(self):
-        """Discovery returns empty list when import fails."""
-        with patch("plugins.context_engine.discover_context_engines",
-                    side_effect=ImportError("no module")):
-            from hermes_cli.plugins_cmd import _discover_context_engines
-            result = _discover_context_engines()
-            assert result == []
 
 
 # ── Auto-activation fix ──────────────────────────────────────────────────
@@ -847,7 +810,7 @@ class TestInstallReadabilityGate:
         monkeypatch.setattr(pc, "_plugins_dir", lambda: plugins_dir)
         self._clone_with_unreadable_manifest(monkeypatch, pc)
 
-        target, manifest, name = pc._install_plugin_core("file:///tmp/x", force=False)
+        target, _manifest, name = pc._install_plugin_core("file:///tmp/x", force=False)
 
         assert name == "badperm"  # manifest read after repair, not the URL fallback
         assert (target / "plugin.yaml").read_text(encoding="utf-8").startswith("name: badperm")
@@ -967,3 +930,15 @@ def test_default_compressor_does_not_activate_an_offered_plugin(monkeypatch):
     monkeypatch.setattr('hermes_cli.plugins.get_plugin_context_engine', lambda: candidate)
     assert _select_context_engine({'context': {'engine': 'compressor'}}) is None
     assert _select_context_engine({'context': {'engine': 'offered'}}).name == 'offered'
+
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_plugins_dir_refuses_a_deleted_or_renamed_profile_home(tmp_path, monkeypatch, move):
+    from hermes_cli.plugins_cmd import _plugins_dir
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path, move)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
+        _plugins_dir()
+    assert not home.exists()

@@ -32,7 +32,7 @@ class TestAuxiliaryOpenrouterDefaultIsFree:
             "hermes_cli.config.load_config_readonly",
             lambda: {"auxiliary": {"openrouter_model": "google/gemini-3.6-flash"}},
         )
-        free_only, model = ac._aux_openrouter_settings()
+        _free_only, model = ac._aux_openrouter_settings()
         assert model == "google/gemini-3.6-flash"
 
 
@@ -46,7 +46,7 @@ class TestEnvIngestionWarning:
 
     def test_warns_on_new_openrouter_env_ingestion(self, tmp_path, monkeypatch, caplog):
         self._fresh_home(tmp_path, monkeypatch)
-        from agent import credential_pool as cp
+        from agent.credential_pool import seeding as cp
 
         monkeypatch.setattr(cp, "_ENV_INGESTION_WARNED", set())
         entries = []
@@ -64,7 +64,7 @@ class TestEnvIngestionWarning:
 
     def test_warning_once_per_process(self, tmp_path, monkeypatch, caplog):
         self._fresh_home(tmp_path, monkeypatch)
-        from agent import credential_pool as cp
+        from agent.credential_pool import seeding as cp
 
         monkeypatch.setattr(cp, "_ENV_INGESTION_WARNED", set())
         with caplog.at_level(logging.WARNING, logger=cp.logger.name):
@@ -80,7 +80,7 @@ class TestEnvIngestionWarning:
     def test_no_warning_when_entry_unchanged(self, tmp_path, monkeypatch, caplog):
         """Re-seeding an already-present, identical credential stays silent."""
         self._fresh_home(tmp_path, monkeypatch)
-        from agent import credential_pool as cp
+        from agent.credential_pool import seeding as cp
 
         entries = []
         changed, _ = cp._seed_from_env("openrouter", entries)

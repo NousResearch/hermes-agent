@@ -9,8 +9,7 @@ flush ``final_msg`` before appending their nudge (#65919 §7). The ordinary
 
 Its only durable write was ``finalize_turn`` -> ``_persist_session``, which
 runs after the loop exits and after post-turn work (interrupt tail repair,
-persist-override rewrite, micro-compaction — which can issue its own aux-LLM
-call). Anything that ended the process or tore the session down inside that
+persist-override rewrite). Anything that ended the process or tore the session down inside that
 window lost a reply the user had already been shown: the text reaches the UI
 through the streaming/interim display path, which is display-only and never
 writes to ``state.db``.
@@ -39,8 +38,8 @@ def loop_agent():
     """AIAgent with a mocked OpenAI client (mirrors test_run_agent's fixture)."""
     from run_agent import AIAgent
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(

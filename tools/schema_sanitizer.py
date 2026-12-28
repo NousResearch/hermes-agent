@@ -11,6 +11,7 @@ import copy
 import logging
 import re
 from typing import Any, Callable
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +59,60 @@ def _rename_property_keys(props: dict, path: str) -> dict[str, str]:
     return renames
 
 
-def unrename_tool_args(params_schema: Any, args: Any) -> Any:
+# RFC 6901: an array index is "0" or a number without leading zeros; "~" escapes only "~0" and "~1".
+_POINTER_INDEX = re.compile(r"0|[1-9][0-9]*")
+_BAD_POINTER_ESCAPE = re.compile(r"~(?![01])")
+
+
+def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] | None = None) -> Any:
+    """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
+    decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
+    unchanged; sibling keywords are kept, and the referenced schema wins where they conflict."""
+    if not isinstance(schema, dict) or not isinstance(root_schema, dict):
+        return schema
+
+    ref = schema.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#"):
+        return schema
+    # A $ref is a URI reference: percent-decode the fragment, then read it as a JSON Pointer.
+    pointer = unquote(ref[1:])
+    if pointer and not pointer.startswith("/"):
+        return schema  # a plain-name anchor such as "#Address", not a pointer
+    seen = seen_refs or set()
+    if ref in seen:
+        return schema
+
+    target: Any = root_schema
+    for raw_token in pointer.split("/")[1:]:
+        if _BAD_POINTER_ESCAPE.search(raw_token):
+            return schema
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and token in target:
+            target = target[token]
+        elif isinstance(target, list) and _POINTER_INDEX.fullmatch(token) and int(token) < len(target):
+            # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
+            target = target[int(token)]
+        else:
+            return schema
+    if not isinstance(target, dict):
+        return schema
+
+    resolved = resolve_local_schema_ref(target, root_schema, seen | {ref})
+    siblings = {key: value for key, value in schema.items() if key != "$ref"}
+    if not siblings or not isinstance(resolved, dict):
+        return resolved
+    combined = dict(resolved)
+    for key, value in siblings.items():
+        combined.setdefault(key, value)
+    return combined
+
+
+def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
-    ORIGINAL registry schema; recurses into objects/array items; unknown keys pass through."""
+    ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
+    (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through."""
+    root = params_schema if root_schema is None else root_schema
+    params_schema = resolve_local_schema_ref(params_schema, root)
     props = params_schema.get("properties") if isinstance(params_schema, dict) else None
     if not isinstance(props, dict) or not isinstance(args, dict):
         return args
@@ -68,11 +120,11 @@ def unrename_tool_args(params_schema: Any, args: Any) -> Any:
     out = {}
     for key, value in args.items():
         orig = reverse.get(key, key)
-        sub = props.get(orig) if isinstance(props.get(orig), dict) else {}
+        sub = resolve_local_schema_ref(props[orig], root) if isinstance(props.get(orig), dict) else {}
         if isinstance(value, dict) and sub:
-            value = unrename_tool_args(sub, value)
+            value = unrename_tool_args(sub, value, root)
         elif isinstance(value, list) and isinstance(sub.get("items"), dict):
-            value = [unrename_tool_args(sub["items"], item) if isinstance(item, dict) else item
+            value = [unrename_tool_args(sub["items"], item, root) if isinstance(item, dict) else item
                      for item in value]
         out[orig] = value
     return out
@@ -242,6 +294,9 @@ def _normalize_type_array(value: list, out: dict) -> None:
         out.setdefault("nullable", True)
 
 
+normalize_type_array = _normalize_type_array
+
+
 def _sanitize_node(node: Any, path: str) -> Any:
     """Recursively sanitize a JSON-Schema fragment: bare-string schemas → ``{"type": <value>}``
     (unknown strings → permissive object); object nodes gain ``properties: {}``; ``type`` arrays
@@ -273,7 +328,7 @@ def _sanitize_node(node: Any, path: str) -> Any:
     for key, value in node.items():
         # JSON Schema ``type`` arrays (e.g. ``["number", "string"]``, common in MCP tool schemas) are
         # rejected by several tool-call backends: * llama.cpp's grammar generator only accepts a singular
-        # string type. * Gemini (including OpenAI-compatible transports such as GitHub Copilot proxying to
+        # string type. * Gemini (including OpenAI-compatible gateways proxying to
         # Gemini) rejects the array form outright — plain @ai-sdk/google rewrites it, but the
         # OpenAI-compatible path forwards it verbatim and the backend 400s. Normalize per the SDK's
         # behavior: * single non-null type → ``type: X`` (+ ``nullable: true`` if the array also contained
@@ -326,21 +381,30 @@ def _sanitize_node(node: Any, path: str) -> Any:
 
 # ---- Reactive strips — only invoked after a backend rejects a schema ----
 _STRIP_ON_RECOVERY_KEYS = frozenset({"pattern", "format"})
-_SCHEMA_MARKERS = frozenset({"type", "anyOf", "oneOf", "allOf"})  # a node with one IS a schema
 
 
-def _dict_nodes(node: Any):
-    """Pre-order walk over every dict node (yielded before its values, so it may be mutated)."""
-    if isinstance(node, dict):
-        yield node
-    children = node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()
-    for child in children:
-        yield from _dict_nodes(child)
+def _schema_nodes(node: Any):
+    """Pre-order walk over schema positions only (yielded before their children, so they may be
+    mutated). Map entries (``properties``, ``$defs``...) are property names, never keywords, so a
+    property literally named ``format`` or ``pattern`` is a child to visit, not a key to strip."""
+    if isinstance(node, list):
+        for item in node:
+            yield from _schema_nodes(item)
+        return
+    if not isinstance(node, dict):
+        return
+    yield node
+    for key, value in list(node.items()):
+        if (key in _SCHEMA_MAP_KEYS or key == "dependencies") and isinstance(value, dict):
+            for child in list(value.values()):
+                yield from _schema_nodes(child)
+        elif key in _SCHEMA_CHILD_KEYS:
+            yield from _schema_nodes(value)
 
 
 def _reactive_strip(
     tools: list[dict], strip_node: Callable[[dict], int], log_msg: str) -> tuple[list[dict], int]:
-    """Apply *strip_node* (-> keywords removed) to every dict node of each tool's parameters, in
+    """Apply *strip_node* (-> keywords removed) to every schema node of each tool's parameters, in
     place; OpenAI (``{"function": {"parameters"}}``) and Responses (``{"parameters"}``) formats."""
     stripped = 0
     for tool in tools or ():
@@ -350,7 +414,7 @@ def _reactive_strip(
         params = fn.get("parameters") if isinstance(fn, dict) else None
         params = params if isinstance(params, dict) else tool.get("parameters")
         if isinstance(params, dict):
-            stripped += sum(strip_node(node) for node in _dict_nodes(params))
+            stripped += sum(strip_node(node) for node in _schema_nodes(params))
     if stripped:
         logger.info(log_msg, stripped)
     return tools, stripped
@@ -359,10 +423,9 @@ def _reactive_strip(
 def strip_pattern_and_format(tools: list[dict]) -> tuple[list[dict], int]:
     """Strip ``pattern``/``format`` in place — reactive, only after llama.cpp's grammar converter
     rejected a schema (its regex engine is a small ECMAScript subset); cloud providers use these as
-    prompting hints. Only beside ``type``/combinators, so a property *named* ``pattern`` stays."""
+    prompting hints. Schema positions only, so a property *named* ``pattern`` stays."""
     def _strip(node: dict) -> int:
-        is_schema = bool(node.keys() & _SCHEMA_MARKERS)
-        hits = [k for k in node if k in _STRIP_ON_RECOVERY_KEYS] if is_schema else []
+        hits = [k for k in node if k in _STRIP_ON_RECOVERY_KEYS]
         for k in hits:
             del node[k]
         return len(hits)

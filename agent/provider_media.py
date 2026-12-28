@@ -56,8 +56,8 @@ def save_b64(kind: str, b64_data: str, *, prefix: str, extension: str) -> Path:
 
 def save_url(
     kind: str, url: str, *, prefix: str, timeout: float, max_bytes: int, chunk_size: int,
-    content_types: Dict[str, str], url_extensions: Tuple[str, ...], default_extension: str,
-    label: str, empty_error: str, headers: Optional[Dict[str, str]] = None,
+    content_types: dict[str, str], url_extensions: tuple[str, ...], default_extension: str,
+    label: str, empty_error: str, headers: Optional[dict[str, str]] = None,
     require_known_content_type: bool = False, trusted_origin: bool = False,
 ) -> Path:
     """Stream-download *url* into the cache with a size cap.
@@ -69,7 +69,7 @@ def save_url(
     callers can fall back to the bare URL; a partial file is never left behind.
 
     The URL is provider-supplied, so every hop is validated with
-    ``tools.url_safety`` before a socket opens (and again at TCP connect by the
+    ``utils.url_safety`` before a socket opens (and again at TCP connect by the
     guarded transport, closing DNS-rebinding TOCTOU). Caller-supplied *headers*
     (e.g. provider auth) go to the first hop only — a redirect target never
     receives them.
@@ -82,7 +82,7 @@ def save_url(
     """
     import httpx
 
-    from tools.url_safety import create_ssrf_safe_client, is_always_blocked_url, is_safe_url
+    from utils.url_safety import create_ssrf_safe_client, is_always_blocked_url, is_safe_url
 
     current_url, hop_headers, trusted_hop = url, headers, trusted_origin
     for _ in range(_MAX_SAVE_URL_REDIRECTS + 1):

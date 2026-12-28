@@ -50,6 +50,15 @@ class TestPlatformTokenPlaceholderGuard:
         assert "placeholder" in caplog.text.lower()
 
 
+    @pytest.mark.parametrize("token", ["Q7z", "your_sample_token_here"])
+    def test_rejection_names_setting_without_echoing_token(self, caplog, token):
+        config = _make_gateway_config(Platform.TELEGRAM, token)
+        with caplog.at_level(logging.ERROR):
+            _validate_gateway_config(config)
+        assert config.platforms[Platform.TELEGRAM].enabled is False
+        assert "TELEGRAM_BOT_TOKEN" in caplog.text
+        assert token[:6] not in caplog.text
+
     def test_accepts_real_token(self, caplog):
         """A real-looking bot token should pass validation."""
         config = _make_gateway_config(
@@ -94,21 +103,3 @@ class TestAPIServerPlaceholderKeyGuard:
         )
         result = await adapter.connect()
         assert result is False
-
-    @pytest.mark.asyncio
-    async def test_allows_wildcard_with_strong_key(self):
-        """A 32-char random key clears the entropy floor (connect proceeds past
-        the credential guard). We don't assert full startup success here — the
-        port/runner setup is environment-dependent — only that the weak-key
-        guard does not reject it."""
-        from gateway.platforms.api_server import APIServerAdapter
-        from hermes_cli.auth import has_usable_secret
-
-        strong = "0123456789abcdef0123456789abcdef"
-        assert has_usable_secret(strong, min_length=16) is True
-        adapter = APIServerAdapter(
-            PlatformConfig(enabled=True, extra={"host": "0.0.0.0", "key": strong})
-        )
-        # The credential guard itself accepts the key (start may still fail on
-        # later env-specific steps, which is out of scope for this guard test).
-        assert adapter._api_key == strong

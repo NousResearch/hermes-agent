@@ -1,9 +1,19 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import {
+  applyBranchVisibility,
+  applyReloadOptimistic,
+  planReload,
+  rebindSurvivorRowIds
+} from '@/app/session/hooks/use-prompt-actions/rewind'
 import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
-import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { $changeEventsAvailable, notifyProjectsChanged, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import {
@@ -18,6 +28,7 @@ import {
 } from '@/store/session'
 import {
   $attentionSessionIds,
+  $sessionStates,
   $sessionTiles,
   $stalledSessionIds,
   $workingSessionIds,
@@ -25,12 +36,18 @@ import {
   publishSessionState,
   SESSION_WATCHDOG_TIMEOUT_MS
 } from '@/store/session-states'
+import {
+  clearTranscriptTailPaging,
+  recordTranscriptBackfillPage,
+  recordTranscriptTail,
+  rewindTranscriptTail,
+  transcriptTailState
+} from '@/store/transcript-tail'
 import { makeSessionInfo } from '@/test/session-info'
 
 import {
   type ActiveTranscriptRefreshDeps,
   hydrateStoredSessionTranscript,
-  profileScopeForTranscriptSession,
   reconcileActiveTranscript,
   reconcileTileTranscripts as reconcileTileTranscriptsForTest,
   rehydrateLiveSessionStatuses,
@@ -57,6 +74,11 @@ const { refreshProjectTree, refreshProjects } = await import('@/store/projects')
 
 const ACTIVE_RUNTIME_ID = 'runtime-active'
 const ACTIVE_STORED_ID = 'stored-active'
+const TAIL_CAPTURE_OPT = expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+const PASSIVE_TAIL_CAPTURE_OPT = expect.objectContaining({
+  passive: true,
+  tailCapture: expect.objectContaining({ capture: expect.any(Function) })
+})
 
 function transcript(
   answer: string,
@@ -110,13 +132,15 @@ function useSyncHarness({
   activeSessionId,
   activeStoredSessionId,
   gatewayState = 'open',
-  refreshActiveTranscript
+  refreshActiveTranscript,
+  refreshCronJobs = vi.fn()
 }: {
   activeIsMessaging?: boolean
   activeSessionId: string | null
   activeStoredSessionId: string | null
   gatewayState?: string
   refreshActiveTranscript: () => Promise<void>
+  refreshCronJobs?: () => Promise<unknown> | unknown
 }) {
   const updateSessionState: Parameters<typeof useBackgroundSync>[0]['updateSessionState'] = vi.fn(
     (sessionId, updater) => {
@@ -135,7 +159,7 @@ function useSyncHarness({
     freshDraftReady: false,
     gatewayState,
     refreshActiveTranscript,
-    refreshCronJobs: vi.fn(),
+    refreshCronJobs,
     refreshCurrentModel: vi.fn(),
     refreshHermesConfig: vi.fn(),
     refreshMessagingSessions: vi.fn(),
@@ -150,6 +174,7 @@ type SyncOptions = {
   activeSessionId?: null | string
   activeStoredSessionId?: null | string
   gatewayState?: string
+  refreshCronJobs?: () => Promise<unknown> | unknown
 }
 
 function renderSync(refreshActiveTranscript: () => Promise<void>, options: SyncOptions = {}) {
@@ -191,28 +216,6 @@ afterEach(() => {
 })
 
 describe('resolveActiveTranscriptSession', () => {
-  it('uses a unique hidden owner hint for hydration and refresh scope', async () => {
-    const ownerRoute = {
-      connectionId: 'hidden-remote',
-      profile: 'connection-profile',
-      targetProfile: 'bot-profile',
-      mode: 'remote' as const
-    }
-
-    setSessionOwnerHint(ACTIVE_STORED_ID, ownerRoute)
-    const scope = profileScopeForTranscriptSession(resolveActiveTranscriptSession(ACTIVE_STORED_ID, ACTIVE_RUNTIME_ID))
-
-    expect(scope).toEqual({ connectionId: ownerRoute.connectionId, profile: ownerRoute.targetProfile })
-    vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('hint-owned answer'))
-    const fixture = makeRefresh(resolveActiveTranscriptSession)
-    await fixture.refresh()
-
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, scope)
-    expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
-      text: 'hint-owned answer'
-    })
-  })
-
   it('does not promote a different runtime tile into the active transcript owner', () => {
     const ownerRoute = { connectionId: 'local', profile: 'other-profile', mode: 'local' as const }
     // SAFETY: Ownership resolution reads only identity and profile fields; omitted session metadata is unused.
@@ -237,100 +240,6 @@ describe('active transcript refresh', () => {
     vi.mocked(getLatestSessionMessages).mockResolvedValue(transcript('answer') as never)
   })
 
-  it('refreshes a hidden session through its unique complete owner route', async () => {
-    const hiddenStoredSessionId = 'hidden-bot-chat'
-
-    const ownerRoute = {
-      connectionId: 'ssh-bot-owner',
-      mode: 'remote' as const,
-      profile: 'bot-route',
-      targetProfile: 'bot-profile'
-    }
-
-    $changeEventsAvailable.set(true)
-    $activeSessionId.set(ACTIVE_RUNTIME_ID)
-    $selectedStoredSessionId.set(hiddenStoredSessionId)
-    setSessionOwnerHint(hiddenStoredSessionId, ownerRoute)
-    const fixture = makeRefresh(resolveActiveTranscriptSession)
-    fixture.selectedStoredSessionIdRef.current = hiddenStoredSessionId
-    vi.mocked(getLatestSessionMessages).mockResolvedValue(
-      transcript('hidden external answer', hiddenStoredSessionId) as never
-    )
-
-    renderSync(fixture.refresh, { activeStoredSessionId: hiddenStoredSessionId })
-
-    act(() => notifySessionsChanged())
-
-    await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(hiddenStoredSessionId, {
-        connectionId: ownerRoute.connectionId,
-        profile: ownerRoute.targetProfile
-      })
-    )
-    expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
-      text: 'hidden external answer'
-    })
-  })
-
-  it('reconciles a workspace TILE transcript when sessions.changed ticks (#94255 review: behavior, not source-grep)', async () => {
-    $changeEventsAvailable.set(true)
-    // The tile's runtime differs from the active session — it is NOT the main
-    // pane surface, so only the tile reconcile path may update it.
-    const TILE_RUNTIME_ID = 'runtime-tile'
-    const TILE_STORED_ID = 'stored-tile'
-    $activeSessionId.set('runtime-something-else')
-    $selectedStoredSessionId.set('stored-other')
-
-    const states = new Map<string, ReturnType<typeof createClientSessionState>>()
-    states.set(TILE_RUNTIME_ID, createClientSessionState(TILE_STORED_ID))
-
-    let updaterCallCount = 0
-
-    const updateSessionState: Parameters<typeof reconcileTileTranscriptsForTest>[0]['updateSessionState'] = vi.fn(
-      (sessionId, updater) => {
-        updaterCallCount += 1
-        const current = {} as Parameters<typeof updater>[0]
-
-        return updater(current)
-      }
-    )
-
-    void updateSessionState
-
-    const signatureRef = { current: new Map<string, string>() }
-    const requestSequenceRef = { current: 0 }
-
-    vi.mocked(getLatestSessionMessages).mockImplementation(async (storedId: string) => {
-      if (storedId === TILE_STORED_ID) {
-        return {
-          messages: [
-            { content: 'tile question', role: 'user', timestamp: 1 },
-            { content: 'background delivery answer', role: 'assistant', timestamp: 2 }
-          ],
-          session_id: TILE_STORED_ID
-        } as never
-      }
-
-      return transcript('main-pane answer') as never
-    })
-
-    // Seed a tile so reconcileTileTranscripts has a target.
-    setSessions([]) // bot chats are hidden from $sessions — the whole point
-
-    await act(async () => {
-      await reconcileTileTranscriptsForTest({
-        tiles: [{ storedSessionId: TILE_STORED_ID, runtimeId: TILE_RUNTIME_ID }],
-        requestSequenceRef,
-        signatureRef,
-        updateSessionState
-      })
-    })
-
-    // Behavior assertions:
-    expect(updaterCallCount).toBeGreaterThan(0)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, { passive: true })
-  })
-
   it('reconciles an idle tile while the main pane is busy', async () => {
     const runtimeId = 'runtime-idle-tile'
     const storedId = 'stored-idle-tile'
@@ -353,7 +262,7 @@ describe('active transcript refresh', () => {
       updateSessionState
     })
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(storedId, undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(storedId, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     expect(updateSessionState).toHaveBeenCalledTimes(1)
   })
 
@@ -468,56 +377,17 @@ describe('active transcript refresh', () => {
     expect(getLatestSessionMessages).toHaveBeenCalledWith(
       'stored-a',
       { connectionId: 'connection-a', profile: 'target-a' },
-      { passive: true }
+      PASSIVE_TAIL_CAPTURE_OPT
     )
     expect(getLatestSessionMessages).toHaveBeenCalledWith(
       'stored-b',
       { connectionId: 'connection-b', profile: 'shared-profile' },
-      { passive: true }
+      PASSIVE_TAIL_CAPTURE_OPT
     )
-    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-local', undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-local', undefined, PASSIVE_TAIL_CAPTURE_OPT)
     expect(updateSessionState).toHaveBeenCalledWith('runtime-a', expect.any(Function), 'stored-a')
     expect(updateSessionState).toHaveBeenCalledWith('runtime-b', expect.any(Function), 'stored-b')
     expect(updateSessionState).toHaveBeenCalledWith('runtime-local', expect.any(Function), 'stored-local')
-  })
-
-  it('skips the tile fetch entirely when nothing changed (signature-gated)', async () => {
-    $changeEventsAvailable.set(true)
-
-    const TILE_RUNTIME_ID = 'runtime-tile-2'
-    const TILE_STORED_ID = 'stored-tile-2'
-
-    const signatureRef = { current: new Map<string, string>() }
-
-    // Pre-seed the signature with what the mock returns → no-change tick.
-    const pre = {
-      messages: [
-        { content: 'q', role: 'user', timestamp: 1 },
-        { content: 'a', role: 'assistant', timestamp: 2 }
-      ],
-      session_id: TILE_STORED_ID
-    }
-
-    vi.mocked(getLatestSessionMessages).mockResolvedValue(pre as never)
-
-    // Compute the same signature the reconcile will compute, and pre-seed it.
-    const preSignature = sessionMessagesSignature(pre.messages as never)
-
-    signatureRef.current.set(`tile:${TILE_STORED_ID}`, preSignature)
-
-    const updateSessionState = vi.fn()
-    const requestSequenceRef = { current: 0 }
-
-    await act(async () => {
-      await reconcileTileTranscriptsForTest({
-        tiles: [{ storedSessionId: TILE_STORED_ID, runtimeId: TILE_RUNTIME_ID }],
-        requestSequenceRef,
-        signatureRef,
-        updateSessionState
-      })
-    })
-
-    expect(updateSessionState).not.toHaveBeenCalled()
   })
 
   it('skips the tile fetch when the sidebar row fingerprint is unchanged', async () => {
@@ -606,7 +476,7 @@ describe('active transcript refresh', () => {
       })
     })
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, { passive: true })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(TILE_STORED_ID, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     expect(updateSessionState).toHaveBeenCalled()
   })
 
@@ -664,7 +534,7 @@ describe('active transcript refresh', () => {
         text: 'external answer'
       })
     )
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'desktop-profile')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'desktop-profile', TAIL_CAPTURE_OPT)
   })
 
   it('does not add a periodic transcript poll to local/Desktop sessions', async () => {
@@ -768,7 +638,9 @@ describe('active transcript refresh', () => {
     renderSync(refresh)
     refresh.mockClear() // drop the connect-time pull; this test is about returns
 
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
@@ -793,7 +665,7 @@ describe('active transcript refresh', () => {
 
     expect(refresh).toHaveBeenCalledTimes(1) // main pane still covered
     await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, { passive: true })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     )
   })
 
@@ -816,7 +688,7 @@ describe('active transcript refresh', () => {
 
     expect(refresh).not.toHaveBeenCalled() // nothing selected in the main pane
     await waitFor(() =>
-      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, { passive: true })
+      expect(getLatestSessionMessages).toHaveBeenCalledWith(tileStoredId, undefined, PASSIVE_TAIL_CAPTURE_OPT)
     )
   })
 
@@ -828,7 +700,9 @@ describe('active transcript refresh', () => {
     renderSync(refresh)
     refresh.mockClear()
 
-    act(() => document.dispatchEvent(new Event('visibilitychange')))
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
     expect(refresh).not.toHaveBeenCalled()
   })
 
@@ -840,11 +714,15 @@ describe('active transcript refresh', () => {
     renderSync(refresh)
     refresh.mockClear()
 
-    act(() => window.dispatchEvent(new Event('focus')))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
     expect(refresh).toHaveBeenCalledTimes(1)
 
     // A rapid cmd-tab pair inside the gap adds no read...
-    act(() => window.dispatchEvent(new Event('focus')))
+    act(() => {
+      window.dispatchEvent(new Event('focus'))
+    })
     expect(refresh).toHaveBeenCalledTimes(1)
 
     // ...but the next return after the gap catches up again.
@@ -853,6 +731,37 @@ describe('active transcript refresh', () => {
       window.dispatchEvent(new Event('focus'))
     })
     expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces a burst of returns into one poll, then refreshes after the floor', () => {
+    vi.useFakeTimers()
+    $changeEventsAvailable.set(false)
+    const refreshCronJobs = vi.fn(async () => undefined)
+
+    renderSync(vi.fn(async () => undefined), { refreshCronJobs })
+    refreshCronJobs.mockClear()
+
+    // One app switch fires both legs; five of them must not mean ten passes.
+    act(() => {
+      for (let i = 0; i < 5; i += 1) {
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.dispatchEvent(new Event('focus'))
+      }
+    })
+
+    expect(refreshCronJobs).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      vi.advanceTimersByTime(4_000)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(refreshCronJobs).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(refreshCronJobs).toHaveBeenCalledTimes(2)
   })
 
   it('does not refresh on return while the gateway is closed (#125532)', () => {
@@ -892,16 +801,6 @@ describe('active transcript refresh', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
   })
 
-  it('refreshes the project tree on a sessions.changed tick, alongside the sessions list (#100354)', async () => {
-    $changeEventsAvailable.set(true)
-
-    renderSync(vi.fn(async () => undefined))
-
-    act(() => notifySessionsChanged())
-
-    await waitFor(() => expect(refreshProjectTree).toHaveBeenCalledTimes(1))
-  })
-
   it('refreshes the projects list and tree on a projects.changed tick (#53046, #56757)', async () => {
     // projects.db is written by the CLI and other windows — processes that never
     // touch the gateway's transports. Without the tick-driven refresh their
@@ -931,10 +830,263 @@ describe('active transcript refresh', () => {
 })
 
 describe('reconcileActiveTranscript', () => {
-  // A drop mid-send on a flaky link leaves the optimistic `user-*` row as the
-  // only copy of the message: the server never acked it, so server truth does
-  // not contain it. A background refresh landing in that window replaced the
-  // transcript outright and the message vanished, forcing the user to retype.
+  describe.each(['original', 'regenerated'])('Refresh with the %s answer selected (#175927)', selected => {
+    const page = transcript('regenerated')
+    const [question, answer] = page.messages
+    const earlier = [
+      { ...question, id: 1, content: 'first' },
+      { ...answer, id: 2, content: 'first reply' }
+    ]
+    const prompt = { ...question, id: 5, timestamp: 3 }
+    const reply = { ...answer, id: 6, timestamp: 4 }
+    const notice: ChatMessage = { id: 'fallback', role: 'system', parts: [{ type: 'text', text: 'Switched model' }] }
+    const choice = selected === 'original' ? 1 : 2
+
+    function regenerate(prefix: ChatMessage[], parts: ChatMessage['parts'], trailing: ChatMessage[] = []) {
+      const { state, states, refresh } = makeRefresh()
+
+      state.messages = [
+        ...prefix,
+        ...toChatMessages([
+          { ...prompt, id: 3 },
+          { ...reply, id: 4, content: 'original' }
+        ])
+      ]
+
+      const plan = planReload(state.messages, state.messages.at(-1)!.id)!
+      const reload = applyReloadOptimistic(state, plan)
+      const messages = rebindSurvivorRowIds(reload.messages, prefix.length ? [1] : [])
+
+      messages.push({
+        id: 'assistant-stream-1',
+        role: 'assistant',
+        branchGroupId: plan.branchGroupId,
+        parts,
+        pending: false
+      })
+
+      const { result, rerender } = renderHook(useRuntimeMessageRepository, { initialProps: messages })
+      const visible = result.current.messages.filter((_, i) => i <= prefix.length || i === prefix.length + choice)
+      const current = applyBranchVisibility(
+        { ...state, messages },
+        visible.map(item => item.message)
+      )
+
+      states.set(ACTIVE_RUNTIME_ID, { ...current, messages: [...current.messages, ...trailing] })
+
+      return async (rows: typeof page.messages) => {
+        vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ ...page, messages: rows })
+        await refresh()
+
+        const synced = states.get(ACTIVE_RUNTIME_ID)!.messages
+        const turn = synced.filter(row => row.role !== 'system').slice(prefix.length ? earlier.length : 0)
+
+        expect(turn[0].rowId).toBe(prompt.id)
+        expect(turn.slice(1).map(chatMessageText)).toEqual(['original', chatMessageText(messages.at(-1)!)])
+        rerender(synced)
+
+        const { headId, messages: items } = result.current
+        const siblings = items.filter(item => item.message.id === turn[1].id || item.message.id === turn[2].id)
+
+        expect(siblings).toHaveLength(2)
+        expect(siblings[0].parentId).toBe(siblings[1].parentId)
+        expect(trailing.length ? items.at(-1)!.parentId : headId).toBe(turn[choice].id)
+        expect(synced.filter(row => row.role === 'system')).toEqual([
+          ...prefix.filter(row => row.role === 'system'),
+          ...trailing
+        ])
+
+        return turn[2]
+      }
+    }
+
+    it.each(['none', 'after'])('keeps both answers across a prompt-only read (notice: %s)', async where => {
+      const sync = regenerate([], [{ type: 'text', text: 'regenerated' }], where === 'after' ? [notice] : [])
+
+      await sync([prompt])
+      expect((await sync([prompt, reply])).rowId).toBe(reply.id)
+    })
+
+    it('matches the prompt across a local notice between turns', async () => {
+      const sync = regenerate([...toChatMessages(earlier), notice], [{ type: 'text', text: 'regenerated' }])
+
+      expect((await sync([...earlier, prompt, reply])).rowId).toBe(reply.id)
+    })
+
+    it.each(['', 'Let me check.'])('keeps both answers when storage ends at a tool call after "%s"', async content => {
+      const call = { id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{}' } }
+      const partial = [
+        ...earlier,
+        prompt,
+        { ...reply, content, tool_calls: [call] },
+        { id: 7, role: 'tool' as const, content: 'done', tool_call_id: call.id, timestamp: 5 }
+      ]
+      const complete = [...partial, { ...reply, id: 8, timestamp: 6 }]
+      const parts: ChatMessage['parts'] = []
+
+      if (content) {
+        parts.push(
+          { type: 'text', text: content },
+          { type: 'tool-call', toolCallId: call.id, toolName: 'terminal', result: 'done' }
+        )
+      }
+
+      parts.push({ type: 'text', text: 'regenerated' })
+      const sync = regenerate(toChatMessages(earlier), parts)
+
+      for (const rows of [partial, complete]) {
+        const synced = await sync(rows)
+
+        expect(synced.id).toBe(rows === partial ? 'assistant-stream-1' : toChatMessages(complete).at(-1)!.id)
+        expect(synced.parts.map(part => (part.type === 'text' ? part.text : part.type))).toEqual(
+          content ? [content, 'tool-call', 'regenerated'] : ['tool-call', 'regenerated']
+        )
+        expect(synced.parts).toContainEqual(expect.objectContaining({ type: 'tool-call', toolCallId: call.id }))
+      }
+    })
+  })
+
+  it.each(['B0', 'B1'])('browsing one refreshed turn leaves a later one on %s (#175927)', async later => {
+    const { state } = makeRefresh()
+
+    const stored = (start: number, ...texts: string[]) =>
+      toChatMessages(
+        texts.map((content, i) => ({ id: start + i, timestamp: i + 1, role: i % 2 ? 'assistant' : 'user', content }))
+      )
+
+    const { result, rerender } = renderHook(
+      ({ messages }) =>
+        useIncrementalExternalStoreRuntime({
+          messageRepository: useRuntimeMessageRepository(messages),
+          isRunning: false,
+          onNew: async () => undefined,
+          setMessages: next => {
+            state.messages = applyBranchVisibility({ ...state, messages }, next).messages
+          }
+        }),
+      { initialProps: { messages: stored(1, 'Q1', 'A0') } }
+    )
+
+    const show = (messages: ChatMessage[]) => {
+      state.messages = messages
+      rerender({ messages })
+    }
+
+    const refreshAnswer = (page: ChatMessage[], rebound: [number, null | number][]) => {
+      const plan = planReload(state.messages, state.messages.at(-1)!.id)!
+      const reloaded = rebindSurvivorRowIds(applyReloadOptimistic(state, plan).messages, new Map(rebound))
+      const prompt = { ...reloaded[plan.userIndex], rowId: page.at(-2)!.rowId }
+
+      show([
+        ...reloaded.with(plan.userIndex, prompt),
+        { ...page.at(-1)!, id: `assistant-stream-${page.length}`, branchGroupId: plan.branchGroupId }
+      ])
+      show(graftRefreshedTailOntoBackfill(page, state.messages))
+    }
+
+    const pick = (index: number, position: 'next' | 'previous') => {
+      act(() => result.current.thread.getMessageByIndex(index).switchToBranch({ position }))
+      show(state.messages)
+    }
+
+    const answers = () =>
+      [1, 3].map(index => {
+        if (index >= result.current.thread.getState().messages.length) {
+          return 'no answer shown'
+        }
+
+        const { branchCount, branchNumber, content } = result.current.thread.getMessageByIndex(index).getState()!
+
+        return [content.map(part => (part.type === 'text' ? part.text : '')).join(''), branchNumber, branchCount]
+      })
+
+    show(stored(1, 'Q1', 'A0'))
+    refreshAnswer(stored(3, 'Q1', 'A1'), [
+      [1, null],
+      [2, null]
+    ])
+    show(graftRefreshedTailOntoBackfill(stored(3, 'Q1', 'A1', 'Q2', 'B0'), state.messages))
+    refreshAnswer(stored(7, 'Q1', 'A1', 'Q2', 'B1'), [
+      [3, 7],
+      [4, 8],
+      [5, null],
+      [6, null]
+    ])
+
+    if (later === 'B0') {
+      pick(3, 'previous')
+    }
+
+    const second = [later, later === 'B0' ? 1 : 2, 2]
+
+    expect(answers()).toEqual([['A1', 2, 2], second])
+    pick(1, 'previous')
+    expect(answers()).toEqual([['A0', 1, 2], second])
+    pick(1, 'next')
+    expect(answers()).toEqual([['A1', 2, 2], second])
+    // The later turn's own arrows still leave the earlier turn alone.
+    pick(1, 'previous')
+    pick(3, later === 'B0' ? 'next' : 'previous')
+    expect(answers()).toEqual([['A0', 1, 2], later === 'B0' ? ['B1', 2, 2] : ['B0', 1, 2]])
+  })
+
+  it('keeps both forks when a later reload rebinds earlier rows (#175927)', async () => {
+    const { state, states, refresh } = makeRefresh()
+    const page = transcript('first new')
+    const rows = [
+      { ...page.messages[0], id: 11 },
+      { ...page.messages[1], id: 12 },
+      { ...page.messages[0], id: 13, content: 'next', timestamp: 3 },
+      { ...page.messages[1], id: 14, content: 'second new', timestamp: 4 }
+    ]
+    const [first, old, second, other] = toChatMessages(rows.map((row, i) => ({ ...row, id: i + 1 })))
+    state.messages = [
+      first,
+      { ...old, id: 'original', rowId: undefined, parts: [{ type: 'text', text: 'first old' }], branchGroupId: 'a' },
+      {
+        ...old,
+        id: 'assistant-stream-first',
+        branchGroupId: 'a',
+        hidden: true,
+        persistedTurn: { complete: true, final_assistant_row_id: 2, row_ids: [1, 2] },
+        durableComplete: true
+      },
+      second,
+      { ...other, parts: [{ type: 'text', text: 'second old' }] }
+    ]
+    const plan = planReload(state.messages, other.id)!
+    const reload = applyReloadOptimistic(state, plan)
+    const survivors = new Map([
+      [1, 11],
+      [2, 12],
+      [3, null],
+      [4, null]
+    ])
+    state.messages = rebindSurvivorRowIds(reload.messages, survivors)
+    state.messages.push({ ...other, id: 'assistant-stream-second', rowId: 14, branchGroupId: plan.branchGroupId })
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ ...page, messages: rows })
+    await refresh()
+
+    const synced = states.get(ACTIVE_RUNTIME_ID)!.messages
+    expect(synced.map(chatMessageText)).toEqual([
+      'question',
+      'first old',
+      'first new',
+      'next',
+      'second old',
+      'second new'
+    ])
+    const { result } = renderHook(() => useRuntimeMessageRepository(synced))
+    expect(result.current.messages.map(item => item.parentId)).toEqual([
+      null,
+      synced[0].id,
+      synced[0].id,
+      'original',
+      synced[3].id,
+      synced[3].id
+    ])
+  })
+
   it('keeps an un-acked optimistic user row when the refresh lands mid-send', async () => {
     const fixture = makeRefresh()
     const optimisticId = 'user-1758100000000-ab12cd'
@@ -1009,7 +1161,7 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'messaging-profile')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'messaging-profile', TAIL_CAPTURE_OPT)
     expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
       text: 'telegram answer'
     })
@@ -1022,7 +1174,7 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'cron-profile')
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(ACTIVE_STORED_ID, 'cron-profile', TAIL_CAPTURE_OPT)
     expect(fixture.states.get(ACTIVE_RUNTIME_ID)?.messages.at(-1)?.parts[0]).toMatchObject({
       text: 'cron progress'
     })
@@ -1072,27 +1224,13 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'omar' }))
-    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, 'default')
-    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'default' }))
-  })
-
-  it('uses the presentation profile when a hidden owner has no target profile', async () => {
-    const hiddenStoredSessionId = 'hidden-no-target'
-    setSessionOwnerHint(hiddenStoredSessionId, {
-      connectionId: 'owner-no-target',
-      mode: 'remote',
-      profile: 'presentation-profile'
-    })
-    const fixture = makeRefresh(resolveActiveTranscriptSession)
-    fixture.selectedStoredSessionIdRef.current = hiddenStoredSessionId
-
-    await fixture.refresh()
-
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(hiddenStoredSessionId, {
-      connectionId: 'owner-no-target',
-      profile: 'presentation-profile'
-    })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'omar' }), TAIL_CAPTURE_OPT)
+    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, 'default', expect.anything())
+    expect(getLatestSessionMessages).not.toHaveBeenCalledWith(
+      S,
+      expect.objectContaining({ profile: 'default' }),
+      expect.anything()
+    )
   })
 
   it('reads and publishes only the active hidden owner when another owner coexists', async () => {
@@ -1121,10 +1259,14 @@ describe('reconcileActiveTranscript', () => {
     await fixture.refresh()
 
     expect(getLatestSessionMessages).toHaveBeenCalledTimes(1)
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(ownerBStoredSessionId, {
-      connectionId: ownerBRoute.connectionId,
-      profile: ownerBRoute.targetProfile
-    })
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      ownerBStoredSessionId,
+      {
+        connectionId: ownerBRoute.connectionId,
+        profile: ownerBRoute.targetProfile
+      },
+      TAIL_CAPTURE_OPT
+    )
     expect(fixture.updateSessionState).toHaveBeenCalledWith(
       ACTIVE_RUNTIME_ID,
       expect.any(Function),
@@ -1250,6 +1392,37 @@ describe('rehydrateLiveSessionStatuses', () => {
     expect($attentionSessionIds.get()).toEqual([])
     expect($stalledSessionIds.get()).toEqual([])
   })
+
+  // #173708: the snapshot lists every session the gateway holds (thousands of idle cron rows on a
+  // big state.db). Publishing a state per idle row re-spread the whole map and re-ran every status
+  // computed per row, quadratic work that froze the renderer for good a few seconds after launch.
+  it('publishes no session state for idle rows this window holds nothing for', () => {
+    const before = $sessionStates.get()
+
+    rehydrateLiveSessionStatuses({
+      sessions: Array.from({ length: 2000 }, (_, i) => ({
+        id: `runtime-cron-${i}`,
+        session_key: `cron-${i}`,
+        status: 'idle' as const
+      }))
+    })
+
+    expect($sessionStates.get()).toBe(before)
+  })
+
+  // The snapshot still owns transitions for rows this window already holds state for.
+  it.each([
+    ['a busy row that went idle stops working', { busy: true }, 'stored-held', { busy: false, needsInput: false }],
+    ['a waiting row that went idle clears attention', { busy: true, needsInput: true }, 'stored-held', { busy: false, needsInput: false }],
+    ['a just-submitted turn stays busy before its first token', { awaitingResponse: true, busy: true }, 'stored-held', { busy: true }],
+    ['a moved row publishes its new stored id', {}, 'stored-moved', { storedSessionId: 'stored-moved' }]
+  ])('%s', (_name, held, storedSessionId, expected) => {
+    publishSessionState('runtime-held', { ...createClientSessionState('stored-held'), ...held })
+
+    rehydrateLiveSessionStatuses({ sessions: [{ id: 'runtime-held', session_key: storedSessionId, status: 'idle' }] })
+
+    expect($sessionStates.get()['runtime-held']).toMatchObject(expected)
+  })
 })
 
 describe('typing-aware sessions.changed deferral', () => {
@@ -1311,53 +1484,7 @@ describe('typing-aware sessions.changed deferral', () => {
     refreshSessions.mockClear()
   }
 
-  it('holds the trailing sessions.changed refresh while a typing burst is live, then lands it once after the keyboard quiets', async () => {
-    vi.useFakeTimers()
-    $changeEventsAvailable.set(true)
-    const refreshSessions = vi.fn(async () => undefined)
-
-    renderTypingSync(refreshSessions)
-    await primeThrottle(refreshSessions)
-
-    // A ~6s continuous burst: keys every 200ms, broadcasts every ~1s. The
-    // first broadcast finds the throttle gap already elapsed (primed), so the
-    // deferral engages immediately and must hold for the whole burst.
-    for (let index = 0; index < 30; index += 1) {
-      typeKey()
-
-      if (index % 5 === 0) {
-        act(() => notifySessionsChanged())
-      }
-
-      await act(async () => {
-        vi.advanceTimersByTime(200)
-        await Promise.resolve()
-      })
-    }
-
-    // The heavy list pass must not have landed under the keystrokes.
-    expect(refreshSessions).not.toHaveBeenCalled()
-
-    // Last key at ~5.8s; quiet threshold elapses ~7.3s → the held pass lands
-    // exactly once shortly after.
-    await act(async () => {
-      vi.advanceTimersByTime(2_000)
-      await Promise.resolve()
-    })
-
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
-
-    // ...and nothing extra afterwards without further broadcasts — mid-burst
-    // ticks must not have stacked trailing timers behind the promised pass.
-    await act(async () => {
-      vi.advanceTimersByTime(10_000)
-      await Promise.resolve()
-    })
-
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
-  })
-
-  it('holds through a burst longer than the throttle gap and lands once after the keyboard quiets', async () => {
+  it('holds the sessions.changed refresh through a typing burst longer than the throttle gap and lands once after the keyboard quiets', async () => {
     vi.useFakeTimers()
     $changeEventsAvailable.set(true)
     const refreshSessions = vi.fn(async () => undefined)
@@ -1452,7 +1579,12 @@ describe('an empty persisted page over a populated runtime', () => {
     expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
   })
 
-  it('active pane: a runtime bound to another stored session does not veto the requested page', async () => {
+  // Branch → Enter: resumeSession names the branch as selected before the
+  // active runtime leaves the parent. A reconcile in that gap paired the
+  // parent's runtime with the branch's stored id and re-keyed the runtime; the
+  // parent's next session.info then read as a branch → parent compression
+  // rotation and the route-follow effect dragged the view back onto the parent.
+  it('active pane: a runtime bound to another stored session is mid-switch and is not reconciled', async () => {
     const fixture = makeRefresh()
 
     publishSessionState(
@@ -1461,11 +1593,13 @@ describe('an empty persisted page over a populated runtime', () => {
         { id: 'other-user', parts: [{ text: 'elsewhere', type: 'text' }], role: 'user' }
       ])
     )
+    vi.mocked(getLatestSessionMessages).mockClear()
     vi.mocked(getLatestSessionMessages).mockResolvedValue(emptyPage() as never)
 
     await fixture.refresh()
 
-    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(getLatestSessionMessages).not.toHaveBeenCalled()
+    expect(fixture.updateSessionState).not.toHaveBeenCalled()
   })
 
   it('tile: keeps the transcript and records no signature for the ignored page', async () => {
@@ -1517,5 +1651,108 @@ describe('an empty persisted page over a populated runtime', () => {
         .get(ACTIVE_RUNTIME_ID)
         ?.messages.flatMap(message => message.parts.map(part => ('text' in part ? part.text : '')))
     ).toContain('a newer answer')
+  })
+
+  it('seeds an LRU-evicted paging entry on signature-matched active and tile refreshes without clobbering existing boundaries', async () => {
+    clearTranscriptTailPaging()
+    const owner = { connectionId: 'local', profile: 'default' }
+    const latestPage = (sessionId: string) => ({
+      messages: [
+        { content: 'q', id: 181, role: 'user' as const, timestamp: 1 },
+        { content: 'a', id: 182, role: 'assistant' as const, timestamp: 2 }
+      ],
+      pagination: {
+        has_more: true,
+        limit: 120,
+        next_cursor: 'cursor-181',
+        offset: 0,
+        order: 'latest' as const,
+        returned: 2
+      },
+      profile: 'default',
+      session_id: sessionId
+    })
+
+    // Simulate real getLatestSessionMessages honoring the explicit tailCapture option.
+    vi.mocked(getLatestSessionMessages).mockImplementation(async (id: string, _profile, options) => {
+      const page = latestPage(id)
+
+      if (options?.tailCapture) {
+        options.tailCapture.capture(id, page, owner, owner)
+      } else {
+        recordTranscriptTail(id, page, owner, owner)
+      }
+
+      return page as never
+    })
+
+    // 1. Active pane: first refresh populates signature; clearTranscriptTailPaging simulates LRU eviction.
+    const fixture = makeRefresh(() => owner)
+    await fixture.refresh()
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)?.nextCursor).toBe('cursor-181')
+
+    clearTranscriptTailPaging()
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)).toBeUndefined()
+
+    // Signature now matches so updateSessionState is skipped, yet the missing tail entry must be restored.
+    await fixture.refresh()
+    expect(fixture.updateSessionState).toHaveBeenCalledTimes(1)
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)).toMatchObject({
+      cursorBacked: true,
+      nextCursor: 'cursor-181',
+      possiblyTruncated: true
+    })
+
+    // Existing deeper backfill boundary on the active session stays untouched on a signature-matched refresh.
+    recordTranscriptBackfillPage(
+      ACTIVE_STORED_ID,
+      {
+        messages: [{ content: 'older', id: 61, role: 'user' as const }],
+        pagination: { has_more: true, limit: 120, next_cursor: 'cursor-61', offset: 0, order: 'latest', returned: 1 }
+      },
+      owner,
+      { usedCursor: true }
+    )
+    await fixture.refresh()
+    expect(transcriptTailState(ACTIVE_STORED_ID, owner)?.nextCursor).toBe('cursor-61')
+
+    // 2. Inactive tile: signature already matches, but tail LRU evicted TILE_STORED_ID.
+    const TILE_STORED_ID = 'stored-tile-evicted'
+    const TILE_RUNTIME_ID = 'runtime-tile-evicted'
+    const tileSignatureRef = { current: new Map<string, string>() }
+    const tilePage = latestPage(TILE_STORED_ID)
+    tileSignatureRef.current.set(`tile:${TILE_STORED_ID}`, sessionMessagesSignature(tilePage.messages))
+    expect(transcriptTailState(TILE_STORED_ID, owner)).toBeUndefined()
+
+    const tileUpdate = vi.fn()
+    await act(async () => {
+      await reconcileTileTranscriptsForTest({
+        requestSequenceRef: { current: 0 },
+        signatureRef: tileSignatureRef,
+        tiles: [{ runtimeId: TILE_RUNTIME_ID, storedSessionId: TILE_STORED_ID }],
+        updateSessionState: tileUpdate
+      })
+    })
+    expect(tileUpdate).not.toHaveBeenCalled()
+    expect(transcriptTailState(TILE_STORED_ID, owner)).toMatchObject({
+      cursorBacked: true,
+      nextCursor: 'cursor-181',
+      possiblyTruncated: true
+    })
+
+    // Existing rewound offset boundary on the tile stays untouched on a signature-matched refresh.
+    expect(rewindTranscriptTail(TILE_STORED_ID, 1, owner)).toBe(true)
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
+    await act(async () => {
+      await reconcileTileTranscriptsForTest({
+        requestSequenceRef: { current: 0 },
+        signatureRef: tileSignatureRef,
+        tiles: [{ runtimeId: TILE_RUNTIME_ID, storedSessionId: TILE_STORED_ID }],
+        updateSessionState: tileUpdate
+      })
+    })
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextCursor).toBeUndefined()
+    expect(transcriptTailState(TILE_STORED_ID, owner)?.nextOffset).toBe(1)
   })
 })

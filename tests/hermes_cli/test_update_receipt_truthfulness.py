@@ -10,13 +10,9 @@ Invariants pinned, and WHERE each is enforced:
 
 1. RECEIPT ALWAYS FINALIZED — ``begin → steps → finalize`` writes a
    parseable receipt for success/failed/refused (#91283 made every
-   post-begin run leave a record). A begun-but-never-finalized run
-   (simulated crash) writes NOTHING to disk, so the reader the Desktop
-   uses (``read_latest_receipt``, surfaced via
-   ``/api/hermes/update/receipt`` — #92780) can never interpret a crash
-   as success. The HTTP-layer gating of an ``outcome == "running"``
-   receipt is already pinned in test_update_receipt_endpoint.py and is
-   deliberately not duplicated here.
+   post-begin run leave a record). A begun-but-never-finalized run stays
+   ``running`` on disk: see test_update_receipt_isolation.py, and
+   test_update_receipt_endpoint.py for the HTTP layer.
 
 2. SUCCESS IMPLIES ACCOUNTING — #92902 made the pre-update plan the
    restart worklist. The final refuse-success decision is INLINE in
@@ -65,13 +61,6 @@ def receipt_home(tmp_path, monkeypatch):
     ur._current.set(None)
 
 
-def _receipt_files(home):
-    directory = home / "logs" / "update_receipts"
-    if not directory.is_dir():
-        return []
-    return sorted(directory.glob("*.json"))
-
-
 def _plan_with_runtimes(records):
     plan = UpdatePlan(install_method="git", updatable_in_place=True)
     plan.profiles = sorted({r.profile for r in records})
@@ -90,8 +79,7 @@ _THREE_RUNTIMES = [
 
 
 class TestReceiptAlwaysFinalized:
-    """Invariant 1 — every finalized run leaves a parseable record; a crash
-    leaves NO record the reader could mistake for success (#91283, #92780)."""
+    """Invariant 1 — every finalized run leaves a parseable record (#91283)."""
 
     @pytest.mark.parametrize("outcome", ["success", "failed", "refused"])
     def test_finalize_writes_parseable_receipt_for_outcome(
@@ -110,41 +98,6 @@ class TestReceiptAlwaysFinalized:
         latest = ur.read_latest_receipt()
         assert latest is not None
         assert latest["outcome"] == outcome
-
-    def test_nothing_on_disk_until_finalize(self, receipt_home):
-        """The receipt is written atomically at finalize — a run that is
-        still going (or that dies) has NO on-disk artifact to misread."""
-        ur.begin_update_receipt()
-        ur.record_step("pre_update_backup", True)
-        assert _receipt_files(receipt_home) == []
-
-    def test_crash_without_finalize_never_claims_success(self, receipt_home):
-        """Simulated crash: begin + steps, then the process dies (fresh
-        module state). The Desktop's reader (#92780 reads the receipt via
-        read_latest_receipt) must see NO successful update."""
-        ur.begin_update_receipt()
-        ur.record_step("git_pull", True)
-        ur.record_step("pip_install", True)
-        # Crash: module singleton is gone, finalize never ran.
-        ur._current.set(None)
-
-        assert _receipt_files(receipt_home) == []
-        latest = ur.read_latest_receipt()
-        # No receipt at all — the reader cannot report success. If this
-        # ever returns a dict, it must not claim a completed success.
-        assert latest is None or latest.get("outcome") != "success"
-
-    def test_boundary_safety_net_records_crash_as_not_success(
-        self, receipt_home
-    ):
-        """When the command boundary DOES catch the unwind (#91283), a
-        non-zero exit finalizes as failed — never success."""
-        ur.begin_update_receipt()
-        ur.record_step("git_pull", False, "network died")
-        path = ur.finalize_pending_update_receipt(1, "sys.exit(1)")
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["outcome"] == "failed"
-        assert ur.read_latest_receipt()["outcome"] == "failed"
 
 
 class TestSuccessImpliesAccounting:
@@ -196,7 +149,7 @@ class TestSuccessImpliesAccounting:
         receipt carries the plan + per-runtime outcomes as evidence."""
         ur.begin_update_receipt()
         plan = _plan_with_runtimes(_THREE_RUNTIMES)
-        outcomes, incomplete, path = self._drive_decision(
+        _outcomes, incomplete, path = self._drive_decision(
             plan,
             # Serve/dashboard runtimes are reconciled in their own unit
             # vocabulary and never borrow a gateway relaunch (#100479).
@@ -216,22 +169,6 @@ class TestSuccessImpliesAccounting:
         assert all(
             o["outcome"] != "unaccounted" for o in payload["runtime_outcomes"]
         )
-
-    def test_failed_unit_also_refuses_success(self, receipt_home):
-        """A runtime whose restart FAILED (not merely missed) must also
-        surface — outcome 'failed' in the reconciliation rows."""
-        ur.begin_update_receipt()
-        plan = _plan_with_runtimes(_THREE_RUNTIMES[:1])
-        outcomes = match_runtime_outcomes(
-            plan,
-            restarted_services=[],
-            relaunched_profiles=[],
-            externally_supervised_profiles=[],
-            killed_pids=set(),
-            failed_units=["hermes-gateway.service"],
-        )
-        assert outcomes[0]["outcome"] == "failed"
-        ur.finalize_update_receipt("partial")
 
 
 class TestRefusalIsNotFailure:
@@ -262,14 +199,3 @@ class TestRefusalIsNotFailure:
         latest = ur.read_latest_receipt()
         assert latest["outcome"] == "refused"
         assert latest["stop_reason"] == "sys.exit(2)"
-
-    def test_refused_receipt_survives_with_its_steps(self, receipt_home):
-        """#91439: the refused run's receipt keeps the evidence of WHY —
-        the failing preflight step is preserved, not lost."""
-        ur.begin_update_receipt()
-        ur.record_step("windows_preflight", False, "hermes.exe running")
-        path = ur.finalize_pending_update_receipt(2, "concurrent instance")
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        assert payload["steps"][0]["name"] == "windows_preflight"
-        assert payload["steps"][0]["ok"] is False
-        assert payload["outcome"] == "refused"

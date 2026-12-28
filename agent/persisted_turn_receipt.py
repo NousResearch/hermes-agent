@@ -10,12 +10,24 @@ from __future__ import annotations
 from typing import Any, Callable, Collection
 
 from agent.context_compressor import _DB_PERSISTED_MARKER
-from session_rules.turns import message_uid_or_none
+from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
 
 
 def committed_row_id(message: Any) -> int | None:
     row_id = message.get("_row_id") if isinstance(message, dict) else None
     return row_id if message.get(_DB_PERSISTED_MARKER) and type(row_id) is int and row_id > 0 else None
+
+
+def _folds_staged_user(anchor: dict, staged_user: Any) -> bool:
+    """The alternation repair merged this turn's stored prompt into ``anchor``, an unanswered row before it.
+
+    Row ids only grow: a compaction that stored the turn again gave ``anchor`` a newer id than the staged
+    dict still holds, and that id is then the live address."""
+    if (not isinstance(staged_user, dict)
+            or message_uid_or_none(staged_user) not in uid_list(anchor.get(ABSORBED_MESSAGE_UIDS))):
+        return False
+    prompt_id = committed_row_id(staged_user)
+    return prompt_id is not None and (committed_row_id(anchor) or 0) <= prompt_id
 
 
 def _final_row_id(last: dict, raw: Any, status: str) -> int | None:
@@ -28,6 +40,7 @@ def _final_row_id(last: dict, raw: Any, status: str) -> int | None:
 def persisted_turn_receipt(
     messages: Any, start: Any, history: list, raw: Any, status: str, *,
     compression_unchanged: bool, prefix_row_matches: Callable[[Any, Any], bool], turn_uids: Collection[str] = (),
+    staged_user: Any = None,
 ) -> dict | None:
     """Report committed row addresses, never a text/timestamp search for a matching turn.
 
@@ -41,6 +54,10 @@ def persisted_turn_receipt(
     background completion woke). The turn's output rows are then named by ``turn_uids``, the
     ``message_uid`` of every row it produced; without them a client has no address for the reply
     it streamed and re-draws it below newer turns.
+
+    ``staged_user`` is the turn's own user dict (``agent._current_turn_staged``). The alternation repair
+    can fold it into an unanswered pre-turn row (a delivered notice, an earlier ask), which then opens
+    the turn. The prompt keeps its own committed row, so the receipt names that one.
     """
     if start == -1 and isinstance(messages, list):
         tail = [m for m in messages if isinstance(m, dict) and m.get("role") != "user" and message_uid_or_none(m) in turn_uids]
@@ -54,9 +71,12 @@ def persisted_turn_receipt(
             or not isinstance(messages[start], dict) or messages[start].get("role") != "user"):
         return None
     tail = messages[start:]
+    folded = _folds_staged_user(tail[0], staged_user)
+    if folded:
+        tail[0] = staged_user
     anchor_id = committed_row_id(tail[0])
-    if any(before is tail[0] or (anchor_id is not None and anchor_id == committed_row_id(before))
-           for before in history):
+    if not folded and any(before is tail[0] or (anchor_id is not None and anchor_id == committed_row_id(before))
+                          for before in history):
         return None  # preflight returned the old transcript, not a new turn
     row_ids = [rid for message in tail if (rid := committed_row_id(message)) is not None]
     if not row_ids:
@@ -73,7 +93,7 @@ def persisted_turn_receipt(
         receipt["user_row_ids"] = user_row_ids
     if (final_id := _final_row_id(tail[-1], raw, status)) is not None:
         receipt["final_assistant_row_id"] = final_id
-    prefix_unchanged = start == len(history) and all(
+    prefix_unchanged = not folded and start == len(history) and all(
         prefix_row_matches(before, after) for before, after in zip(history, messages[:start]))
     receipt["complete"] = bool(
         prefix_unchanged and compression_unchanged

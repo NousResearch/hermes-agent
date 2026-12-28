@@ -4,11 +4,11 @@
 whose ``role`` was not ``"user"`` — which silently deleted Hermes' own local
 compression summaries (``role="assistant"``) from the wire on every native
 compaction turn. These tests cover the fix's summary retention path, its
-reliance on the canonical ``agent.context_compressor`` provenance check (not
+reliance on the canonical ``agent.compaction.context_compressor`` provenance check (not
 an ad-hoc heuristic), whole-or-drop truncation, and idempotency.
 """
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
     SUMMARY_PREFIX,
@@ -16,7 +16,7 @@ from agent.context_compressor import (
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
 )
-from agent.native_compaction import (
+from agent.compaction.modes.native import (
     _extract_item_text,
     _is_summary_item,
     prune_pre_checkpoint_items,
@@ -196,7 +196,7 @@ class TestPrunePreCheckpointItemsLiveCompressorEmissions:
     (#90975 blocking review, required item 5)."""
 
     def test_standalone_live_marker_is_retained(self):
-        rendered = ContextCompressor._render_micro_marker_content("Live handoff body")
+        rendered = ContextCompressor._with_summary_prefix("Live handoff body")
         assert ContextCompressor.classify_summary_content(rendered) == "standalone"
 
         items = [

@@ -277,7 +277,7 @@ def test_tool_executor_fires_on_tool_start_after_pre_tool_call_and_skips_when_bl
         scope_block=None, display_index=None, begin_execution=None, authorization_gate=None,
     )
     assert state2.blocked is True
-    assert json.loads(out2) == {"error": "vetoed"}
+    assert json.loads(out2) == {"error": "vetoed", "executed": False}
     assert executed == []
     assert events == []
 

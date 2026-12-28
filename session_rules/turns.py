@@ -16,11 +16,12 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
 from session_rules.replay_blocks import (
-    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
+    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
@@ -97,11 +98,11 @@ def is_content_blank(content: Any) -> bool:
 
 
 def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
-    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
-    its replay sidecars, which the converters send instead of ``content``. Unlike
-    ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
-    phase the row already carried replays unchanged; only the added text is new."""
+    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into its replay
+    sidecars, which the converters send instead of ``content``: native text blocks, Codex items and phases keep
+    their place and take the added text. An assistant reply's reasoning no longer fits that text and is dropped."""
     msg.pop("api_content", None)
+    drop_replayed_reasoning(msg)
     for key, spec in ORDERED_REPLAY_SIDECARS.items():
         if isinstance(msg.get(key), list):
             msg[key] = carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
@@ -330,11 +331,9 @@ LEGACY_SUMMARY_PREFIX = "[CONTEXT SUMMARY]:"
 # reject unknown keys, so a bare key would poison every request in the session.
 COMPRESSED_SUMMARY_METADATA_KEY = "_compressed_summary"
 COMPRESSED_SUMMARY_HAS_USER_TURN_KEY = "_compressed_summary_has_user_turn"
-# Only micro markers may be superseded/defragged/rehydrated: a batch marker's
-# content is NOT in the rolling micro summary, so rewriting one destroys history.
-MICRO_COMPACT_MARKER_KEY = "_micro_compact_marker"
-# ``display_metadata`` flag on a row the model reads but nobody typed as one message (micro-compaction's
-# merge of adjacent user turns). Its source rows stay in display history, so display projections skip it.
+# ``display_metadata`` flag on a row the model reads but nobody typed as one message (a merge of adjacent
+# user turns; older sessions still carry these rows). Its source rows stay in display history, so display
+# projections skip it.
 MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # ``display_metadata`` flag on a user row that is something the user said to a voice chat while a
 # task ran (agent/voice_turn_route.py ``VOICE_ASIDE_NOTE``): the mid-turn steer row, or the turn its
@@ -634,6 +633,10 @@ def _is_context_summary_message(message: Any) -> bool:
     """Return True for summary handoff messages by metadata or content."""
     if not isinstance(message, dict):
         return False
+    if message.get("role") == "tool":  # only a merge carrier compaction wrote (flag or header shape), never a quote
+        text = _content_text_for_contains(message.get("content")).lstrip()
+        return _has_compressed_summary_metadata(message) or (
+            text.startswith(_MERGED_PRIOR_CONTEXT_HEADER) and classify_summary_content(text) == "merged")
     # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
     return _has_compressed_summary_metadata(message) or _is_context_summary_content(
         message.get("content"), paraphrased=_may_carry_paraphrased_handoff(message)
@@ -685,9 +688,7 @@ def _is_actionable_user_turn(message: Any) -> bool:
 
 
 def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Drop stale handoff data while preserving merged prior-tail content.
-    Returns a copy for non-handoff rows, the unwrapped prior-tail content for merged handoffs
-    (delimiter form, or legacy end-marker form), and ``None`` for standalone ones."""
+    """Strip summary text, retaining prior content and any tool calls joined during reload."""
     if not isinstance(message, dict):
         return message
     if not _is_context_summary_message(message):
@@ -701,6 +702,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             unwrapped.pop("display_kind", None)
         return unwrapped
 
+    # A summary merged with the next assistant call must not orphan its results.
+    carrier = _unwrapped("") if message.get("role") == "assistant" and message.get("tool_calls") else None
     if isinstance(content, str):
         if _MERGED_SUMMARY_DELIMITER in content:
             prior = content.split(_MERGED_SUMMARY_DELIMITER, 1)[0].strip()
@@ -710,7 +713,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             prior = content.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
         else:
             prior = ""
-        return _unwrapped(prior) if prior else None
+        return _unwrapped(prior) if prior else carrier
     if isinstance(content, list):
         prior_blocks: list[Any] = []
         found_delimiter = False
@@ -731,8 +734,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
                     remainder = text.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
                     legacy_blocks = [_with_part_text(item, remainder)] if remainder else []
                     legacy_blocks += [later.copy() if isinstance(later, dict) else later for later in content[index + 1:]]
-                    return _unwrapped(legacy_blocks) if legacy_blocks else None
-            return None
+                    return _unwrapped(legacy_blocks) if legacy_blocks else carrier
+            return carrier
 
         # Strip the PRIOR CONTEXT header from the first block that carries it.
         for index, item in enumerate(prior_blocks):
@@ -744,14 +747,14 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
                 else:
                     prior_blocks.pop(index)
                 break
-        return _unwrapped(prior_blocks) if prior_blocks else None
-    return None
+        return _unwrapped(prior_blocks) if prior_blocks else carrier
+    return carrier
 
 
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
     """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
 
-    Weaker than ``agent.conversation_compression._is_real_user_message``, which also rejects
+    Weaker than ``agent.compaction.conversation_compression._is_real_user_message``, which also rejects
     metadata-flagged scaffolding this pair cannot see; use that one when the question is
     "is this a genuine inbound user message".
     """
@@ -818,8 +821,6 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
         }
         if COMPRESSED_SUMMARY_HAS_USER_TURN_KEY in message:
             handoff[COMPRESSED_SUMMARY_HAS_USER_TURN_KEY] = bool(message.get(COMPRESSED_SUMMARY_HAS_USER_TURN_KEY))
-        if message.get(MICRO_COMPACT_MARKER_KEY):
-            handoff[MICRO_COMPACT_MARKER_KEY] = True
         if message.get("timestamp") is not None:
             handoff["timestamp"] = message["timestamp"]
         drop_stale_api_content(handoff)
@@ -835,7 +836,7 @@ def split_user_originated_turn(message: Any) -> tuple[Optional[dict[str, Any]], 
         candidate = message.copy()  # includes a typed /steer row: full user authority
 
     for key in (
-        COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, MICRO_COMPACT_MARKER_KEY,
+        COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
         _DB_PERSISTED_MARKER, *(("_row_id",) if is_summary else ()), "display_kind", "display_metadata",
     ):
         candidate.pop(key, None)
@@ -1936,7 +1937,7 @@ def describe_skill_invocation(content: Any, separator: str = " — ") -> Optiona
     if content.startswith(_AUTO_LOAD_PREFIX):
         return _describe_auto_loaded_skill_turn(content)
     if not content.startswith(_SKILL_INVOCATION_PREFIX):
-        return None
+        return typed_prompt_command(content)  # /plan, /learn, /init, /blueprint
     match = _SKILL_NAME_RE.match(content)
     name = (match.group(1) if match else "").strip()
     # Bundle headers already carry their typed "/a /b" keys; a single skill is a bare name.

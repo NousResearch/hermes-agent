@@ -174,7 +174,7 @@ class _ExecApprovalDeclined(RuntimeError):
 
 
 from gateway.run_turn_progress import GatewayTurnProgressMixin
-from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_servers
+from gateway.session_execution import GatewaySessionAgentMixin, ready_to_build_agent
 
 
 def _settle_api_runtime_lock(agent, result, captured):
@@ -1597,7 +1597,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
+                    result = self._run_sync_scoped() if ready_to_build_agent(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
                         "completed": False, "interrupted": True, "agent_persisted": False,
                         "turn_exit_reason": STOPPED_BEFORE_START_EXIT}

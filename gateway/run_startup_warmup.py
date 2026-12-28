@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
+from collections.abc import Callable
 from contextvars import copy_context
 from typing import TYPE_CHECKING, Optional
 
@@ -25,6 +27,8 @@ class GatewayStartupWarmupMixin:
     """Warm the turn machinery beside the start, and say how long to wait for it."""
 
     _startup_warmup_task: Optional[asyncio.Future] = None
+    _startup_warmup_over: Optional[threading.Event] = None  # the task's end, for turns on worker threads
+    _startup_warmup_deadline: float = 0.0
     _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
 
     if TYPE_CHECKING:
@@ -32,12 +36,26 @@ class GatewayStartupWarmupMixin:
 
     def _start_startup_warmup(self) -> None:
         """Kick off the boot turn-machinery warm-up so it overlaps the network-bound platform
-        connects; ``_finish_startup_restore`` awaits it (bounded)."""
+        connects. READY does not wait for it: the inbound gate and each turn do (bounded)."""
         from gateway.run import _startup_warmup_timeout_secs
-        if _startup_warmup_timeout_secs() <= 0:
+        timeout = _startup_warmup_timeout_secs()
+        if timeout <= 0:
             self._startup_warmup_task = None
             return
+        over = self._startup_warmup_over = threading.Event()
+        self._startup_warmup_deadline = time.monotonic() + timeout
         self._startup_warmup_task = asyncio.ensure_future(self._warm_turn_prerequisites())
+        self._startup_warmup_task.add_done_callback(lambda _task: over.set())
+
+    def wait_for_startup_warmup(self, stopped: Callable[[], bool]) -> bool:
+        """A turn's own wait for the warm-up, on its worker thread: the gateway is attachable before it
+        ends, and Desktop, CLI and API turns never pass the inbound gate (#99373). False once *stopped*."""
+        over = self._startup_warmup_over
+        while over is not None and not over.is_set() and (left := self._startup_warmup_deadline - time.monotonic()) > 0:
+            if stopped():
+                return False
+            over.wait(min(left, 0.25))
+        return True
 
     async def _run_boot_probe_in_launch_scope(self, fn):
         """Run a boot probe on the default executor, under the LAUNCH profile's scope when multiplexing (the
@@ -87,7 +105,7 @@ class GatewayStartupWarmupMixin:
         timeout = _startup_warmup_timeout_secs()
         if timeout <= 0:
             return
-        await self._wait_bounded_or_release(
+        await self._wait_bounded_or_release(  # ty: ignore[missing-attribute]  # GatewayStartupMixin
             {task}, timeout,
             "Turn-machinery warm-up still running after %.0fs; opening inbound gate anyway — the "
             "first turn may see lazily initialized machinery (#99373). Warm-up continues in the background.",

@@ -417,6 +417,8 @@ Standard Markdown in AI responses is automatically converted to WhatsApp's nativ
 
 Code blocks and inline code are preserved as-is since WhatsApp supports triple-backtick formatting natively.
 
+WhatsApp has no tables, so a Markdown table arrives as an aligned monospace block. A table too wide for a phone becomes one `Header: value` line per cell, and a table with links becomes a bullet list so the links stay tappable.
+
 ### Tool Progress
 
 When the agent calls tools (web search, file operations, etc.), WhatsApp displays real-time progress indicators showing which tool is running. This is enabled by default — no configuration needed.

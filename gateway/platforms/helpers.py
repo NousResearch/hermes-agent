@@ -1,5 +1,5 @@
 """Shared helpers for gateway platform adapters: message dedup, markdown
-stripping, thread participation tracking, GFM table → bullets, mention-pattern
+stripping, thread participation tracking, GFM table → bullets or monospace, mention-pattern
 compilation, and fence-aware markdown chunking."""
 
 import asyncio
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
+from agent.markdown_tables import is_table_divider, realign_markdown_tables
 from gateway.platforms.event import MessageEvent
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
@@ -687,6 +688,56 @@ def convert_table_to_bullets(text: str) -> str:
             out.append(line)
             i += 1
     return '\n'.join(out)
+
+
+# Any fence length (CommonMark): code_fence() wraps a command that contains ``` in a longer run,
+# and a ``` inside it must not close the block.
+_FENCE_SPLIT_RE = re.compile(r"((`{3,}).*?\2(?!`))", re.DOTALL)
+# Markup a monospace block would show literally: **bold** and ~~strike~~, never inside `code`.
+_CELL_MARKUP_RE = re.compile(r"(`[^`\n]*`)|\*\*([^|\n]+?)\*\*|~~([^|\n]+?)~~")
+
+
+def split_fenced(source: str) -> list[str]:
+    """``[prose, fenced, prose, ...]``: the fence pattern has a nested backreference group."""
+    parts, last = [], 0
+    for match in _FENCE_SPLIT_RE.finditer(source):
+        parts += [source[last:match.start()], match.group(1)]
+        last = match.end()
+    return parts + [source[last:]]
+
+
+def fence_markdown_tables(source: str, available_width: int) -> str:
+    """Re-align every GFM table outside a code fence and wrap it in a fence, for apps that show code in
+    monospace but have no tables. A table wider than *available_width* becomes ``Header: value`` lines.
+    Fenced regions are left alone: a pipe table inside a code block is code."""
+    return "".join(part if idx % 2 else _fence_tables_in_prose(part, available_width)
+                   for idx, part in enumerate(split_fenced(source)))
+
+
+def _fence_tables_in_prose(text: str, available_width: int) -> str:
+    if "|" not in text:
+        return text
+    lines, out = text.split("\n"), []
+    i, n = 0, len(lines)
+    while i < n:
+        # Same block rule as realign_markdown_tables(): header row, divider, contiguous pipe rows.
+        if "|" in lines[i] and i + 1 < n and is_table_divider(lines[i + 1]):
+            j = i + 2
+            while j < n and "|" in lines[j] and lines[j].strip():
+                j += 1
+            block = lines[i:j]
+            if any("://" in row for row in block):
+                # Links need prose: a code block would cut them at its width and make them untappable.
+                out.append(_render_table_block(block))
+            else:
+                plain = _CELL_MARKUP_RE.sub(lambda m: m[1] or m[2] or m[3], "\n".join(block))
+                aligned = realign_markdown_tables(plain, available_width, line_breaks=True)
+                out += ["```", aligned, "```"] if aligned else block  # a wide header alone has no lines to show
+            i = j
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
 
 
 def voice_mention_gate_enabled(extra: Optional[dict]) -> bool:

@@ -10,6 +10,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from wcwidth import wcswidth
 
 from gateway.config import Platform
 
@@ -107,6 +108,56 @@ class TestFormatMessage:
 # ---------------------------------------------------------------------------
 # send() chunking tests
 # ---------------------------------------------------------------------------
+
+    def test_table_is_an_aligned_code_block(self):
+        text = _make_adapter().format_message("| Name | **Qty** |\n|---|---|\n| 桃 | 3 |\n| Apples | 12 |\n\n**end**")
+        block, tail = text.removeprefix("```\n").split("\n```\n")
+        assert tail == "\n*end*"
+        assert "*" not in block
+        rows = block.split("\n")
+        assert len(rows) == 4 and len({wcswidth(row) for row in rows}) == 1
+
+    def test_table_too_wide_for_a_phone_becomes_labelled_lines(self):
+        notes = "deploy on Friday after every test has passed"
+        text = _make_adapter().format_message(f"| Service | Owner | Notes |\n|---|---|---|\n| api | Alice | {notes} |")
+        assert text.startswith("```\nService: api\nOwner: Alice\nNotes: deploy")
+        assert max(wcswidth(line) for line in text.split("\n")) <= 30
+        assert " ".join(text.split()).count(notes) == 1
+
+    def test_table_with_links_stays_out_of_the_code_block(self):
+        """A code block is not tappable and would cut the address at its width."""
+        url = "https://example.com/lamps/a-very-long-product-page-name-42"
+        text = _make_adapter().format_message(f"| Item | Link |\n|---|---|\n| Lamp | [shop]({url}) |")
+        assert text == f"*Lamp*\n• Link: shop ({url})"
+
+    def test_table_inside_a_code_block_is_untouched(self):
+        code = "```\n| a | b |\n|---|---|\n| 1 | 22 |\n```"
+        assert _make_adapter().format_message(code) == code
+
+
+class TestStreamedEdit:
+    """Replies stream by default, so the text a person ends up reading comes from edit_message()."""
+
+    async def _edited(self, content):
+        adapter = _make_adapter()
+        adapter._http_session.post = MagicMock(return_value=_AsyncCM(MagicMock(status=200)))
+        assert (await adapter.edit_message("1@s.whatsapp.net", "m1", content)).success
+        return adapter, adapter._http_session.post.call_args.kwargs["json"]["message"]
+
+    @pytest.mark.asyncio
+    async def test_edit_is_formatted_like_send(self):
+        content = "**Done**\n\n| a | b |\n|---|---|\n| 1 | 2 |"
+        adapter, sent = await self._edited(content)
+        assert sent == adapter.format_message(content) != content
+
+    @pytest.mark.asyncio
+    async def test_edit_never_grows_past_one_message(self):
+        """The bridge posts an edit's overflow as a new message, once per edit."""
+        content = "| A long header here | Value |\n|---|---|\n" + "| x | y |\n" * 390
+        adapter, sent = await self._edited(content)
+        assert len(content) <= adapter._outgoing_chunk_limit() < len(adapter.format_message(content))
+        assert sent == content
+
 
 class TestSendChunking:
     """WhatsApp send() splits long messages into chunks."""

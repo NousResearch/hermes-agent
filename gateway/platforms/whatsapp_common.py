@@ -23,11 +23,15 @@ from gateway.platforms._shared import (
     get_scoped_secret as _get_wsecret
 )
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
+from gateway.platforms.helpers import fence_markdown_tables
 
 
 logger = logging.getLogger(__name__)
 
 _TRUTHY = {"true", "1", "yes", "on"}
+# Monospace characters one line of a chat bubble holds on a phone. WhatsApp wraps longer code lines
+# instead of scrolling, which would break a table's columns; wider tables become ``Header: value`` lines.
+TABLE_WIDTH = 30
 
 
 def _stash(pattern: str, text: str, tag: str) -> tuple[str, list[str]]:
@@ -277,10 +281,12 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
     # ------------------------------------------------------------------ formatting
     def format_message(self, content: str) -> str:
         """Convert markdown to WhatsApp syntax (*bold*, _italic_, ~strike~); fenced and
-        inline code are protected via placeholder substitution."""
+        inline code are protected via placeholder substitution. WhatsApp has no tables, so
+        they become aligned code blocks."""
         if not content:
             return content
-        result, fences = _stash(r"```[\s\S]*?```", self._sanitize_outbound_text(content), "FENCE")
+        result = fence_markdown_tables(self._sanitize_outbound_text(content), TABLE_WIDTH)
+        result, fences = _stash(r"```[\s\S]*?```", result, "FENCE")
         result, codes = _stash(r"`[^`\n]+`", result, "CODE")
         # Italic *text* → _text_ BEFORE bold so **bold** doesn't become italic;
         # lookarounds skip list bullets and bold delimiters.

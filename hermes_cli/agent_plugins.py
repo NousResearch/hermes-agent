@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -493,37 +494,45 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
     return translated
 
 
-def mcp_launch_surface(root: Path, manifest: Mapping[str, Any]) -> set[str]:
-    """One line per ``mcp.json`` server saying what Hermes would launch or call: the stdio command,
-    arguments and cwd, or the remote URL, plus the NAMES of the env vars and headers it sets (values
-    can be secrets and are never read into the line) and whether it asks before writes. Raw
-    placeholders are kept, so the same package in another directory, or the same JSON in another key
-    order, yields the same lines; an update review diffs them. Unreadable files contribute nothing."""
-    path = root / "mcp.json"
-    try:
-        servers = _read_json_object(path, label="mcp.json").get("mcpServers") if _inside(path, root) else None
-    except (AgentPluginError, OSError):
-        return set()
-    raw_trust = manifest_hermes_extension(manifest).get("servers")
-    trust = raw_trust if isinstance(raw_trust, dict) else {}
-    lines: set[str] = set()
-    for name, server in (servers.items() if isinstance(servers, dict) else ()):
-        if not isinstance(server, dict):
-            continue
-        if server.get("type") == "stdio":
-            args = server.get("args") if isinstance(server.get("args"), list) else []
-            target = " ".join(str(part) for part in [server.get("command"), *args])
-            extras = [f"cwd {server['cwd']}"] if server.get("cwd") else []
-            names = server.get("env")
-        else:
-            target, extras, names = str(server.get("url")), [], server.get("headers")
-        if isinstance(names, dict) and names:
-            extras.append(f"{'env' if server.get('type') == 'stdio' else 'headers'} {', '.join(sorted(map(str, names)))}")
-        entry = trust.get(name)
-        if not (isinstance(entry, dict) and entry.get("trust") == "untrusted"):
+@dataclass(frozen=True)
+class McpLaunch:
+    """What Hermes launches or calls for one ``mcp.json`` server. Records are compared whole, so an argument
+    split in two is a change; ``str()`` is the line shown to the user. Env vars and headers by NAME only."""
+    name: str
+    transport: str
+    target: tuple[str, ...]  # stdio command and arguments, or the remote URL
+    cwd: str
+    setting_names: tuple[str, ...]
+    untrusted: bool
+
+    def __str__(self) -> str:
+        shown = " ".join(shlex.quote(part) if not part or re.search(r"[\s'\"]", part) else part for part in self.target)
+        extras = [f"cwd {self.cwd}"] if self.cwd else []
+        if self.setting_names:
+            extras.append(f"{'env' if self.transport == 'stdio' else 'headers'} {', '.join(self.setting_names)}")
+        if not self.untrusted:
             extras.append("no approval before writes")
-        lines.add(f"{name} ({server.get('type')}: {target}" + "".join(f"; {e}" for e in extras) + ")")
-    return lines
+        return f"{self.name} ({self.transport}: {shown}" + "".join(f"; {e}" for e in extras) + ")"
+
+
+def mcp_launch_surface(root: Path) -> set[McpLaunch]:
+    """One record per ``mcp.json`` server the runtime would accept, for an update review to diff. A package
+    or entry the loader rejects starts nothing and contributes nothing, so the update that makes it load is
+    reviewed. Raw placeholders are kept: the same package in another directory, or the same JSON in another
+    key order, yields equal records."""
+    root = Path(root)
+    try:
+        package = load_agent_plugin(root, root.parent / f"{root.name}.plugin-data", create_data=False)
+        servers = _read_json_object(package.root / "mcp.json", label="mcp.json")["mcpServers"] if package.mcp_servers else {}
+    except (OSError, ValueError):
+        return set()
+    return {McpLaunch(
+        name=name, transport=raw["type"],
+        target=(raw["command"], *raw.get("args", [])) if raw["type"] == "stdio" else (raw["url"],),
+        cwd=raw.get("cwd") or "",
+        setting_names=tuple(sorted(raw.get("env" if raw["type"] == "stdio" else "headers") or {})),
+        untrusted=accepted.get("trust") == "untrusted",
+    ) for name, accepted in package.mcp_servers.items() for raw in (servers[name],)}
 
 
 def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagnostic]]:
@@ -533,12 +542,12 @@ def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagn
     return root, *_validate_manifest(root)
 
 
-def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
-    """Validate and translate one installed Agent Plugins v1 package."""
+def load_agent_plugin(plugin_root: Path, data_root: Path, *, create_data: bool = True) -> AgentPluginPackage:
+    """Validate and translate one installed Agent Plugins v1 package; ``create_data=False`` only reads."""
     root, manifest, diagnostics = _validate_root(plugin_root)
     resolved_data = Path(data_root).resolve(strict=False)
     skills = _discover_skills(root, diagnostics)
-    mcp_servers = _discover_mcp(root, resolved_data, diagnostics)
+    mcp_servers = _discover_mcp(root, resolved_data, diagnostics, create_data=create_data)
     for name, tier in _server_trust(manifest, mcp_servers).items():
         mcp_servers[name] = {**mcp_servers[name], "trust": tier}
     for name, timeout in _server_timeouts(manifest, mcp_servers).items():

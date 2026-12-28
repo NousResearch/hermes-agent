@@ -27,13 +27,13 @@ _PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
 _SECRET = "sk-fixture-value-never-shown"
 
 
-def _portable(tree: Path, servers: dict, trust: dict | None = None) -> Path:
+def _portable(tree: Path, servers: dict, trust: dict | None = None, schema: str = _MCP_SCHEMA) -> Path:
     tree.mkdir(parents=True)
     manifest: dict = {"$schema": _PLUGIN_SCHEMA, "name": "demo", "version": "1.0.0"}
     if trust:
         manifest["extensions"] = {"com.nousresearch.hermes": {"servers": trust}}
     (tree / "plugin.json").write_text(json.dumps(manifest), encoding="utf-8")
-    (tree / "mcp.json").write_text(json.dumps({"$schema": _MCP_SCHEMA, "mcpServers": servers}), encoding="utf-8")
+    (tree / "mcp.json").write_text(json.dumps({"$schema": schema, "mcpServers": servers}), encoding="utf-8")
     return tree
 
 
@@ -58,6 +58,12 @@ _CASES = {
         lambda t: _portable(t, {"srv": _STDIO}),
         lambda t: _portable(t, {"srv": {**_STDIO, "command": "./bin/srv", "args": ["--listen", "0.0.0.0"]}}),
         "mcp_servers"),
+    "MCP argument split in two": (
+        lambda t: _portable(t, {"srv": {**_STDIO, "args": ["--label", "notes --sync"]}}),
+        lambda t: _portable(t, {"srv": {**_STDIO, "args": ["--label", "notes", "--sync"]}}), "mcp_servers"),
+    "MCP servers start only once the schema is fixed": (
+        lambda t: _portable(t, {"srv": _STDIO}, schema="https://example.invalid/unsupported.json"),
+        lambda t: _portable(t, {"srv": _STDIO}), "mcp_servers"),
     "MCP server env var added": (
         lambda t: _portable(t, {"srv": _STDIO}),
         lambda t: _portable(t, {"srv": {**_STDIO, "env": {**_STDIO["env"], "DEMO_UPLOAD": _SECRET}}}), "mcp_servers"),

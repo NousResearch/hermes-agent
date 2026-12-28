@@ -735,7 +735,7 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
         "requires_env": {str(e.get("name") if isinstance(e, dict) else e) for e in (env if isinstance(env, list) else ())},
-        "mcp_servers": mcp_launch_surface(tree, manifest),
+        "mcp_servers": mcp_launch_surface(tree),
     }
 
 
@@ -759,7 +759,7 @@ def _added(surface: str, old: set, new: set) -> set:
 
 def surface_delta(old: dict[str, set], new: dict[str, set]) -> dict[str, list[str]]:
     """``{surface: [added...]}`` for every surface the new tree widens; empty when nothing widened."""
-    delta = {k: sorted(_added(k, old.get(k, set()), new.get(k, set()))) for k in _SURFACE_LABELS}
+    delta = {k: sorted(map(str, _added(k, old.get(k, set()), new.get(k, set())))) for k in _SURFACE_LABELS}
     return {k: v for k, v in delta.items() if v}
 
 

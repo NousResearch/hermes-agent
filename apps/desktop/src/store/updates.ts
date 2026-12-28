@@ -53,6 +53,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { refreshMachineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import { toastSnooze } from '@/store/toast-snooze'
 import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
 import type { SourceUpdateChannel } from '@/store/updates-channel'
 import { runEverythingFanOut } from '@/store/updates-everything-fanout'
@@ -197,18 +198,7 @@ const UPDATE_TOAST_ID = 'desktop-update-available'
 // a day, so a "don't show this exact sha again" guard re-popped the toast on
 // every new commit. We instead suppress the toast for a cooldown window that
 // (re)starts whenever the user closes it.
-const UPDATE_TOAST_SNOOZE_KEY = 'hermes:update-toast-snooze-until'
-const UPDATE_TOAST_COOLDOWN_MS = 24 * 60 * 60 * 1000
-
-function snoozeUpdateToast(): void {
-  persistString(UPDATE_TOAST_SNOOZE_KEY, String(Date.now() + UPDATE_TOAST_COOLDOWN_MS))
-}
-
-function isUpdateToastSnoozed(): boolean {
-  const until = Number(storedString(UPDATE_TOAST_SNOOZE_KEY) || 0)
-
-  return Number.isFinite(until) && Date.now() < until
-}
+const updateToastSnooze = toastSnooze('hermes:update-toast-snooze-until')
 
 // Must match tui_gateway's DESKTOP_BACKEND_CONTRACT that this build was written
 // against. Legacy backends report their own value in session runtime info; a
@@ -236,47 +226,15 @@ const GUI_SKEW_TOAST_ID = 'gui-contract-skew'
 // right after they closed it. Mirror the update toast: persist a cooldown when
 // the user dismisses it. It still reminds again after the window if the skew
 // persists, and clears immediately once the two sides align.
-const SKEW_TOAST_SNOOZE_KEY = 'hermes:backend-skew-toast-snooze-until'
-const GUI_SKEW_TOAST_SNOOZE_KEY = 'hermes:gui-skew-toast-snooze-until'
-const SKEW_TOAST_COOLDOWN_MS = 24 * 60 * 60 * 1000
-
-function snoozeSkewToast(): void {
-  persistString(SKEW_TOAST_SNOOZE_KEY, String(Date.now() + SKEW_TOAST_COOLDOWN_MS))
-}
-
-function isSkewToastSnoozed(): boolean {
-  const until = Number(storedString(SKEW_TOAST_SNOOZE_KEY) || 0)
-
-  return Number.isFinite(until) && Date.now() < until
-}
-
-function snoozeGuiSkewToast(): void {
-  persistString(GUI_SKEW_TOAST_SNOOZE_KEY, String(Date.now() + SKEW_TOAST_COOLDOWN_MS))
-}
-
-function isGuiSkewToastSnoozed(): boolean {
-  const until = Number(storedString(GUI_SKEW_TOAST_SNOOZE_KEY) || 0)
-
-  return Number.isFinite(until) && Date.now() < until
-}
+const skewToastSnooze = toastSnooze('hermes:backend-skew-toast-snooze-until')
+const guiSkewToastSnooze = toastSnooze('hermes:gui-skew-toast-snooze-until')
 
 const INSTALL_METHOD_TOAST_ID = 'install-method-not-supported'
 // Same time-based snooze pattern as the update/skew toasts: the warning is
 // re-derived from every session.info (session.create/resume/activate all
 // route through applyRuntimeInfo), so without a snooze it would re-pop on
 // every session switch even right after the user dismissed it.
-const INSTALL_METHOD_TOAST_SNOOZE_KEY = 'hermes:install-method-toast-snooze-until'
-const INSTALL_METHOD_TOAST_COOLDOWN_MS = 24 * 60 * 60 * 1000
-
-function snoozeInstallMethodToast(): void {
-  persistString(INSTALL_METHOD_TOAST_SNOOZE_KEY, String(Date.now() + INSTALL_METHOD_TOAST_COOLDOWN_MS))
-}
-
-function isInstallMethodToastSnoozed(): boolean {
-  const until = Number(storedString(INSTALL_METHOD_TOAST_SNOOZE_KEY) || 0)
-
-  return Number.isFinite(until) && Date.now() < until
-}
+const installMethodToastSnooze = toastSnooze('hermes:install-method-toast-snooze-until')
 
 /**
  * Guard against GUI<->backend contract skew in either direction. A backend
@@ -302,18 +260,18 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
     dismissNotification(SKEW_TOAST_ID)
     // Backend caught up — forget any prior snooze so a future regression warns
     // immediately rather than staying silent for the rest of the window.
-    persistString(SKEW_TOAST_SNOOZE_KEY, null)
+    skewToastSnooze.clear()
   }
 
   if (reported <= REQUIRED_BACKEND_CONTRACT) {
     dismissNotification(GUI_SKEW_TOAST_ID)
     // GUI caught up (or the backend rolled back) — same reset for the reverse
     // direction.
-    persistString(GUI_SKEW_TOAST_SNOOZE_KEY, null)
+    guiSkewToastSnooze.clear()
   }
 
   if (reported < REQUIRED_BACKEND_CONTRACT) {
-    if (isSkewToastSnoozed()) {
+    if (skewToastSnooze.isActive()) {
       return
     }
 
@@ -324,7 +282,7 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
         : {
             label: translateNow('notifications.updateHermes'),
             onClick: () => {
-              snoozeSkewToast()
+              skewToastSnooze.start()
               void applyBackendUpdate()
             }
           },
@@ -332,7 +290,7 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
       id: SKEW_TOAST_ID,
       kind: 'warning',
       message: translateNow('notifications.backendOutOfDateMessage'),
-      onDismiss: () => snoozeSkewToast(),
+      onDismiss: () => skewToastSnooze.start(),
       title: translateNow('notifications.backendOutOfDateTitle')
     })
 
@@ -340,7 +298,7 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
   }
 
   if (reported > REQUIRED_BACKEND_CONTRACT) {
-    if (isGuiSkewToastSnoozed()) {
+    if (guiSkewToastSnooze.isActive()) {
       return
     }
 
@@ -351,7 +309,7 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
         : {
             label: translateNow('notifications.updateDesktopApp'),
             onClick: () => {
-              snoozeGuiSkewToast()
+              guiSkewToastSnooze.start()
               openUpdateOverlayFor('client')
             }
           },
@@ -359,7 +317,7 @@ export function reportBackendContract(contract: number | undefined, protocol?: s
       id: GUI_SKEW_TOAST_ID,
       kind: 'warning',
       message: translateNow('notifications.desktopOutOfDateMessage'),
-      onDismiss: () => snoozeGuiSkewToast(),
+      onDismiss: () => guiSkewToastSnooze.start(),
       title: translateNow('notifications.desktopOutOfDateTitle')
     })
   }
@@ -372,7 +330,7 @@ export function reportInstallMethodWarning(message: string | undefined): void {
     return
   }
 
-  if (isInstallMethodToastSnoozed()) {
+  if (installMethodToastSnooze.isActive()) {
     return
   }
 
@@ -381,7 +339,7 @@ export function reportInstallMethodWarning(message: string | undefined): void {
     id: INSTALL_METHOD_TOAST_ID,
     kind: 'warning',
     message,
-    onDismiss: () => snoozeInstallMethodToast(),
+    onDismiss: () => installMethodToastSnooze.start(),
     title: translateNow('notifications.installMethodUnsupportedTitle')
   })
 }
@@ -422,7 +380,7 @@ export function maybeNotifyUpdateAvailable(status: DesktopUpdateStatus | null, t
     return
   }
 
-  if (isUpdateToastSnoozed()) {
+  if (updateToastSnooze.isActive()) {
     return
   }
 
@@ -440,7 +398,7 @@ export function maybeNotifyUpdateAvailable(status: DesktopUpdateStatus | null, t
       label: translateNow('notifications.seeWhatsNew'),
       onClick: () => {
         recordIaAction('ia.update.opened')
-        snoozeUpdateToast()
+        updateToastSnooze.start()
         openUpdateOverlayFor(target)
       }
     },
@@ -454,7 +412,7 @@ export function maybeNotifyUpdateAvailable(status: DesktopUpdateStatus | null, t
         : behind !== null && behind > 0
           ? translateNow('notifications.updateReadyMessage', behind)
           : translateNow('notifications.updateReadyMessageUnknown'),
-    onDismiss: () => snoozeUpdateToast(),
+    onDismiss: () => updateToastSnooze.start(),
     title: translateNow('notifications.updateReadyTitle')
   })
 }

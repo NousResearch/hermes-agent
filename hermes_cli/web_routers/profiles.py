@@ -1573,7 +1573,7 @@ async def import_profile_endpoint(body: ProfileImport):
     with _profile_errors("POST /api/profiles/import failed",
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
-            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None)
+            profiles_mod.import_profile, archive, name=(body.name or "").strip() or None, sign_ins=False)
 
     imported = profile_dir.name
 

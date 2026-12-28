@@ -1816,7 +1816,8 @@ ordinary minimize/close behavior is retained rather than hiding an unreachable a
 Glass defaults to **29% Tint, Sidebar only** in both light and dark appearances.
 Fade defaults to zero so the content column and text stay opaque. Native frost
 keeps its platform/appearance defaults. Explicitly saved settings take precedence;
-changing defaults must not overwrite a user's existing choices. The shared
+changing defaults must not overwrite a user's existing choices. Where the OS has no
+glass material (Windows before 11 22H2) the untouched window is solid. The shared
 `apps/shared/src/translucency.ts` resolver owns these defaults for both the
 renderer and Electron's first window paint.
 

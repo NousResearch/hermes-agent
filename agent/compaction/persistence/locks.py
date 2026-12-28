@@ -825,27 +825,27 @@ def _resolve_lock_api(lock_db: Any, store: Any = None) -> tuple[Any, Optional[Ex
 
 
 # --- conversation_compression_timeout -------------------------------------------------------------
-# Host-side timeout orchestration for ``agent.conversation_compression``.
+# Host-side timeout orchestration for ``agent.compaction.conversation_compression``.
 #
 # Runs a compression worker on the shared daemon pool under an idle + total-ceiling budget, fence-cancels it
 # on a stall, retries once on the pinned fallback route (then the deterministic summary), waits out an admitted
 # commit, and tracks the per-thread host-timeout outcome. Split from the facade (FILE_LINES cap), which
-# re-exports every name. Names tests and callers patch on ``agent.conversation_compression`` (``time``,
+# re-exports every name. Names tests and callers patch on ``agent.compaction.conversation_compression`` (``time``,
 # ``resolve_context_compression_timeouts``, the pool getter/admission, ``_await_worker_within_budget``, the
 # fallback-route resolver and retry, ``run_compress_context_with_progress_timeout``) are read through
 # :func:`_facade` at call time, so a patch there still reaches this code.
 
-logger = logging.getLogger("agent.conversation_compression")
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 
 def _facade():
     """The facade module, imported lazily: it imports this module at load time."""
-    import agent.conversation_compression as facade
+    import agent.compaction.conversation_compression as facade
     return facade
 
 
 def _monotonic() -> float:
-    """``time.monotonic()`` read through the facade, so a patched ``agent.conversation_compression.time`` drives it."""
+    """``time.monotonic()`` read through the facade, so a patched ``agent.compaction.conversation_compression.time`` drives it."""
     return _facade().time.monotonic()
 
 

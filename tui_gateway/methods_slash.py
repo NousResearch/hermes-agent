@@ -452,7 +452,7 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
     ``_compress_session_history``; the raw arg goes through unparsed (the choke point parses
     ``here [N]`` / ``--keep N``). CompressionLockHeld is a clean no-op (skip note returned);
     other errors propagate to the caller, which finalizes the context-engine notification."""
-    from agent.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.modes.manual import (
         AGGRESSIVE_UNSUPPORTED, compress_now, parse_compress_args, render_compress_result)
     from agent.compaction.ui.display import describe_compression_lock_skip, summarize_manual_compression
@@ -610,7 +610,7 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
         raise  # another surface owns the chat: the RPC answers 4090, not a sync warning
     except Exception as e:
         if name == "compress" and agent:
-            from agent.conversation_compression import finalize_context_engine_compression_notification
+            from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
             finalize_context_engine_compression_notification(agent, committed=False)
         return f"live session sync failed: {e}"
 

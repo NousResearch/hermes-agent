@@ -23,12 +23,12 @@ if TYPE_CHECKING:
 
 # --- conversation_compression_store ---------------------------------------------------------------
 # Compression's reads and writes of the session store outside the compaction commit, for
-# ``agent.conversation_compression``: the durable cooldown snapshot and its rollback, the unseen-row cover and the
+# ``agent.compaction.conversation_compression``: the durable cooldown snapshot and its rollback, the unseen-row cover and the
 # transcript reads, each through the store's interface handle when it has one. ``conversation_compression`` imports
 # every name it calls.
 
 # Log-record parity with the origin module.
-logger = logging.getLogger("agent.conversation_compression")
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 UNREAD_ROWS_BLOCK = "unread_rows"  # why a turn with ``_compaction_put_off`` does not compact
 
@@ -64,7 +64,7 @@ def _rollback_durable_cooldown(
             raise RuntimeError("exact compression cooldown rollback API is unavailable")
         restorer(session_db, session_id, copy.deepcopy(durable_state))
         return
-    from agent.conversation_compression import _swallow
+    from agent.compaction.conversation_compression import _swallow
     with _swallow('compression cooldown persistence rollback failed', exc_info=True):
         deadline = float(snapshot["_summary_failure_cooldown_until"] or 0.0)
         remaining = max(0.0, deadline - time.monotonic())
@@ -120,7 +120,7 @@ def _capture_authoritative_cooldown_under_lease(
     if authoritative is not True:
         return authoritative, None
     values = vars(compressor)
-    from agent.conversation_compression import _COMPRESSOR_COOLDOWN_STATE_FIELDS
+    from agent.compaction.conversation_compression import _COMPRESSOR_COOLDOWN_STATE_FIELDS
     for name in _COMPRESSOR_COOLDOWN_STATE_FIELDS:
         if name in values:
             attempt_snapshot[name] = copy.deepcopy(values[name])
@@ -470,7 +470,7 @@ def coverage_for_commit(
 
 
 # --- conversation_compression_checkpoint ----------------------------------------------------------
-# Fail-closed pre-compress checkpoint gate for ``agent.conversation_compression``.
+# Fail-closed pre-compress checkpoint gate for ``agent.compaction.conversation_compression``.
 #
 # The refusal type, its remediation text and the startup warning for
 # ``compression.checkpoint_required`` (``conversation_compression`` re-exports the refusal
@@ -653,7 +653,7 @@ def _prune_would_have_run(compressor: Any, current_tokens: int) -> bool:
 # --- conversation_compression_watermark -----------------------------------------------------------
 # The held-row watermark cap and its lease-less staleness gate (#124102).
 #
-# Split out of :mod:`agent.conversation_compression` (FILE_LINES ratchet): the watermark math the
+# Split out of :mod:`agent.compaction.conversation_compression` (FILE_LINES ratchet): the watermark math the
 # in-place compaction commit and the proactive prune share. The origin module
 # imports :func:`held_watermark` (the agent-bound wrapper) from here.
 

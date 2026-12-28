@@ -22,7 +22,7 @@ from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES, WAKE_NOTICE_KI
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
 from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
-from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
+from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata, honours_as_document
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.session_detached import batch_admission_route, detached_session_id, follow_detached_pin
@@ -257,8 +257,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from gateway.runtime_footer import caption_landed, caption_with_footer
         captioned = False
         with _log_suppressed(logging.WARNING, "Post-stream media extraction failed: %s"), contextlib.ExitStack() as cleanup:
-            # Capture [[as_document]] before extract_media strips it: images then go via send_document.
-            force_document_attachments = "[[as_document]]" in response
+            # Capture [[as_document]] before extract_media strips it: images and videos then go via send_document.
+            force_document_attachments = honours_as_document(adapter, response)
             from gateway.platforms.base import BasePlatformAdapter, should_send_media_as_audio
             media_files, cleaned = adapter.extract_media(response)
             media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
@@ -308,7 +308,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         await adapter.send_voice(
                             chat_id=chat_id, audio_path=media_path, metadata=_thread_meta, is_voice=is_voice,
                         )
-                    elif ext in _VIDEO_EXTS:
+                    elif ext in _VIDEO_EXTS and not force_document_attachments:
                         await adapter.send_video(chat_id=chat_id, video_path=media_path, metadata=_thread_meta)
                     else:
                         await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)

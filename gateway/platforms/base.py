@@ -22,7 +22,7 @@ from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
-from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.platforms.base_media_flags import honours_as_document, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -3973,7 +3973,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         force_document_attachments: bool, human_delay: float, metadata: dict[str, Any],
         record_delivery: Callable) -> None:
         """Deliver MEDIA-tag files and detected local files by type: images batched via
-        ``send_multiple_images`` unless ``[[as_document]]``; otherwise audio → send_voice (MEDIA
+        ``send_multiple_images`` (with ``[[as_document]]`` images and videos → send_document); audio → send_voice (MEDIA
         tags only, never bare local files), video → send_video, else send_document. Every failure is
         reported. Each send feeds ``record_delivery`` so media-only turns report SUCCESS."""
         from urllib.parse import quote as _quote
@@ -3993,7 +3993,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             ext = Path(path).suffix.lower()
             if media_tag and should_send_media_as_audio(self.platform, ext, is_voice=is_voice):
                 result = await self.send_voice(chat_id=chat_id, audio_path=path, metadata=metadata, is_voice=is_voice)
-            elif ext in _VIDEO_EXTS:
+            elif ext in _VIDEO_EXTS and not force_document_attachments:
                 if media_tag:
                     logger.info("[%s] Sending video attachment (%s) to %s", self.name, ext, chat_id)
                 result = await self.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
@@ -4144,7 +4144,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                         *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
         """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
         dedup against history; recover text if extraction leaves nothing to send."""
-        force_document = "[[as_document]]" in response
+        force_document = honours_as_document(self, response)
         pre_extract = response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):

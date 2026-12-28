@@ -204,8 +204,9 @@ export function useAtCompletions(options: {
   // listing. The owner is part of it too: the listing comes from the session's
   // owning backend (#141583), and an ambient answer must not stand in for it.
   const cacheKey = useCallback(
-    (query: string) => `${completionOwnerKey(completionOwner(sessionId))}|${cwd ?? ''}|${sessionId ?? ''}|${query}`,
-    [cwd, sessionId]
+    (query: string) =>
+      `${completionOwnerKey(completionOwner(sessionId, focusedOwner))}|${cwd ?? ''}|${sessionId ?? ''}|${query}`,
+    [cwd, focusedOwner, sessionId]
   )
 
   const fetcher = useCallback(
@@ -235,7 +236,12 @@ export function useAtCompletions(options: {
         // `git ls-files` + rank on the backend (~40ms of the ~50ms round trip
         // measured on this repo's 8k files).
         const result = await cachedPathCompletion(cacheKey(query), () =>
-          requestCompletion<{ items?: CompletionEntry[] }>(gateway, completionOwner(sessionId), 'complete.path', params)
+          requestCompletion<{ items?: CompletionEntry[] }>(
+            gateway,
+            completionOwner(sessionId, focusedOwner),
+            'complete.path',
+            params
+          )
         )
 
         const items = result.items ?? []
@@ -246,7 +252,7 @@ export function useAtCompletions(options: {
         return { items: mergeCompletionEntries(extras, starters, claimedHandles), query }
       }
     },
-    [cacheKey, contributedEntries, gateway, sessionId, cwd]
+    [cacheKey, contributedEntries, focusedOwner, gateway, sessionId, cwd]
   )
 
   const toItem = useCallback((entry: CompletionEntry, index: number): Unstable_TriggerItem => {

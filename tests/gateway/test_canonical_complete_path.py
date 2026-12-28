@@ -53,11 +53,28 @@ async def test_complete_path_lists_the_session_folder(rpc):
 
 
 @pytest.mark.asyncio
-async def test_complete_path_lists_nothing_for_a_remote_backend_or_without_a_session(rpc):
+async def test_complete_path_lists_nothing_for_a_remote_backend(rpc):
     call, backend = rpc
-    assert (await call({'word': '@file:'}))['result'] == {'items': []}
     backend['TERMINAL_ENV'] = 'ssh'
     assert (await call({'word': '@file:', 'session_id': 's'}))['result'] == {'items': []}
+
+
+@pytest.mark.asyncio
+async def test_an_unsent_chat_lists_the_folder_it_will_start_in(rpc, tmp_path):
+    """#171003: with no session yet, the folder the client shows, else the profile's own default."""
+    call, _ = rpc
+
+    async def files(**params):
+        reply = await call({'word': '@file:', **params})
+        assert 'error' not in reply, reply
+        return [item['text'] for item in reply['result']['items']]
+
+    assert await files(cwd=str(tmp_path / 'project')) == ['@file:project-notes.md']
+    config = tmp_path / 'home' / 'config.yaml'
+    config.write_text(json.dumps({'terminal': {'cwd': str(tmp_path / 'project')}}), encoding='utf-8')
+    assert await files() == ['@file:project-notes.md']
+    config.write_text(json.dumps({'terminal': {'backend': 'ssh'}}), encoding='utf-8')
+    assert await files(cwd=str(tmp_path / 'project')) == []
 
 
 @pytest.mark.asyncio

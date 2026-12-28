@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextvars
 import copy
 import logging
+import os
 import threading
 import time
 import uuid
@@ -87,6 +88,16 @@ class _Audit:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
+def _process_runs_own_tools(provider: str) -> bool:
+    """Whether an external-process provider's CLI may execute tools itself. A user's argv override replaces the
+    whole argv, and with it whatever turned the CLI's tools off, so the profile's word no longer holds."""
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    args_env_var = getattr(profile, "process_args_env_var", "")
+    return getattr(profile, "process_runs_own_tools", True) or bool(args_env_var and os.getenv(args_env_var, "").strip())
+
+
 def _agent_provider_refusal(agent: Any) -> Optional[str]:
     """Why ``agent``'s runtime cannot serve a text-only side request, or None.
 
@@ -96,17 +107,13 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
     process whose profile declares ``process_runs_own_tools = False`` has none to run."""
     from agent.background_review import _parent_can_emit_tool_calls
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
-    from providers import get_provider_profile
 
     if agent.provider == "moa":
         return "moa"
     if (
         str(agent.base_url or "").lower().startswith(("acp://", "acp+tcp://"))
         or agent.api_mode == "codex_app_server"
-        or (
-            _is_external_process_provider(agent.provider)
-            and getattr(get_provider_profile(agent.provider), "process_runs_own_tools", True)
-        )
+        or (_is_external_process_provider(agent.provider) and _process_runs_own_tools(agent.provider))
         or not _parent_can_emit_tool_calls(agent)
     ):
         return "agent_provider"

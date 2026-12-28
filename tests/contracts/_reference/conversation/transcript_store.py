@@ -133,6 +133,12 @@ class _Transcript:
     def find(self, message_id: int) -> Optional[_StoredRow]:
         return next((row for row in self.rows if row.id == int(message_id)), None)
 
+    def recall_rows(self) -> list[_StoredRow]:
+        """The rows recall may show: live ones, and those whose message's newest stored copy is not undone."""
+        newest = {r.message.message_uid: r.visibility for r in self.rows if r.message.message_uid}
+        return [r for r in self.rows if r.visibility is RowVisibility.ACTIVE
+                or newest.get(r.message.message_uid, r.visibility) is not RowVisibility.REWOUND]
+
     def superseded(self, row: _StoredRow) -> bool:
         """A rewound row with an active or archived twin (same uid) holding different content: a compaction rewrite."""
         uid = row.message.message_uid

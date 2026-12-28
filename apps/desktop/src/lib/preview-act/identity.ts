@@ -40,8 +40,10 @@ export function identityKit(naming: NamingKit): IdentityKit {
   const shifted = (was: PreviewActBinding, entry: PreviewElement): null | PreviewElementChange => {
     const off = !!entry.disabled
     const value = entry.value || ''
+    const options = entry.options || []
+    const swapped = was.options !== options.join('\n')
 
-    if (was.label === entry.label && was.value === value && was.off === off) {
+    if (was.label === entry.label && was.value === value && was.off === off && !swapped) {
       return null
     }
 
@@ -57,6 +59,15 @@ export function identityKit(naming: NamingKit): IdentityKit {
 
     if (was.off !== off) {
       moved.disabled = off
+    }
+
+    // One dropdown often refills another: a country chosen, its regions listed.
+    if (swapped) {
+      moved.options = options
+
+      if (entry.moreOptions) {
+        moved.moreOptions = entry.moreOptions
+      }
     }
 
     return moved

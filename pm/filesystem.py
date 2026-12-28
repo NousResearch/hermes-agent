@@ -281,9 +281,55 @@ def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     return api.set_dacl(path, [_allow_ace(user, mask)]) if mask else True
 
 
+def denies_standard_user(path: Path) -> bool:
+    """Windows: whether *path*'s own access rules stop this user's non-elevated processes from reading
+    and running the file, or listing and entering the folder. False off Windows and whenever the
+    kernel cannot be asked."""
+    if os.name != "nt":
+        return False
+    api = _AclApi()
+    token = api.standard_user_token()
+    if token is None:
+        return False
+    try:
+        descriptor = api._descriptor(path)
+        needed = _FOLDER_LIST_ENTER if path.is_dir() else _FILE_READ_EXECUTE
+        granted = None if descriptor is None else api._check(descriptor, token, needed)
+        return granted is not None and granted & needed != needed
+    finally:
+        api.kernel32.CloseHandle(token)
+
+
+def let_user_run(path: Path, folder: Path) -> bool:
+    """Windows: let this user's non-elevated processes read and run the file *path*.
+
+    For a file still in its private staging folder, about to be moved into *folder*: there this
+    process may always change its rules, which *folder*'s own entries need not allow. Adds one entry
+    for the user, never with write access; it includes delete when they have that on *folder*, so
+    that a later non-elevated update can replace the file. Adds none when *folder* shuts them out.
+    Never raises; returns whether the entry was added, always False off Windows.
+    """
+    if os.name != "nt":
+        return False
+    api = _AclApi()
+    user, token = api.token_user_sid(), api.standard_user_token()
+    if token is None:
+        return False
+    try:
+        descriptor = api._descriptor(folder)
+        mask = None if descriptor is None else api._check(descriptor, token, _MAXIMUM_ALLOWED)
+    finally:
+        api.kernel32.CloseHandle(token)
+    if user is None or mask is None or mask & _FOLDER_LIST_ENTER != _FOLDER_LIST_ENTER:
+        return False
+    return api.set_dacl(path, [_allow_ace(user, _FILE_READ_EXECUTE | mask & _DELETE)])
+
+
 _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE
+_FOLDER_LIST_ENTER = 0x00000021  # FILE_LIST_DIRECTORY | FILE_TRAVERSE
+_DELETE = 0x00010000
 _MAXIMUM_ALLOWED = 0x02000000
 _FILE_ADD_ENTRIES = 0x00000006  # FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
 _FILE_GENERIC_MAPPING = (0x00120089, 0x00120116, 0x001200A0, 0x001F01FF)  # read, write, execute, all
@@ -351,8 +397,9 @@ class _AclApi:
             self.kernel32.CloseHandle(token)
 
     def standard_user_token(self):
-        """An impersonation copy of this process's token with BUILTIN\\Administrators deny-only and
-        no privilege but SeChangeNotify: the user as their non-elevated processes run."""
+        """An impersonation token of the user as their non-elevated processes run: the one Windows
+        linked to this process when it was elevated, else a copy of its own token with
+        BUILTIN\\Administrators deny-only and no privilege but SeChangeNotify."""
         from ctypes import wintypes
 
         ctypes = self.ctypes
@@ -365,6 +412,9 @@ class _AclApi:
             return None
         admins, restricted, impersonation = ctypes.c_void_p(), wintypes.HANDLE(), wintypes.HANDLE()
         try:
+            # UAC also filters groups such as Domain Admins and Backup Operators; only this token knows which.
+            if linked := self._linked_limited_token(token):
+                return linked
             if not self.advapi.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(admins)):
                 return None
             disable = (SidAndAttributes * 1)(SidAndAttributes(admins, 0))
@@ -380,6 +430,24 @@ class _AclApi:
                     self.kernel32.CloseHandle(handle)
             if admins:
                 self.kernel32.LocalFree(admins)
+
+    def _linked_limited_token(self, token):
+        """The non-elevated half of a UAC-split *token*; None when it is not the elevated half."""
+        from ctypes import wintypes
+
+        ctypes, size = self.ctypes, wintypes.DWORD()
+        kind, linked, impersonation = wintypes.DWORD(), wintypes.HANDLE(), wintypes.HANDLE()
+        if not self.advapi.GetTokenInformation(token, 18, ctypes.byref(kind), 4, ctypes.byref(size)):  # ElevationType
+            return None
+        if kind.value != 2 or not self.advapi.GetTokenInformation(  # TokenElevationTypeFull; TokenLinkedToken
+                token, 19, ctypes.byref(linked), ctypes.sizeof(linked), ctypes.byref(size)):
+            return None
+        try:
+            if not self.advapi.DuplicateToken(linked, 1, ctypes.byref(impersonation)):  # SecurityIdentification
+                return None
+            return impersonation
+        finally:
+            self.kernel32.CloseHandle(linked)
 
     def _descriptor(self, path: Path):
         """*path*'s owner, group and DACL as a self-relative descriptor buffer; None when unreadable."""

@@ -3,7 +3,7 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
+    emptyDesc: '此收件箱显示例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
@@ -351,11 +351,11 @@ export const zhRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         description:
-          '将默认浏览器的登录信息和 Cookie 复制到托管快照中，智能体使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新对话。',
+          '将你浏览器的登录信息和 Cookie 复制到托管快照中，智能体使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新对话。',
         prompt: {
-          body: '让智能体使用默认浏览器配置文件的快照进行浏览，无论是智能体自身还是应用内浏览器标签页，网站打开时即已登录。'
+          body: '让智能体使用你浏览器配置文件的快照进行浏览，无论是智能体自身还是应用内浏览器标签页，网站打开时即已登录。'
         },
-        enabledMessage: '新对话将使用默认浏览器配置文件的快照进行浏览。',
+        enabledMessage: '新对话将使用你浏览器配置文件的快照进行浏览。',
         disabledMessage: '配置文件快照将被删除，应用内浏览器也会退出这些登录；新对话使用干净的浏览器。'
       },
       modelSelectedMessage: model => `${model} 将应用于新对话。`,

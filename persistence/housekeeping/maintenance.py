@@ -80,7 +80,7 @@ AUTO_PRUNE_STALE_OPEN_SOURCES: tuple[str, ...] = ("cli", "cron", "kanban", "acp"
 PRUNE_FILTER_NAMES = frozenset({
     "last_active_before", "last_active_after", "started_before", "started_after", "source", "title_like", "end_reason", "cwd_prefix",
     "min_messages", "max_messages", "model_like", "provider", "user_id", "chat_id", "chat_type", "branch_like", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
+    "min_tool_calls", "max_tool_calls", "archived", "include_pinned", "lineage_tips_only",
 })
 
 #: Import payload limits.
@@ -206,8 +206,6 @@ class PruneCriteria:
     branch_like: Optional[str] = None
     min_tokens: Optional[int] = None
     max_tokens: Optional[int] = None
-    min_cost: Optional[float] = None
-    max_cost: Optional[float] = None
     min_tool_calls: Optional[int] = None
     max_tool_calls: Optional[int] = None
     archived: Optional[bool] = None
@@ -303,6 +301,7 @@ class SessionExportRow:
     last_activity_at: Optional[float]
     last_activity_description: Optional[str]
     last_activity_provenance: Optional[str]
+    turn_started_at: Optional[float]
     api_call_count: int
     handoff_state: Optional[str]
     handoff_platform: Optional[str]
@@ -424,7 +423,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; return the deleted ids. ``media_root`` as for ``SessionRepository.delete``."""
+        """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; spared: pinned rows (and continuations of a pinned segment), as every bulk sweep keeps a pin. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:

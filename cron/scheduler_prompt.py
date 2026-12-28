@@ -80,6 +80,8 @@ _PROMPT_HEADING = "## Prompt\n\n"
 _RESPONSE_HEADING = "## Response\n\n"
 _PROMPT_SEPARATOR = "\n\n"  # writer's blank line after the prompt body
 _RESPONSE_TERMINATOR = "\n"  # writer's trailing newline after the response body
+# Archive text for a run whose agent produced no reply (nothing is delivered for it).
+NO_RESPONSE_PLACEHOLDER = "(No response generated)"
 _PROMPT_FRAME_RE = re.compile(
     rf"(?m)^{re.escape(_PROMPT_FRAME)}(\d+)\n{re.escape(_PROMPT_HEADING)}")
 _RESPONSE_FRAME_RE = re.compile(
@@ -108,9 +110,9 @@ def _archive_answer(archive: str) -> str | None:
     heading (a skill documenting its response format, an injected previous answer
     quoting it), so an early split would re-inject the prompt noise this
     extraction exists to drop.
-    ``None`` marks "no usable answer" — a blank or silent response (any form the
-    delivery lane itself suppresses) — so the caller falls through to an older
-    archive instead of injecting prompt noise the job already has.
+    ``None`` marks "no usable answer" — a blank, empty-reply placeholder, or silent
+    response (any form the delivery lane itself suppresses) — so the caller falls
+    through to an older archive instead of injecting prompt noise the job already has.
     """
     # New writers stamp the prompt length outside user-owned text. Jump past
     # that prompt instead of searching its quoted markers for a response frame.
@@ -129,7 +131,8 @@ def _archive_answer(archive: str) -> str | None:
         return archive.strip()
     else:
         answer = archive.rpartition("## Response")[2].strip()
-    if not answer or _sched._is_cron_silence_response(answer):
+    if (not answer or answer == NO_RESPONSE_PLACEHOLDER
+            or _sched._is_cron_silence_response(answer)):
         return None
     return answer
 
@@ -241,7 +244,7 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
     from tools.skills_tool import skill_view
     from tools.skill_usage import bump_use
     from agent.skill_bundles import build_bundle_invocation_message, resolve_bundle_command_key
-    from agent.skill_commands import _inject_skill_config, ambiguous_skill_label
+    from agent.skill_commands import _SKILL_DIR_NOTE, _inject_skill_config, ambiguous_skill_label
     from agent.skill_utils import normalize_skill_lookup_name
     job_label = job.get("name", job.get("id"))
     task_id = str(job.get("id") or "") or None
@@ -291,6 +294,10 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
             f'[IMPORTANT: The user has invoked the "{skill_name}" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]',
             "",
             str(loaded.get("content") or "").strip()])
+        # Match the interactive skill path: external skills do not live under
+        # ~/.hermes/skills, so give cron the resolved directory for scripts.
+        if loaded.get("skill_dir"):
+            parts.extend(["", f"[Skill directory: {loaded['skill_dir']}]", _SKILL_DIR_NOTE])
         _inject_skill_config(loaded, parts)
 
     if skipped:

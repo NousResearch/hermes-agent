@@ -4,7 +4,7 @@ import type { RedesignOverlay } from './types'
 export const frRedesign: RedesignOverlay = {
   inbox: {
     emptyDesc:
-      "Cette boîte de réception affiche les résultats que les routines de cet agent envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
+      "Cette boîte de réception affiche les résultats que les routines envoient ici. Consultez les paramètres de livraison et les exécutions récentes d'une routine dans Routines.",
     newResultsTitle: (count: number) => `${count} nouveaux résultats de routines`
   },
   sharedMetrics: {
@@ -416,11 +416,11 @@ export const frRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         prompt: {
-          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
+          body: 'Autorisez l’agent à naviguer avec un instantané de votre profil de navigateur afin que les sites s’ouvrent avec vos sessions déjà connectées, pour l’agent et dans le navigateur intégré.'
         },
         description:
-          'Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
-        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur par défaut.',
+          'Copie les identifiants de connexion et les cookies de votre navigateur dans un instantané géré que l’agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n’est jamais ouvert directement. S’applique aux nouvelles discussions.',
+        enabledMessage: 'Les nouvelles discussions utiliseront un instantané de votre profil de navigateur.',
         disabledMessage:
           'L’instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles discussions utiliseront un navigateur vierge.'
       },

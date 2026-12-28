@@ -14,7 +14,7 @@ ARE wire-replayed on every retained turn and stay charged unconditionally
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     _estimate_msg_budget_tokens,
 )
 from agent.model_metadata import estimate_tokens_rough
@@ -111,7 +111,7 @@ class TestTailCutBehavior:
     heavy thinking — the #73624 symptom was the cut landing early."""
 
     def _compressor(self):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         cc = ContextCompressor(
             model="claude-opus-5",

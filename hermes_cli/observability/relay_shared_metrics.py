@@ -1672,6 +1672,16 @@ def finish_task_run(
     )
 
 
+def relay_turn_outcome(result: dict[str, Any] | None = None, error: BaseException | None = None) -> str:
+    """The Relay turn-scope outcome from the flags ``finish_task_run`` reports, so they cannot disagree."""
+    flags = _terminal_flags(result, error)
+    if flags["interrupted"]:
+        return "cancelled"
+    if flags["failed"]:
+        return "timed_out" if isinstance(error, TimeoutError) else "failed"
+    return "success"
+
+
 def record_process_mark(mark: str, data: dict[str, Any]) -> None:
     """Emit one process-level decision mark when shared metrics are on (never raises)."""
     if not enabled() or not _process_marks_admitted():
@@ -1772,12 +1782,18 @@ def _terminal_flags(result: dict[str, Any] | None, error: BaseException | None) 
             "turn_exit_reason": reason, "failure_class": "exception",
         }
     terminal = result if isinstance(result, dict) else {}
-    failed = terminal.get("failed") is True
+    completed = terminal.get("completed") is True
+    interrupted = terminal.get("interrupted") is True
+    failed_flag = terminal.get("failed")
+    # The native Codex runtime reports a failed turn as ``completed: False`` + ``error``, no ``failed``.
+    # Respect explicit ``failed=False`` (e.g. transient compression deferral with retry guidance in ``error``).
+    failed = failed_flag is True or (
+        failed_flag is not False and not completed and not interrupted and bool(terminal.get("error")))
     reason = str(terminal.get("turn_exit_reason") or terminal.get("failure_reason") or "")
     return {
-        "completed": terminal.get("completed") is True,
+        "completed": completed,
         "failed": failed,
-        "interrupted": terminal.get("interrupted") is True,
+        "interrupted": interrupted,
         "turn_exit_reason": reason or ("failed" if failed else "unknown"),
         # Classified in the contract against a closed set; the raw string never leaves.
         "failure_reason": str(terminal.get("failure_reason") or ""),

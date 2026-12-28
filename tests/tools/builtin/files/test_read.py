@@ -411,6 +411,31 @@ def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypa
     assert count_conflict_blocks("1|<<<<<<< HEAD\n2|a\n") == 0
 
 
+def test_a_change_within_one_step_of_the_file_clock_is_served(tmp_path, monkeypatch):
+    """Two writes of the same size can leave every timestamp as it was."""
+    live = tmp_path / "colors.txt"
+    live.write_text("cyan\n", encoding="utf-8")
+    frozen = file_tools_read_tracking._file_metadata(str(live))
+    real_read = ShellFileOperations.read_file
+
+    def read(self, *args, **kwargs):
+        result = real_read(self, *args, **kwargs)
+        result._snapshot = (*frozen, result._snapshot[-1])
+        return result
+
+    # However slow the machine is, the file counts as just written.
+    monkeypatch.setattr(file_tools_read_tracking, "_FILE_CLOCK_STEP_NS", 10**18)
+    monkeypatch.setattr(ShellFileOperations, "read_file", read)
+    monkeypatch.setattr(file_tools_read_tracking.os, "stat", lambda path, _stat=os.stat, _first=os.stat(live), **kw:
+                        _first if str(path) == str(live) else _stat(path, **kw))
+    monkeypatch.setattr(file_tools_read_tracking.os, "fstat", lambda fd, _fstat=os.fstat, _first=os.stat(live):
+                        _first if _fstat(fd).st_ino == _first.st_ino else _fstat(fd))
+    for color in ("cyan", "gold", "pink"):
+        live.write_text(f"{color}\n", encoding="utf-8")
+        assert f"1|{color}" in _j(read_file_tool(str(live), task_id="tick")).get("content", "")
+    assert _j(read_file_tool(str(live), task_id="tick"))["status"] == "unchanged"
+
+
 def test_read_views_tail_directory_unicode_retry_and_dedup_loop(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     log = tmp_path / "app.log"
@@ -596,3 +621,33 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
     os.mkfifo(fifo)
     res = _j(read_file_tool(str(fifo), task_id="tfifo"))
     assert res.get("success") is False and "block" in res.get("note", "").lower()
+
+
+@pytest.mark.platforms("posix")
+def test_a_remote_folder_reads_exactly_like_a_local_one(tmp_path, monkeypatch):
+    """Docker, SSH and device backends answer read_file on a folder with the host's own listing, through
+    the real shell and this OS's own ``stat``. What is neither file nor folder is still refused unopened."""
+    _bind_local(monkeypatch, tmp_path)
+    folder = tmp_path / "work dir"
+    (folder / "zeta sub").mkdir(parents=True)
+    for name in ("alpha.txt", "-rf", ".hidden", "sp ace", "new\nline", "it's", "*", "$HOME"):
+        (folder / name).write_text("hello\n", encoding="utf-8")
+    (folder / "link").symlink_to("zeta sub")
+    (folder / "dangling").symlink_to("../no/such")
+    os.mkfifo(folder / "pipe")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "bundle.docx").mkdir()
+    (tmp_path / "Tool.app").mkdir()
+    denied = tmp_path / ".hermes" / "mcp-tokens"
+    denied.mkdir(parents=True)
+    folders = [folder, tmp_path / "empty", tmp_path / "bundle.docx", tmp_path / "Tool.app", denied]
+
+    local = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+    monkeypatch.setattr("tools.builtin.files.tool._file_ops_uses_host_paths", lambda _ops: False)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda _self: False)
+    remote = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+
+    assert remote == local
+    assert local[0]["total_entries"] == 12 and "Access denied" in local[-1]["error"]
+    for special in ("pipe", "dangling"):
+        assert "not a regular file" in _j(read_file_tool(str(folder / special), task_id="tremotedir"))["error"]

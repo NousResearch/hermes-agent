@@ -23,6 +23,7 @@ import {
   type InstallOrigin,
   isAdoptableStandalone,
   PACKAGE_MARKER,
+  packageVersion,
   publishDesktopTree,
   rootLayoutFilter,
   withDesktopPluginsRoot,
@@ -367,7 +368,7 @@ export async function declaredManifestCapabilities(pluginRoot: string): Promise<
   }
 }
 
-function noninteractiveGitEnv(): NodeJS.ProcessEnv {
+export function noninteractiveGitEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     GIT_TERMINAL_PROMPT: '0',
@@ -377,13 +378,18 @@ function noninteractiveGitEnv(): NodeJS.ProcessEnv {
 }
 
 // Matches the backend's default `plugins.clone_timeout_seconds`.
-const GIT_TIMEOUT_MS = 300_000
+export const GIT_TIMEOUT_MS = 300_000
 
-function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: number; stderr: string }> {
+function runGit(
+  gitBin: string,
+  args: string[],
+  cwd?: string,
+  env: NodeJS.ProcessEnv = noninteractiveGitEnv()
+): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
     const spec = hiddenGitSpawnSpec(gitBin, args, {
       cwd,
-      env: noninteractiveGitEnv(),
+      env,
       stdio: ['ignore', 'ignore', 'pipe']
     })
 
@@ -412,8 +418,13 @@ function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: n
   })
 }
 
-async function runGitOrThrow(gitBin: string, args: string[], cwd?: string): Promise<void> {
-  const { code, stderr } = await runGit(gitBin, args, cwd)
+export async function runGitOrThrow(
+  gitBin: string,
+  args: string[],
+  cwd?: string,
+  env?: NodeJS.ProcessEnv
+): Promise<void> {
+  const { code, stderr } = await runGit(gitBin, args, cwd, env)
 
   if (code !== 0) {
     throw new Error(`Git ${args[0]} failed:\n${stderr.trim()}`)
@@ -421,7 +432,7 @@ async function runGitOrThrow(gitBin: string, args: string[], cwd?: string): Prom
 }
 
 /** Sparse-check-out only `subdir` via the classic pattern file, which older Git clients understand. */
-function sparseCheckoutPattern(subdir: string): string {
+export function sparseCheckoutPattern(subdir: string): string {
   return `/${subdir.replace(/^\/+|\/+$/g, '').replace(/([\\*?[])/g, '\\$1')}/\n`
 }
 
@@ -502,7 +513,7 @@ async function checkoutReviewedCommit(gitBin: string, cloneRoot: string, sha: st
   }
 }
 
-async function resolvePluginRoot(cloneRoot: string, subdir: string | null): Promise<string> {
+export async function resolvePluginRoot(cloneRoot: string, subdir: string | null): Promise<string> {
   if (!subdir) {
     return cloneRoot
   }
@@ -791,6 +802,9 @@ export async function installDesktopPluginFromGit(
             await writeDesktopHalfMarker(staged, {
               package: pluginName,
               repo: gitUrl,
+              sha: head ?? (gitBin ? await headSha(gitBin, cloneRoot) : undefined),
+              ...(catalogName ? { catalogName } : {}),
+              ...(await packageVersion(pluginRoot)),
               // The published folder, not the temp clone. The clone is deleted
               // below; a source that disappears is ghost-pruned on the next
               // reconcile when no local `plugins/<name>/desktop` exists to

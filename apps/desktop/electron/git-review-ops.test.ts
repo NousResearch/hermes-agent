@@ -1067,6 +1067,39 @@ test('resolveRenamePath: brace rename collapsing a segment', () => {
   assert.equal(resolveRenamePath('src/{lib => }/file.ts'), 'src/file.ts')
 })
 
+test('a review row whose name looks like a glob acts on that file only', async () => {
+  const dir = makeRepo()
+  const target = path.join(dir, 'weird[1].txt')
+  const decoy = path.join(dir, 'weird1.txt')
+
+  fs.writeFileSync(target, 'base\n')
+  fs.writeFileSync(decoy, 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'pair'], { cwd: dir })
+  fs.appendFileSync(target, 'target edit\n')
+  fs.appendFileSync(decoy, 'decoy edit\n')
+
+  const staged = () => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const diff = await reviewDiff(dir, 'weird[1].txt', 'uncommitted', null, false, 'git')
+
+  assert.match(diff, /target edit/)
+  assert.doesNotMatch(diff, /decoy edit/)
+  await reviewStage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird[1].txt'])
+  execFileSync('git', ['add', '--', 'weird1.txt'], { cwd: dir })
+  await reviewUnstage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird1.txt'])
+  await reviewRevert(dir, 'weird[1].txt', 'git')
+  fs.writeFileSync(path.join(dir, 'new[1].txt'), 'x\n')
+  fs.writeFileSync(path.join(dir, 'new1.txt'), 'y\n')
+  await reviewRevert(dir, 'new[1].txt', 'git')
+
+  assert.equal(fs.readFileSync(target, 'utf8'), 'base\n')
+  assert.equal(fs.readFileSync(decoy, 'utf8'), 'base\ndecoy edit\n')
+  assert.ok(!fs.existsSync(path.join(dir, 'new[1].txt')))
+  assert.ok(fs.existsSync(path.join(dir, 'new1.txt')))
+})
+
 test('repoStatus reports an untracked directory without recursively listing its contents', async () => {
   const dir = makeRepo()
   const nested = path.join(dir, 'generated', 'deep')
@@ -1110,9 +1143,15 @@ test('reviewList caps the file payload returned to the renderer', async () => {
     fs.writeFileSync(path.join(dir, `untracked-${String(i).padStart(4, '0')}.txt`), 'generated\n')
   }
 
+  // Sorts after every file above, so its row is past the cap.
+  fs.mkdirSync(path.join(dir, 'zz-new'))
+  fs.writeFileSync(path.join(dir, 'zz-new', 'notes.txt'), 'work\n')
+
   const result = await reviewList(dir, 'uncommitted', null, 'git')
 
   assert.equal(result.files.length, REVIEW_FILE_CAP)
+  assert.equal(result.total, REVIEW_FILE_CAP + 11)
+  assert.equal(result.newFolders, 1)
 })
 
 const mockExecFile = vi.mocked(await import('node:child_process')).execFile
@@ -1154,6 +1193,18 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   failGh('')
 
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
+})
+
+test('reviewShipInfo is ready when only a spare gh account is stale', async () => {
+  const dir = makeRepo()
+
+  // `gh auth status` fails over the stale account while the login this repository uses works.
+  ;(mockExecFile as unknown as { mockImplementation: (impl: unknown) => unknown }).mockImplementation(
+    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) =>
+      callback(args[0] === 'repo' ? null : new Error('command failed'), '', '')
+  )
+
+  assert.deepEqual(await reviewShipInfo(dir, 'gh', 'git'), { ghReady: true, pr: null })
 })
 
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {

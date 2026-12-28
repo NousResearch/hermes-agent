@@ -1,5 +1,6 @@
 name: agent-hold-em
 repo: https://github.com/tony-simons-aiowa/agent-hold-em
+image: https://raw.githubusercontent.com/tony-simons-aiowa/agent-hold-em/009293e1b08219c1375a60540a935685d078f025/docs/banner.png
 sha: dcd3b8d265778a70e6e671467cf2e6ec3cf21f42
 subdir: package/agent-hold-em
 version: "1.0.0"

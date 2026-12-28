@@ -87,6 +87,11 @@ the updated version. A detached waiter attempts automatic relaunch after the
 package version changes. A waiter-registration failure produces a manual-reopen
 warning.
 
+Windows can replace the app only once its gateway has stopped. If Hermes is
+working when you choose **Restart to update**, the update dialog lists that work
+first. Hermes then closes, waits up to 10 minutes for the work to finish, updates
+and reopens. Anything still running after 10 minutes is stopped.
+
 #### Background update pre-staging
 
 On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
@@ -95,6 +100,11 @@ background by default while the app stays interactive, never restarting on its
 own. Once staging finishes, the update button switches from **Update now** to
 **Restart to update**. Microsoft Store installs and source checkouts do not use
 background pre-staging.
+
+On Linux, staging also unpacks the new version's runtime beside the current one,
+so the restart only has to switch to it. Until the old version's copy is removed,
+this takes about 2.8 GB of disk space. If less than about 4 GB is free, the new
+version unpacks on its first launch instead, which takes longer to open.
 
 To opt out (deferring download and staging until you click **Update now**),
 turn off **Settings → About → Prepare updates in the background**, or set
@@ -111,14 +121,16 @@ through `electron-updater` (`AppImageUpdater`). Apply first checks that the
 AppImage's folder is writable; if it is not, Apply stops and asks you to download
 the new AppImage and replace the file yourself. Otherwise it downloads the update
 (a differential download against the AppImage's embedded blockmap when the feed
-entry lists its `blockMapSize`, else, or if that fails, the full image), stops app-owned
-backends, moves the new AppImage into the same folder, and relaunches into the
-new version (which, when it runs from its FUSE mount, unpacks its `agent-payload`
-into a new `$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
-directory and updates CLI links). A versioned file name such as
+entry lists its `blockMapSize`, else, or if that fails, the full image), unpacks its
+`agent-payload` into a new
+`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/` directory (when
+Hermes runs from its FUSE mount), stops app-owned backends, moves the new AppImage
+into the same folder, and relaunches into the new version, which updates CLI links. A versioned file name such as
 `HermesBundled-<version>-linux-x86_64.AppImage` gives way to the new version's
-file name, and the old file is removed once the new one is in place; a file name
-without a version number is kept.
+file name; a file name without a version number is kept.
+The version you had stays in its folder with `-previous` added to its name until
+the new version's window has opened and connected, then Hermes removes it. If the
+new version cannot start, quit Hermes and open the `-previous` file to go back.
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 
@@ -256,7 +268,8 @@ that could do it refuses instead of corrupting history:
   cannot read** (a saved-state feature it does not know) refuses to take the store over
   before it recovers, replays or runs any of that work. For the launch profile the boot
   fails with `incompatible_saved_state` and names the blocking features; a served secondary
-  profile is parked and the others are served. Go back to the newer release to finish or
+  profile is parked and the others are served. Desktop, the TUI and the CLI name this reason
+  when they cannot start the gateway. Go back to the newer release to finish or
   cancel that work, or restore the pre-update state as below.
 
 To go back anyway, restore the state from before the update instead of running the

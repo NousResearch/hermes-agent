@@ -247,6 +247,19 @@ export function isRetryableRemoteBootFailure(context: RemoteBootRetryContext): b
   )
 }
 
+/** `gateway ensure`'s reason_code for a gateway that refused saved work it cannot read (session_rules/state_compat.py). */
+export const SAVED_STATE_REFUSED = 'incompatible_saved_state'
+
+/**
+ * Whether a boot ended on that refusal (`reasonCode` from ensureLocalGateway). Only another version
+ * or a restore changes it: a retry repeats the refusal, and each repeat runs into the gateway's own
+ * restart backoff before it answers. Once a gateway was ready in this app (`canonicalReattach`) no
+ * startup screen offers a Retry that clears a latch, so the reconnect stays retryable.
+ */
+export function isSavedStateRefusedBoot(error: unknown, context: { canonicalReattach: boolean }): boolean {
+  return !context.canonicalReattach && (error as { reasonCode?: unknown } | null | undefined)?.reasonCode === SAVED_STATE_REFUSED
+}
+
 export interface BootProgressUpdateLike {
   /** The failure text an error update carries; absent/null on progress updates. */
   error?: unknown

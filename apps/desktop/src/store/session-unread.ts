@@ -949,11 +949,33 @@ export function forgetSessionUnread(candidateIds: readonly (null | string | unde
   }
 }
 
+/** The backend read last taken into account per chat. A row that repeats it says nothing about a turn
+ *  that has finished since, whose own page is still on its way. */
+const knownReads = new Map<string, number>()
+
+/** The backend reports a NEW read (`last_read_at`, written by any surface) with nothing unread after it.
+ *  NULL means never tracked and 0 means marked unread: neither is a read. */
+function readOnBackendSinceActivity(row: SessionInfo): boolean {
+  const readAt = row.last_read_at
+
+  if (!readAt || row.unread !== false) {
+    return false
+  }
+
+  const key = JSON.stringify([row.connection_id ?? '', profileKeyForRow(row), sessionPinId(row)])
+  const isNew = knownReads.get(key) !== readAt
+  knownReads.set(key, readAt)
+
+  return isNew
+}
+
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
  *  tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
- *  up green on first sight. Known, unselected rows are left alone — the gap
- *  between their watermark and live count IS the unread signal. */
+ *  up green on first sight. A row read on another surface since its last
+ *  activity (backend `last_read_at`) tracks its live count too. Other known
+ *  rows are left alone — the gap between their watermark and live count IS
+ *  the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
@@ -975,12 +997,13 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     const durableId = sessionPinId(row)
     const bucket = next?.[profile] ?? seen[profile]
 
-    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
+    // On screen, or read on another surface (Mobile, another window) since its last activity: the
+    // backend owns read state and this record is its cache, so any lingering marker is stale.
+    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id)) || readOnBackendSinceActivity(row)) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
       }
 
-      // Any lingering explicit marker for the on-screen session is stale.
       const markers = $unreadFinishedMarkers.get()[profile]
 
       if (markers) {
@@ -1149,6 +1172,24 @@ function rehydrateFromDiskOnce(): void {
     // Unreadable storage: keep the in-memory state — same fallback the
     // atoms started from.
   }
+}
+
+/** False only when the focused tab is *id* and names another owner: a same-id chat of theirs. */
+export function isOwnedByFocusedTile(row: SessionInfo, id: string): boolean {
+  const owner = focusedTileOwner(id)
+
+  return !owner || owner === profileKeyForRow(row)
+}
+
+/** Whether *row* is the chat in front: the focused tab, else the primary selection, of its own profile. */
+export function isFocusedChat(row: SessionInfo): boolean {
+  const id = $focusedStoredSessionId.get()
+
+  return (
+    Boolean(id) &&
+    isSelected(row, id) &&
+    profileKeyForRow(row) === (focusedTileOwner(id!) ?? resolveSelectedOwnerProfile(id!))
+  )
 }
 
 function onListChange(): void {

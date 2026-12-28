@@ -1492,6 +1492,25 @@ test.skipIf(path.sep !== '/')('decoded preview retries cannot add a second leadi
   }
 })
 
+test('a path:line link opens the file, unless a file really has that name', () => {
+  withTempDir(dir => {
+    const file = path.join(dir, 'main.py')
+    fs.writeFileSync(file, 'x')
+    const open = (raw: string) => resolvePreviewFilePath(raw, raw, dir, dir, dir, true)
+
+    for (const ref of [`${file}:42`, `${file}:42:3`, `${file}#L42-L58`, 'main.py:42']) {
+      assert.equal(open(ref), file, ref)
+    }
+
+    assert.equal(open(path.join(dir, 'gone.py:42')), path.join(dir, 'gone.py:42'))
+
+    // ':' is not legal in Windows file names, so the literal-name half is '#' only.
+    const literal = path.join(dir, 'main.py#L1')
+    fs.writeFileSync(literal, 'y')
+    assert.equal(open(literal), literal)
+  })
+})
+
 test('readFileDataUrlForIpc decodes percent-encoded filenames on ENOENT without allowing traversal', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-data-url-decode-'))
 

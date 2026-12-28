@@ -11,6 +11,7 @@
     { "pattern": "Windows-only tests", "max_s": 350 },
     { "pattern": "Windows-only tests (arm64)", "max_s": 570 },
     { "pattern": "Catalog tests", "max_s": 430 },
+    { "pattern": "structural", "max_s": 205 },
     { "pattern": "docs-site-checks", "max_s": 300 },
     { "pattern": "cargo test (bootstrap installer)", "max_s": 180 },
     { "pattern": "SSH + Docker backends (real sshd, real daemon)", "max_s": 150 },

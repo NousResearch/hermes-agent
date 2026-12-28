@@ -235,11 +235,15 @@ def _mark_model_only_restatement(row: dict[str, Any]) -> None:
 
 
 def _typed_user_text(content: str) -> str:
-    """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged."""
+    """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged.
+    A turn restated after an earlier compaction is still that turn: its replay header comes off first,
+    or a second pass would quote the whole skill body as if the user had written it."""
+    from agent.compaction.attempt import _request_text_as_typed
     from agent.skill_commands import skills_loaded_by_scaffold
     from session_rules.turns import describe_skill_invocation
 
-    return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
+    request = _request_text_as_typed(content)
+    return (describe_skill_invocation(request, separator=" ") or "") if skills_loaded_by_scaffold(request) else content
 
 
 @dataclass

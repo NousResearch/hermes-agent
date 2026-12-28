@@ -1880,6 +1880,7 @@ export const frOverrides = {
       updateAllConfirmDesc:
         'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
+      updateSkippedRunningWork: 'Pas encore mis à jour : un travail est toujours en cours ici',
       updateSkippedTargetChanged: 'Non mise à jour : elle pointe désormais vers une autre adresse que celle confirmée',
       updateUpToDate: 'À jour',
       updateAvailableShort: 'Mise à jour disponible',
@@ -5868,7 +5869,8 @@ export const frOverrides = {
         ran: 'Exécuté',
         running: 'Exécution en cours',
         ranCode: 'Code exécuté',
-        runningCode: 'Script en cours'
+        runningCode: 'Script en cours',
+        blocked: 'Bloqué'
       },
       prefixes: {
         browser: 'Navigateur',

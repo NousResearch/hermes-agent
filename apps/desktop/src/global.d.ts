@@ -33,6 +33,7 @@ import type {
   QuickEntrySubmitPayload,
   QuickEntrySubmitResult
 } from './store/quick-entry'
+import type { UpdateActiveWorkUnit } from './types/hermes'
 
 export {}
 
@@ -372,6 +373,7 @@ declare global {
       notifySupported?: () => Promise<boolean>
       /** Launch -> ready ms for the first caller per app launch, null afterwards. Absent on older shells. */
       claimStartupLatency?: () => Promise<null | number>
+      gatewayConnected?: () => void
       requestMicrophoneAccess: () => Promise<boolean>
       /** read_window_below tool: metadata for the OS window directly underneath this one (never pixels). */
       readWindowBelow?: () => Promise<{
@@ -1194,10 +1196,14 @@ export type DesktopUpdateDirtyStrategy = 'abort' | 'stash' | 'force'
 
 export interface DesktopUpdateApplyOptions {
   dirtyStrategy?: DesktopUpdateDirtyStrategy
+  /** The user has seen the running work an `active-work` refusal named, and installs anyway. */
+  confirmActiveWork?: boolean
 }
 
 export interface DesktopUpdateApplyResult {
   ok: boolean
+  /** With error `active-work`: what this machine is running, which Windows would keep Hermes closed for. */
+  activeWork?: UpdateActiveWorkUnit[]
   /** False when the apply-time check found nothing to install. */
   updateAvailable?: boolean
   branch?: string
@@ -1247,6 +1253,9 @@ export type DesktopUpdateStage =
    *  changed — the user must update/reinstall the desktop app. Terminal,
    *  closeable; never claims the GUI was updated. (#45205) */
   | 'guiSkew'
+  /** Work that began during the download stopped the install. Nothing changed; the window that
+   *  started it asks the user. */
+  | 'activeWork'
   | 'error'
 
 export interface DesktopUpdateProgress {
@@ -1293,8 +1302,9 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
-  // An SSH connection's configured destination; `port` is absent for 22.
-  ssh?: { port?: null | number }
+  // An SSH connection's configured destination; `port` is absent for 22, and
+  // `remoteProfile` is the one remote agent it is pinned to, if any.
+  ssh?: { port?: null | number; remoteProfile?: null | string }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   // 'profile': the profile's own saved override, which wins over the window's saved connection.
@@ -1612,6 +1622,8 @@ export interface DesktopConnectionUpdateResult {
   reason?: string
   detail?: string
   error?: string
+  /** With reason `active-work`: what this device is running. */
+  activeWork?: UpdateActiveWorkUnit[]
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

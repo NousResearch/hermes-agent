@@ -17,7 +17,7 @@ from pathlib import Path
 
 from agent.skill_utils import DIST_SWAP_DIR
 from tools.builtin.files.fuzzy import (
-    _PRECISE_STRATEGIES, _SIMILARITY_TIER, fuzzy_find_and_replace)
+    _PRECISE_STRATEGIES, _SIMILARITY_TIER, _find_spans, fuzzy_find_and_replace)
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -34,7 +34,7 @@ def _stale_match_error(history: list[str], content: str, old_string: str, strate
     names and the match is on lines the batch never wrote: that is a different passage which only looks
     similar. A match on lines the batch did write stays allowed (a follow-up to its own edit)."""
     find = dict(_SIMILARITY_TIER).get(strategy or "")
-    if find is None or not any(fn(text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
+    if find is None or not any(_find_spans(fn, text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
         return None
     spans = find(content, old_string)
     if len(spans) != 1:

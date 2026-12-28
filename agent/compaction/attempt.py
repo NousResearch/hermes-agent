@@ -1190,6 +1190,7 @@ class CompactionWindowMixin:
         (:func:`summary_view`), and archiving happens once, after a summary exists (:meth:`_commit_window`)."""
         working, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+            allow_oversized_head=False,
         )
         plan = self._drop_blank_echoes(working)
         compress_start, compress_end = self._compress_window(plan)

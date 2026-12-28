@@ -1085,7 +1085,7 @@ The interval, failure limit, stale timeout, orphan reconcile and default assigne
 read once at gateway start.
 
 While a requested gateway restart or update waits for running work to finish, the dispatcher starts no
-new cards and decomposes no triage cards. Running cards finish (or reach their time limit) as usual, and
+new cards, also not after an edit in the Desktop board, and decomposes no triage cards. Running cards finish (or reach their time limit) as usual, and
 the waiting ones start after the restart, or on the next tick if the restart is cancelled.
 
 ### Scheduled parks wake on their deadline

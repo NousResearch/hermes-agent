@@ -1358,11 +1358,15 @@ def get_task_log(task_id: str, tail: Optional[int] = Query(None, ge=1, le=2_000_
 
 
 @router.post("/dispatch")
-def dispatch(dry_run: bool = Query(False), max_n: Optional[int] = Query(None, alias="max"),
+def dispatch(request: Request, dry_run: bool = Query(False), max_n: Optional[int] = Query(None, alias="max"),
              board: Optional[str] = Query(None)):
     """Dispatch nudge so the UI doesn't wait out the 60 s dispatcher tick. Desktop fires it after
-    every board edit, so it honours the configured caps; ``?max=`` replaces ``kanban.max_spawn`` only."""
+    every board edit, so it honours the configured caps; ``?max=`` replaces ``kanban.max_spawn`` only. A
+    gateway waiting to restart starts no card here either."""
     caps = kbd.resolve_dispatch_caps(max_n)
+    runner = getattr(request.app.state, "gateway_runner", None)  # none in a standalone dashboard
+    if runner is not None:
+        caps["hold_starts"] = runner.holds_kanban_starts
     with _board_conn(board) as (board, conn):
         result = kbd.dispatch_once(conn, dry_run=dry_run, board=board, **caps)
         try:

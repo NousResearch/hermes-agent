@@ -51,6 +51,13 @@ class GatewayKanbanWatchersMixin:
         self._kanban_dispatcher_lock_handle = None
         _release_singleton_lock(handle)
 
+    def holds_kanban_starts(self) -> bool:
+        """A restart or drain waits for this gateway to be idle. The wait still serves turns, notices and board
+        edits, so new workers from a busy board could keep it from ever being idle. Running cards finish; the
+        rest start after it."""
+        return (getattr(self, "_restart_requested", False) or getattr(self, "_draining", False)
+                or getattr(self, "_external_drain_active", False))
+
     async def _sleep_between_ticks(self, interval: float) -> None:
         """Sleep *interval* (floored to 1s); stop() ends it at once."""
         await interruptible_sleep(self, max(interval, 1.0))
@@ -281,12 +288,7 @@ class GatewayKanbanWatchersMixin:
         last_warn_at = 0
         results: Optional[list] = None
 
-        def hold_starts() -> bool:
-            # The wait still serves turns and notices, so new workers from a busy board can keep
-            # the gateway from ever being idle. Running cards finish; the rest start after it.
-            return (getattr(self, "_restart_requested", False) or getattr(self, "_draining", False)
-                    or getattr(self, "_external_drain_active", False))
-
+        hold_starts = self.holds_kanban_starts
         dispatcher = _KanbanDispatcher(_kb, settings, hold_starts=hold_starts)
 
         logger.info("kanban dispatcher: embedded in gateway (interval=%.1fs)", interval)

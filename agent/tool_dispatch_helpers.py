@@ -646,7 +646,7 @@ def make_tool_result_message(
     untrusted_source: str | None = None,
 ) -> dict:
     """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
-    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is wrapped
+    (session DB). High-risk tool content (web_*, x_search, browser_*, mcp_*) is wrapped
     in untrusted-data delimiters — the defense against indirect prompt injection.
     ``untrusted_source`` is the connector tool whose result the tool gateway tagged untrusted
     (``name`` itself, or an entry of a ``tool_call`` batch); the block names it as the source.
@@ -678,8 +678,9 @@ def make_tool_result_message(
     return message
 
 
-# Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
-_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
+# Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping. x_search quotes
+# public X posts, which anyone can write.
+_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search", "x_search"})
 _UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 

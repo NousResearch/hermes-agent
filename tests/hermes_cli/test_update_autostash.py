@@ -495,8 +495,10 @@ def test_autostash_survives_an_intent_to_add_entry_git_reports_as_a_rename(tmp_p
         (repo / "lib" / "orig.py").write_text("a\nb\nc\nd\n", encoding="utf-8")
         git("add", "-A", cwd=repo)
         git("commit", "-qm", "init", cwd=repo)
-        (repo / "lib" / "orig.py").rename(repo / "lib" / "moved.py")
-        git("add", "-N", "lib/moved.py", cwd=repo)
+        # A name that is also a pattern: it must not pull the unrelated `m.py` into the index.
+        (repo / "lib" / "orig.py").rename(repo / "lib" / "[m].py")
+        git("add", "-N", ":(literal)lib/[m].py", cwd=repo)
+        (repo / "lib" / "m.py").write_text("unrelated\n", encoding="utf-8")
         assert git("status", "--porcelain", cwd=repo).stdout.startswith(" R ")  # the rename shape
 
         if name == "update":
@@ -504,6 +506,8 @@ def test_autostash_survives_an_intent_to_add_entry_git_reports_as_a_rename(tmp_p
         else:
             assert _autostash_dirty_tree("git", repo)[1] == ""
         assert git("status", "--porcelain", cwd=repo).stdout == ""
+        staged = git("ls-tree", "-r", "--name-only", "stash^2", cwd=repo).stdout.splitlines()
+        assert "lib/[m].py" in staged and "lib/m.py" not in staged
 
 
 class _ReceiptProbe:

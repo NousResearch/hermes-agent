@@ -389,15 +389,10 @@ export function syncThemeToTerminalBackground(): void {
     reapplyTheme()
   })
 
-  // Mid-session theme switch: focus regain or a DEC 2031 color-scheme notice
-  // re-probes OSC 11, and a different trusted answer re-themes live. Explicit
-  // pins (HERMES_TUI_THEME / HERMES_TUI_LIGHT) still outrank it inside
-  // detectLightMode; the untrusted pure-black default is ignored as above.
-  // While a skin paints the terminal background (OSC 11 set by
-  // paintTerminalDefaults), the probe reads back our own paint, not the host:
-  // keep the cached host background so `/skin default` restores the right pole.
+  // Mid-session theme switch (focus regain or a DEC 2031 notice re-probed OSC 11). Pins still outrank it
+  // in detectLightMode. An answer equal to the active skin's own OSC 11 paint says nothing about the host.
   onTerminalBackgroundChange(hex => {
-    if (hex === '#000000' || isPaintableHex(lastSkin?.colors?.background ?? '')) {
+    if (hex === '#000000' || hex === lastSkin?.colors?.background?.toLowerCase()) {
       return
     }
 

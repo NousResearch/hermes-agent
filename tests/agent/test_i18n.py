@@ -178,3 +178,13 @@ def test_locales_dir_env_override_ignored_when_missing(tmp_path, monkeypatch):
     assert result.name == "locales"
 
 
+@pytest.mark.parametrize("lang", i18n.SUPPORTED_LANGUAGES)
+def test_context_recovery_is_bundled_not_english_fallback(lang):
+    catalog = _load_raw(lang)["context_recovery"]
+    for name in ("missing_input", "no_room"):
+        key = f"context_recovery.{name}"
+        assert catalog[name].strip() and i18n.t(key, lang=lang) == catalog[name]
+        if lang != "en":
+            assert catalog[name] != i18n.t(key, lang="en")
+
+

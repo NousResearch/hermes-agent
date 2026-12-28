@@ -581,6 +581,15 @@ back through local preflight. Explicit token caps, an explicit native threshold,
 manual compression, provider overflow recovery and app-server threads do not
 use this allowance.
 
+If neither checkpoint replay nor local recovery can preserve the active request
+within the window, Hermes stops that turn without automatically resetting the
+session. A later human message can start a separate turn. The failed request
+remains in the transcript: only a matching failed-turn boundary and message ID
+allow Hermes to withhold an unprocessed request on the model-facing copy.
+Very large plain assistant replies can become transcript references. Tool
+exchanges and summary carriers are not discarded to force a fit; if necessary
+context still does not fit, use a larger window or a new session.
+
 ### Computed Values (for a 200K context model at defaults)
 
 ```

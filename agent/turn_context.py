@@ -70,6 +70,8 @@ def _preflight_request_tokens(
         agent._request_pressure_anchored = reading is not None
         if reading is not None:
             return reading
+    from agent.compaction.turn.replay import recovery_projection
+    messages = recovery_projection(agent, messages)
     tools = request_tools(agent, getattr(agent, "tools", None)) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
@@ -1883,7 +1885,9 @@ def build_api_messages(
     # rather than silently un-freezing it.
     turn_now = agent._current_turn_timestamp
     split = current_turn_user_idx if has_current else 0
-    canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
+    from agent.compaction.turn.replay import recovery_projection
+    prior = recovery_projection(agent, messages[:split])
+    canonical_messages = canonicalize_replay_history(prior, now=turn_now) + messages[split:]
     # Disambiguate folded calls sharing a provider ID via distinct durable occurrence UIDs
     # BEFORE PERSISTENCE_ONLY_MESSAGE_FIELDS strips TOOL_CALL_UIDS / TOOL_CALL_UID below.
     from session_rules.recovery import alias_duplicate_occurrence_wire_ids

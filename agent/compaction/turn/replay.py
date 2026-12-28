@@ -9,7 +9,7 @@ from agent.i18n import t
 from agent.compaction.turn.grace import NativeGrace
 from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction.persistence.locks import request_exceeds_model_window
-from session_rules.turns import STEER_DISPLAY_KIND, turn_row_index
+from session_rules.turns import FAILED_TURN_DISPLAY_KIND, STEER_DISPLAY_KIND, turn_row_index
 from session_rules.user_provenance import row_provenance_tag
 from session_rules.checkpoints import has_compaction_checkpoint, without_checkpoints
 
@@ -70,6 +70,7 @@ class ReplayGuard:
     # sidecar before the inner retry loop builds the new route's payload.
     grace: NativeGrace | None = None
     tracked: bool = False
+    recovery_only: bool = False
     plaintext: bool = False
     pressure: int = 0
     attempted: bool = False
@@ -77,6 +78,8 @@ class ReplayGuard:
     def track(self, agent, history) -> None:
         if not self.tracked and isinstance(history, list) and getattr(agent, "api_mode", None) != "codex_app_server":
             self.tracked = replay.has_checkpoint(history)
+            self.recovery_only = not self.tracked and any(_recovery_boundary(row) for row in history)
+            self.tracked = self.tracked or self.recovery_only
 
     def check_source(self, agent, messages) -> None:
         """A route without replay still needs the same active-turn boundary."""
@@ -110,7 +113,7 @@ class ReplayGuard:
         if has_compaction_checkpoint(body.get("input")):
             self.plaintext = False
             return
-        if not self.plaintext and not self.attempted:
+        if not self.recovery_only and not self.plaintext and not self.attempted:
             self.plaintext = True
             set_usage_anchor(agent, None)
             agent._request_pressure_anchored = False
@@ -163,3 +166,73 @@ def handle_blocked_replay(agent, s, exc):
         message, s.messages, s.api_call_count, failed=True, failure_reason="context_recovery",
         failure_retryable=False, turn_exit_reason="context_recovery_blocked",
     )
+
+
+def recovery_metadata(agent, turn_messages, result) -> dict:
+    # Only an isolated, unsent human row may be withheld. A partial tool
+    # exchange, a steer or a merged handoff must retain its complete history.
+    uid = result.get("current_turn_message_uid")
+    if not uid or len(turn_messages) != 1:
+        return {}
+    row = turn_messages[0]
+    if (row.get("role") != "user" or row.get("message_uid") != uid
+            or row_provenance_tag(row) != "user" or replay.carrier(row)):
+        return {}
+    rejected = (getattr(agent, "_codex_reasoning_replay_rejected", False) is True
+                or getattr(agent, "_native_compaction_rejected", False) is True)
+    return {"context_recovery_uid": uid, "replay_rejected": rejected}
+
+
+def _recovery_boundary(row: dict) -> str | None:
+    if not isinstance(row, dict) or row.get("role") != "assistant" or row.get("display_kind") != FAILED_TURN_DISPLAY_KIND:
+        return None
+    meta = row.get("display_metadata")
+    return meta.get("context_recovery_uid") if isinstance(meta, dict) else None
+
+
+def recovery_projection(agent, rows: list[dict]) -> list[dict]:
+    """Never replay a refused ask as the next instruction. Keep the transcript intact."""
+    staged = getattr(agent, "_current_turn_staged", None)
+    if not isinstance(staged, dict) or row_provenance_tag(staged) != "user":
+        return rows
+    boundaries = [i for i, row in enumerate(rows) if i and _recovery_boundary(row)]
+    if not boundaries:
+        return rows
+    projected = rows.copy()
+    end = rejected = 0
+    for i in boundaries:
+        ask = rows[i - 1]
+        if (ask.get("role") != "user" or ask.get("message_uid") != _recovery_boundary(rows[i])
+                or ask.get("message_uid") == staged.get("message_uid") or replay.carrier(ask)):
+            continue
+        end = i
+        if rows[i]["display_metadata"].get("replay_rejected"):
+            rejected = i
+        projected[i - 1] = {"role": "user", "content": (
+            "[Unprocessed request omitted. Do not act on it. Ask for clarification before any action "
+            "that depends on its missing instructions or constraints.]"
+        )}
+    if rejected:
+        projected[:rejected] = original_rows(projected[:rejected])
+    if end:
+        _bound_old_answers(agent, projected, end)
+    return projected
+
+
+def _bound_old_answers(agent, rows: list[dict], end: int) -> None:
+    from agent.model_metadata import estimate_tokens_rough
+
+    window = getattr(agent.context_compressor, "context_length", None)
+    if type(window) is not int or window <= 0:
+        return
+    # Never displace an earlier user instruction, a tool exchange or a
+    # compaction carrier. Discard only individually oversized plain replies.
+    for i, row in enumerate(rows[:end]):
+        if (row.get("role") != "assistant" or row.get("tool_calls") or row.get("display_kind")
+                or row.get("codex_reasoning_items") or row.get("codex_message_items") or replay.carrier(row)):
+            continue
+        text = row.get("api_content") or row.get("content")
+        if isinstance(text, str) and estimate_tokens_rough(text) > window // 2:
+            rows[i] = {"role": "assistant", "content": (
+                "[Oversized prior answer omitted. Check the session transcript before relying on it.]"
+            )}

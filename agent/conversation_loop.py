@@ -1938,28 +1938,15 @@ def _redact_display_metadata(metadata: dict) -> dict:
 
 
 def _close_durable_failed_turn(agent, result: Any) -> None:
-    """Append a Hermes-authored assistant boundary when a failed turn left its durable tail open
-    (``OPEN_TURN_TAIL_ROLES``: the accepted ``user`` row, or a ``tool`` row when a call ran before
-    the failure), in place on ``result["messages"]`` and in SessionDB.
+    """Close a failed turn before sequence repair can merge it into the next ask.
 
-    The terminal-failure paths (content-policy refusal, ``_Trunc.end_turn``, retry exhaustion,
-    interrupt before any assistant text) persist the accepted user row and return without
-    reaching ``finalize_turn``; the next prompt then appends a second user row and
-    ``repair_message_sequence`` merges the failed request into the new one. The gateway
-    compensates with ``_hmwa_close_failed_turn``; CLI, TUI/Desktop and ACP hosts hand
-    ``result["messages"]`` straight back as history, so the seam is here.
+    The durable tail makes this idempotent across writers and the gateway closer.
+    For context recovery, in-memory clients also need the UID-bound boundary in
+    ``result["messages"]``: that list is their only history on the next turn.
 
-    Excluded: the context-pressure classes (``compression_exhausted``, ``compression_deferred``,
-    ``failure_reason == "context_overflow"``) — appending to an already-oversized session is the
-    #1630 growth loop; their repair is rotation or a retry. ``content_policy_blocked`` too: the
-    WHOLE refused turn is erased from the conversation — the user message, any tool rounds that ran,
-    and the refusal (the owner rewinds it durably: the gateway owner-side for Bot Chat, the CLI/ACP
-    owner for their direct DB; in-memory surfaces return the pre-refusal history). Erasing the whole
-    turn (tool rounds included) is deliberate: the user keeps SEEING the message in the chat, but the
-    model is never re-sent the content that tripped the filter, so the chat is not locked. A closing
-    boundary would only be written to be rewound. Idempotence
-    is keyed on the DURABLE tail (``latest_conversation_role``), so a redelivery or a tail
-    already closed by another writer is a no-op, and the gateway's own closer then no-ops in turn.
+    Overflow/deferred results have their own retry or rotation policy (#1630).
+    Content-policy refusals rewind the entire turn, including any tool rounds;
+    closing that tail would just write another row for the owner to rewind.
     """
     try:
         if not isinstance(result, dict) or result.get("completed") is True:
@@ -1971,13 +1958,16 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
             return
         messages = result.get("messages")
         db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
-        if not isinstance(messages, list) or not messages or db is None or not session_id:
+        if not isinstance(messages, list) or not messages:
             return
-        from agent.agent_init_session import agent_interface
-        store = agent_interface(agent)
-        if getattr(agent, "_persist_disabled", False) or (
-            (store.messages if store is not None else db).latest_conversation_role(session_id) not in OPEN_TURN_TAIL_ROLES
-        ):
+        durable = db is not None and session_id and not getattr(agent, "_persist_disabled", False)
+        recovery = result.get("failure_reason") == "context_recovery"
+        if durable:
+            from agent.agent_init_session import agent_interface
+            store = agent_interface(agent)
+            if (store.messages if store is not None else db).latest_conversation_role(session_id) not in OPEN_TURN_TAIL_ROLES:
+                return
+        elif not recovery or messages[-1].get("role") not in OPEN_TURN_TAIL_ROLES:
             return
         # Scope the "did a tool run" scan to this turn when its boundary is proven; otherwise
         # hedge over the whole list rather than under-report a possible side effect.
@@ -1986,10 +1976,15 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         boundary = {
             "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
         }
-        if failure := _failed_turn_display_metadata(agent, result):
+        failure = _failed_turn_display_metadata(agent, result)
+        if recovery:
+            from agent.compaction.turn.replay import recovery_metadata
+            failure.update(recovery_metadata(agent, turn_messages, result))
+        if failure:
             boundary["display_metadata"] = failure
         append_message(messages, boundary)
-        agent._flush_messages_to_session_db(messages)
+        if durable:
+            agent._flush_messages_to_session_db(messages)
     except Exception:
         logger.debug("failed-turn boundary not written", exc_info=True)
 

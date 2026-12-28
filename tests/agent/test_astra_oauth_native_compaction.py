@@ -502,3 +502,59 @@ def test_native_grace_requires_real_growth_and_final_wire_room(tmp_path, monkeyp
     assert not offer.admits(agent, body, 4096)
     agent.api_mode = "codex_app_server"
     assert proposal(agent, 540000, []) is None
+
+
+@pytest.mark.parametrize("durable", [False, True])
+@pytest.mark.parametrize("cause", ["large_ask", "foreign", "encrypted", "reject"])
+def test_recovery_closes_failed_ask_without_replaying_it(tmp_path, monkeypatch, durable, cause):
+    from hermes_state import SessionDB
+    from run_agent import AIAgent
+    from agent.model_metadata import estimate_request_tokens_rough
+    from session_rules.turns import FAILED_TURN_DISPLAY_KIND
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = SessionDB(tmp_path / "state.db") if durable else None
+    session = "blocked-turn"
+    agent = AIAgent(
+        model="gpt-6.3-astra", provider="openai-codex", api_mode="codex_responses",
+        base_url=_CODEX, api_key="test-key", quiet_mode=True, skip_context_files=True,
+        skip_memory=True, enabled_toolsets=[], session_db=db, session_id=session,
+    )
+    agent.context_compressor.context_length = 32000
+    requests = _offline_responses(monkeypatch, reject=cause if cause in ("encrypted", "reject") else False)
+    history = _checkpoint_history("other" if cause == "foreign" else agent.model)
+    history[0]["content"] = "PRIOR_CONSTRAINT"
+    ask = "BLOCKED_TASK NEVER_SEND"
+    if cause == "large_ask":
+        ask += " x" * 77000
+    else:
+        history[1]["content"] = "discardable " * 16000
+    if db:
+        db.create_session(session, "cli", model=agent.model)
+        for row in history:
+            db.append_message(session, **row)
+        history = db.get_messages_as_conversation(session)
+    try:
+        result = agent.run_conversation(ask, conversation_history=history)
+        assert result["failed"] and result["failure_reason"] == "context_recovery"
+        assert len(requests) == int(cause in ("encrypted", "reject"))
+        for index in range(4):
+            history = db.get_messages_as_conversation(session) if db else result["messages"]
+            assert any(ask == m.get("content") for m in history)
+            assert any(m.get("display_kind") == FAILED_TURN_DISPLAY_KIND for m in history)
+            count = len(requests)
+            new = f"NEW_TOPIC_{index}"
+            result = agent.run_conversation(new, conversation_history=history)
+            assert agent.session_id == session and result["final_response"] == "OK"
+            assert len(requests) == count + 1
+            body = requests[-1]
+            wire = body["input"]
+            assert new in str(wire[-1]) and str(wire).count(new) == 1
+            assert "BLOCKED_TASK" not in str(wire) and "NEVER_SEND" not in str(wire)
+            if cause != "large_ask":
+                assert "PRIOR_CONSTRAINT" in str(wire) and "sealed" not in str(wire)
+            assert estimate_request_tokens_rough(wire, system_prompt=body.get("instructions", ""),
+                                                 tools=body.get("tools")) + 5120 <= 32000
+    finally:
+        if db:
+            db.close()

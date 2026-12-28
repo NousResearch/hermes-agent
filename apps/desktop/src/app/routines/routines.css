@@ -114,8 +114,8 @@
 
 /* The row's hover band is its click target up to the card's edges; beside a Dismiss (2rem, after the
    0.5rem gap) it runs on under that button, which stays on top. */
-.routines-row-item > .routines-row:not(:last-child)::before {
-  inset-inline-end: calc(-2.5rem - var(--portal-settings-inset));
+.routines-row-item > .routines-row:not(:last-child) {
+  --row-bleed-end: 2.5rem;
 }
 
 .routines-row + button {

@@ -1837,7 +1837,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
-            expanded_good: dict[str, Any] = _expand_env_vars(normalized)  # type: ignore[assignment]
+            expanded_good: dict[str, Any] = _expand_env_vars(normalized, home=config_path.parent)  # type: ignore[assignment]
             lkg, _ = _merge_managed_overlay(expanded_good)
             fallback = "last-known-good-backup"
     _warn_config_parse_failure(
@@ -1846,7 +1846,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         return None
     # save_config() stores the pre-expansion dict (templates preserved); the load path stores the
     # expanded one. Expand defensively — idempotent when already expanded.
-    lkg_copy = FailedConfigRead(_expand_env_vars(copy.deepcopy(lkg)), error=exc)
+    lkg_copy = FailedConfigRead(_expand_env_vars(copy.deepcopy(lkg), home=config_path.parent), error=exc)
     if cache_sig is not None:
         # Cache under the failed file's signature (empty env snapshot: always valid) so repeated
         # loads don't re-parse the fallback; fixing the file changes the signature and reloads
@@ -1938,12 +1938,14 @@ def _load_config_impl(
                 if lkg is not None:
                     return copy.deepcopy(lkg) if want_deepcopy else lkg
                 fb = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
+                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config), home=target_path.parent))[0],
+                    error=e, fallback="defaults",
+                )
                 if cache_sig is not None and backup:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fb, {})
                 return copy.deepcopy(fb) if want_deepcopy else fb
         normalized = _canonicalize_config(config)
-        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
+        expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized, home=target_path.parent))
         has_user = bool(user_sig is not None and user_config)
         if backup:
             _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None

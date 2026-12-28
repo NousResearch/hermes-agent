@@ -528,6 +528,15 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     return result
 
 
+def _blank_edges_are_blank(content: str, span: Span, hunk_text: str) -> bool:
+    """Whether a patch hunk's blank first or last line is a blank line of the file at ``span``, and not just
+    the line break of the text next to it (``\\nfoo()`` matches below any line)."""
+    start, end = span
+    if hunk_text.startswith("\n") and content[content.rfind("\n", 0, start) + 1:start].strip():
+        return False
+    return not hunk_text.endswith("\n") or (end < len(content) and not content[end:].split("\n", 1)[0].strip())
+
+
 def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_all: bool,
                         strategies: list[tuple[str, Callable[[str, str], list[Span]]]],
                         keep_line_endings: KeepEndings = False) -> Optional[tuple]:
@@ -549,6 +558,8 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
                     return content, 0, None, OMITTED_BLANK_LINE_ERROR
                 new_string = kept.pop() or ""
                 keep_line_endings = keep_line_endings is not False  # kept_lines indexes the shorter old_string
+        if len(matches) > 1 and isinstance(keep_line_endings, list):
+            matches = [span for span in matches if _blank_edges_are_blank(content, span, old_string)] or matches
         if len(matches) > 1 and not replace_all:
             _note_edit_match(None, "ambiguous")
             locations = _format_match_locations(content, matches)

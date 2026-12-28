@@ -543,6 +543,25 @@ def test_v4a_addition_keeps_embedded_cr_and_original_bytes(tmp_path, hint, origi
     assert target.read_bytes() == expected
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("before,hunk,after", [
+    ("a\nfoo()\nb\n\nfoo()\nc\n", " \n-foo()\n+bar()", "a\nfoo()\nb\n\nbar()\nc\n"),
+    ("a\nfoo()\nb\n  \nfoo()\nc\n", " \n-foo()\n+bar()", "a\nfoo()\nb\n  \nbar()\nc\n"),
+    ("a\nfoo()\n\nb\nfoo()\nc\n", "-foo()\n+bar()\n ", "a\nbar()\n\nb\nfoo()\nc\n"),
+    ("a\n\nfoo()\nb\n\nfoo()\nc\n", " \n-foo()\n+bar()", None),
+    ("a\nfoo()\nb\nfoo()\n", "-foo()\n+bar()\n ", None),
+    ("a\nfoo()\nc\n", " \n-foo()\n+bar()", "a\nbar()\nc\n"),
+], ids=["above", "above-with-spaces", "below", "two-places", "end-of-file-is-no-blank-line", "one-place-without-it"])
+def test_v4a_blank_edge_line_tells_repeated_lines_apart(tmp_path, newline, before, hunk, after):
+    """A hunk's blank first or last line picks the place that has one; two such places stay refused."""
+    target = tmp_path / "f.py"
+    target.write_bytes(before.replace("\n", newline).encode())
+    read_file_tool(str(target))
+    result = _j(patch_tool(patch=f"*** Begin Patch\n*** Update File: {target}\n@@\n{hunk}\n*** End Patch"))
+    assert target.read_bytes().decode() == (after or before).replace("\n", newline)
+    assert bool(result.get("success")) is (after is not None), result
+
+
 def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):
     fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     mod = tmp_path / "mod.py"

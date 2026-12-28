@@ -69,7 +69,7 @@ export { fileUrlToNativePath, isRootedPosixPath, pathToFileUrl, withoutLineRefer
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
-export { type GatewayFailureKind, gatewayFailureKind, GatewayTransportError, requestTimedOutText } from './gateway-failure'
+export { type GatewayFailureKind, gatewayFailureKind, GatewayTransportError, isGatewayTicketDnsError, requestTimedOutText } from './gateway-failure'
 export {
   decideLivenessForceClose,
   LIVENESS_PROBE_FAILURE_STREAK,

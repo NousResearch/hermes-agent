@@ -123,9 +123,9 @@ describe('resolveRemoteOauthTicket', () => {
       throw new Error('Expected transport rejections')
     }
 
-    // Timeout / DNS / unreachable all name the network path.
+    // A DNS diagnosis survives IPC so only this failure can re-arm boot on online.
     expect(timeout.message).toContain('timed out or the host could not be resolved')
-    expect(dns.message).toContain('timed out or the host could not be resolved')
+    expect(dns.message).toContain('the hostname could not be resolved (DNS)')
     // Refused names the stopped-gateway case.
     expect(refused.message).toContain('connection was refused')
     expect(refused.message).not.toContain('timed out')

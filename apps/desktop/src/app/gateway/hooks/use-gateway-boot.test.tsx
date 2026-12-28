@@ -2057,6 +2057,46 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($desktopBoot.get().error).toBeNull()
   })
 
+  it('redials a DNS-failed remote boot on online after its timer retries ran out', async () => {
+    const dns = new Error('Could not reach the remote Hermes gateway while refreshing its WebSocket ticket: the hostname could not be resolved (DNS). Check your network/VPN path and the gateway URL, then reconnect.')
+    const desktop = fakeDesktop()
+    let online = false
+    desktop.getConnection = vi.fn(async () => {
+      if (!online) {
+        throw dns
+      }
+      return remotePrimaryConn
+    })
+    desktop.getBootProgress = vi.fn(async () => ({
+      error: dns.message,
+      fakeMode: false,
+      message: dns.message,
+      phase: 'backend.error',
+      progress: 24,
+      retryable: true,
+      running: false,
+      timestamp: Date.now()
+    }))
+
+    await bootWith(desktop)
+    for (let i = 0; i < 5; i++) {
+      await advanceBackoff()
+    }
+    await advanceBackoff()
+    expect(desktop.getConnection).toHaveBeenCalledTimes(6)
+    expect($desktopBoot.get().error).toBe(dns.message)
+
+    online = true
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+      window.dispatchEvent(new Event('online'))
+    })
+    await flushAsync()
+    expect(desktop.getConnection).toHaveBeenCalledTimes(7)
+    expect($gatewayState.get()).toBe('open')
+    expect($desktopBoot.get().error).toBeNull()
+  })
+
   it('RETRY CONTRACT: a resolved remote whose first renderer gateway dial fails retries even when main still reports stale non-retryable ready progress', async () => {
     // Renderer reload against a saved direct remote: Electron has already
     // reported a successful backend.ready snapshot, so that stale progress

@@ -2,6 +2,7 @@ import {
   errorMessageOf,
   type GatewayEvent,
   isGatewayReauthRequired,
+  isGatewayTicketDnsError,
   isGatewayWebSocketUrl,
   isStableOpen,
   JSON_RPC_METHOD_NOT_FOUND,
@@ -448,6 +449,7 @@ export function useGatewayBoot({
     // Bounded automatic boot retry for transient REMOTE failures (#82679).
     let bootRetryAttempt = 0
     let bootAttemptSeq = 0 // bumped per boot attempt, its failure, a soft switch: stale reads stop publishing
+    let parkedDnsBoot: number | null = null
     let bootAttemptStartedAt: number | null = null
     let bootRetryTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -1513,7 +1515,21 @@ export function useGatewayBoot({
       }
     })
 
-    const onOnline = () => void forceReconnectNow('online')
+    const onOnline = () => {
+      if (!cancelled && !$gatewaySwitching.get() && bootFailed && parkedDnsBoot === bootAttemptSeq) {
+        // The socket wake path cannot run until boot has completed. A DNS
+        // outage may last past all boot retries; online re-arms this window's
+        // still-current boot, without polling indefinitely.
+        parkedDnsBoot = null
+        bootFailed = false
+        bootRetryAttempt = 0
+        bootAttemptStartedAt = null
+        resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+        void boot()
+        return
+      }
+      forceReconnectNow('online')
+    }
 
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
@@ -1829,15 +1845,18 @@ export function useGatewayBoot({
 
         const message = errorMessageOf(err)
 
-        // Main's classification (#82679) still decides every failure it can
-        // see. The one it cannot see is the renderer-owned WebSocket dial:
+        const ticketDnsFailed =
+          (stage === 'resolving' || stage === 'minting') &&
+          !hostHas('servingOriginConnection') && isGatewayTicketDnsError(message)
+        // Main's classification (#82679) still decides other resolver failures.
+        // It cannot see the renderer-owned WebSocket dial:
         // after a renderer reload main serves its cached descriptor with a
         // stale `backend.ready / retryable:false` snapshot, so a remote dial
         // that never became usable is retryable on its own. Anything after a
         // successful dial keeps the terminal recovery surface.
         const decision = await decideBootRetry({
           attempt: bootRetryAttempt,
-          bootFailureIsRetryable,
+          bootFailureIsRetryable: async () => ticketDnsFailed || (await bootFailureIsRetryable()),
           connection: bootConnection,
           error: err,
           signal: bootAbort.signal,
@@ -1864,6 +1883,7 @@ export function useGatewayBoot({
         }
 
         bootFailed = true
+        parkedDnsBoot = ticketDnsFailed ? failureId : null
         failDesktopBoot(message, sshGatewayAttachErrorKind(err))
         // Light's non-dismissible recovery already owns the error.
         if (!desktop.remoteOnlyBackend) {

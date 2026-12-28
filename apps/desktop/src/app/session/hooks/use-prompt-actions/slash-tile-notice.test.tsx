@@ -34,8 +34,9 @@ afterEach(() => {
 async function mountWithTile(updates: Array<{ sessionId: string; storedSessionId: null | string | undefined }>) {
   publishSessionState(TILE_RUNTIME, createClientSessionState(TILE_STORED))
 
-  const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) =>
-    (method === 'config.set' && params?.key === 'yolo' ? { key: 'yolo', value: String(params.value) } : {}) as never
+  const requestGateway = vi.fn(
+    async (method: string, params?: Record<string, unknown>) =>
+      (method === 'config.set' && params?.key === 'yolo' ? { key: 'yolo', value: String(params.value) } : {}) as never
   )
 
   let handle: HarnessHandle | null = null

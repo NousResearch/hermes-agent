@@ -118,7 +118,9 @@ describe('Appearance overview', () => {
 
     const { container } = renderPage('window-layout')
 
-    expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
+    expect(
+      container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))
+    ).not.toBeNull()
   })
 
   it('applies Make it yours mode and the combined tips preference through existing stores', () => {

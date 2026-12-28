@@ -14,6 +14,7 @@ _FILE_WRITERS = frozenset({"write_file", "patch"})
 # What the Codex app-server calls the same things (agent/transports/codex_event_projector.py).
 _CODEX_NAMES = {"exec_command": "terminal", "apply_patch": "patch"}
 _CODEX_HERMES_TOOLS = "mcp.hermes-tools."
+_CODEX_FAILED = ("apply_patch status=failed", "[error] ")
 # The patch body OpenAI models send names its files in headers (tools/builtin/files/v4a.py).
 _PATCH_HEADER = re.compile(r"^\*\*\*\s*(?:Update|Add)\s+File:\s*(.+)$", re.MULTILINE)
 _CODE_ARGS = {"terminal": "command", "execute_code": "code"}
@@ -21,7 +22,7 @@ _RECOVERY_FAILURES = 2  # one failed call is routine; two before a success means
 _NOT_WORK = frozenset({"skill_view", "skill_manage", "skills_list", "memory"})
 
 # A line of shell or code that can write a file. Broad on purpose: only a file written again in a later turn counts.
-_WRITES = re.compile(r"""(?<![<>=-])>{1,2}(?![=&>])|['"][wa]b?['"]|\.write|write_|dump\(|\btee\b|\bsed\b|\bcp\b|\bmv\b|\bto_[a-z]+\(""")
+_WRITES = re.compile(r"""(?<![<>=-])>{1,2}(?![=&>]|\s*/dev/null)|['"][wa]b?['"]|(?<!stdout)(?<!stderr)\.write|write_|dump\(|\btee\b|\bsed\s+(?:-\w+\s+)*(?:-\w*i|--in-place)|\bcp\b|\bmv\b|\bto_[a-z]+\(""")
 _TOKEN = re.compile(r"[\w~./-]+")
 _FILE_NAME = re.compile(r"[\w-][\w.-]*\.[A-Za-z]\w{0,5}")
 _CODE_CHARS = 20_000  # per call: enough for any hand-written script, bounded for generated ones
@@ -65,9 +66,10 @@ def learnable_evidence(messages: list[dict[str, Any]], *, code_writes: bool = Tr
     wrote, so the first version was not what the user wanted), ``recovery`` (a tool failed repeatedly, then
     worked), ``skill_trouble`` (a call failed after a skill was loaded in this turn). ``code_writes`` also counts
     files written by shell or script: right for a short chat, too common to mean anything in a long one."""
+    from agent.compaction.row_kinds import is_real_user_message
     from agent.display import _detect_tool_failure
 
-    start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    start = next((i for i in range(len(messages) - 1, -1, -1) if is_real_user_message(messages[i])), None)
     if start is None:
         return ()
     turn = messages[start:]
@@ -85,7 +87,8 @@ def learnable_evidence(messages: list[dict[str, Any]], *, code_writes: bool = Tr
         name = names.get(str(message.get("tool_call_id") or ""), "") if message.get("role") == "tool" else ""
         if not name or name in _NOT_WORK:
             continue
-        if _detect_tool_failure(name, message.get("content"))[0]:
+        content = message.get("content")
+        if _detect_tool_failure(name, content)[0] or (isinstance(content, str) and content.startswith(_CODEX_FAILED)):
             failures[name] = failures.get(name, 0) + 1
             if skill_loaded:
                 found.add("skill_trouble")

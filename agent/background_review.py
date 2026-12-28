@@ -542,6 +542,8 @@ _SKILL_EVIDENCE_BLOCK = (
     "  • If the conversation worked out a fixed sequence of steps that will be repeated with "
     "different inputs, save the commands that actually ran as `scripts/<name>` with the changing parts as "
     "arguments, and have SKILL.md say how to run it. Do not write a script from memory.\n"
+    "  • Never write a password, token, key or login header into a skill or script: take it from an environment "
+    "variable or an argument.\n"
     "  • SKILL.md holds what every run needs; put rarely needed depth in `references/<topic>.md`.\n\n"
 )
 

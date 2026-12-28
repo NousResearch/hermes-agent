@@ -32,7 +32,7 @@ class StreamFallbackMixin:
 
     async def _send_new_chunk(self, text: str, reply_to_id: Optional[str], *,
                               final: bool = False, first: bool = False) -> Optional[str]:
-        """Send a sealed head. ``__no_edit__`` means it may have landed without an id;
+        """Send a sealed head. ``__no_edit__`` means it landed or may have landed without an id;
         ``__partial__`` that the *first* head landed in part (see :meth:`_adopt_partial_head`)."""
         text = self._clean_for_display(text)
         if not text.strip():
@@ -60,6 +60,8 @@ class StreamFallbackMixin:
             if first and not result.success and self._adopt_partial_head(result, text):
                 return "__partial__"
             if result.success:
+                if _edit_skipped(result):
+                    break
                 if result.message_id:
                     self._message_id = str(result.message_id)
                     self._track_preview_ids_from_result(result)
@@ -67,7 +69,11 @@ class StreamFallbackMixin:
                     self._last_sent_text = text
                     self._notify_new_message()
                     return str(result.message_id)
-                break
+                self._ceiling_note_unknown()
+                self._already_sent = True
+                self._last_sent_text = text
+                self._notify_new_message()
+                return "__no_edit__"
             raw = getattr(result, "raw_response", None)
             if isinstance(raw, dict) and raw.get("partial_overflow"):
                 break

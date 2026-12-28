@@ -12,6 +12,8 @@ import type { DesktopConfigSection, SettingsView } from './types'
 export type CredentialSettingsView = 'custom' | 'settings' | 'tools'
 
 export interface SettingsSearchTarget {
+  /** Opens the field on this agent's own settings page instead of the global one. */
+  agent?: { connectionId?: string; profile: string }
   subpage?: string
   field?: string
   key?: string
@@ -218,6 +220,14 @@ export function settingsSearchTargetQuery(target: SettingsSearchTarget): string 
 
   if (target.key) {
     params.set('key', target.key)
+  }
+
+  if (target.agent) {
+    params.set('agentProfile', target.agent.profile)
+
+    if (target.agent.connectionId) {
+      params.set('connection', target.agent.connectionId)
+    }
   }
 
   return params.toString()

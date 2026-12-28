@@ -126,7 +126,9 @@ def register(ctx) -> None:
             check_fn=check_requirements, validate_config=validate_config, is_connected=is_connected,
             required_env=[], install_hint="No extra packages needed (stdlib only)", setup_fn=interactive_setup,
             emoji="\U0001f9e9",  # puzzle piece
-            allowed_users_env="A2A_ALLOWED_USERS", allow_all_env="A2A_ALLOW_ALL_USERS",
+            # No allowed_users_env: callers are never checked against a gateway allowlist, and naming one here
+            # makes the Channels check report access from it.
+            allow_all_env="A2A_ALLOW_ALL_USERS",
             cron_deliver_env_var="A2A_HOME_CHANNEL", allow_update_command=False, platform_hint=_PLATFORM_HINT,
         )
     except Exception:

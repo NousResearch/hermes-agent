@@ -68,6 +68,10 @@ via `tasks/get`.
   `GATEWAY_ALLOWED_USERS` and pairing are not consulted for A2A callers.
   Access is decided by the token settings and, once a token is set,
   `A2A_TRUSTED_PEERS` (which `A2A_ALLOW_ALL_USERS=true` overrides).
+  `A2A_ALLOWED_USERS` authorizes nobody. To let a plugin start turns in an
+  A2A conversation, list the caller (the name of its per-peer token, otherwise
+  `ip:<address>`) in `platforms.a2a.extra.allow_from`, or in
+  `GATEWAY_ALLOWED_USERS` if you use that list.
 - **No token ⇒ loopback `Host` only.** Every route refuses a `Host` that is
   not a loopback name (`localhost`, `127.x.x.x`, `[::1]`) or the
   `A2A_PUBLIC_URL` host, so a DNS-rebound page cannot reach it. Only set

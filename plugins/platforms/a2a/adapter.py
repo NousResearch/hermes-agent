@@ -340,7 +340,7 @@ class A2AAdapter(BasePlatformAdapter):
 
     @property
     def authorization_is_upstream(self) -> bool:
-        """Requests are authenticated in ``do_POST``; the gateway's A2A_ALLOWED_USERS list would
+        """Requests are authenticated in ``do_POST``; the gateway's own allowlists would
         otherwise reject peers (identity is a token-derived name or IP). Wrong credentials still 401.
 
         This is authorization delegated to the A2A bearer-token transport, not a fail-open: every request is

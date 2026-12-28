@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import psutil
 
+from agent.async_utils import consume_detached_task_result
 from agent.secret_scope import reset_secret_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
@@ -1079,30 +1080,46 @@ class MCPServerTask:
         if self._error:
             raise self._error
 
-    async def shutdown(self):
+    async def shutdown(self, *, timeout: Optional[float] = None):
         self._advance_generation()
         self._shutdown_event.set()
         self._reconnect_event.set()
-        if self._task and not self._task.done():
-            try:
-                await asyncio.wait_for(self._task, timeout=10)
-            except TimeoutError:
-                logger.warning("MCP server '%s' shutdown timed out, cancelling task", self.name)
-                self._task.cancel()
-                try:
-                    await self._task
-                except asyncio.CancelledError:
-                    pass
-        if self._pending_refresh_tasks:
-            for task in list(self._pending_refresh_tasks):
-                task.cancel()
-            await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
+        task = self._task
+        try:
+            if task is not None and not task.done():
+                already_cancelling = bool(hasattr(task, "cancelling") and task.cancelling())
+                cancel_now = already_cancelling or self._in_connect_attempt or not self._ready.is_set()
+                if cancel_now and not already_cancelling:
+                    task.cancel()
+                wait_timeout = (4.0 if cancel_now else 10.0) if timeout is None else timeout
+                _, pending = await asyncio.wait({task}, timeout=wait_timeout)
+                if pending and not cancel_now:
+                    logger.warning("MCP server '%s' shutdown timed out, cancelling task", self.name)
+                    task.cancel()
+                    wait_timeout = min(wait_timeout, 4.0)
+                    _, pending = await asyncio.wait({task}, timeout=wait_timeout)
+                if pending:
+                    logger.warning("MCP server '%s' task did not exit after cancellation within %.1fs", self.name, wait_timeout)
+            if self._pending_refresh_tasks:
+                refresh_tasks = list(self._pending_refresh_tasks)
+                for refresh_task in refresh_tasks:
+                    refresh_task.cancel()
+                await asyncio.wait(refresh_tasks, timeout=min(10.0 if timeout is None else timeout, 4.0))
+        finally:
+            for tracked in ([task] if task is not None else []) + list(self._pending_refresh_tasks):
+                if tracked.done():
+                    if not tracked.cancelled():
+                        tracked.exception()
+                else:
+                    if not (hasattr(tracked, "cancelling") and tracked.cancelling()):
+                        tracked.cancel()
+                    tracked.add_done_callback(consume_detached_task_result)
             self._pending_refresh_tasks.clear()
-        self._parked_tool_names.clear()
-        self._adopter_tool_names.clear()
-        self._deregister_tools()
-        self.session = None
-        self._ready.clear()
+            self._parked_tool_names.clear()
+            self._adopter_tool_names.clear()
+            self._deregister_tools()
+            self.session = None
+            self._ready.clear()
 
     def _deregister_tools(self) -> None:
         for tool_name in list(getattr(self, "_registered_tool_names", [])):

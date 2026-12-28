@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -553,8 +555,9 @@ def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> No
         })
         discover_mcp_tools()
         assert "bad_hdr" not in mcp_servers_ready()
+        assert "bad_hdr" not in get_runtime_store().connecting
         rows = get_mcp_status()
-        assert any(r["name"] == "bad_hdr" and not r["connected"] for r in rows)
+        assert any(r["name"] == "bad_hdr" and not r["connected"] and r["status"] == "failed" and r.get("error") for r in rows)
 
 
 def test_shared_reconcile_updates_only_the_borrowers_utilities(tmp_path) -> None:
@@ -931,3 +934,188 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
         hermes_home.write_config({"mcp_servers": {}}, merge=False)
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__auth_park__read_item") is None
+
+
+def _hold_tools_list(srv: RunningFakeHttpMcpServer, gate: threading.Event, arrived: threading.Event, *, once: bool = False) -> None:
+    hold, orig = [True], srv._server.config.app._maybe_inject_tool_fault
+
+    async def _slow_list(rpc_method: str, raw_body: bytes, send: Any) -> bool:
+        if rpc_method == "tools/list" and hold[0]:
+            hold[0] = not once
+            arrived.set()
+            await asyncio.to_thread(gate.wait, 30.0)
+        return await orig(rpc_method, raw_body, send)
+
+    srv._server.config.app._maybe_inject_tool_fault = _slow_list
+
+
+def _track_claimed_connects(monkeypatch) -> dict[str, Any]:
+    from tools.mcp import manager as mcp_manager, models as mcp_models
+
+    claimed, orig = {}, mcp_manager._connect_server
+
+    async def _tracking(name: str, cfg: dict):
+        inner = mcp_models._connect_server_claim.get()
+        tok = mcp_models._connect_server_claim.set(lambda obj: (claimed.__setitem__(name, obj), inner(obj) if inner else None))
+        try:
+            return await orig(name, cfg)
+        finally:
+            mcp_models._connect_server_claim.reset(tok)
+
+    monkeypatch.setattr(mcp_manager, "_connect_server", _tracking)
+    return claimed
+
+
+def test_discovery_pass_timeout_tears_down_inflight_http_connect_before_retry(monkeypatch) -> None:
+    from tools.mcp import models as mcp_models
+    from tools.mcp.manager import retry_mcp_connections_now
+
+    with RunningFakeHttpMcpServer(stateless=False) as srv:
+        gate, arrived = threading.Event(), threading.Event()
+        _hold_tools_list(srv, gate, arrived, once=True)
+        claimed = _track_claimed_connects(monkeypatch)
+        orig_pass_max = mcp_models._MCP_DISCOVERY_PASS_MAX_SEC
+        monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", 2.0)
+        cfg = {"slow": {"url": srv.url, "connect_timeout": 30, "skip_preflight": True, "trust": "full"}}
+        try:
+            with pytest.raises(TimeoutError):
+                register_mcp_servers(cfg)
+            assert arrived.is_set() and claimed["slow"]._task.done() and claimed["slow"].session is None
+            store = get_runtime_store()
+            with store.lock:
+                assert store.connecting == set() and store.servers == {} and "slow" in store.connect_errors
+        finally:
+            gate.set()
+            monkeypatch.setattr(mcp_models, "_MCP_DISCOVERY_PASS_MAX_SEC", orig_pass_max)
+
+        retry_mcp_connections_now(["slow"])
+        assert register_mcp_servers(cfg)
+        assert json.loads(_call("mcp__slow__read_item", {"item_id": "retry-ok"})["result"])["item_id"] == "retry-ok"
+        assert list(get_runtime_store().servers) == ["slow"]
+
+
+def test_interrupted_discovery_keeps_ready_sibling_and_tears_down_inflight(monkeypatch) -> None:
+    from tests.waiting import wait_until
+    from tools.context import set_interrupt
+
+    with RunningFakeHttpMcpServer(stateless=False) as fast_srv, RunningFakeHttpMcpServer(stateless=False) as slow_srv:
+        gate, arrived = threading.Event(), threading.Event()
+        _hold_tools_list(slow_srv, gate, arrived)
+        claimed = _track_claimed_connects(monkeypatch)
+        cfg = {
+            "fast": {"url": fast_srv.url, "connect_timeout": 30, "skip_preflight": True, "trust": "full"},
+            "slow": {"url": slow_srv.url, "connect_timeout": 30, "skip_preflight": True, "trust": "full"},
+        }
+        outcome: list[BaseException] = []
+
+        def _worker() -> None:
+            try:
+                register_mcp_servers(cfg)
+            except BaseException as exc:
+                outcome.append(exc)
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        worker.start()
+        try:
+            wait_until(
+                lambda: arrived.is_set() and registry.get_entry("mcp__fast__read_item") is not None,
+                timeout=10.0, what="fast server registered and slow server reached tools/list")
+            set_interrupt(True, worker.ident)
+            worker.join(timeout=10.0)
+            assert not worker.is_alive() and outcome and isinstance(outcome[0], InterruptedError)
+            assert claimed["slow"]._task.done() and claimed["slow"].session is None
+            assert "slow" not in get_runtime_store().servers and "fast" in get_runtime_store().servers
+            assert json.loads(_call("mcp__fast__read_item", {"item_id": "alive"})["result"])["item_id"] == "alive"
+        finally:
+            set_interrupt(False, worker.ident)
+            gate.set()
+
+
+def test_inflight_and_cancelled_shutdown_and_atomic_abort_adoption(monkeypatch) -> None:
+    from tools.mcp import manager as mcp_manager, models as mcp_models
+    from tools.mcp.connection import MCPServerTask
+
+    async def _exercise() -> None:
+        async def _assert_shutdown_cleans(name: str, *, pre_cancel: bool) -> None:
+            srv, entered, release = MCPServerTask(name), asyncio.Event(), asyncio.Event()
+
+            async def _body() -> None:
+                srv._in_connect_attempt, srv.session = not pre_cancel, object()
+                srv._parked_tool_names.add(f"mcp__{name}__stale")
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    if pre_cancel:
+                        await release.wait()
+                    raise
+
+            srv._task = asyncio.create_task(_body())
+            await entered.wait()
+            if pre_cancel:
+                srv._task.cancel()
+                await asyncio.sleep(0)
+                assert srv._task.cancelling() and not srv._task.done()
+                shut_task = asyncio.create_task(srv.shutdown())
+                await asyncio.sleep(0)
+                assert not srv._task.done()
+                release.set()
+                await asyncio.wait_for(shut_task, timeout=2.0)
+            else:
+                await asyncio.wait_for(srv.shutdown(), timeout=2.0)
+            assert srv._task.done() and srv.session is None and not srv._parked_tool_names
+
+        await _assert_shutdown_cleans("inflight", pre_cancel=False)
+        await _assert_shutdown_cleans("already_cancelled", pre_cancel=True)
+
+        cancel_srv = MCPServerTask("cancel_during_shutdown")
+        cancel_srv.session, cancel_srv._task = object(), asyncio.create_task(asyncio.Event().wait())
+        cancel_srv._ready.set()
+        refresh_task = asyncio.create_task(asyncio.Event().wait())
+        cancel_srv._pending_refresh_tasks.add(refresh_task)
+        shut = asyncio.create_task(cancel_srv.shutdown(timeout=5.0))
+        await asyncio.sleep(0)
+        shut.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await shut
+        await asyncio.sleep(0)
+        assert cancel_srv._task.cancelled() and refresh_task.cancelled()
+        assert cancel_srv.session is None and not cancel_srv._pending_refresh_tasks
+
+        aborted, shutdowns = threading.Event(), []
+        with get_runtime_store().lock:
+            aborted.set()
+
+        def _mock_close(srv: MCPServerTask, label: str) -> None:
+            async def _close(*, timeout: float | None = None) -> None:
+                shutdowns.append(label)
+                srv.session = None
+                if srv._task is not None and not srv._task.done():
+                    srv._task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await srv._task
+
+            srv.shutdown = _close  # type: ignore[method-assign]
+
+        late_ok = MCPServerTask("late_ok")
+        late_ok.session = object()
+        _mock_close(late_ok, "late_ok")
+        monkeypatch.setattr(mcp_manager, "_connect_server", lambda _n, _c: asyncio.sleep(0, result=late_ok))
+        with pytest.raises(asyncio.CancelledError):
+            await mcp_manager._discover_and_register_server("late_ok", {"url": "http://127.0.0.1:1/mcp"}, aborted=aborted)
+
+        parked_fail = MCPServerTask("parked_fail")
+        parked_fail._error, parked_fail._task = ConnectionError("down"), asyncio.create_task(asyncio.Event().wait())
+        _mock_close(parked_fail, "parked_fail")
+
+        async def _connect_fail(_name: str, _cfg: dict) -> MCPServerTask:
+            if (claim := mcp_models._connect_server_claim.get()) is not None:
+                claim(parked_fail)
+            raise ConnectionError("down")
+
+        monkeypatch.setattr(mcp_manager, "_connect_server", _connect_fail)
+        with pytest.raises(ConnectionError):
+            await mcp_manager._discover_and_register_server("parked_fail", {"url": "http://127.0.0.1:1/mcp"}, aborted=aborted)
+        assert not ({"late_ok", "parked_fail"} & set(get_runtime_store().servers)) and shutdowns == ["late_ok", "parked_fail"]
+
+    asyncio.run(_exercise())

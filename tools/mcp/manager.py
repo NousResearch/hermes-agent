@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import contextvars
 import json
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
 from agent import secret_scope
+from agent.async_utils import consume_detached_task_result, safe_schedule_threadsafe
 from agent.i18n import t
 from agent.redact import redact_sensitive_text
 from agent.runtime_scope import bind_profile_scope
@@ -50,6 +52,7 @@ _store = get_runtime_store()
 
 
 _DISCOVERY_CONNECT_CONCURRENCY = 4
+_DISCOVERY_TEARDOWN_TIMEOUT = 4.0
 
 
 def _discovery_connect_concurrency() -> int:
@@ -286,12 +289,25 @@ def _note_connect_success(name: str) -> None:
         _clear_connect_failure(name)
 
 
-def _adopt_server(name: str, server: _conn.MCPServerTask) -> None:
+def _adopt_server(
+    name: str,
+    server: _conn.MCPServerTask,
+    *,
+    aborted: Optional[threading.Event] = None,
+    clear_connecting: bool = False,
+) -> bool:
     """Publish *server* into ``_servers`` under the connecting scope's key (under ``_lock``)."""
     with _store.lock:
+        if aborted is not None and aborted.is_set():
+            return False
         key = _server_key(name)
         _store.servers[key] = server
         _store.scope_keys[key] = _models._mcp_registry_scope()
+        if clear_connecting:
+            _store.connecting.discard(key)
+            _store.connect_errors.pop(key, None)
+            _clear_connect_failure(name)
+        return True
 
 
 def _ensure_lazy_server_connected(server_name: str) -> bool:
@@ -372,10 +388,22 @@ def _get_connected_server_for_call(server_name: str) -> Optional[_conn.MCPServer
         return _store.servers.get(key)
 
 
-async def _discover_and_register_server(name: str, config: dict) -> list[str]:
+async def _discover_and_register_server(
+    name: str,
+    config: dict,
+    *,
+    aborted: Optional[threading.Event] = None,
+    claimed_sink: Optional[list[_conn.MCPServerTask]] = None,
+) -> list[str]:
     """Connect one server, register its tools; return the registered names."""
     claimed: list[_conn.MCPServerTask] = []
-    claim_token = _models._connect_server_claim.set(claimed.append)
+
+    def _claim(srv: _conn.MCPServerTask) -> None:
+        claimed.append(srv)
+        if claimed_sink is not None:
+            claimed_sink.append(srv)
+
+    claim_token = _models._connect_server_claim.set(_claim)
     try:
         server = await asyncio.wait_for(_connect_server(name, config),
                                         timeout=config.get("connect_timeout", _models._DEFAULT_CONNECT_TIMEOUT))
@@ -389,12 +417,13 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         rate_limited = server._rate_limit_error() if server is not None and timed_out else None
         task = server._task if server is not None else None
         task_cancelling = task.cancelling() if task is not None and hasattr(task, "cancelling") else 0
-        if (server is not None and server._error is not None and task is not None
-                and not task.done() and not task_cancelling):
-            _adopt_server(name, server)
+        can_park = (not isinstance(exc, asyncio.CancelledError) and server is not None
+                    and server._error is not None and task is not None and not task.done() and not task_cancelling)
+        if can_park and _adopt_server(name, server, aborted=aborted):
+            pass
         elif server is not None:
             try:
-                await server.shutdown()
+                await server.shutdown(timeout=_DISCOVERY_TEARDOWN_TIMEOUT)
             except asyncio.CancelledError:
                 # Tearing down the timed-out connect re-raises its cancel; nothing cancelled this task.
                 if rate_limited is None or getattr(current, "cancelling", lambda: 1)():
@@ -404,11 +433,9 @@ async def _discover_and_register_server(name: str, config: dict) -> list[str]:
         raise
     finally:
         _models._connect_server_claim.reset(claim_token)
-    with _store.lock:
-        key = _server_key(name)
-        _store.connecting.discard(key)
-        _store.connect_errors.pop(key, None)
-    _adopt_server(name, server)
+    if not _adopt_server(name, server, aborted=aborted, clear_connecting=True):
+        await server.shutdown(timeout=_DISCOVERY_TEARDOWN_TIMEOUT)
+        raise asyncio.CancelledError()
     registered_names = _registration._register_server_tools(name, server, config)
     server._registered_tool_names = list(registered_names)
     logger.info("MCP server '%s' (%s): registered %d tool(s): %s", name,
@@ -487,7 +514,67 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
     return eager_servers, lazy_registered, lazy_server_count
 
 
-async def _discover_all(new_servers: dict[str, dict]) -> None:
+async def _teardown_pass_tasks(
+    pass_tasks: Mapping[str, asyncio.Task[Any]], claimed_by_name: Mapping[str, list[_conn.MCPServerTask]], timeout: float
+) -> None:
+    deadline, current = time.monotonic() + timeout, asyncio.current_task()
+    with _store.lock:
+        tasks = [task for task in pass_tasks.values() if task is not current]
+    live = [task for task in tasks if not task.done()]
+    for task in tasks:
+        if task.done() and not task.cancelled():
+            task.exception()
+    for task in live:
+        if not (hasattr(task, "cancelling") and task.cancelling()):
+            task.cancel()
+    if live:
+        done, pending = await asyncio.wait(live, timeout=max(0.0, deadline - time.monotonic()) + 0.25)
+        for task in done:
+            if not task.cancelled():
+                task.exception()
+        for task in pending:
+            task.add_done_callback(consume_detached_task_result)
+    if (remaining := max(0.0, deadline - time.monotonic())) > 0:
+        with _store.lock:
+            adopted = {id(s) for s in _store.servers.values()}
+        unadopted = [s for lst in claimed_by_name.values() for s in list(lst)
+                     if id(s) not in adopted and s._task is not None and not s._task.done()]
+        not_shutting = [s for s in unadopted if not s._shutdown_event.is_set()]
+        if not_shutting:
+            await asyncio.gather(*(s.shutdown(timeout=remaining) for s in not_shutting), return_exceptions=True)
+        still_running = [s._task for s in unadopted if s._task is not None and not s._task.done()]
+        if still_running and (remaining := max(0.0, deadline - time.monotonic())) > 0:
+            done, _ = await asyncio.wait(still_running, timeout=remaining)
+            for task in done:
+                if not task.cancelled():
+                    task.exception()
+
+
+def _drain_aborted_discovery(
+    pass_tasks: Mapping[str, asyncio.Task[Any]], claimed_by_name: Mapping[str, list[_conn.MCPServerTask]]
+) -> None:
+    with _store.lock:
+        if not pass_tasks and not any(claimed_by_name.values()):
+            return
+    if (loop := _loop._running_loop()) is None:
+        return
+    future = safe_schedule_threadsafe(
+        _teardown_pass_tasks(pass_tasks, claimed_by_name, _DISCOVERY_TEARDOWN_TIMEOUT),
+        loop, logger=logger, log_message="MCP discovery teardown: failed to schedule")
+    if future is not None:
+        try:
+            future.result(timeout=_DISCOVERY_TEARDOWN_TIMEOUT + 1.0)
+        except (TimeoutError, concurrent.futures.CancelledError, RuntimeError) as exc:
+            logger.debug("MCP discovery teardown did not finish cleanly: %s", exc)
+
+
+async def _discover_all(
+    new_servers: dict[str, dict],
+    *,
+    aborted: Optional[threading.Event] = None,
+    pass_tasks: Optional[dict[str, asyncio.Task[Any]]] = None,
+    claimed_by_name: Optional[dict[str, list[_conn.MCPServerTask]]] = None,
+) -> None:
     """Connect every candidate concurrently; record per-server outcome.
 
     Concurrency is bounded: every stdio server spawns child processes, so an
@@ -508,19 +595,40 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
         except Exception:
             logger.debug("OSV batch prefetch failed (per-server preflight will handle it)", exc_info=True)
 
+    claimed = claimed_by_name if claimed_by_name is not None else {name: [] for name in new_servers}
     cap = _discovery_connect_concurrency()
     semaphore = asyncio.Semaphore(cap) if cap > 0 else None
 
     async def _connect_bounded(name: str, cfg: dict):
-        if semaphore is None:
-            return await _discover_and_register_server(name, cfg)
-        async with semaphore:
-            return await _discover_and_register_server(name, cfg)
+        async with semaphore if semaphore is not None else contextlib.nullcontext():
+            if aborted is not None and aborted.is_set():
+                return None
+            return await _discover_and_register_server(
+                name, cfg, aborted=aborted, claimed_sink=claimed.setdefault(name, []))
 
-    results = await asyncio.gather(
-        *(_connect_bounded(name, cfg) for name, cfg in new_servers.items()),
-        return_exceptions=True)
-    for name, result in zip(new_servers, results):
+    with _store.lock:
+        if aborted is not None and aborted.is_set():
+            return
+        tasks = {name: asyncio.create_task(_connect_bounded(name, cfg)) for name, cfg in new_servers.items()}
+        if pass_tasks is not None:
+            pass_tasks.update(tasks)
+    if not tasks:
+        return
+    try:
+        await asyncio.wait(tasks.values())
+    except asyncio.CancelledError:
+        if pass_tasks is None:
+            await _teardown_pass_tasks(tasks, claimed, _DISCOVERY_TEARDOWN_TIMEOUT)
+        else:
+            for task in tasks.values():
+                if task.done():
+                    if not task.cancelled():
+                        task.exception()
+                else:
+                    task.add_done_callback(consume_detached_task_result)
+        raise
+    for name, task in tasks.items():
+        result = asyncio.CancelledError() if task.cancelled() else task.exception()
         if isinstance(result, BaseException):
             command = new_servers.get(name, {}).get("command")
             message = _note_connect_failure(name, result, new_servers.get(name))
@@ -532,21 +640,29 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
 
 
 def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
-    """Run ``_discover_all`` on the MCP loop with the interrupt flag parked; clean up
-    ``_server_connecting`` when the pass dies early."""
+    """Run ``_discover_all`` on the MCP loop with the interrupt flag parked; tear down
+    in-flight connects and clean up ``_server_connecting`` when the pass dies early."""
     from tools.context import is_interrupted as _is_interrupted, set_interrupt as _set_interrupt
     _was_interrupted = _is_interrupted()
     if _was_interrupted:
         _set_interrupt(False)
+    aborted = threading.Event()
+    pass_tasks: dict[str, asyncio.Task[Any]] = {}
+    claimed_by_name: dict[str, list[_conn.MCPServerTask]] = {name: [] for name in new_servers}
     try:
         if mcp_startup.discovery_stopped():  # after the clear: a later stop finds the wait below
             raise InterruptedError("this discovery was stopped before it connected")
         cap = _discovery_connect_concurrency() or len(new_servers) or 1
         waves = max(1, -(-len(new_servers) // cap))
         timeout = min(120 * waves, _models._MCP_DISCOVERY_PASS_MAX_SEC)
-        _loop._run_on_mcp_loop(lambda: _discover_all(new_servers), timeout=timeout)
+        _loop._run_on_mcp_loop(
+            lambda: _discover_all(new_servers, aborted=aborted, pass_tasks=pass_tasks, claimed_by_name=claimed_by_name),
+            timeout=timeout)
     except (TimeoutError, InterruptedError) as _e:
         how = "timed out" if isinstance(_e, TimeoutError) else "interrupted"
+        with _store.lock:
+            aborted.set()
+        _drain_aborted_discovery(pass_tasks, claimed_by_name)
         with _store.lock:
             stale = [n for n in new_servers if _server_key(n) in _store.connecting]
             if stale and mcp_startup.discovery_stopped():  # not a failure: no error, no retry cooldown
@@ -556,9 +672,11 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
                 logger.warning("MCP discovery %s while %d server(s) were still connecting; clearing stale "
                                "connecting set: %s", how, len(stale), ", ".join(stale))
                 for _sn in stale:
-                    _store.connecting.discard(_server_key(_sn))
-                    _store.connect_errors.setdefault(
-                        _server_key(_sn), f"Connection attempt {how} during discovery")
+                    key, task = _server_key(_sn), pass_tasks.get(_sn)
+                    err = task.exception() if task is not None and task.done() and not task.cancelled() else None
+                    msg = _errors._format_connect_error(err) if err is not None else f"Connection attempt {how} during discovery"
+                    _store.connecting.discard(key)
+                    _store.connect_errors.setdefault(key, msg)
                     _record_connect_failure(_sn)
         raise
     finally:

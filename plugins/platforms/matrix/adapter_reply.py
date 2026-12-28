@@ -9,11 +9,16 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
-_MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
+# Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply" ("> * <@alice..." for an emote).
+_MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*(?:\*\s*)?<(@[^>]+)>\s*(.*)$")
 
 _LOOKUP_SECONDS = 3
 _NO_QUOTE = (None, None, None)
+
+
+def _has_reply_fallback(body: str) -> bool:
+    """A fallback names the quoted sender on its first line; any other leading ``> `` is the user's own text."""
+    return body.startswith("> ") and _MATRIX_REPLY_FALLBACK_PILL_RE.match(body.split("\n", 1)[0]) is not None
 
 
 def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
@@ -104,7 +109,7 @@ async def fetch_reply_context(adapter: Any, room_id: str, reply_to: str) -> tupl
     body = (await _latest_edit(client, source) or content).get("body")
     if not isinstance(body, str):
         return _NO_QUOTE
-    if (content.get("m.relates_to") or {}).get("m.in_reply_to"):
+    if (content.get("m.relates_to") or {}).get("m.in_reply_to") and _has_reply_fallback(body):
         body = _strip_reply_fallback(body)  # the quoted message's own quote is not its text
     author = source.get("sender")
     return (body, author, await adapter._get_display_name(room_id, author)) if body.strip() else _NO_QUOTE
@@ -124,7 +129,7 @@ def start_quote_lookup(adapter: Any, room_id: str, body: str, relates_to: dict) 
     other message gets the room's running lookup to wait for: a reply must not fall behind it."""
     earlier = adapter._quote_lookups.get(room_id)
     reply_to = _reply_target(relates_to)
-    if not reply_to or body.startswith("> ") or _is_thread_pointer(relates_to) or not adapter._client:
+    if not reply_to or _has_reply_fallback(body) or _is_thread_pointer(relates_to) or not adapter._client:
         return earlier
 
     async def lookup() -> tuple:
@@ -151,9 +156,9 @@ async def extract_reply_context(
     fetched = await lookup if lookup else _NO_QUOTE
     reply_to = _reply_target(relates_to)
     if _is_thread_pointer(relates_to):
-        return _strip_reply_fallback(body) if reply_to else body, None, None, None, None
+        return _strip_reply_fallback(body) if _has_reply_fallback(body) else body, None, None, None, None
     reply_to_text = reply_to_author_id = reply_to_author_name = None
-    if reply_to and body.startswith("> "):
+    if reply_to and _has_reply_fallback(body):
         reply_to_text, reply_to_author_id = _extract_reply_fallback(body)
         body = _strip_reply_fallback(body)
         # Resolve the replied-to author's display name (falls back to localpart).

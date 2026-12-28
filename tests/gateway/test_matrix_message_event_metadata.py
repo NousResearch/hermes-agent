@@ -556,3 +556,22 @@ async def test_messages_of_one_sync_keep_their_order_and_quotes(monkeypatch, fir
     assert room == [*head, ("three", "text of $b")]
     assert len(sent) == len(room) + 1
     assert not adapter._quote_lookups
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("thread_id", [None, "$thread"])
+async def test_own_leading_blockquote_stays_in_the_message(monkeypatch, thread_id):
+    """Only ``> <@sender>`` marks a reply fallback; a pasted excerpt is what the user wrote."""
+    adapter = _make_adapter(monkeypatch=monkeypatch)
+    adapter._client = SimpleNamespace(get_event=AsyncMock(return_value=_fetched_event(
+        sender="@carol:example.org", content={"body": "> cited line\n\nmy answer", "m.relates_to": {
+            "m.in_reply_to": {"event_id": "$older"}}})))
+    body = "> deployment failed\n\nis this right?"
+    event = _make_event(body, thread_id=thread_id, in_reply_to_event_id="$target")
+    if thread_id:
+        event.content["m.relates_to"]["is_falling_back"] = True
+    await adapter._on_room_message(event)
+
+    msg = adapter.handle_message.await_args.args[0]
+    assert msg.text == body
+    assert msg.reply_to_text == (None if thread_id else "> cited line\n\nmy answer")

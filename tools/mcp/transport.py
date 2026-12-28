@@ -48,6 +48,7 @@ from tools.mcp.runtime import (
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
+from tools.mcp.network_intent import NetworkIntentError, require_network_intent
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -200,7 +201,13 @@ def _live_endpoint(server_name: str) -> Optional[tuple[str, dict]]:
 
 def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
     """URL + configured headers, overlaid by a ``server_json`` live endpoint's URL and bearer."""
+    require_network_intent(config)
     url, headers = config["url"], dict(config.get("headers") or {})
+    if config.get("network") == "windows":
+        from tools.mcp.errors import liveness_for
+        if liveness_for(server_name).kind == "server_json":
+            raise NetworkIntentError("MCP network=windows requires a static configured URL, not a live endpoint override.")
+        return url, headers
     live = _live_endpoint(server_name)
     if live is not None:
         url, live_headers = live
@@ -223,6 +230,7 @@ def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
     header. The owner hashes this very list and an adopter recomputes it, so both digests are
     built from one code path. Also returns the configured header names (HTTP only), captured
     before the identity header is merged in, for the strict-redirect boundary."""
+    require_network_intent(config)
     if "url" in config:
         url, headers = _http_endpoint(server_name, config)
         configured_header_names = {key.lower() for key in headers}

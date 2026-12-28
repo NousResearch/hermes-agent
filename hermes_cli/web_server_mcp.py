@@ -68,7 +68,12 @@ def normalize_mcp_server_create(body: MCPServerCreate) -> tuple[str, dict[str, A
         if body.env:
             server_config["env"] = dict(body.env)
 
+    if "network" in body.model_fields_set:
+        server_config["network"] = body.network
+    from tools.mcp.network_intent import network_intent_error
     issues = validate_mcp_server_entry(name, server_config)
+    if error := network_intent_error(server_config):
+        issues.append(error)
     if issues:
         raise ValueError(f"Server '{name}' rejected: {'; '.join(issues)}")
     return name, server_config, bearer_token

@@ -23,6 +23,7 @@ from hermes_cli.config import (
 from hermes_cli.colors import Colors, color
 from hermes_constants import display_hermes_home
 from hermes_cli.mcp_security import validate_mcp_server_entry
+from tools.mcp.network_intent import network_intent_error
 from tools.mcp.transport import _ENV_VAR_PATTERN
 from tools.mcp.models import _env_ref_name, mcp_server_enabled
 from tools.mcp.errors import liveness_for
@@ -255,10 +256,12 @@ def _save_mcp_server(name: str, server_config: dict) -> bool:
 def _validate_or_warn(name: str, server_config: dict) -> bool:
     """Print every suspicious-config issue as a warning; True when the entry is clean."""
     issues = validate_mcp_server_entry(name, server_config)
+    if error := network_intent_error(server_config):
+        issues.append(error)
     for issue in issues:
         _warning(issue)
     if issues:
-        _warning(f"Server '{name}' was NOT saved due to suspicious configuration.")
+        _warning(f"Server '{name}' was NOT saved due to invalid configuration.")
     return not issues
 
 
@@ -306,6 +309,8 @@ def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
             issues.append(f"Server '{name}': expected an object")
             continue
         issues.extend(validate_mcp_server_entry(name, cfg))
+        if error := network_intent_error(cfg):
+            issues.append(f"Server '{name}': {error}")
     if issues:
         return False, issues
     config = load_config()
@@ -450,6 +455,8 @@ def _probe_single_server(
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
     issues = validate_mcp_server_entry(name, config)
+    if error := network_intent_error(config):
+        issues.append(error)
     if issues:
         rejected = ValueError("; ".join(issues))
         rejected.failure_class = "config_rejected"
@@ -984,6 +991,7 @@ def cmd_mcp_add(args):
     url, command, cmd_args = _resolve_add_target(args)
     auth_type = getattr(args, "auth", None)
     transport = getattr(args, "transport", None)
+    network = getattr(args, "network", None)
 
     server_config: dict[str, Any] = {}
     try:
@@ -1032,6 +1040,8 @@ def cmd_mcp_add(args):
         if explicit_env:
             server_config["env"] = explicit_env
 
+    if network is not None:
+        server_config["network"] = network
     if not _validate_or_warn(name, server_config):
         _record(False)
         return
@@ -1385,6 +1395,9 @@ def _reauth_oauth_server(
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
         _error(elsewhere.message())
+        return False
+    if error := network_intent_error(server_config):
+        _error(error)
         return False
     url = server_config.get("url")
     if not url:

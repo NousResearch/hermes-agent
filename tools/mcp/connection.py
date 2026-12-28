@@ -25,6 +25,7 @@ from tools.mcp import errors as _errors
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
+from tools.mcp.network_intent import NetworkIntentError, require_network_intent
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
@@ -118,7 +119,7 @@ def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
 
 class MCPServerTask:
     _MCP_CONTENT_TYPES = _MCP_CONTENT_TYPES
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key", "network")
 
     def __init__(self, name: str):
         self.name = name
@@ -612,6 +613,11 @@ class MCPServerTask:
 
     async def _prepare_run(self, config: dict) -> bool:
         self._config = config
+        try:
+            require_network_intent(config)
+        except NetworkIntentError as exc:
+            self._publish_error(exc)
+            return False
         self.tool_timeout = _resolve_tool_timeout(config)
         self._auth_type = (config.get("auth") or "").lower().strip()
         self._single_instance = bool(config.get("single_instance"))
@@ -674,7 +680,8 @@ class MCPServerTask:
             return config
         fresh = (_mcp_config._load_mcp_config() or {}).get(self.name)
         if not isinstance(fresh, dict) or "url" not in fresh or all(
-            fresh.get(k) == config.get(k) for k in self._REMOTE_REBIND_KEYS
+            fresh.get(k, "local" if k == "network" else None) == config.get(k, "local" if k == "network" else None)
+            for k in self._REMOTE_REBIND_KEYS
         ):
             return config
         logger.info(

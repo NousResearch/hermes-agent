@@ -284,11 +284,21 @@ legacy SSE choose SSE explicitly in the Desktop add form, or run
 `hermes mcp add editor --url http://localhost:8765/sse --transport sse` from the
 Hermes CLI. These settings choose the protocol, not a network namespace.
 
+The optional `network: local` explicitly selects the backend's existing network
+namespace (the same as omitting the key); use this in WSL mirrored mode. A native
+Windows backend can also accept `network: windows` with an explicit static
+loopback HTTP/SSE URL. Use `--network windows` in the CLI or set the key in the
+Desktop JSON editor. This validates intent; it is not a different transport.
+The local-source discovery preview does not advertise namespace-bearing entries;
+choose and validate those explicitly in the target backend instead.
+
 In WSL NAT mode a Windows loopback-only server is not available at Linux
-`localhost`. No MCP address discovery or Windows relay is performed. Configure a
-supported endpoint that is actually reachable from the Hermes process, or use
-mirrored networking. The configured URL is the destination; Hermes does not
-reinterpret a failed localhost connection as a different host.
+`localhost`; an explicit Windows namespace is therefore refused by a non-Windows
+backend before discovery or authentication. There is no `auto` namespace, MCP
+address discovery or Windows relay. Configure a supported endpoint that is
+actually reachable from the Hermes process, or use mirrored networking. The
+configured URL is the destination; Hermes does not reinterpret a failed
+localhost connection as a different host.
 
 
 ### Finding tools on a known MCP server

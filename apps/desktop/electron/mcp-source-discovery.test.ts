@@ -53,6 +53,22 @@ it('only reconstructs constrained public packages and plain loopback endpoints; 
   expect(extractLocalMcpCandidates('malformed')).toEqual({ candidates: [], skipped: 0 })
 })
 
+it('does not advertise a namespace-bearing endpoint whose backend compatibility is unknown', () => {
+  const entries = {
+    plain: { url: 'http://localhost:1234/mcp' },
+    windows: { url: 'http://localhost:1234/mcp', network: 'windows' },
+    auto: { url: 'http://localhost:1234/mcp', network: 'auto' }
+  }
+  expect(extractLocalMcpCandidates(JSON.stringify({ mcpServers: entries }))).toEqual({
+    candidates: [{ name: 'plain', config: entries.plain }],
+    skipped: 2
+  })
+  expect(previewHermesProfile(Buffer.from(JSON.stringify({ mcp_servers: entries })), 'json')).toEqual({
+    candidates: [{ name: 'plain', config: entries.plain }],
+    skipped: 2
+  })
+})
+
 it('requires explicit consent for the exact local source and owner before reading anything', async () => {
   const read = vi.fn(async () => extractLocalMcpCandidates(fixture))
   const consent = vi.fn(async () => false)

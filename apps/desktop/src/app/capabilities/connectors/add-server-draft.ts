@@ -26,6 +26,7 @@ export interface AddServerDraft {
   headers: DraftPair[]
   name: string
   importedPolicy?: ImportedMcpPolicy
+  network?: unknown
   passthrough: DraftValue[]
   transport: AddServerTransport
   url: string
@@ -107,7 +108,11 @@ function stdioEntry(draft: AddServerDraft): McpServerEntry {
 }
 
 export const entryOfDraft = (draft: AddServerDraft): McpServerEntry =>
-  ({ ...(draft.transport === 'stdio' ? stdioEntry(draft) : httpEntry(draft)), ...draft.importedPolicy })
+  ({
+    ...(draft.transport === 'stdio' ? stdioEntry(draft) : httpEntry(draft)),
+    ...draft.importedPolicy,
+    ...(draft.network !== undefined ? { network: draft.network } : {})
+  })
 
 type EntryValue = McpServerEntry[string]
 
@@ -135,6 +140,7 @@ export function draftFromEntry(name: string, raw: McpServerEntry, previous: AddS
       bearer: previous.bearer,
       headers: Object.entries(asRecord(entry.headers)).map(([key, value]) => emptyPair(key, asString(value))),
       name: named,
+      network: entry.network,
       transport: entry.transport === 'sse' ? 'sse' : 'http',
       url
     }
@@ -149,6 +155,7 @@ export function draftFromEntry(name: string, raw: McpServerEntry, previous: AddS
     cwd: asString(entry.cwd),
     env: env.filter(([key, value]) => !forwarded(key, value)).map(([key, value]) => emptyPair(key, asString(value))),
     name: named,
+    network: entry.network,
     passthrough: env.filter(([key, value]) => forwarded(key, value)).map(([key]) => emptyValue(key)),
     transport: 'stdio'
   }

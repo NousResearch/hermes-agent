@@ -27,6 +27,7 @@ from typing import Any, List, Optional
 from urllib.parse import urlparse
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
 from tools.mcp.models import _sanitize_error
+from tools.mcp.network_intent import NetworkIntentError
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
@@ -297,7 +298,7 @@ def _classify_mcp_failure(exc: BaseException) -> str:
     root = _unwrap_exception_group(exc)
     permanent = (_is_auth_error(root)
                  or isinstance(root, (NonMcpEndpointError, McpCredentialsRejectedError, InvalidMcpUrlError,
-                                      FileNotFoundError, NodeAbiMismatchError))
+                                      FileNotFoundError, NodeAbiMismatchError, NetworkIntentError))
                  or (isinstance(root, OSError) and getattr(root, "errno", None) == errno.ENOENT)
                  or getattr(getattr(root, "response", None), "status_code", None) in (401, 403))
     return "permanent" if permanent else "transient"

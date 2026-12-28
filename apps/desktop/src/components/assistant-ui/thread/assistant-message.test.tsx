@@ -984,6 +984,17 @@ describe('a message sent before any provider was set up', () => {
 })
 
 describe('expired OAuth grant recovery', () => {
+  it('signs in for the default agent when the chat is its own and the machine is unknown', async () => {
+    render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: undefined, profile: 'default' }}>
+        <Harness assistant={oauthExpiredMessage()} />
+      </ComposerScopeProvider>
+    )
+    ;(await screen.findByRole('button', { name: 'Sign in to Nous Portal again' })).click()
+
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', 'default')
+  })
+
   it('explains the expiry and re-runs that provider sign-in in one click', async () => {
     render(<Harness assistant={oauthExpiredMessage()} />)
 

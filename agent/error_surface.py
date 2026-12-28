@@ -310,11 +310,11 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
         surface["message"] = message
         return surface
+    if auth_code == "no_provider_configured":
+        return {**_surface(LAYER_AUTH, "auth_permanent", False, "", model), "provider_missing": True}
     err_provider = str(getattr(auth_err, "provider", "") or "").strip().lower()
     fallback_provider = (provider or "").strip().lower()
-    resolved = "" if auth_code == "no_provider_configured" else (
-        err_provider if err_provider not in ("", "auto") else fallback_provider
-    )
+    resolved = err_provider if err_provider not in ("", "auto") else fallback_provider
     if resolved == "auto":
         resolved = ""
     if is_rate_limited_auth_error(auth_err):

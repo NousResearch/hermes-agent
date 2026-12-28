@@ -281,6 +281,7 @@ def test_exception_auth_error_marks_provider_and_auth_kind():
     bare_surface = build_error_surface_from_exception(unconfigured, provider="nous")
     assert (bare_surface["layer"], bare_surface["code"]) == (LAYER_AUTH, "auth_permanent")
     assert "provider" not in bare_surface and "auth_kind" not in bare_surface
+    assert bare_surface["provider_missing"] is True and "provider_missing" not in key_surface
 
     removed = AuthError("Unknown provider 'sohuplus'", provider="sohuplus", code="invalid_provider")
     removed_surface = build_error_surface_from_exception(removed)

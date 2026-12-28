@@ -93,16 +93,24 @@ def request_approval(plugin_id: str, action: str, reason: str, rule_key: str = "
     something it learns only then and can go on without (a sandbox about to make a folder writable). *rule_key*
     names what a session or always answer covers, for this plugin only (default: *action* with *reason*). False,
     without asking, when approvals are off or nobody is there to answer."""
+    # Loading the gate reads the profile's config and allowlist, which importing this module must not do.
     from approval.context import get_current_session_key
-    from approval.gate import is_approval_bypass_active, is_approved, request_tool_approval
+    from approval.gate import _run_approval_gate, is_approval_bypass_active, is_approved
     if refuses_event_loop("request_approval"):
         return False
     rule = rule_key or hashlib.sha256(f"{action}\0{reason}".encode("utf-8", "surrogatepass")).hexdigest()[:12]
-    grant = f"{plugin_id}:{rule}"
-    if is_approval_bypass_active() and not is_approved(get_current_session_key(), f"plugin_rule:{grant}"):
+    # Its own prefix, apart from pre_tool_call rules (``plugin_rule:``); the length keeps a ":" in an id or a rule
+    # from reading as another plugin's grant.
+    grant = f"plugin_approval:{len(plugin_id)}:{plugin_id}:{rule}"
+    if is_approval_bypass_active() and not is_approved(get_current_session_key(), grant):
         return False
-    return request_tool_approval(action, f"plugin {plugin_id}: {reason}", rule_key=grant,
-                                 person_only=True).get("approved") is True
+    result = _run_approval_gate(
+        pattern_key=grant, description=f"plugin {plugin_id} asks while its tool runs",
+        # The line every surface always shows, so it names who asks and for what.
+        display_target=f"{plugin_id}: {reason} [{action}]", require_human=True,
+        fail_closed_when_no_human=True, autoapprove_log_prefix=f"plugin {plugin_id} request_approval",
+        no_human_block_message=f"BLOCKED: plugin {plugin_id} asked for approval ({reason}) and nobody is present.")
+    return result.get("approved") is True
 
 
 def ask_choice(question: str, choices: list[Choice]) -> Optional[str]:

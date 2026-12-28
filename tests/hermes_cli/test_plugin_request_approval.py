@@ -5,6 +5,7 @@ import threading
 import pytest
 
 from hermes_cli.plugin_choices import request_approval
+from tools.context import set_interrupt
 
 _SANDBOX = """
 import json
@@ -26,7 +27,6 @@ def test_the_question_holds_the_tool_until_an_answer_or_a_stop(tmp_path, monkeyp
     from hermes_cli import plugins as plugins_mod
     from tests.hermes_cli.plugin_host_support import _home_with_plugins
     from tests.waiting import wait_until
-    from tools.context import set_interrupt
     from tools.registry import registry
 
     _home_with_plugins(tmp_path, monkeypatch, {"sandbox": _SANDBOX}, isolation=isolation)
@@ -47,7 +47,7 @@ def test_the_question_holds_the_tool_until_an_answer_or_a_stop(tmp_path, monkeyp
         worker = threading.Thread(target=call, daemon=True)
         worker.start()
         wait_until(lambda: len(asked) > seen, timeout=30)
-        assert worker.is_alive() and "make /work writable" in asked[-1]["description"]
+        assert worker.is_alive() and "sandbox: make /work writable" in asked[-1]["command"]
         return worker
 
     gate.register_gateway_notify(key, asked.append)
@@ -65,7 +65,7 @@ def test_the_question_holds_the_tool_until_an_answer_or_a_stop(tmp_path, monkeyp
         worker.join(15)
         call()  # remembered: nobody is asked again
         assert results == [False, True, True] and len(asked) == 2
-        assert not gate.is_approved(key, "plugin_rule:sandbox:/other")
+        assert not gate.is_approved(key, "plugin_approval:7:sandbox:/other")
     finally:
         gate.unregister_gateway_notify(key)
         gate.clear_session(key)
@@ -85,3 +85,27 @@ def test_only_a_person_can_allow_it(tmp_path, monkeypatch, nobody):
         monkeypatch.setenv("HERMES_INTERACTIVE", "1")
         monkeypatch.setattr("approval.gate.prompt_dangerous_approval", lambda *a, **k: pytest.fail("asked"))
     assert request_approval("sandbox", "terminal", "make /work writable", "/work") is False
+
+
+def test_a_grant_covers_one_rule_of_one_plugin(tmp_path, monkeypatch):
+    """Neither a ``pre_tool_call`` rule nor a ":" in an id or a rule makes one grant read as another."""
+    from approval import gate
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    asked = []
+
+    def ask(plugin_id, rule, answer="deny"):
+        monkeypatch.setattr("approval.gate.prompt_dangerous_approval",
+                            lambda command, *a, **k: asked.append(command) or answer)
+        return request_approval(plugin_id, "terminal", "make it writable", rule)
+
+    session = gate.get_current_session_key()
+    try:
+        gate.approve_session(session, "plugin_rule:sandbox:/work")
+        assert ask("sandbox", "/work") is False
+        assert ask("a", "b:c", "session") is True and ask("a", "b:c") is True
+        assert ask("a:b", "c") is False and ask("sandbox", "/work") is False
+        assert len(asked) == 4
+    finally:
+        gate.clear_session(session)

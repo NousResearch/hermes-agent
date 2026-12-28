@@ -753,7 +753,7 @@ export function useGatewayBoot({
         return
       }
 
-      const outcome = await wakeRecovery.probeLiveness()
+      const outcome = await wakeRecovery.probeLiveness(source)
 
       if (outcome.status === 'dead' && wakeRecovery.consumeForceClose(outcome.token)) {
         ownCloseReason = 'timeout'

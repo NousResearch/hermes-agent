@@ -1581,7 +1581,8 @@ export function isActiveRosterBot(
     return Boolean(activeId) && activeId === botId && botName === activeName
   }
 
-  if (botId && (activeId || 'local') !== botId) {
+  // 'local' is a machine like any other; only an unknown id falls back to the name.
+  if (activeId && botId && activeId !== botId) {
     return false
   }
 

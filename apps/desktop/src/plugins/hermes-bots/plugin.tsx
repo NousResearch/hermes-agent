@@ -123,18 +123,21 @@ interface ComposerDraftPayload {
 /** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
 const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
 
+/** Who the focused chat's agent is. A tab can show another machine's chat while the window's socket
+ *  stays put, so the machine comes from the chat; '' when nothing names it. */
 function focusedMentionOwner() {
   const owner = focusedRosterOwner($focusedBotOwner.get())
+
   return {
     name: owner?.name || focusedMentionProfile(),
-    connectionId: owner?.connectionId || host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local'
+    connectionId: owner?.connectionId || host.state.connectionId?.get?.() || host.activeConnectionId?.() || ''
   }
 }
 
 // A cached row's remoteSource flag is relative to the socket that populated
 // the cache. A mention is relative to the chat that will send it.
 function isRemoteMention(bot: RosterRow, connectionId: string) {
-  return bot.connectionId ? bot.connectionId !== connectionId : Boolean(bot.remoteSource)
+  return bot.connectionId && connectionId ? bot.connectionId !== connectionId : Boolean(bot.remoteSource)
 }
 
 export default {

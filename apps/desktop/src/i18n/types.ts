@@ -53,6 +53,7 @@ import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
 import type { UpdateWaitCopy } from './types_update_wait'
+import type { VersionHistoryTranslations } from './types_version_history'
 
 /** The locales compiled into the app (`TRANSLATIONS`). */
 export type BundledLocale = 'en' | 'zh' | 'zh-hant' | 'ja' | 'ar' | 'ru' | 'fr' | 'de' | 'es'
@@ -4284,6 +4285,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       showInFolder: string
       failedTitle: string
     }
+    versionHistory: VersionHistoryTranslations
   }
 
   interfaceMode: {

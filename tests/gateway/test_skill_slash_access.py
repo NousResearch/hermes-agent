@@ -187,13 +187,8 @@ async def test_the_same_rule_holds_while_a_turn_runs(skills, monkeypatch, text, 
     assert any("admin-only" in reply for reply in sent) is not queued
 
 
-@pytest.mark.usefixtures("authority_cwd_in_tmp")
-@pytest.mark.parametrize(("opener", "setter", "loads"), [
-    (MEMBER, "42", True), ("42", MEMBER, False), (MEMBER, None, True),
-], ids=["admin-loop-in-a-members-thread", "member-loop-in-an-admins-thread", "loop-set-in-the-cli"])
-@pytest.mark.asyncio
-async def test_a_loop_tick_is_judged_by_who_set_the_loop(skills, monkeypatch, opener, setter, loads):
-    """The tick runs under the shared thread's saved source, whose user is whoever opened the thread."""
+async def _thread(monkeypatch):
+    """A gated Discord thread two members share: ``say`` sends as a member, ``tick`` fires the due loop."""
     from gateway.session_authority import initialize_session_authority
     from hermes_cli.goals import manager as goals
     from hermes_cli.loops import LoopManager
@@ -212,28 +207,72 @@ async def test_a_loop_tick_is_judged_by_who_set_the_loop(skills, monkeypatch, op
 
     monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
 
-    async def say(user_id, text, message_id):
+    async def say(user_id, text):
         source = adapter.build_source(chat_id="t1", chat_type="thread", thread_id="t1", user_id=user_id)
-        await adapter.handle_message(MessageEvent(text=text, source=source, message_id=message_id))
-        return runner._session_key_for_source(source)
+        turns.clear()
+        sent.clear()
+        await adapter.handle_message(MessageEvent(text=text, source=source, message_id=f"{user_id}:{text}"))
+        key = runner._session_key_for_source(source)
+        await async_wait_until(lambda: (turns or sent) and key not in runner._running_agents
+                               and key not in adapter._active_sessions, what=f"the outcome of {text}")
+        return runner.session_store.peek_session_id(key)
 
-    key = await say(opener, "hi", "A")
+    async def tick(sid):
+        turns.clear()
+        sent.clear()
+        await runner._loop_wakeup_fire_one(sid, LoopManager(session_id=sid).state, time.time() + 120, set())
+        await async_wait_until(lambda: turns or sent, what="the tick's outcome")
 
-    def idle():
-        return key not in runner._running_agents and key not in adapter._active_sessions
+    return SimpleNamespace(say=say, tick=tick, turns=turns, sent=sent, loop=lambda sid: LoopManager(session_id=sid))
 
-    await async_wait_until(lambda: turns and idle(), what="the opening turn")
-    sid = runner.session_store.peek_session_id(key)
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("opener", "setter", "loads"), [
+    (MEMBER, "42", True), ("42", MEMBER, False), (MEMBER, None, True),
+], ids=["admin-loop-in-a-members-thread", "member-loop-in-an-admins-thread", "loop-set-in-the-cli"])
+@pytest.mark.asyncio
+async def test_a_loop_tick_is_judged_by_who_set_the_loop(skills, monkeypatch, opener, setter, loads):
+    """The tick runs under the shared thread's saved source, whose user is whoever opened the thread."""
+    rig = await _thread(monkeypatch)
+    sid = await rig.say(opener, "hi")
     if setter is None:
-        LoopManager(session_id=sid).set("/admin-skill do it", interval_seconds=60)
+        rig.loop(sid).set("/admin-skill do it", interval_seconds=60)
     else:
-        await say(setter, "/loop 1m /admin-skill do it", "L")
-        await async_wait_until(lambda: LoopManager(session_id=sid).state is not None and idle(), what="the loop")
-    turns.clear()
-    sent.clear()
+        await rig.say(setter, "/loop 1m /admin-skill do it")
+    await rig.tick(sid)
 
-    await runner._loop_wakeup_fire_one(sid, LoopManager(session_id=sid).state, time.time() + 120, set())
-    await async_wait_until(lambda: turns or sent, what="the tick's outcome")
+    assert any("BODY-OF-admin-skill" in text for text in rig.turns) is loads
+    assert any("/admin-skill is admin-only" in reply for reply in rig.sent) is not loads
 
-    assert any("BODY-OF-admin-skill" in text for text in turns) is loads
-    assert any("/admin-skill is admin-only" in reply for reply in sent) is not loads
+
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize(("setter", "prompt", "caller", "resumes"), [
+    ("42", "/admin-skill do it", MEMBER, False),
+    (None, "/admin-skill do it", MEMBER, False),
+    (MEMBER, "/admin-skill do it", "42", True),
+    (None, "/admin-skill do it", "42", True),
+    (MEMBER, "/admin-skill do it", MEMBER, True),
+    ("42", "check the deploy", MEMBER, True),
+], ids=["member-on-an-admins", "member-on-one-set-in-the-cli", "admin-on-a-members",
+        "admin-on-one-set-in-the-cli", "member-on-their-own", "plain-prompt"])
+@pytest.mark.parametrize("stopped", ["paused", "done"])
+@pytest.mark.asyncio
+async def test_a_slash_loop_is_resumed_only_by_its_setter_or_an_admin(
+        skills, monkeypatch, setter, prompt, caller, resumes, stopped):
+    rig = await _thread(monkeypatch)
+    sid = await rig.say("42", "hi")
+    if setter is None:
+        rig.loop(sid).set(prompt, interval_seconds=60)
+    else:
+        await rig.say(setter, f"/loop 1m {prompt}")
+    mgr = rig.loop(sid)
+    mgr.pause()
+    mgr.state.status = stopped
+    mgr._save()
+    route = mgr.state.route
+
+    await rig.say(caller, "/loop resume")
+
+    state = rig.loop(sid).state
+    assert (state.status, state.route) == ("active" if resumes else stopped, route)
+    assert any("/loop resume is admin-only" in reply for reply in rig.sent) is not resumes

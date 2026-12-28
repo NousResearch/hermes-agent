@@ -90,6 +90,8 @@ def test_hash_after_a_non_blank_space_character_is_not_a_comment(tmp_path):
     "sh {script} $# $'can\\'t'",
     "sh {script}; echo ${{#x}} $'it\\'s'",
     "echo 'a\nb'; sh {script}; echo x#y $'it\\'s'",
+    # An apostrophe in a heredoc body also misreads the text as a whole.
+    "cat <<EOF\nit's\nEOF\nsh {script} $# $'can\\'t'",
 ])
 def test_misread_quote_after_a_word_internal_hash_does_not_hide_earlier_commands(tmp_path, command):
     from cron.lifecycle_guard import scan_gateway_lifecycle
@@ -106,6 +108,14 @@ def test_misread_quote_after_a_word_internal_hash_keeps_the_heredoc_target():
     assert list(_heredoc_write_targets("cat > r.sh <<'EOF' tag#1 `echo $'it\\'s'`")) == ["r.sh"]
 
 
+@pytest.mark.parametrize("argument", ['"# it\'s done"', "'# a\\'", 'done#1 "it\'s"'])
+def test_quote_left_in_a_joined_token_does_not_hide_the_other_commands(argument):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    # The grep makes the data-argument rewriter join the tokens of this line again.
+    assert scan_gateway_lifecycle(f"pkill python; grep -c x app.log; echo {argument}")[0] is True
+
+
 @pytest.mark.parametrize("command, blocked", [
     # The ")" closes a "(" inside the word, so the "#" is part of that word.
     ("echo $(date)#x; sh {script}", True),
@@ -114,6 +124,7 @@ def test_misread_quote_after_a_word_internal_hash_keeps_the_heredoc_target():
     ("a=(1 2)#x; sh {script}", True),
     # The data-argument rewriter joins tokens with spaces; the "#" must stay literal there too.
     ("grep x $(true)#x; pkill python", True),
+    ("echo $(date)#x # it's\nsh {script}", True),
     # The ")" closes a subshell, which ends the word: a real comment.
     ("(echo ok)#; sh {script}", False),
     ("(true)#don't\nsh {script} # don't", True),

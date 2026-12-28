@@ -626,7 +626,8 @@ def _mask_shell_comments(text: str) -> str:
     emulation.  In particular, redirects are not treated as word boundaries,
     so text after a redirect-adjacent ``#`` remains visible to the guard.  A ``)``
     that closes a ``(`` opened inside a word (``$(...)``, ``<(...)``, ``a=(...)``)
-    does not end that word, so a ``#`` right after it is literal too.
+    does not end that word, so a ``#`` right after it is literal too; the two must
+    pair up within *text*.
     """
     masked = list(text)
     in_single = False
@@ -639,6 +640,7 @@ def _mask_shell_comments(text: str) -> str:
     for index, char in enumerate(text):
         if comment:
             if char == "\n":
+                masked[index] = ";"  # shlex reads a newline as a blank, but the next line is a new command
                 comment = False
                 word_start = True
             else:
@@ -728,7 +730,13 @@ def _shlex_tokens_or_prefix(line: str, punctuation_chars: str = ";&|()") -> list
     try:
         return _shlex_tokens(line, punctuation_chars)
     except ValueError:
-        return _split_words(line, punctuation_chars, commenters="#")
+        return _tokens_before_hash(line, punctuation_chars)
+
+
+def _tokens_before_hash(line: str, punctuation_chars: str = ";&|()") -> list[str]:
+    if "#" not in line:  # nothing to cut: it would fail again after a second full read
+        raise ValueError("no comment character to stop at")
+    return _split_words(line, punctuation_chars, commenters="#")
 
 
 def _split_words(line: str, punctuation_chars: str, *, commenters: str) -> list[str]:
@@ -762,9 +770,10 @@ def _iter_command_segments(command: str) -> Iterator[list[str]]:
         try:
             tokens = _shlex_tokens(line)
         except ValueError:
-            for part in dict.fromkeys((line, *line.splitlines())):
+            for read, part in ((_tokens_before_hash, line),
+                               *((_shlex_tokens_or_prefix, physical) for physical in line.splitlines())):
                 try:
-                    yield from _split_segments(_shlex_tokens_or_prefix(part))
+                    yield from _split_segments(read(part))
                 except ValueError:
                     continue
             continue
@@ -875,8 +884,9 @@ def _mask_data_sink_arguments(text: str) -> str:
                     rebuilt.extend("arg" for _ in arguments)
                     continue
             rebuilt.extend(segment)
-        # Comments are gone, so every "#" left is literal; joining must not turn one into a comment.
-        lines_out.append(" ".join(rebuilt).replace("#", "\\#"))
+        # The tokens are literal text now: a "#", quote or backslash left in one must not act again
+        # when the joined line is tokenized.
+        lines_out.append(re.sub(r"""([\\"'#])""", r"\\\1", " ".join(rebuilt)))
     return "\n".join(lines_out) if changed else text
 
 

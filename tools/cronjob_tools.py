@@ -1095,9 +1095,10 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
 _UPDATE_STEPS = (_update_core_fields, _update_script_fields, _update_context_from, _update_run_fields)
 
 
-# What a job does and who reads it: an edit of these, not of when it runs, decides whose job it is.
-_WORK_AND_DELIVERY_FIELDS = frozenset({
-    "prompt", "skills", "script", "monitor_script", "monitor_url", "context_from", "deliver", "failure_deliver"})
+# What a job does and who reads it: a change of these, not of when it runs, decides whose job it is.
+_WORK_AND_DELIVERY_FIELDS = (
+    "prompt", "skills", "script", "no_agent", "monitor_script", "monitor_url", "context_from", "workdir",
+    "enabled_toolsets", "deliver", "failure_deliver", "attach_to_session")
 
 
 def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
@@ -1127,7 +1128,9 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
             shown_next_run, shown_inputs = consent.approve_job_edit(job, after, updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
-    if turn_proposals.memory_withheld() and _WORK_AND_DELIVERY_FIELDS & set(updates):
+    # Compared by value: a model re-sends fields it does not change, blank ones included.
+    if turn_proposals.memory_withheld() and any(
+            (updates.get(key) or None) != (job.get(key) or None) for key in _WORK_AND_DELIVERY_FIELDS if key in updates):
         updates["withhold_saved_memory"] = True  # it now does what a chat without the owner's memory asked for
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
         updated, refused = consent.save_edit(job, updates, asked=a["approve"], shown_next_run=shown_next_run,

@@ -370,8 +370,11 @@ def test_a_job_without_an_origin_follows_the_turn_that_made_it(runner, home, cro
 
 @pytest.mark.parametrize("withheld,edit,marked", [
     (True, {"prompt": "Tell a joke."}, True), (True, {"deliver": "telegram:-100"}, True),
+    (True, {"attach_to_session": True}, True), (True, {"enabled_toolsets": ["web"]}, True),
     (True, {"schedule": "every 2h"}, False), (False, {"prompt": "Tell a joke."}, False),
-], ids=["what-it-does", "where-it-reports", "when-it-runs", "by-the-owner"])
+    (True, {"schedule": "every 2h", "prompt": "Water", "deliver": "local", "script": "", "skills": []}, False),
+], ids=["what-it-does", "where-it-reports", "who-reads-it", "its-tools", "when-it-runs", "by-the-owner",
+        "when-it-runs-resending-the-rest"])
 def test_an_edit_from_a_withheld_chat_takes_the_memory_from_the_job(home, cron_store, monkeypatch, withheld, edit, marked):
     _mode_off(monkeypatch)
     job = cron_store.create_job(prompt="Water", schedule="every day at 8am")
@@ -418,28 +421,31 @@ def test_a_handoff_turn_follows_the_chat_it_lands_in(runner, home, person, chat_
 def test_a_direct_chat_whose_platform_names_nobody_follows_the_owner_rule(runner):
     """Without an admin list every direct chat is an owner's, one with no sender id included."""
     runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="tok-TEST")})
-    assert _job_withholds(runner, _job("c1"), [_source(None, chat_id="c1")]) is False
+    for nobody in (None, "system:handoff"):
+        assert _job_withholds(runner, _job("c1"), [_source(nobody, chat_id="c1")]) is False
     assert _job_withholds(runner, _job("c1"), [_source(None, "group", chat_id="c1")]) is True
 
 
-def test_a_group_chat_member_on_this_gateway_withholds(hosted_owner, home, runner, monkeypatch):
-    """A room member's session is a local "dm", told apart only by the policy its creation stored."""
+@pytest.mark.parametrize("policy_source,withheld", [("bot_room", True), ("a2a", True), ("gui", False)])
+def test_a_local_session_somebody_else_reads_withholds(hosted_owner, home, runner, policy_source, withheld):
+    """A room member's or a peer agent's session is a local "dm", told apart only by the policy its creation
+    stored; it is read outside the turn's policy scope too, where proxy mode asks."""
+    from dataclasses import replace
+
     from gateway.owner_privacy import withholds_saved_memory
     from gateway.session_hosted_rpc import HostedRoomAuthorityRPC
-    from gateway.session_policy import policy_for_source, policy_scope
 
     authority, loop, principal, _ = hosted_owner
     rpc = HostedRoomAuthorityRPC(authority, loop, principal=principal, room_id="room", member_id="m",
                                  profile="owned", authorize=lambda *_: True)
     sid = rpc.create(profile="owned", source="bot_room", title="Group: room")["session_id"]
-    source = authority.sessions[sid].source
-    assert withholds_saved_memory(runner, source) is False  # outside its turn it is any local chat
-    monkeypatch.setattr("gateway.run._load_gateway_config", lambda *_: {"model": {"default": "fixture"}})
-    authority.runner._adapter_for_source = lambda _source: authority.runner.adapters[Platform.LOCAL]
-    with policy_scope(policy_for_source(authority.runner, source), authority=authority):
-        assert withholds_saved_memory(runner, source) is True
-        (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
-        assert withholds_saved_memory(runner, source) is False
+    source, adapter = authority.sessions[sid].source, authority.runner.adapters[Platform.LOCAL]
+    assert adapter.policies[source.chat_id].source == "bot_room"
+    adapter.policies[source.chat_id] = replace(adapter.policies[source.chat_id], source=policy_source)
+    runner._adapter_for_source = lambda _source: adapter
+    assert withholds_saved_memory(runner, source) is withheld
+    (home / "config.yaml").write_text("model: {}\n", encoding="utf-8")
+    assert withholds_saved_memory(runner, source) is False
 
 
 @pytest.mark.asyncio

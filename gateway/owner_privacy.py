@@ -50,18 +50,21 @@ def privacy_setting_on(key: str, scope: Callable[[], AbstractContextManager] = n
 
 def withholds_saved_memory(runner: Any, source: Any) -> bool:
     """Whether an agent built for *source* must not carry MEMORY.md / USER.md (``privacy.private_memory``).
-    Call it inside the profile scope the agent is built in. A Group Chat member's turn arrives as a local or
-    API "dm", but its reply goes to the room; a turn Hermes opened itself (a handoff) belongs to its chat."""
+    Call it inside the profile scope the agent is built in. A turn of a Group Chat member or for
+    another agent (A2A) arrives as a local or API "dm", but somebody else reads its reply; a turn Hermes opened
+    itself (a handoff) belongs to its chat."""
     from gateway.session_api_turn import api_execution
-    from gateway.session_policy import active_policy
+    from gateway.session_policy import policy_for_source
     execution = api_execution.get()
     settings = execution["settings"] if execution is not None else {}
     if settings.get("withhold_saved_memory") is True:  # the gateway in front decided, by its own setting
         return True
     if not privacy_setting_on("private_memory"):
         return False
-    policy = active_policy()
-    if settings.get("room_dispatch") is not None or (policy is not None and policy.source == "bot_room"):
+    if settings.get("room_dispatch") is not None:
+        return True
+    policy = policy_for_source(runner, source)  # not ``active_policy``: a proxied turn never enters its scope
+    if policy is not None and policy.source in ("bot_room", "a2a"):
         return True
     if str(source.user_id or "").startswith("system:"):
         return not known_owner_chat(runner, source.platform.value, source.chat_id)
@@ -93,8 +96,8 @@ def known_owner_chat(runner: Any, platform: str, chat_id: Any, person: Optional[
         named = [copy.copy(source) for source in own]
         for source in named:
             source.user_id = person
-    # A platform that names no sender in a direct chat leaves only such sessions.
-    named = named or [source for source in own if not source.user_id]
+    # Nobody to go by: without an admin list every direct chat is an owner's, with one these are not.
+    named = named or own
     return bool(named) and all(runner._is_private_owner_chat(source) for source in named)
 
 

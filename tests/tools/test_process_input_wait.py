@@ -120,6 +120,29 @@ def test_answered_or_finished_notice_is_not_delivered(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("posix")
+def test_refused_answer_leaves_the_notice_standing(tmp_path, monkeypatch):
+    """Text the stdin command check refuses never reaches the process, so the prompt is still
+    unanswered: the queued notice stays deliverable until an answer actually gets through."""
+    from agent.completion_notices.rendering import should_surface_notification
+
+    registry = _pty_registry(monkeypatch)
+    session = registry.spawn_local("printf 'Continue? [y/N] '; read a; echo got:$a",
+                                   cwd=str(tmp_path), use_pty=True)
+    session.notify_on_complete = True
+    assert _wait_until(lambda: _input_waits(list(registry.completion_queue.queue)), timeout=10)
+    [queued] = _input_waits(list(registry.completion_queue.queue))
+    refused = registry.submit_stdin(session.id, "rm -rf /")  # refused whatever the approval settings
+    assert refused["status"] == "blocked", refused
+    assert should_surface_notification(queued)  # nothing was typed: still waiting
+    assert registry.submit_stdin(session.id, "y")["status"] == "ok"
+    assert not should_surface_notification(queued)
+    assert _finished(registry, session)
+    delivered = [e for e, _t in registry.drain_notifications()]
+    assert [e["type"] for e in delivered] == ["completion"], delivered
+    assert "got:y" in delivered[0]["output"]
+
+
+@pytest.mark.platforms("posix")
 def test_timer_start_failure_never_runs_the_command_twice(tmp_path, monkeypatch):
     """The shared timer is started before the PTY command: if no thread can start, the pipe fallback
     is the only copy that runs."""

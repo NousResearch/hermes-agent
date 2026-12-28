@@ -80,7 +80,7 @@ def _make_agent(
         _is_using_custom_context_engine=False,
         _ephemeral_system_prompt=None,
         _prompt_builder_snapshot=None,
-        commit_memory_session=lambda *_a, **_kw: None,
+        flush_memory_session=lambda *_a, **_kw: None,
         _db_message_count=0,
         _last_flushed_message_count=0,
     )

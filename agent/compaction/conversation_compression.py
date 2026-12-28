@@ -1116,18 +1116,6 @@ _ATTEMPT_TELEMETRY_FIELDS = (
 )
 
 
-@contextlib.contextmanager
-def _hold_attempt_telemetry(compressor: Any):
-    """Restore the live attempt's telemetry after a call that may reset it (the memory flush)."""
-    held = tuple(getattr(compressor, name, None) for name in _ATTEMPT_TELEMETRY_FIELDS)
-    try:
-        yield
-    finally:
-        for name, value in zip(_ATTEMPT_TELEMETRY_FIELDS, held):
-            with contextlib.suppress(Exception):
-                setattr(compressor, name, value)
-
-
 def _commit_compaction(
     agent: Any, messages: list, compressed: list, *, lease: _CompressionLease,
     new_system_prompt: str, tail_tagged_ids: set[int],
@@ -1149,10 +1137,9 @@ def _commit_compaction(
         try:
             original_messages = messages_before_compression if messages_before_compression is not None else messages
             # Publish memory only after every refusal gate, from the immutable pre-compression snapshot.
-            # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
-            # still needs (#118580), so hold it across the call.
-            with _hold_attempt_telemetry(agent.context_compressor):
-                agent.commit_memory_session(original_messages)
+            # The session continues on the same id, so this is a memory flush, never the engine's
+            # session end: that reset would erase the guard latches and attempt telemetry (#175334).
+            agent.flush_memory_session(original_messages)
             from agent.compaction.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
             # In-place compaction: same session_id; soft-archive old turns (active=0, still

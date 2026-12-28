@@ -9,6 +9,13 @@ from agent.turn_api_request import deferred_request_fits
 from run_agent import AIAgent
 from tests.agent.test_413_compression import _mock_response, _new_test_agent
 
+
+@pytest.fixture(autouse=True)
+def _no_wait_left(monkeypatch):
+    """What a turn returns once it may not wait for the holder any more."""
+    monkeypatch.setattr("agent.compaction.turn.deferral._MAX_WAITS", 0)
+
+
 _USER = [{"role": "user", "content": "small question"}]
 
 

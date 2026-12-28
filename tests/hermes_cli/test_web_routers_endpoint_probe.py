@@ -316,3 +316,33 @@ def test_root_spa_html_falls_through_to_v1_models(route, monkeypatch):
     assert seen == ["http://127.0.0.1:12168/models", "http://127.0.0.1:12168/v1/models"]
     assert data["ok"] is True and data["models"] == ["gemini-3.8-flash"]
     assert data["resolved_base_url"] == "http://127.0.0.1:12168/v1"
+
+
+@pytest.mark.parametrize("alternate", [401, 403, 405, 500, None], ids=lambda s: str(s or "unreachable"))
+@pytest.mark.parametrize("body, requests", [("OK", 2), ("<html></html>", 2), ({"data": []}, 1)], ids=["text", "html", "empty_list"])
+def test_onboarding_keeps_a_reachable_url_when_only_the_alternate_path_fails(body, requests, alternate, monkeypatch):
+    """Onboarding checks that the server answers and then asks for a model name, so an error from the
+    path the user did not type must not reject the URL they did. A listless JSON answer needs no second try."""
+    import httpx
+
+    import hermes_cli.web_routers.config_env as mod
+    from hermes_cli.web_models import EnvVarUpdate
+
+    seen = []
+
+    def answer(request):
+        seen.append(request.url.path)
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=body) if isinstance(body, dict) else httpx.Response(200, text=body)
+        if alternate is None:
+            raise httpx.ConnectTimeout("hung", request=request)
+        return httpx.Response(alternate, json={"error": "no"})
+
+    monkeypatch.setattr(mod, "_endpoint_probe_client",
+                        lambda url, timeout: httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    monkeypatch.setattr(mod, "_require_token", lambda request: None)
+    data = asyncio.run(mod.validate_provider_credential(
+        EnvVarUpdate(key="OPENAI_BASE_URL", value="http://127.0.0.1:8080/v1", api_key=""), request=None))  # type: ignore[arg-type]
+
+    assert (data["ok"], data["models"], data["resolved_base_url"]) == (True, [], "http://127.0.0.1:8080/v1")
+    assert len(seen) == requests

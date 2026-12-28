@@ -21,8 +21,8 @@ from typing import Any, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
-    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
-    is_user_decline, tool_may_have_side_effect)
+    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal,
+    is_policy_stop, is_rate_limited, is_user_decline, tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
@@ -472,7 +472,9 @@ class ToolCallGuardrailController:
                 return self._decide("halt", "same_tool_failure_halt", tool_name, same_count, signature)
             if warnings and not throttled and exact_count >= self.config.exact_failure_warn_after:
                 return self._decide("warn", "repeated_exact_failure_warning", tool_name, exact_count, signature)
-            if warnings and same_count >= self.config.same_tool_failure_warn_after:
+            # The approval policy's stop (``is_policy_stop``) already told the model to stop trying
+            # variations; the recovery hint below would tell it to try them. Other failures keep it.
+            if warnings and same_count >= self.config.same_tool_failure_warn_after and not is_policy_stop(result):
                 return self._decide(
                     "warn", "same_tool_failure_warning", tool_name, same_count, signature,
                     message=_tool_failure_recovery_hint(tool_name, same_count),

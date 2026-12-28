@@ -998,7 +998,23 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         summary = elide(summary, _FALLBACK_SUMMARY_MAX_CHARS)
         # Re-inject AFTER the size cap: markers live at the end, where truncation cuts.
         summary = _reinject_pruned_skill_markers(summary, _pruned_names)
-        return self._augment_summary_lean(summary, turns_to_summarize)
+        return self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
+
+    # The in-flight user row compress() restates after this summary, bound only while compress() writes
+    # it. The deterministic task-snapshot and verbatim-user sections skip that row: the restatement right
+    # after the summary is its copy, so quoting it here as well would repeat it on every compaction.
+    _restated_inflight_row: Optional[dict[str, Any]] = None
+
+    def _section_turns(self, turns_to_summarize: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """*turns_to_summarize* without the row :attr:`_restated_inflight_row` names (its last equal copy)."""
+        restated = self._restated_inflight_row
+        if restated is None:
+            return turns_to_summarize
+        for idx in range(len(turns_to_summarize) - 1, -1, -1):
+            row = turns_to_summarize[idx]
+            if row is restated or (isinstance(row, dict) and row.get("role") == "user" and row == restated):
+                return [*turns_to_summarize[:idx], *turns_to_summarize[idx + 1:]]
+        return turns_to_summarize
 
     # Tool names the session's model can call, when the host knows them; ``None`` (unknown) keeps every
     # ``session_search`` recovery pointer. A pointer to a tool the model does not have sends it to a dead call.
@@ -1255,9 +1271,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = elide(summary, summary_output_cap(summary_budget))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             # Ground the snapshot first: it replaces that whole section, so a marker deduped into it would be lost.
-            summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
+            summary = self._ground_historical_task_snapshot(
+                summary, [m for m in self._section_turns(turns_to_summarize) if not is_before_summary(m)])
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._augment_summary_lean(summary, turns_to_summarize)
+            summary = self._augment_summary_lean(summary, self._section_turns(turns_to_summarize))
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
             # the fallback already advanced _previous_summary and owns the cooldown/error fields. The

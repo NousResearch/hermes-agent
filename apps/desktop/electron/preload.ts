@@ -446,6 +446,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   notifySupported: () => ipcRenderer.invoke('hermes:notify:supported'),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
+  gatewayConnected: () => ipcRenderer.send('hermes:gateway:connected'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
   readWindowBelow: () => ipcRenderer.invoke('hermes:window:readBelow'),
   readFileDataUrl: (filePath, mode) => ipcRenderer.invoke('hermes:readFileDataUrl', filePath, mode),

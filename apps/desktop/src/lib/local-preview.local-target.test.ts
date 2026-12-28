@@ -8,8 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // mode keeps the fabricated fallback the gateway read resolves later.
 
 const { isDesktopFsRemoteMode, resolveAgentHostPath } = vi.hoisted(() => ({
-  isDesktopFsRemoteMode: vi.fn(() => false),
-  resolveAgentHostPath: vi.fn(async (): Promise<null | string> => null)
+  isDesktopFsRemoteMode: vi.fn((_scope?: unknown) => false),
+  resolveAgentHostPath: vi.fn(async (_path?: string): Promise<null | string> => null)
 }))
 
 vi.mock('@/lib/agent-path', () => ({ resolveAgentHostPath }))
@@ -91,6 +91,18 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
       source: '/workspace/report.md'
     })
     expect(resolveAgentHostPath).toHaveBeenCalledWith('/workspace/report.md', { sessionId: 'sess-1' })
+
+    // A line link names no file as written; edits must be saved to the file, not to `report.md:42`.
+    resolveAgentHostPath.mockImplementation(async (path?: string) =>
+      path === '/workspace/report.md' ? hostTarget.path : null
+    )
+    await expect(
+      normalizeOrLocalPreviewTarget('/workspace/report.md:42', null, { sessionId: 'sess-1' })
+    ).resolves.toMatchObject({
+      agentFile: { path: '/workspace/report.md' },
+      path: hostTarget.path,
+      source: '/workspace/report.md:42'
+    })
   })
 
   it('treats a null main-process result as authoritative in local mode', async () => {
@@ -114,5 +126,13 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
 
     expect(fabricated?.kind).toBe('file')
     expect(fabricated?.path).toBe('/srv/reports')
+  })
+
+  it("drops a line number before asking another machine's gateway from a local window", async () => {
+    isDesktopFsRemoteMode.mockImplementation((scope?: unknown) => Boolean(scope))
+
+    const target = await normalizeOrLocalPreviewTarget('src/orders.py:42', '/srv/app', { sessionId: 'remote-chat' })
+
+    expect(target?.path).toBe('/srv/app/src/orders.py')
   })
 })

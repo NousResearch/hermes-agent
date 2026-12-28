@@ -436,6 +436,7 @@ class CLISessionMixin:
     def show_history(self):
         """Display conversation history."""
         from cli import _cli_visible_print
+        from hermes_cli.cli_agent_setup_mixin import _user_row_text
         if not self.conversation_history:
             if not self._show_recent_sessions(reason="history"):
                 _cli_visible_print(t("cli.session.history_empty"))
@@ -478,10 +479,12 @@ class CLISessionMixin:
                 continue
             if role not in {"user", "assistant"}:
                 continue
+            content = _user_row_text(msg) if role == "user" else msg.get("content")
+            if role == "user" and content is None:
+                continue  # a row only the model reads
             flush_tool_summary()
             visible_index += 1
 
-            content = msg.get("content")
             content_text = "" if content is None else str(content)
             preview = content_text[:preview_limit]
             suffix = "..." if len(content_text) > preview_limit else ""

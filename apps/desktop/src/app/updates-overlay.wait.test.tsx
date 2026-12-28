@@ -93,6 +93,27 @@ describe('UpdatesOverlay backend active-work wait UX (HADESK-425)', () => {
     $updateOverlayOpen.set(false)
   })
 
+  it.each([
+    [{ kind: 'api' }, 'API-Anfrage'],
+    [{ kind: 'deferred' }, 'Arbeit aus einer früheren Antwort'],
+    [{ kind: 'mutation', work_id: 'Task-7' }, 'Änderung an einem Chat'],
+    [{ kind: 'notice', work_id: 'd1' }, 'Subagent-Ergebnis zur Zustellung'],
+    [{ kind: 'side_agent', work_id: 'side-agent-bg_1a2b3c' }, 'Hintergrund-Prompt 1a2b3c'],
+    [{ kind: 'side_agent', work_id: 'side-agent-btw_4d5e6f' }, 'Nebenfrage 4d5e6f'],
+    [{ kind: 'side_agent', work_id: 'side-agent-preview_7a8b9c' }, 'Vorschau-Neustart 7a8b9c'],
+    [{ kind: 'side_agent', work_id: 'side-agent-new_1' }, 'Aktive Aufgabe'],
+    [{ kind: 'something_new' }, 'Aktive Aufgabe']
+  ])('says in the user\'s language what kind of work has no name of its own: %j', async (unit, label) => {
+    getUpdateActiveWorkMock.mockResolvedValue({ active_work: [unit], count: 1 })
+    render(
+      <I18nProvider configClient={null} initialLocale="de">
+        <UpdatesOverlay />
+      </I18nProvider>
+    )
+
+    expect(await screen.findByText(label)).toBeTruthy()
+  })
+
   it.each([false, true] as const)(
     'shows pre-flight active tasks and Update when idle (portal=%s)',
     async portal => {

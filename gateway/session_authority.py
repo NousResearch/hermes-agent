@@ -32,6 +32,7 @@ from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
 from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
+from gateway.session_worker_return import clear_worker_returned, spare_finished_agent, worker_returned
 from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
 from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
@@ -229,7 +230,7 @@ class SessionAuthority:
         # Ids taken (``take_admission_raw``) while some admission write may still publish its entry:
         # that late publication is dropped. Emptied whenever no publication is in flight.
         self._raw_lock, self._raw_publishing, self._raw_taken = threading.Lock(), 0, set()
-        self.pending_results = {}
+        self.pending_results, self._worker_returned = {}, {}  # latter: session_worker_return's marks
         # Replies of recovered no-waiter turns, sent only once their terminal outcome commits.
         self.pending_deliveries = {}
         # Stops accepted for a running generation whose agent does not exist yet
@@ -1374,6 +1375,7 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                    parent, agent = spare_finished_agent(self, ref.session_id, generation, agent)
                 # Read here: once the lock is released the turn's adoption may consume both latches.
                 stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
@@ -1422,16 +1424,13 @@ class SessionAuthority:
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
     def _execution_returned(self, ref, generation):
-        """This generation's claim has stored its result (``pending_results``, kept until settlement
-        commits), adopted or not: a Stop or steer has no live turn to reach, and the route's agent may
-        already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
-        awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
+        """This generation's claim has stored its result (``pending_results``, kept until settlement commits),
+        adopted or not: a Stop or steer has no live turn to reach, and the route's agent may already be the
+        NEXT turn's (own-agent runs install it before their claim). A turn cancelled or failed mid-worker
         stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
-        live = self.sessions[ref.session_id]
-        execution = live.event_stream.execution
-        return live.returned_generation == generation or (
-            execution.get('execution_generation') == generation
-            and execution.get('admission_id') in self.pending_results)
+        execution = (live := self.sessions[ref.session_id]).event_stream.execution
+        stored = execution.get('execution_generation') == generation and execution.get('admission_id') in self.pending_results
+        return live.returned_generation == generation or stored
 
     def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
@@ -1441,7 +1440,7 @@ class SessionAuthority:
         ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
         a returned one: its agent is done and the route's may be the next turn's (``(None, False)``).
         So is one whose loop ended and is only settling its job card (``cronjob_turn_proposals.finish``)."""
-        if self._execution_returned(ref, generation):
+        if self._execution_returned(ref, generation) or worker_returned(self, ref.session_id, generation):
             return None, False
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace
@@ -1468,6 +1467,7 @@ class SessionAuthority:
         # The turn's executor thread runs this; the stream lock orders it against session.steer's latch.
         with live.event_stream.lock if live is not None else contextlib.nullcontext():
             self.adopted[session_id] = (generation, agent)
+            clear_worker_returned(self, session_id, generation)  # a follow-up's agent: work again under this claim
             if getattr(agent, '_job_card_settling', False) is True:
                 agent._job_card_settling = False  # the cached agent's previous turn
             clear = getattr(agent, 'clear_interrupt', None)

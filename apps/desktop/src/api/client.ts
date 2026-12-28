@@ -97,6 +97,7 @@ const ATTACH_REQUIRED = new Set([
   'session.rewind',
   'prompt.steer_queued',
   'prompt.replace_queued',
+  'prompt.send_queued_next',
   'prompt.resume_queue',
   'file.attach',
   'image.attach_bytes',

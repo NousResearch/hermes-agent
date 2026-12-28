@@ -1,7 +1,9 @@
-"""Steer and Edit of a still-queued admission: ``prompt.steer_queued`` / ``prompt.replace_queued``.
+"""Steer, Edit and Send next of a still-queued admission: ``prompt.steer_queued`` /
+``prompt.replace_queued`` / ``prompt.send_queued_next``.
 
-Both consume the queued row inside one owner write transaction, so it can never also run as its own
-queued turn, and a retry replays the recorded outcome. There is no reorder verb: one FIFO per session.
+The first two consume the queued row inside one owner write transaction, so it can never also run as its
+own queued turn, and a retry replays the recorded outcome. Send next keeps the row and gives it the
+priority an interrupting submit has (``intent='redirect'``): it runs next, alone, before the FIFO.
 
 A steer is a TRANSFER to the running claim, not an outcome: the row goes queued -> terminal
 ``steering`` bound to the claim's generation, and settles with that claim (``steered`` once the claim
@@ -16,6 +18,7 @@ from dataclasses import asdict
 from functools import partial
 
 from gateway.session_contract import SessionRef
+from gateway.session_operator import is_viewer_input
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import QueuedReplacement, steer_replayed, SteerTransfers
 from persistence.authority.vocabulary import STEERING
@@ -39,6 +42,7 @@ def handlers(connection):
     return {'prompt.steer_queued': partial(steer_queued, connection),
             'prompt.recheck_detached_hold': partial(recheck_held_turn, connection),
             'prompt.replace_queued': partial(replace_queued, connection),
+            'prompt.send_queued_next': partial(send_queued_next, connection),
             'prompt.resume_queue': partial(resume_queue, connection)}
 
 
@@ -68,15 +72,22 @@ def _interactive(authority, session_id):
 def queued_controls(authority, row):
     """The queued-row verbs this owner serves for ``row``: a client shows only these (an older owner
     lists none, so its clients show none)."""
-    payload = row.get('payload') or {}
+    if row.get('status') != 'queued' or not _interactive(authority, row['target_session_id']):
+        return []
+    # A viewer's own input can run next as the whole turn it is (attachments, quote, command); a
+    # producer's row waits its place.
+    return _text_controls(row.get('payload') or {}) + (['send_next'] if is_viewer_input(row) else [])
+
+
+def _text_controls(payload):
+    """``steer`` / ``replace`` for a payload that is plain text and its presentation."""
     text = payload.get('text')
     # Desktop sends its batch-clarification preference with plain input. Other per-turn
     # fields (model override, API text, author) must still travel as a whole turn.
     cli = payload.get('cli_turn_v1', {})
-    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY - {'cli_turn_v1'}
+    if (set(payload) - _TEXT_ONLY - {'cli_turn_v1'}
             or cli not in ({}, {'clarify_batch': True}) or not isinstance(text, str) or not text.strip()
-            or (payload.get('display_v1') or {}).get('kind') == 'hidden'
-            or not _interactive(authority, row['target_session_id'])):
+            or (payload.get('display_v1') or {}).get('kind') == 'hidden'):
         return []
     # A quoted row cannot be steered as plain text: the transfer carries no display metadata, so the
     # quote (and the reply header the eventual turn persists) would be dropped. Editing it preserves.
@@ -336,6 +347,38 @@ def publish_transfers(authority, ref, generation):
             authority._settle_cancelled(ref, admission_id,
                                         outcome='steered' if row.outcome == 'steered' else 'cancelled')
     authority._publish_pending(ref)  # an undelivered transfer is queued again
+
+
+async def send_queued_next(connection, ref, params):
+    """Run the queued admission next, alone: it goes ahead of the FIFO and the turn running now is
+    interrupted, as an interrupting submit does. It is a person's input, so it also resumes a queue
+    their Stop held. A row the drain already started is where it was asked to be: its receipt answers."""
+    from gateway.session_authority import admission_row
+    from gateway.session_busy_controls import resume_and_interrupt
+    from gateway.session_runtime_workers import tracked_write
+    authority, admission_id = connection.authority, params['admission_id']
+    authority.authorize(connection.actor, ref, 'session:control')
+    live = authority.sessions[ref.session_id]
+    # Read before any wait: a later Stop outranks this, and only the turn running now is interrupted.
+    stops, running = live.hold_stops, live.event_stream.execution.get('admission_id')
+    receipt, row = await _queued(connection, ref, admission_id)
+    if receipt.status == 'started':
+        return asdict(receipt)
+    if receipt.status != 'queued':
+        raise AuthorityRefusal('admission_started')
+    if 'send_next' not in queued_controls(authority, row):
+        raise AuthorityRefusal('unsupported_control')
+
+    async def sent(result):
+        committed, kept = result
+        await resume_and_interrupt(authority, connection.actor, ref, running, stops=stops, kept=kept)
+        authority._publish_pending(ref)
+        authority._schedule(ref)
+        return committed
+    committed = await tracked_write(authority, partial(
+        authority_persistence(authority).admissions.send_next, epoch=authority.epoch, admission_id=admission_id),
+        then=sent, ordered=True)
+    return asdict(authority._receipt(admission_row(committed)))
 
 
 async def replace_queued(connection, ref, params):

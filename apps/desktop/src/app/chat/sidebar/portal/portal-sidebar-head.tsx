@@ -8,14 +8,13 @@ import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Search } from '@/lib/icons'
-import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
+import { $hasUnreadChats, markAllChatsRead } from '@/store/mark-all-read'
 import { $portalSidebarStyle, isCondensedSidebarStyle } from '@/store/portal-sidebar-style'
 import { $remoteLaunchActive } from '@/store/remote-launch'
-import { $gatewayState, $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
-import { $unreadFinishedMarkers, ackAllSessionsRead } from '@/store/session-unread'
+import { $gatewayState } from '@/store/session'
 
 import { PortalFilterMenu, usePortalFilterCustomized } from './portal-filter-menu'
 
@@ -78,11 +77,7 @@ function useFilterInHeader(searchOpen: boolean): boolean {
 export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   const { t } = useI18n()
   const filterInHeader = useFilterInHeader(search.open)
-  const hasUnreadFinished = useStoreSelector($unreadFinishedSessionIds, ids => ids.length > 0)
-  const hasPersistedMarkers = useStoreSelector($unreadFinishedMarkers, markers =>
-    Object.values(markers).some(ids => ids.length > 0)
-  )
-  const hasUnread = hasUnreadFinished || hasPersistedMarkers
+  const hasUnread = useStore($hasUnreadChats)
   const gatewayState = useStore($gatewayState)
   const remoteLaunchActive = useStore($remoteLaunchActive)
   const showConnecting = gatewayState !== 'open' && remoteLaunchActive
@@ -108,10 +103,7 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
             <Button
               aria-label={t.sidebar.markAllRead}
               className="portal-sidebar-search-toggle"
-              onClick={() => {
-                markAllSessionsRead()
-                ackAllSessionsRead({ includeUnloadedProfiles: true })
-              }}
+              onClick={() => void markAllChatsRead({ includeUnloadedProfiles: true })}
               size="icon"
               variant="ghost"
             >

@@ -7,7 +7,7 @@ import type { HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import * as Gateway from '@/store/gateway'
 import { _resetInboxForTests } from '@/store/inbox'
-import { $profiles } from '@/store/profile'
+import { $profiles, $showAllProfiles } from '@/store/profile'
 import {
   $connection,
   $sessionResumeRequest,
@@ -15,6 +15,7 @@ import {
   getSessionOwnerHint
 } from '@/store/session'
 import { requestForSessionProfile } from '@/store/session-request-router'
+import { $sessionTiles } from '@/store/session-states'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
 import type { ProfileInfo } from '@/types/hermes'
@@ -150,6 +151,37 @@ it('opens a result on its own agent and pins that route for resume and replies',
   } finally {
     forgetSessionOwnerHintsForSession(id)
     $sessionResumeRequest.set(null)
+    $profiles.set([])
+    $connection.set(null)
+  }
+})
+
+it("classic All Profiles leaves another agent's open tab alone when its same-id result is clicked", async () => {
+  const id = 'twin-run'
+  const ownerRoute = { connectionId: 'local', profile: 'alpha' }
+  $connection.set({ connectionId: 'local', mode: 'local' } as HermesConnection)
+  $profiles.set([{ name: 'alpha' }, { name: 'work', display_name: 'Research' }] as ProfileInfo[])
+  $showAllProfiles.set(true)
+  $sessionTiles.set([{ ownerRoute, runtimeId: 'alpha-runtime', storedSessionId: id, workspaceMode: 'sessions' }])
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+  vi.mocked(Gateway.requestGatewayForAgent).mockImplementation(async (_, profile) => ({
+    items:
+      profile === 'work'
+        ? [{ delivered_at: 10, job_id: 'job', job_name: 'Digest', preview: '', running: false, session_id: id, unread: true }]
+        : [],
+    unread_count: profile === 'work' ? 1 : 0
+  }))
+  try {
+    await renderInbox(false)
+    fireEvent.click(screen.getByRole('button', { name: /Research/ }))
+
+    expect($sessionTiles.get()).toMatchObject([{ ownerRoute, runtimeId: 'alpha-runtime' }])
+    expect(vi.mocked(Gateway.requestGatewayForAgent).mock.calls.map(call => call[2])).not.toContain('inbox.read')
+    expect($sessionResumeRequest.get()).toBeNull()
+    expect(screen.getByLabelText('path').textContent).toBe('/inbox')
+  } finally {
+    $sessionTiles.set([])
+    $showAllProfiles.set(false)
     $profiles.set([])
     $connection.set(null)
   }

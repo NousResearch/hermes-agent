@@ -318,7 +318,8 @@ async function fetchOnce(start: InboxScope, profiles: string[]): Promise<void> {
     recordIaAction('ia.first_result.proactive', 'state')
   }
 
-  announce(fresh.filter(item => item.unread))
+  // Early results are clickable before a slow sibling answers: ask the live page, not the fetched copy.
+  announce(fresh.filter(item => pages.get(item.profile)?.items.some(row => row.key === item.key && row.unread)))
   publish(failed, missingMethod && !failed)
 }
 

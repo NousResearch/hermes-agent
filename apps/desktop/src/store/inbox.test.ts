@@ -212,6 +212,27 @@ describe('inbox store', () => {
     expect(notify).not.toHaveBeenCalled()
   })
 
+  it('announces no early result the user read while a slower owner was still answering', async () => {
+    setProfiles('default', 'work')
+    requestGatewayForAgent.mockResolvedValue({ items: [], unread_count: 0 })
+    await refreshInbox()
+
+    let release!: () => void
+    requestGatewayForAgent.mockImplementation((_, profile, method) =>
+      method === 'inbox.list' && profile === 'work'
+        ? new Promise(resolve => (release = () => resolve({ items: [], unread_count: 0 })))
+        : Promise.resolve({ items: [item('seen'), item('waiting')], unread_count: 2 })
+    )
+    const pending = refreshInbox()
+    await vi.waitFor(() => expect($inboxItems.get()).toHaveLength(2))
+    await markInboxItemRead($inboxItems.get().find(row => row.session_id === 'seen')!)
+    release()
+    await pending
+
+    expect(notify.mock.calls.map(([alert]) => alert.title)).toEqual(['Job waiting'])
+    expect(dispatchNativeNotification.mock.calls.map(([alert]) => alert.title)).toEqual(['Job waiting'])
+  })
+
   it('notifies only for unread runs that finish after the first list (the baseline)', async () => {
     // Launch: two unread results already waiting, one run still going.
     serveList([item('a'), item('b'), item('c', { running: true })])

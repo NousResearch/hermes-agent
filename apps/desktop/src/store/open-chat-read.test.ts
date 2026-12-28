@@ -8,15 +8,24 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
 
-const patch = vi.fn((_id: string, _unread: boolean) => Promise.resolve({ ok: true }))
+const patch = vi.fn((_id: string, _unread: boolean, _owner?: unknown) => Promise.resolve({ ok: true }))
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  setSessionUnreadRemote: (id: string, unread: boolean) => patch(id, unread)
+  setSessionUnreadRemote: (id: string, unread: boolean, owner?: unknown) => patch(id, unread, owner)
 }))
 
 import { watchOpenChatRead } from './open-chat-read'
-import { $messagingSessions, $selectedStoredSessionId, $sessions, setSelectedStoredSessionId, setSessions } from './session'
+import {
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  $sessions,
+  _resetSessionOwnerHintsForTests,
+  requestSessionResume,
+  setSelectedStoredSessionId,
+  setSessions
+} from './session'
 import { $sessionTiles, clearAllSessionStates } from './session-states'
 import { $unreadWriteGuard, markSessionUnread } from './session-unread-remote'
 
@@ -45,6 +54,8 @@ describe('the chat on screen stays read for the other devices', () => {
     $sessions.set([])
     $messagingSessions.set([])
     $selectedStoredSessionId.set(null)
+    $sessionResumeRequest.set(null)
+    _resetSessionOwnerHintsForTests({ storage: true })
     $unreadWriteGuard.set(new Map())
     patch.mockReset()
     patch.mockResolvedValue({ ok: true })
@@ -117,6 +128,45 @@ describe('the chat on screen stays read for the other devices', () => {
     front('workspace', tile)
     front(tile, tile)
     expect(writes()).toEqual([false])
+  })
+
+  it("reads only the opened agent's chat in main when another agent's shares its id", () => {
+    const alpha = { connectionId: 'local', profile: 'alpha' }
+    const work = { connectionId: 'local', profile: 'work' }
+    const twins = () =>
+      [alpha, work].map(owner =>
+        row({ connection_id: owner.connectionId, last_read_at: 0, profile: owner.profile, unread: true })
+      )
+    const owners = () => patch.mock.calls.map(([, , owner]) => owner)
+
+    // Main has no tab to name the owner, and alpha is listed first.
+    setSessions(twins())
+    requestSessionResume(id, work)
+    setSelectedStoredSessionId(id)
+    expect(owners()).toEqual([work])
+
+    // Back to it with no request of its own: the recorded route still names work.
+    setSelectedStoredSessionId(null)
+    requestSessionResume('another-chat')
+    $unreadWriteGuard.set(new Map())
+    setSessions(twins())
+    setSelectedStoredSessionId(id)
+    expect(owners()).toEqual([work, work])
+
+    // Both routes are recorded now: the click decides.
+    setSelectedStoredSessionId(null)
+    $unreadWriteGuard.set(new Map())
+    setSessions(twins())
+    requestSessionResume(id, alpha)
+    setSelectedStoredSessionId(id)
+    expect(owners()).toEqual([work, work, alpha])
+  })
+
+  it('still reads a chat of another agent that names no owner, before its gateway is in front', () => {
+    setSessions([row({ last_read_at: 0, profile: 'work', unread: true })])
+    requestSessionResume(id)
+    setSelectedStoredSessionId(id)
+    expect(patch.mock.calls).toEqual([[id, false, 'work']])
   })
 
   it('keeps a chat marked unread by hand unread until it is opened again', async () => {

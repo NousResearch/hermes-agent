@@ -14,7 +14,7 @@ import { mainChatShowing, visibleChatStores } from './presence-view'
 import { $cronSessions, $messagingSessions, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { $workingSessionIds } from './session-states'
-import { isFocusedChat, isOwnedByFocusedTile } from './session-unread'
+import { isFocusedChat, isOwnedByOpenedChat } from './session-unread'
 import { $listedRows, clearUnreadOnOpen, holdOpenReads, keepOpenChatRead } from './session-unread-remote'
 import { isBrowserWindow, isHudWindow, isSecondaryWindow } from './windows'
 
@@ -52,7 +52,7 @@ function readChatsInView(): void {
     }
 
     if (showing) {
-      void clearUnreadOnOpen(id, row => isOwnedByFocusedTile(row, id))
+      void clearUnreadOnOpen(id, row => isOwnedByOpenedChat(row, id))
     }
   }
 

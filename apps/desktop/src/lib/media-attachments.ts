@@ -12,7 +12,7 @@ export type MediaAttachmentKind = 'audio' | 'video'
 /** Picker filter extensions for the audio/video entry. */
 export const MEDIA_PICKER_EXTENSIONS: readonly string[] = [...AUDIO_EXTENSIONS, ...VIDEO_EXTENSIONS]
 
-// Pathless clips have to be buffered in full. Match /api/chat/media-upload (CHAT_MEDIA_MAX_BYTES).
+// Pathless media files have to be buffered in full. Match /api/chat/media-upload (CHAT_MEDIA_MAX_BYTES).
 const MEDIA_BUFFER_MAX_BYTES = 64 * 1024 * 1024
 
 const CLIP_MIME_EXTENSIONS = new Map([
@@ -27,15 +27,25 @@ const CLIP_MIME_EXTENSIONS = new Map([
   ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'], ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
 ])
 
-/** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
-export function bufferedClip(file: File): { extension: string; filename: string } {
+export function checkMediaBufferSize(file: File, kind: 'clip' | 'file'): void {
   if (!file.size) {
-    throw new Error('The clip is empty.')
+    throw new Error(`The ${kind} is empty.`)
   }
 
   if (file.size > MEDIA_BUFFER_MAX_BYTES) {
-    throw new Error(`The clip exceeds the ${MEDIA_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
+    throw new Error(`The ${kind} exceeds the ${MEDIA_BUFFER_MAX_BYTES / (1024 * 1024)} MiB attachment limit.`)
   }
+}
+
+export function midiFileExtension(file: File): string | null {
+  const ext = extensionOf(file.name)
+
+  return ext === 'mid' || ext === 'midi' ? `.${ext}` : null
+}
+
+/** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
+export function bufferedClip(file: File): { extension: string; filename: string } {
+  checkMediaBufferSize(file, 'clip')
 
   if (mediaAttachmentKind(file.name)) {
     return { extension: `.${extensionOf(file.name)}`, filename: file.name }
@@ -64,15 +74,17 @@ export function mediaAttachmentKind(path: string): MediaAttachmentKind | null {
   return AUDIO_EXTENSIONS.includes(ext) ? 'audio' : VIDEO_EXTENSIONS.includes(ext) ? 'video' : null
 }
 
-/** A dropped or pasted File that is a clip, by name first, then by supported clip MIME. Never a folder.
- * Non-PCM audio/video MIME types like `audio/midi` or `audio/x-mpegurl` return null so they fall
- * through to regular `file.attach` (`@file:`) instead of being rejected by clip staging. */
+/** Native clips need a supported path extension. Buffered clips can derive one from MIME. */
 export function droppedMediaKind(file: File, filePath: string, isDirectory?: boolean): MediaAttachmentKind | null {
   if (isDirectory) {
     return null
   }
 
-  const byName = mediaAttachmentKind(file.name) ?? mediaAttachmentKind(filePath)
+  if (filePath) {
+    return mediaAttachmentKind(filePath)
+  }
+
+  const byName = mediaAttachmentKind(file.name)
 
   if (byName) {
     return byName

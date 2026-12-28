@@ -9,7 +9,15 @@ import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
-import { bufferedClip, droppedMediaKind, isGatewayStagedKind, type MediaAttachmentKind, mediaAttachmentKind } from '@/lib/media-attachments'
+import {
+  bufferedClip,
+  checkMediaBufferSize,
+  droppedMediaKind,
+  isGatewayStagedKind,
+  type MediaAttachmentKind,
+  mediaAttachmentKind,
+  midiFileExtension
+} from '@/lib/media-attachments'
 import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import {
@@ -143,11 +151,23 @@ export async function stageDroppedFilePath(candidate: DroppedFile): Promise<stri
     throw new Error("Folders can't be attached by dropping them. Use Attach → Folder… instead.")
   }
 
-  if (!candidate.file || !window.hermesDesktop?.stageFileForAttach) {
+  const { file } = candidate
+  const desktop = window.hermesDesktop
+  if (!file || !desktop) {
     return ''
   }
 
-  return window.hermesDesktop.stageFileForAttach(candidate.file)
+  if (desktop.stageFileForAttach) {
+    return desktop.stageFileForAttach(file)
+  }
+
+  const extension = midiFileExtension(file)
+  if (!extension) {
+    return ''
+  }
+
+  checkMediaBufferSize(file, 'file')
+  return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), extension, file.name)
 }
 
 /** Stage a drop for the main composer's chips. A rejected stage keeps its
@@ -244,6 +264,11 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
   return result
 }
 
+/** Clipboard media includes files such as MIDI that cannot be staged as clips. */
+function isMediaFile(file: File): boolean {
+  return /^(audio|video)\//i.test(file.type) || Boolean(mediaAttachmentKind(file.name) || midiFileExtension(file))
+}
+
 function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPaths: Set<string>, urls: string[]) {
   const seenFiles = new Set<File>()
   const getPath = window.hermesDesktop?.getPathForFile
@@ -273,9 +298,9 @@ function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPa
     // (`<title>.url` on Windows, `.webloc` on macOS) with no on-disk path. It
     // is the same link `text/uri-list` already carries, so drop the stub and
     // let the URL become a chip instead of toasting "Could not attach X.url".
-    // An image or clip with bytes wins over the link to its own src.
+    // An image or media file with bytes wins over the link to its own src.
     if (!path && urls.length) {
-      if (isDroppedImage(file, path, isDirectory) || droppedMediaKind(file, path, isDirectory)) {
+      if (isDroppedImage(file, path, isDirectory) || (!isDirectory && isMediaFile(file))) {
         urls.length = 0
       } else {
         return
@@ -370,7 +395,7 @@ export function clipboardFileDrops(clipboard: DataTransfer): DroppedFile[] | nul
     return clipboard.getData('text') || clipboard.getData('text/html') ? null : []
   }
 
-  if (files.every(({ file, path }) => !path && file?.size === 0 && droppedMediaKind(file, path))) {
+  if (files.every(({ file, path }) => !path && file?.size === 0 && isMediaFile(file))) {
     return []
   }
 

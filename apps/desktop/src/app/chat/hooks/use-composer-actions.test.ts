@@ -17,6 +17,7 @@ import { LARGE_PASTE_MAX_BYTES } from '../composer/large-paste'
 
 import {
   attachmentPreviewDataUrl,
+  clipboardFileDrops,
   type DroppedFile,
   extractDroppedFiles,
   HERMES_PATHS_MIME,
@@ -208,6 +209,17 @@ describe('extractDroppedFiles', () => {
     expect(result).toEqual([{ path: '', url: 'https://example.com/wiki/agent?x=1' }])
     expect(partitionDroppedFiles(result).osDrops).toEqual([])
     expect(droppedFileInlineRefs(result, '/w')).toEqual(['@url:https://example.com/wiki/agent?x=1'])
+  })
+
+  it('keeps pasted MIDI bytes ahead of the source URL and rejects an empty clipboard file', () => {
+    const transfer = stubTransfer([{ path: 'song.mid', isDirectory: false }], '', 'https://example.com/song.mid')
+    stubBridge(transfer)
+    const file = transfer.files.item(0)!
+    Object.defineProperty(file, 'type', { value: 'audio/midi' })
+    expect(clipboardFileDrops(transfer)).toEqual([{ file, path: '' }])
+
+    Object.defineProperty(file, 'size', { value: 0 })
+    expect(clipboardFileDrops(transfer)).toEqual([])
   })
 
   it('keeps a path-less image dragged off a web page as an upload, not a link chip', () => {
@@ -431,6 +443,20 @@ describe('useComposerActions audio and video clips', () => {
 
     expect(inAppRefs).toEqual([])
     expect(osDrops).toEqual([song, movie])
+  })
+
+  it('stages a virtual Desktop MIDI file with its score extension when no native path is available', async () => {
+    const bytes = new Uint8Array([0x4d, 0x54, 0x68, 0x64])
+    const file = new File([bytes], 'song.MIDI', { type: 'audio/midi' })
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer })
+    const saveImageBuffer = vi.fn(async () => '/cache/song_abcd12.midi')
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer } })
+
+    await expect(stageDroppedFilePath({ file, path: '' })).resolves.toBe('/cache/song_abcd12.midi')
+    expect(saveImageBuffer).toHaveBeenCalledWith(bytes, '.midi', file.name)
+    Object.defineProperty(file, 'size', { value: 64 * 1024 * 1024 + 1 })
+    await expect(stageDroppedFilePath({ file, path: '' })).rejects.toThrow('64 MiB')
+    expect(saveImageBuffer).toHaveBeenCalledTimes(1)
   })
 
   it('saves a pathless Desktop clip with its media extension and never writes a late chip into another draft', async () => {

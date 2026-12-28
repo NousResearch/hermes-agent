@@ -7,7 +7,7 @@ function makeFile(name: string, type: string, size = 16): File {
 }
 
 describe('media-attachments', () => {
-  it('routes non-PCM audio MIME types such as MIDI to regular file attach instead of clip attach', () => {
+  it('routes MIDI and playlists to regular file attach instead of clip attach', () => {
     expect(droppedMediaKind(makeFile('song.mid', 'audio/midi'), '/work/song.mid')).toBeNull()
     expect(droppedMediaKind(makeFile('song.midi', 'audio/x-midi'), '/work/song.midi')).toBeNull()
     expect(droppedMediaKind(makeFile('song.mid', 'audio/sp-midi'), '')).toBeNull()
@@ -22,6 +22,13 @@ describe('media-attachments', () => {
     expect(droppedMediaKind(makeFile('clip', 'audio/ogg; codecs=opus'), '')).toBe('audio')
     expect(droppedMediaKind(makeFile('clip', 'video/mp4; codecs="avc1.42E01E"'), '')).toBe('video')
     expect(droppedMediaKind(makeFile('movie.mov', ''), '/work/movie.mov')).toBe('video')
+  })
+
+  it('uses the native path for clips that cannot be renamed at upload', () => {
+    const file = makeFile('take.mp2', 'audio/mpeg')
+    expect(droppedMediaKind(file, '/work/take.mp2')).toBeNull()
+    expect(droppedMediaKind(file, '')).toBe('audio')
+    expect(bufferedClip(file).filename).toBe('take.mp2.mp3')
   })
 
   it('never classifies directories as media clips', () => {

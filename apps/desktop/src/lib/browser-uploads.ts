@@ -159,7 +159,7 @@ async function stageBrowserFile(
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
-  if (droppedMediaKind(file, file.name)) {
+  if (droppedMediaKind(file, '')) {
     return stageBrowserMedia(bootstrap, file, profile, onStaged)
   }
 

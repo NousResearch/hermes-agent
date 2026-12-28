@@ -16,6 +16,7 @@ failover legitimately move the session off the env credential, and config
 
 import os
 import sys
+import threading
 from unittest.mock import MagicMock
 
 import pytest
@@ -278,6 +279,36 @@ class TestNamedCustomProviders:
         env["LONGCAT_API_KEY"] = "lc-fresh"
 
         assert agent._try_refresh_env_client_credentials() is False
+
+
+class TestAdoptionHoldsTheCredentialLock:
+    def test_another_thread_never_sees_the_new_key_beside_the_old_client(self, env):
+        """The prompt-cache keep-alive reads the key and client under the agent's credential lock, so an
+        adoption holds that lock from the key change until the client is replaced."""
+        from agent.client_lifecycle import credential_refresh_lock
+        agent = _make_agent()
+        env["OPENAI_API_KEY"] = "sk-old"
+        assert agent._try_refresh_env_client_credentials() is False
+        entered = []
+
+        def keep_alive():
+            lock = credential_refresh_lock(agent)
+            entered.append(lock.acquire(blocking=False))
+            if entered[-1]:
+                lock.release()
+
+        def replace(**_):
+            assert agent.api_key == "sk-new"  # mid-adoption: new key published, client not replaced yet
+            reader = threading.Thread(target=keep_alive)
+            reader.start()
+            reader.join()
+            return True
+
+        agent._replace_primary_openai_client = replace
+        env["OPENAI_API_KEY"] = "sk-new"
+        assert agent._try_refresh_env_client_credentials() is True
+        keep_alive()
+        assert entered == [False, True]
 
 
 class TestLaunchKeyIsNeverSwapped:

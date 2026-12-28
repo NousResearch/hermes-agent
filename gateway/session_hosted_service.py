@@ -93,7 +93,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
 
     def attest(self, selector, operation, params):
         from dataclasses import asdict
-        from gateway.hosted_room_driver import list_tasks
+        from gateway.hosted_room_driver import task_by_id
         if set(selector) != {'room_id', 'member_id', 'profile'}:
             raise AuthorityRefusal('invalid_params')
         room_id, member, profile = (selector[k] for k in ('room_id', 'member_id', 'profile'))
@@ -127,16 +127,14 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 identity = HostedTaskIdentity(**params.get('task'))
             except (TypeError, ValueError):
                 identity = None
-            same_id = [] if identity is None or identity.room_id != room_id else [
-                t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
-                if t['identity'].task_id == identity.task_id]
-            if identity is not None and identity.room_id == room_id and not same_id:
-                # The source does not hold the attempt at all (its terminal row was pruned). The store
+            stored = None if identity is None or identity.room_id != room_id else task_by_id(
+                self.store, placement=self.placement, room_id=room_id, task_id=identity.task_id)
+            if identity is not None and identity.room_id == room_id and stored is None:
+                # The source does not hold the attempt at all (its terminal row was pruned). ``get_task``
                 # answers that as a TaskConflictError, the same class as a task id rebound to another
-                # turn, so it is read from the room's list instead; a rebound id stays a hard denial.
+                # turn, so it is read by id instead; a rebound id stays a hard denial.
                 raise stale_hosted_task()
-            stored = next((t for t in same_id if t['identity'] == identity), None)
-            if (stored is not None
+            if (stored is not None and stored['identity'] == identity
                     and stored['identity'].room_id == room_id
                     and stored['payload'].get('target_member_id', stored['payload']['target_profile']) == member
                     and stored['payload']['target_profile'] == profile
@@ -146,8 +144,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 return {**result, 'retired': True, 'prompt': stored['payload']['prompt'], 'attachments': manifest,
                         'attachment_digests': source_attachment_digests(self, member, room_id, manifest)}
         if operation in {'submit', 'execute', 'attachment'}:
-            matches = [t for t in list_tasks(self.store, placement=self.placement, room_id=room_id)
-                       if asdict(t['identity']) == params.get('task')
+            named = params.get('task')
+            held = task_by_id(self.store, placement=self.placement, room_id=room_id,
+                              task_id=named.get('task_id') if isinstance(named, dict) else None)
+            matches = [t for t in (held,)
+                       if t is not None and asdict(t['identity']) == named
                        and t['execution_generation'] == params.get('execution_generation')
                        and t['status'] == 'running'
                        and t['payload'].get('target_member_id', t['payload']['target_profile']) == member
@@ -293,7 +294,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
     def check_admission(self, ref, row):
         """Reconstruct the private producer from durable task state before claim."""
         import json
-        from gateway.hosted_room_driver import list_tasks
+        from gateway.hosted_room_driver import task_by_id
         from gateway.session_hosted_attachments import committed_submission_payload
         from tui_gateway.hosted_room_driver import HostedRoomBinding
         try:
@@ -310,12 +311,12 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 room = self._room(identity.room_id)
             except RoomNotFoundError:  # disbanded (tombstoned for good): nothing can run this turn
                 raise stale_hosted_task('the room was disbanded') from None
-            same_id = [t for t in list_tasks(self.store, placement=self.placement, room_id=identity.room_id)
-                       if t['identity'].task_id == identity.task_id]
-            if not same_id:
+            task = task_by_id(self.store, placement=self.placement, room_id=identity.room_id, task_id=identity.task_id)
+            if task is None:
                 # The room no longer holds the attempt (a pruned terminal task): nothing can run it.
                 raise stale_hosted_task()
-            task = next(t for t in same_id if t['identity'] == identity)  # a rebound id stays a hard denial
+            if task['identity'] != identity:
+                raise ValueError('rebound hosted task')  # a rebound id stays a hard denial
             # A member home missing from the roster is NOT proof the attempt is dead: a profile being
             # retired or handed off is briefly unserved, and its queued turn must survive that
             # (permission_denied pauses the FIFO; only durable evidence above settles it).

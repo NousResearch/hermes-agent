@@ -5,6 +5,7 @@ import {
   $activeGatewayProfile,
   $newChatProfile,
   type AgentProfileRoute,
+  ambientNewChatProfile,
   ensureGatewayAgent,
   ensureGatewayProfile,
   normalizeProfileKey,
@@ -17,7 +18,8 @@ import {
   $currentServiceTier,
   composerScopeForOwner,
   getComposerModelSelection,
-  getComposerSelectionScope
+  getComposerSelectionScope,
+  getNewChatModelSelection
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -149,7 +151,7 @@ export async function createGatewaySession(
 // gateway activation (or when a multiplexed profile rides the primary socket).
 function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return getNewChatModelSelection()
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -160,7 +162,7 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return activeMatchesTarget ? getNewChatModelSelection() : getComposerModelSelection(targetScope)
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -205,7 +207,7 @@ export async function desktopSessionCreateParams(
     capturedRoute?.profile ||
     requestedProfile ||
     $newChatProfile.get() ||
-    normalizeProfileKey($activeGatewayProfile.get())
+    ambientNewChatProfile()
 
   if (capturedRoute) {
     await ensureGatewayAgent(capturedRoute.connectionId, profile)

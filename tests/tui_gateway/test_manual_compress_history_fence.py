@@ -68,7 +68,7 @@ def test_manual_compress_rejects_history_rewritten_before_admission(
 
         monkeypatch.setattr(db.coordination, "try_acquire_compression_lock", edit_then_acquire)
     try:
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+        with caplog.at_level(logging.INFO, logger="agent.compaction.conversation_compression"):
             removed, _ = server._compress_session_history(
                 session, focus_topic=compress_args, before_messages=before, history_version=1,
             )
@@ -91,7 +91,7 @@ def test_manual_compress_rejects_history_rewritten_before_admission(
 
 
 def test_manual_compress_releases_lease_when_snapshot_check_raises(tmp_path, monkeypatch):
-    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
 
     db, agent, parent, before = _agent_with_history(tmp_path, monkeypatch)
 

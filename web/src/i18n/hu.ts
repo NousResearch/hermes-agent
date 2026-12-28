@@ -799,6 +799,12 @@ export const hu: Translations = {
     logTruncated: "(az utolsó 100 KB látható — teljes napló: ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `A korábbi bejelentkezés továbbra is használatban van: ${name}.`,
+    keep: "Megtartás",
+    signOut: "Kijelentkezés",
+    signedOut: (name: string) => `Kijelentkezve innen: ${name}.`,
+  },
   channelsCatalog: {
     title: "Telepíthető",
     hint: "Üzenetküldő platformok a Hermes bővítménykatalógusából. A telepítés hozzáadja és engedélyezi a bővítményt, majd megnyitja a beállítását.",

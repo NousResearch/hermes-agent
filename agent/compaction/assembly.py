@@ -402,7 +402,7 @@ class HandoffAndInflightMixin:
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
         from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
@@ -615,7 +615,7 @@ class HandoffAndInflightMixin:
         whose only user-role row is an inherited summary yields ``None`` and is
         never re-animated (#80622).
         """
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
 
         last_user_idx = -1
         # Find the newest user message that carries at least one image part. We anchor on image-bearing user
@@ -1376,8 +1376,10 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
                 else:
                     logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
                                  i, j - 1, len(tool_results))
-                i = j
-                continue
+            else:
+                cleaned.extend(agent_history[i:j])  # none of these results is interrupted: each was just parsed
+            i = j
+            continue
         if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
             logger.debug("Stripping orphan interrupted tool result from replay history")
         else:

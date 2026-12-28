@@ -76,6 +76,12 @@ export function fileEditPath(args: Record<string, unknown>, result: Record<strin
   )
 }
 
+/** The edited file's full path where the tool ran, for finding it on disk; the tool may have been
+ *  given a relative or `~` path. */
+export function fileEditDiskPath(args: Record<string, unknown>, result: Record<string, unknown>): string {
+  return firstStringField(result, ['resolved_path']) || fileEditPath(args, result)
+}
+
 export function fileEditBasename(path: string): string {
   const normalized = path.replace(/\\/g, '/').trim()
 

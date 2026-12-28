@@ -498,7 +498,9 @@
 
 /* ── Branched chat fork boundary marker (Figma 3159:10935) ─────────────── */
 
-:root[data-shell='portal'] [data-slot='aui_message-group']:has(+ [data-slot='branch-fork-marker']) {
+/* The row names itself (fork-marker.tsx): a sibling `:has(+ …)` here restyled every mounted turn
+   each time a streaming reply added an element. */
+:root[data-shell='portal'] [data-slot='aui_message-group'][data-before-fork] {
   padding-bottom: 0;
 }
 

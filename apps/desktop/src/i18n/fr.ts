@@ -31,10 +31,12 @@ import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frPromptCache } from './fr_prompt_cache'
 import { frReportExport } from './fr_report_export'
+import { frReviewContext } from './fr_review_context'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
+import { frVersionHistory } from './fr_version_history'
 import { introFr } from './intro-fr'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -144,7 +146,7 @@ export const frOverrides = {
       reason: {
         finishSignIn: 'Terminez la connexion dans votre navigateur.',
         reconnect: 'Reconnectez-vous pour que cette application continue de fonctionner.',
-        serverError: 'Le serveur a refusé la connexion.',
+        serverError: 'Hermes n’a pas pu se connecter à ce serveur.',
         serverNeedsAuth: 'Connectez-vous pour que ce serveur puisse répondre.'
       }
     },
@@ -2117,6 +2119,9 @@ export const frOverrides = {
       authenticatedTitle: 'Authentifié',
       authenticatedMessage: (server, count) => `${server} : ${count} outils`,
       authenticate: 'Authentifier',
+      signInKept: server => `Votre connexion précédente à ${server} est toujours utilisée.`,
+      keepSignIn: 'Conserver',
+      signedOut: server => `Déconnecté de ${server}.`,
       noOutput: 'Aucune sortie pour le moment.',
       deepLinkTitle: 'Ajouter un serveur MCP ?',
       deepLinkDescription:
@@ -2445,6 +2450,7 @@ export const frOverrides = {
     },
     providers: {
       connectAccount: 'Connecter un compte',
+      signInCheckFailed: 'Impossible de vérifier cette connexion',
       haveApiKey: 'Vous avez une clé API ?',
       intro:
         "Connectez-vous avec un abonnement — pas de clé API à copier. Hermes lance la connexion navigateur pour vous, directement dans l'application.",
@@ -4156,6 +4162,7 @@ export const frOverrides = {
     switchProfileFailed: profile => `Impossible de passer à ${profile}`,
     willSendTo: profile => `Sera envoyé à ${profile}`,
     placeholderStarting: 'Démarrage de Hermes…',
+    placeholderPreparingPlugins: 'Préparation des plugins après mise à jour (minutes)…',
     placeholderReconnecting: 'Reconnexion à Hermes…',
     placeholderFollowUp: 'Envoyer un suivi',
     useSuggestion: 'Utiliser la suggestion',
@@ -4394,6 +4401,9 @@ export const frOverrides = {
     queueStuckTitle: "Message en file d'attente non envoyé",
     queueStuckBody:
       "Un tour en file d'attente a continué à échouer lors de l'envoi. Il est toujours en file d'attente — essayez de l'envoyer à nouveau.",
+    queueUnsavedTitle: "Message en file d'attente non enregistré",
+    queueUnsavedBody:
+      "Hermes n'a pas pu enregistrer votre message en file d'attente sur cet appareil. Il sera tout de même envoyé, mais gardez Hermes ouvert jusque-là, sinon le message sera perdu.",
     queueDroppedTitle: "Élément en file d'attente abandonné",
     queueDroppedBody:
       "Cette entrée d'arrière-plan a été abandonnée car sa session n'a pas pu être reprise après plusieurs tentatives. Le reste de la file d'attente est inchangé.",
@@ -4581,8 +4591,14 @@ export const frOverrides = {
       revertAll: 'Tout rétablir',
       revertConfirm:
         "Abandonner les modifications de ce fichier et le rétablir à l'état validé ? Cela ne peut pas être annulé.",
+      revertFolderConfirm:
+        'Tout ce dossier est nouveau. Le supprimer avec tout son contenu ? Cela ne peut pas être annulé.',
       revertAllConfirm:
         "Abandonner toutes les modifications et rétablir les fichiers à l'état validé ? Cela ne peut pas être annulé.",
+      revertAllCount: (count: number, newFolders: number) =>
+        `Modifications abandonnées : ${count}${newFolders > 0 ? `, dont nouveaux dossiers avec tout leur contenu : ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `${shown} modifications affichées sur ${total}. « Tout mettre en zone de préparation », « Tout rétablir » et « Valider » concernent aussi les autres.`,
       staged: 'En zone de préparation',
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',
@@ -4592,6 +4608,7 @@ export const frOverrides = {
       scopeLastTurn: 'Dernier tour',
       pinnedTo: title => `Épinglé à ${title}`,
       pinnedToOtherChat: 'Épinglé à une autre discussion',
+      ...frReviewContext,
       commit: 'Valider',
       commitAndPush: 'Valider et pousser',
       commitPlaceholder: shortcut => `Message (${shortcut} pour valider)`,
@@ -5333,7 +5350,8 @@ export const frOverrides = {
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
     web: frPreviewWeb,
-    reportExport: frReportExport
+    reportExport: frReportExport,
+    versionHistory: frVersionHistory
   },
   interfaceMode: {
     title: 'Mode d’interface',
@@ -5667,6 +5685,11 @@ export const frOverrides = {
       errorRetryScheduledCancel: 'Annuler',
       errorStartNewSession: 'Démarrer une nouvelle session',
       errorSwitchProvider: 'Changer de fournisseur',
+      errorProviderMissing: {
+        title: 'Aucun fournisseur d’IA n’est encore connecté',
+        body: 'Connectez-en un, puis renvoyez votre message.',
+        action: 'Connecter un fournisseur'
+      },
       errorConnectProvider: 'Utiliser un autre fournisseur',
       errorChooseModel: 'Choisir un modèle',
       errorCompressConversation: 'Compresser la conversation',

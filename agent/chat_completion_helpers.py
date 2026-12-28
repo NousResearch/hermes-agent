@@ -40,7 +40,7 @@ from agent.transports.chat_completions import is_router_timeout_shim, router_tim
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
-from agent.wire_projection import project_tool_calls
+from agent.request_tool_rows import tool_call_projection
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
@@ -58,9 +58,10 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
-from agent.codex_persistent_turn import apply_codex_persistent_turn
+from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
+from agent.turn_surface_tools import request_tools
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.recovery import alias_duplicate_occurrence_wire_ids
@@ -1315,7 +1316,7 @@ def _reasoning_config_for_wire(agent):
     changes: the request goes out without a reasoning config and the route
     applies its own default.
     """
-    cfg = agent.reasoning_config
+    cfg, agent._persistent_set_aside = request_reasoning(agent)  # Persistent only on the chat's own route and turn
     ephemeral_off = _consume_ephemeral_reasoning_off(agent)
     if getattr(agent, "_reasoning_effort_rejected", False):
         # The route rejected the configured LEVEL itself (#100536: ``reasoning.effort: max``). Omit the
@@ -1415,7 +1416,7 @@ def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
 
 
 def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
-    from agent.compaction.native_compaction import native_compaction_context_management
+    from agent.compaction.modes.native import native_compaction_context_management
     is_codex_backend, is_xai_responses, endpoint = classify_responses_route(agent)
     context_management = native_compaction_context_management(agent, is_codex_backend=is_codex_backend,
         is_xai_responses=is_xai_responses, endpoint=endpoint)
@@ -1516,8 +1517,7 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     # One-shot continuation override — consumed exactly once, on the FIRST
     # request this call builds (only one api_mode branch runs per invocation).
     reasoning_config = _reasoning_config_for_wire(agent)
-    if tools_for_api is None:
-        tools_for_api = agent.tools
+    tools_for_api = request_tools(agent, agent.tools) if tools_for_api is None else tools_for_api
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)
@@ -1717,7 +1717,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
                     # read must serve content again, not an "unchanged" stub (#32106).
                     # Without a task id the reset would clear every task's caches.
                     if task_id := getattr(agent, "_current_task_id", None):
-                        from agent.conversation_compression import _reset_read_dedup_caches
+                        from agent.compaction.conversation_compression import _reset_read_dedup_caches
 
                         _reset_read_dedup_caches(task_id, session_id=getattr(agent, "session_id", None) or "", agent=agent)
 
@@ -2040,7 +2040,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             # The stale-call streak measured the OLD provider; carrying it over would
             # short-circuit the fresh fallback before its first stream attempt.
             _reset_stale_streak(agent)
-            from agent.compaction.native_compaction import resolve_native_compaction_capabilities
+            from agent.compaction.modes.native import resolve_native_compaction_capabilities
             agent.runtime_capabilities = resolve_native_compaction_capabilities(
                 model=agent.model, base_url=agent.base_url, provider=fb_provider, is_codex_backend=fb_provider == "openai-codex")
             return True
@@ -2067,7 +2067,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     ``reasoning_details`` is kept: the anthropic_messages converter rebuilds signed thinking
     blocks from it, and the chat-completions transport already drops it on the wire for routes
     that do not replay it (``_chat_summary_attempt`` -> ``_build_api_kwargs``)."""
-    api_messages = []
+    api_messages, project_tool_calls = [], tool_call_projection(agent)
     for msg in alias_duplicate_occurrence_wire_ids(messages):  # alias colliding IDs before stripping UIDs/tool_name
         api_msg = msg.copy()
         agent._copy_reasoning_content_for_api(msg, api_msg)
@@ -2081,7 +2081,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
         # api_content holds the exact bytes the main loop sent; substituting (not popping)
         # keeps the summary's prefix identical instead of re-prefilling the largest context.
         substitute_api_content(api_msg)
-        project_tool_calls(agent, api_msg)
+        project_tool_calls(api_msg)
         api_messages.append(api_msg)
 
     effective_system = agent._cached_system_prompt or ""
@@ -2155,7 +2155,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         from agent.transports.video_read import frames_only
-        with frames_only():  # no tools below, so no video_read: videos go as their frames groups
+        with frames_only(), iteration_summary_request(agent):  # no tools below: videos go as frames; a side request
             codex_kwargs = agent._build_api_kwargs(api_messages)
         # One block in transports/codex.py build_kwargs; strict backends 400 on tool_choice without tools.
         for key in ("tools", "tool_choice", "parallel_tool_calls"):
@@ -2973,7 +2973,7 @@ class _StreamingCall(StreamingWaitMonitor):
         reasoning_details: list = []  # OpenRouter replay data (signatures, encrypted blocks)
         pending_text_parts: list[str] = []
         from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
-        tool_calls = _ToolCallAccumulator()
+        tool_calls = _ToolCallAccumulator(abort_degenerate_args=True)
         tool_calls_acc = tool_calls.acc
         from agent.reasoning_carriers import StreamCarriers, route_google_thought
         carriers = StreamCarriers()
@@ -3307,24 +3307,6 @@ class _StreamingCall(StreamingWaitMonitor):
 
     # ── anthropic_messages wire ─────────────────────────────────────────
 
-    @staticmethod
-    def _check_anthropic_message(message, *, tool_drop: bool = True):
-        """Raise EmptyStreamError for a message the stream never completed: no
-        content and no stop_reason (eventless -> retry), or with ``tool_drop`` a
-        ``tool_use`` block and no stop_reason — the SSE closed mid tool call and
-        its input is a partial snapshot (usually ``{}``), so raising blocks the
-        empty-args execution (bounded retry, or stub/continuation after text)."""
-        content = getattr(message, "content", None)
-        if not content and getattr(message, "stop_reason", None) is None:
-            raise EmptyStreamError(
-                "Provider returned an empty stream with no stop_reason (possible upstream error or malformed event stream).")
-        if tool_drop and getattr(message, "stop_reason", None) is None and any(
-            getattr(block, "type", None) == "tool_use" for block in content or []):
-            raise EmptyStreamError(
-                "Stream ended with no stop_reason while a tool_use block was still incomplete; "
-                "treating as a mid-tool-call stream drop (#80498).")
-        return message
-
     def _call_anthropic(self, request_client):
         """Stream an Anthropic Messages API response; fires delta callbacks but
         returns the native Message from get_final_message(). Runs on the
@@ -3334,6 +3316,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # No message_stop -> EmptyStreamError; saw_stream_event only picks the message.
         saw_stream_event = False
         saw_message_stop = False
+        saw_message_delta = False
         self.last_chunk_time["t"] = time.time()
         _diag = self._new_diag()
         self._writer_token = self._attempt_stream_response = None
@@ -3378,6 +3361,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if event_type == "message_stop":
                     saw_message_stop = True
                 elif event_type == "message_delta":
+                    saw_message_delta = True
                     self._mark_finish_seen(_diag, getattr(getattr(event, "delta", None), "stop_reason", None))
                 elif event_type == "content_block_start":
                     block = getattr(event, "content_block", None)
@@ -3433,11 +3417,12 @@ class _StreamingCall(StreamingWaitMonitor):
             message.stop_reason = "max_tokens"
             message._runaway_repetition = True  # same hand-off as the chat_completions wire
             return message
+        from agent.chat_completion_helpers_anthropic import check_anthropic_message, completed_or_drop_stub
         if base_final_message is not None:
-            self._check_anthropic_message(base_final_message, tool_drop=False)
+            check_anthropic_message(base_final_message, tool_drop=False)
             if not stream.output_modified:
-                return self._check_anthropic_message(base_final_message)
-        return self._check_anthropic_message(accumulator.response(base_final_message))
+                return completed_or_drop_stub(check_anthropic_message(base_final_message), saw_message_delta)
+        return completed_or_drop_stub(check_anthropic_message(accumulator.response(base_final_message)), saw_message_delta)
 
     # ── retry loop ──────────────────────────────────────────────────────
 

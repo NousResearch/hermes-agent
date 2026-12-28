@@ -92,6 +92,17 @@ async def test_each_profile_session_sees_its_own_mode_and_a_saved_change_reaches
         await _watch_pass()
         await _watch_pass()
         assert published == []  # an unrelated save repaints nothing
+
+        # An administrator's config lies over every profile's own, and may first appear while the gateway runs.
+        policy = tmp_path / 'policy'
+        monkeypatch.setenv('HERMES_MANAGED_DIR', str(policy))
+        await _watch_pass()
+        assert published == []
+        policy.mkdir()
+        (policy / 'config.yaml').write_text(yaml.safe_dump({'approvals': {'mode': 'off'}}), encoding='utf-8')
+        await _watch_pass()
+        infos = {(sid, payload.get('approval_mode')) for sid, kind, payload in published if kind == 'session.info'}
+        assert infos == {(sessions[home]['session_id'], 'off') for home in (root, beta)}
     finally:
         for store, _runner, _authority, connection in owners:
             await connection.close()

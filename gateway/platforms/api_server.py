@@ -131,7 +131,7 @@ from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port,
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
+from persistence.conversation.messages import ConversationRequest, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
@@ -307,8 +307,8 @@ def _is_compressed_summary_message(message: Any) -> bool:
 def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
     """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
     ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
-    from agent.compaction.compaction_display import (
-        _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display)
+    from agent.compaction.ui.display import project_compaction_message_for_display
+    from session_rules.turns import _COMPACTION_INTERNAL_FIELDS
     if (message.get("display_kind") == "hidden"
             and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
         # Retain row identity and execution evidence in storage, not in the notification UI.
@@ -2678,9 +2678,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             system_prompt=source.get("system_prompt"), parent_session_id=source_id,
             lineage_kind=SessionLineageKind.BRANCH))
         await sessions.end(source_id, "branched")
-        rows = await store.aio.messages.read_transcript(source_id)
+        from gateway.platforms.api_server_store import forked_messages
         await store.aio.messages.replace_transcript(
-            fork_id, [NewMessage.from_live(row.as_wire_row()) for row in rows], ReplaceMode.DESTRUCTIVE)
+            fork_id, forked_messages(await store.aio.messages.read_transcript(source_id)), ReplaceMode.DESTRUCTIVE)
         title = body.get("title")
         if title is None:
             base = source.get("title") or "fork"

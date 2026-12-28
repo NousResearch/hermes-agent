@@ -311,12 +311,13 @@ def _runtime_owns_authority(authority) -> bool:
 
 
 async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None,
-                         owner=None):
+                         owner=None, editor_found=None):
     """The writer phase of ``session.mutate``, and of the admission-start editor MCP re-freeze
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
     history-control write the receipt transaction runs (a cold-history claim or an import's binding).
-    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks."""
+    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks.
+    *editor_found*: what the re-freeze already discovered (``rebind_editor_mcp``'s *found*)."""
     from persistence.authority.admissions import GateRefusal
     from persistence.authority.runtime import LocalSnapshot, MutationOutcome, PreparedMutation, parse_mutation
     operation = params['operation']
@@ -366,7 +367,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
             from gateway.session_mutation_policy import PREPARE
             from gateway.session_local_mcp import prepare_editor_mcp
             prepare = {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
-                       'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers)}[operation]
+                       'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers, found=editor_found)}[operation]
             prepared = await prepare(authority, live, params['payload'], prepared)
             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
                 # ``--preview`` and a compress that removes nothing are read-only reports, and a
@@ -527,7 +528,7 @@ def _project_committed(authority, ref, operation, result):
         route = authority.sessions[ref.session_id].route
         if operation == 'reset':
             # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-            from agent.compaction.prepared_compaction import forget_for_agent, forget_saved
+            from agent.compaction.modes.prepared import forget_for_agent, forget_saved
             from gateway.run import _cached_agent_for_hygiene
             forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
             # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran

@@ -15,11 +15,14 @@ import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highl
 import { CopyButton } from '@/components/ui/copy-button'
 import { useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
+import { isChunkLoadError } from '@/lib/chunk-load-error'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
+import { isWebKitEngine } from '@/lib/platform'
+import { cn } from '@/lib/utils'
 
 import type { CachedShikiBlockProps } from './shiki-block'
-import { isChunkLoadError, ShikiChunkBoundary } from './shiki-chunk-boundary'
+import { ShikiChunkBoundary } from './shiki-chunk-boundary'
 import { PlainShiki } from './shiki-plain'
 export { SHIKI_THEME } from '@/components/chat/shiki-config'
 
@@ -201,7 +204,8 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
     <>
       {chunks.map((chunk, index) => (
         <code
-          className="block whitespace-pre [content-visibility:auto]"
+          // See TurnRow (thread/list.tsx) for WebKit.
+          className={cn('block whitespace-pre', !isWebKitEngine() && '[content-visibility:auto]')}
           key={index}
           style={{ containIntrinsicSize: `auto ${chunk.lines * EST_LINE_PX}px` }}
         >

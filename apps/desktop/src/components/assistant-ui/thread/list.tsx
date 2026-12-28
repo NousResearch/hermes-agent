@@ -26,6 +26,7 @@ import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
+import { isWebKitEngine } from '@/lib/platform'
 import { messageHeightEntry, messagePaintWeight, turnHeightWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
@@ -438,6 +439,7 @@ function TranscriptRows({
 }
 
 interface TurnRowProps {
+  beforeFork?: boolean
   components: ThreadMessageComponents
   estimatedHeightPx: number
   group: MessageGroup
@@ -472,7 +474,9 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-const TurnRow = memo(function TurnRow({ components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
+// WebKit never skips: only Chromium moves scrollTop to make up for a remembered
+// height that went stale, so a small scroll up threw a Safari reader far away.
+const TurnRow = memo(function TurnRow({ beforeFork, components, estimatedHeightPx, group, resetKey, virtualized }: TurnRowProps) {
   const singleId = group.kind === 'turn' ? null : group.id
   const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])
   const gateIds = group.kind === 'turn' ? group.ids : standaloneIds!
@@ -484,8 +488,9 @@ const TurnRow = memo(function TurnRow({ components, estimatedHeightPx, group, re
     <div
       className={cn(
         'flex min-w-0 flex-col gap-(--conversation-turn-gap) pb-(--conversation-turn-gap)',
-        virtualized && '[content-visibility:auto]'
+        virtualized && !isWebKitEngine() && '[content-visibility:auto]'
       )}
+      data-before-fork={beforeFork || undefined}
       data-slot="aui_message-group"
       style={intrinsicStyle}
     >

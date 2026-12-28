@@ -22,6 +22,11 @@ _RESULTLESS_OUTCOMES = frozenset({'interrupted', 'cancelled'})
 _RESULTS_BUDGET_BYTES = 384 * 1024
 
 
+def _request_id(task, generation):
+    """The admission request id of attempt *generation* of the room task *task* (its identity as a dict)."""
+    return 'hosted:' + json.dumps([task, generation], sort_keys=True, separators=(',', ':'))
+
+
 class HostedRoomAuthorityRPC:
     accepts_attachments = True  # submit resolves event-bound bytes per member
 
@@ -115,11 +120,28 @@ class HostedRoomAuthorityRPC:
         await self.authority.resolve(self.principal, self.ref)
         return {'session_id': self.ref.session_id, 'title': f'Group: {self.room_id}'}
 
-    def _rows(self):
+    def _rows(self, *, pending_only=False):
+        """The member session's hosted admissions, oldest first. Finished ones stay for good, so a poll
+        asks for the pending ones and reads any finished one it needs by id (``_finished``)."""
         self.authority.authorize(self.principal, self.ref, 'session:read')
+        return self._hosted_rows(authority_persistence(self.authority).admissions.list(
+            session_id=self.ref.session_id, pending_only=pending_only))
+
+    def _finished(self, *, task=None, generation=None):
+        """The finished admissions a poll still has to report: the one of attempt *generation* of *task*
+        when it is given, else those whose callback waits here."""
+        self.authority.authorize(self.principal, self.ref, 'session:read')
+        admissions = authority_persistence(self.authority).admissions
+        if task is not None:
+            found = admissions.match(session_id=self.ref.session_id, request_id=_request_id(task, generation))
+        else:
+            found = [row for row in map(lambda key: admissions.get(admission_id=key), tuple(self.callbacks))
+                     if row is not None]
+        return [entry for entry in self._hosted_rows(found) if entry[0]['status'] == 'terminal']
+
+    def _hosted_rows(self, records):
         from gateway.session_authority import admission_row
-        rows = [admission_row(row) for row in authority_persistence(self.authority).admissions.list(
-            session_id=self.ref.session_id, pending_only=False)]
+        rows = [admission_row(record) for record in records]
         result = []
         for row in rows:
             if not same_owner(row['principal_id'], self.principal.subject) or not row['request_id'].startswith('hosted:'):
@@ -158,9 +180,9 @@ class HostedRoomAuthorityRPC:
 
     async def _submit(self, params):
         task, generation = params['task'], params['execution_generation']
-        request_id = 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+        request_id = _request_id(asdict(task), generation)
         # Refuse unknown before submit: submit itself schedules the queue on retries.
-        rows = self._rows()
+        rows = self._rows(pending_only=True)
         if any(row['status'] == 'unknown' for row, _, _ in rows):
             raise AuthorityRefusal('unknown_execution')
         from gateway.session_hosted_attachments import prepare_before_submit, submission_payload
@@ -182,7 +204,7 @@ class HostedRoomAuthorityRPC:
                 self.authority.waiters[receipt.admission_id] = waiter
             waiter.add_done_callback(lambda done: self._completed(receipt.admission_id, done))
         if receipt.status == 'terminal':
-            for row, identity, gen in self._rows():
+            for row, identity, gen in self._finished():
                 if row['admission_id'] == receipt.admission_id:
                     self._terminal(row, identity, gen)
         return asdict(receipt)
@@ -197,8 +219,8 @@ class HostedRoomAuthorityRPC:
         if self.authorizer('terminal', None, None) is not True:
             self.callbacks.pop(admission_id, None)
             return
-        for row, task, generation in self._rows():
-            if row['admission_id'] == admission_id and row['status'] == 'terminal':
+        for row, task, generation in self._finished():
+            if row['admission_id'] == admission_id:
                 self._terminal(row, task, generation)
 
     async def _history(self, params):
@@ -222,14 +244,20 @@ class HostedRoomAuthorityRPC:
         ``admission_ids`` narrows the read to the caller's pending callbacks. Each text
         keeps just over the driver's persisted bound, so its own truncation (and notice)
         is unchanged; newest receipts win the byte budget and the rest follow next poll.
+        ``attempt`` (``[task identity, generation]``) reads only that attempt's receipt.
         """
+        attempt = params.get('attempt')
+        if attempt is not None and not (isinstance(attempt, (list, tuple)) and len(attempt) == 2
+                                        and isinstance(attempt[0], dict) and type(attempt[1]) is int):
+            raise AuthorityRefusal('invalid_params')
         wanted = params.get('admission_ids')
         if wanted is not None and (not isinstance(wanted, list) or len(wanted) > 256
                                    or not all(isinstance(i, str) and i for i in wanted)):
             raise AuthorityRefusal('invalid_params')
         from tui_gateway.hosted_room_driver import MAX_TERMINAL_TEXT_BYTES
         receipts, used = [], 0
-        for row, task, generation in reversed(self._rows()):
+        rows = self._rows() if attempt is None else self._finished(task=attempt[0], generation=attempt[1])
+        for row, task, generation in reversed(rows):
             if row['status'] != 'terminal' or (wanted is not None and row['admission_id'] not in wanted):
                 continue
             receipt = self._terminal(row, task, generation)
@@ -243,11 +271,14 @@ class HostedRoomAuthorityRPC:
         return receipts[::-1]
 
     async def _info(self, params):
-        rows = self._rows()
-        for row, task, generation in rows:
-            if row['status'] == 'terminal':
+        # Pending first: a turn that settles between the two reads is still running in this answer and delivered by the
+        # next. The other way round it would be in neither, and a room recovering it would give its answer up.
+        pending = self._rows(pending_only=True)
+        still_running = {row['admission_id'] for row, _, _ in pending}
+        for row, task, generation in self._finished():
+            if row['admission_id'] not in still_running:
                 self._terminal(row, task, generation)
-        current = next(((row, task, generation) for row, task, generation in rows if row['status'] in {'started', 'unknown', 'queued'}), None)
+        current = next(iter(pending), None)
         result = {'active': current is not None and current[0]['status'] != 'unknown',
                   'task_id': current[1].task_id if current else None,
                   'execution_generation': current[2] if current else None,
@@ -351,9 +382,9 @@ class HostedRoomAuthorityRPC:
     def history(self, *, profile, session_id, source):
         return self._call('history', profile=profile, session_id=session_id, source=source)
 
-    def results(self, *, profile, session_id, source, admission_ids=None):
+    def results(self, *, profile, session_id, source, admission_ids=None, attempt=None):
         return self._call('results', profile=profile, session_id=session_id, source=source,
-                          admission_ids=admission_ids)
+                          admission_ids=admission_ids, **({'attempt': attempt} if attempt is not None else {}))
 
     def info(self, *, profile, session_id, source):
         return self._call('info', profile=profile, session_id=session_id, source=source)

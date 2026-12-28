@@ -251,6 +251,17 @@ it('a refused pick is final: the store does not redial the profile the gateway d
   expect(FakeWebSocket.instances).toHaveLength(1)
 })
 
+it("a tab reloaded on an agent's chat opens on the agent that chat's route names", async () => {
+  // Opening the chat dropped the tab's own `?profile=`: only the route in the hash names the agent.
+  await bootWebappTab(`/#${sessionRoute('chat-1', { connectionId: 'local', profile: 'research' })}`)
+
+  expect($activeGatewayProfile.get()).toBe('research')
+  expect($connection.get()).toMatchObject({ profile: 'research', sharedPrimary: true })
+  expect(await sentFor('research', 'groups.list')).toEqual({ profile: 'research' })
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('research')
+  expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'research' })
+})
+
 it('a direct session URL without ?profile= does not stamp the saved default profile into the address bar', async () => {
   window.localStorage.setItem(
     'hermes:webapp:default-profile:/',
@@ -269,8 +280,9 @@ it('a default-profile session link opened on a gateway launched as a named profi
 
   await bootWebappTab(`/#${defaultRoute}`, 'research')
 
-  expect($activeGatewayProfile.get()).toBe('research')
-  expect(new URLSearchParams(window.location.search).has('profile')).toBe(false)
+  // The tab shows the agent whose chat is on screen, not the gateway's own.
+  expect($activeGatewayProfile.get()).toBe('default')
+  expect(new URLSearchParams(window.location.search).get('profile')).toBe('default')
   expect(routeSessionOwnerFromHash()).toEqual({ connectionId: 'local', profile: 'default' })
   expect(await sentFor('default', 'session.active_list')).toEqual({ profile: 'default' })
 })

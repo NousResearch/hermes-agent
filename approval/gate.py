@@ -24,13 +24,14 @@ from utils import env_var_enabled, is_truthy_value
 from agent.i18n import t
 from agent.safe_worker_policy import _current_policy
 from hermes_constants import get_hermes_home_override, hermes_home_key
+from home_retirement import per_home
 from hermes_cli import config as _hermes_config
 from hermes_cli.config import _load_config_cache_sig, get_config_path
 from hermes_cli.config_effective import _effective
 from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.config_worker_save import ABSENT as _ABSENT
 from hermes_cli.config_strict_read import require_readable_strict_config
-from approval import context as approval_context
+from approval import context as approval_context, preapproved
 from approval.allowlist_file import allowlist_of, roll_back_allowlist
 from approval.boundary import card_boundary
 from approval.context import (
@@ -51,7 +52,6 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
-from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -76,7 +76,7 @@ _session_yolo: set[str] = set()
 _launch_yolo_applied: set[str] = set()
 _permanent_approved: set = set()
 # Routed multiplex profiles: one permanent allowlist per profile home (see ``_permanent_set``).
-_permanent_approved_by_home: dict[str, set] = {}
+_permanent_approved_by_home: dict[str, set] = per_home({}, _lock)
 
 # --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
 # Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
@@ -703,8 +703,8 @@ def _read_permanent_allowlist() -> set:
 # only thing a save is entitled to add: the difference separates "the operator
 # granted this here" from "this was on disk when we started, and may since have
 # been revoked".
-_permanent_baseline_by_home: dict[str, set] = {}
-_unsaved_permanent_by_home: dict[str, set] = {}
+_permanent_baseline_by_home: dict[str, set] = per_home({}, _lock)
+_unsaved_permanent_by_home: dict[str, set] = per_home({}, _lock)
 
 
 def _baseline_key() -> str:

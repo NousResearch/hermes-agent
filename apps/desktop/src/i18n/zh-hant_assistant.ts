@@ -304,6 +304,11 @@ export const zhHantAssistant = {
         title: '免費模型無法讀取此聊天',
         body: '此聊天包含來自已連接應用程式的結果，而免費模型可能會用你的資料進行訓練。升級方案後即可使用不訓練的模型，或開始一個不含該結果的新聊天。'
       },
+      errorProviderMissing: {
+        title: '尚未連接 AI 供應商',
+        body: '請先連接一個，然後重新傳送訊息。',
+        action: '連接供應商'
+      },
       errorConnectProvider: '使用其他服務商',
       errorSignInAgain: provider => `重新登入 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登入已過期或被撤銷。請重新登入以繼續聊天。`,
@@ -345,6 +350,8 @@ export const zhHantAssistant = {
     approval: {
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送核准回應',
+      alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
+      permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',
@@ -439,6 +446,7 @@ export const zhHantAssistant = {
       notReady: '澄清請求尚未就緒',
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送澄清回應',
+      alreadyClosed: '此問題已關閉，Hermes 可能沒有使用您的回答。如果仍然需要，請以訊息傳送。',
       loadingQuestion: '正在載入問題…',
       other: '其他（輸入您的答案）',
       placeholder: '輸入您的答案…',

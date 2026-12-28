@@ -17,6 +17,7 @@ import stat
 import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
@@ -27,8 +28,10 @@ from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.builtin.files.result_paths import ResultPaths
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import PreviewMatch
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
@@ -36,6 +39,7 @@ from tools.builtin.files.models import (
 from tools.builtin.files import guards as _write_guards, state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
+from agent.redaction.cut import CUT_LINE_MARK, seal
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
@@ -46,8 +50,8 @@ from tools.builtin.files.guards import (
     _is_internal_file_tool_content, _stale_overwrite_blocker, _stale_write_refusal)
 from tools.builtin.files.tracking import (
     _bump_consecutive, _cap_read_tracker_data,
-    _check_not_found_cache, _dedup_lookup,
-    _file_metadata, _file_version, _invalidate_dedup_for_path, _on_host,
+    _check_not_found_cache, _dedup_lookup, _dedup_version,
+    _file_metadata, _file_version, _invalidate_dedup_for_path, _is_unchanged, _on_host,
     _mark_verification_stale, _note_read_coverage, _note_read_served, _patch_failure_lock,
     _patch_failure_tracker, _read_tracker, _read_tracker_lock, _record_not_found,
     _record_patch_failure, _reset_patch_failures, _task_data, is_programmatic_read)
@@ -126,6 +130,25 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
             " Note: the first line alone exceeded the budget and was "
             "clamped mid-line; its remainder is not retrievable via offset.")
     return trimmed
+
+
+def _redact_page(content: str, uncut: str, cut_lines: dict[int, str], offset: int, secret_file: bool) -> str:
+    """*content* with its secrets hidden, without the part of one that a shortened line ends in. *uncut* is the
+    page before the char budget."""
+    def hide(text: str) -> str:
+        return redact_sensitive_text(text, file_read=True, secret_file=secret_file)
+
+    rows = content.split("\n")
+    first = uncut.split("\n", 1)[0]
+    if len(rows) == 1 and len(rows[0]) < len(first):
+        rest = first[len(rows[0]):].removesuffix(CUT_LINE_MARK) + cut_lines.get(offset, "")
+        rows[0] = hide(seal("", rows[0], rest, hide))
+    for number, after in cut_lines.items():
+        row = number - offset
+        if row < len(rows) and rows[row].endswith(CUT_LINE_MARK):
+            # Hidden before the mark goes on: "...", put right after a value, reads as already shortened.
+            rows[row] = hide(seal("", rows[row].removesuffix(CUT_LINE_MARK), after, hide)) + CUT_LINE_MARK
+    return hide("\n".join(rows))
 
 
 # Above this size, a wide read (limit > 200) gets a hint toward targeted reads.
@@ -247,30 +270,13 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
     return is_blocked_device_path(resolved)
 
 
-def _resolved_match_path(path: str, task_id: str) -> str:
-    """Best-effort task-cwd resolution of a search hit's path.
-
-    Search backends may return cwd-relative paths while the process cwd differs, so both the
-    read-block filter and the redaction classifier must resolve against the task cwd. An
-    unresolvable path is used as-is (the raw path is still worth classifying).
-    """
-    try:
-        return str(_resolve_path_for_task(path, task_id))
-    except (OSError, ValueError, RuntimeError):
-        return path
-
-
-def _filter_read_blocked_search_results(result, task_id: str = "default") -> int:
-    """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count.
-
-    Each path is resolved against the task cwd first (search backends may
-    return cwd-relative paths; the process cwd can differ).
-    """
+def _filter_read_blocked_search_results(result, paths: ResultPaths) -> int:
+    """Remove credential/cache/env paths from a SearchResult in-place; return the omitted count."""
     omitted = 0
 
     def _allowed(path: str) -> bool:
         nonlocal omitted
-        if get_read_block_error(_resolved_match_path(path, task_id)):
+        if paths.blocked(path):
             omitted += 1
             return False
         return True
@@ -532,7 +538,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
     # A blank final row is part of the page, not a string terminator.
-    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset)
+    cut_lines: dict[int, str] = {}
+    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset, cut_lines)
     result_dict = {
         "content": numbered,
         "total_lines": total_lines,
@@ -552,9 +559,7 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         _apply_char_budget(result_dict, result_dict["content"], offset, total_lines, max_chars)
     if result_dict["content"]:
         rendered = result_dict["content"]
-        result_dict["content"] = redact_sensitive_text(
-            rendered, file_read=True,
-            secret_file=_is_secret_file_arg(str(_resolved)))
+        result_dict["content"] = _redact_page(rendered, numbered, cut_lines, offset, _is_secret_file_arg(str(_resolved)))
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
@@ -624,7 +629,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
-            dedup[dedup_key] = version_before
+            dedup[dedup_key] = _dedup_version(snap)
             complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
             if not complete:
                 complete = not partial
@@ -687,7 +692,7 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     key = (resolved, offset, limit)
     data, cached, served = _dedup_lookup(task_id, key)
     # A review fork shares its parent's task ID but needs its own read (#95976).
-    if (served and cached is not None and before == cached and not is_background_review()
+    if (served and not is_background_review() and _is_unchanged(resolved, cached, before)
             and (tail is None or _file_metadata(resolved) == before)):
         return offset, None, before, data, key
     if result is None:
@@ -783,15 +788,16 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         file_size = result_dict.get("file_size", 0)
         max_chars = _get_max_read_chars()
         # A cell's read is consumed by code (only what it prints enters context): no char budget.
-        if len(result.content or "") > max_chars and not is_programmatic_read():
+        uncut = result.content or ""
+        if len(uncut) > max_chars and not is_programmatic_read():
             result.content = _apply_char_budget(
                 result_dict, result.content or "", offset,
                 result_dict.get("total_lines", "unknown"), max_chars)
         redacted = False
         if result.content:
             unredacted = result.content
-            result.content = redact_sensitive_text(
-                unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
+            result.content = _redact_page(
+                unredacted, uncut, getattr(result, "_cut_lines", {}), offset, _is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
         result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
@@ -1346,12 +1352,15 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         result = _get_file_ops(task_id).search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        omitted = _filter_read_blocked_search_results(result, task_id)
+        paths = ResultPaths(task_id)
+        omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
-                m.content = redact_sensitive_text(
-                    m.content, file_read=True,
-                    secret_file=_is_secret_file_arg(_resolved_match_path(m.path, task_id)))
+                hide = partial(redact_sensitive_text, file_read=True,
+                               secret_file=_is_secret_file_arg(paths.resolved(m.path)))
+                if isinstance(m, PreviewMatch):
+                    m.seal(hide)
+                m.content = hide(m.content)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.
@@ -1420,7 +1429,7 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
     if everywhere is None:
         note += ". Hidden and gitignored files were not verified."
     else:
-        if any(get_read_block_error(_resolved_match_path(p, task_id)) for p in everywhere):
+        if any(map(ResultPaths(task_id).blocked, everywhere)):
             return  # same policy as the primary rows: an omitted match means no completeness claim
         skipped = sorted(p for p in everywhere if p not in visible)
         note += (" (hidden and gitignored files checked too, except dependency/build trees such as "

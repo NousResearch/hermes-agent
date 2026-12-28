@@ -211,11 +211,9 @@ def build_auto_tts_output_path(platform) -> str:
     (``_repair_ogg_container``) then guarantees real Ogg/Opus bytes for every provider, including MP3-only
     backends like Edge TTS. Everything else keeps the MP3 default. See #36685, #57049.
     """
-    from tools.tts_tool import wants_opus_voice
+    from tools.tts_tool import tts_scratch_dir, wants_opus_voice
     ext = "ogg" if wants_opus_voice(_platform_name(platform)) else "mp3"
-    audio_path = os.path.join(
-        tempfile.gettempdir(), "hermes_voice", f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
-    os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+    audio_path = os.path.join(tts_scratch_dir(), f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
     return audio_path
 
 
@@ -4472,9 +4470,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                        self._text_debounce_store()):
             bucket.clear()
 
-    def has_pending_interrupt(self, session_key: str) -> bool:
-        """Check if there's a pending interrupt for a session."""
-        return session_key in self._active_sessions and self._active_sessions[session_key].is_set()
+    def has_pending_interrupt(self, session_key: str, *, current_run: bool = False) -> bool:
+        from gateway.platforms.base_session_command import interrupts_turn
+        return interrupts_turn(self._active_sessions.get(session_key), current_run)
 
     def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
         """Get and clear any pending message for a session."""

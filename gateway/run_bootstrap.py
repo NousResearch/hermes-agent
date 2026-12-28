@@ -226,6 +226,7 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
     """Build the SIGINT/SIGTERM handler; ``_signal_initiated_shutdown[0]`` records an unplanned signal."""
     from gateway.run import (_best_effort, _hermes_home, asyncio, logger, signal)
     planned_stop_seen = [False]
+    planned_restart = [False]  # the CLI's stop + start: drain as a restart, so clients and chats read one
 
     def shutdown_signal_handler(received_signal=None):
         # Planned --replace takeover (sibling marked this PID): exit 0 so systemd won't revive us.
@@ -235,7 +236,8 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
 
         # Planned stop: CLI marks first, else its SIGTERM looks like an external kill. SIGINT = Ctrl+C.
         def _planned_stop() -> bool:
-            from gateway.status import consume_planned_stop_marker_for_self
+            from gateway.status import consume_planned_stop_marker_for_self, planned_stop_marker_targets_self
+            planned_restart[0] = planned_stop_marker_targets_self(restart=True)  # before the consume unlinks it
             return consume_planned_stop_marker_for_self()
 
         # Fast (<10ms) sync snapshot: stdlib + /proc, no subprocesses (`ps aux` here once blocked ~3s).
@@ -289,7 +291,7 @@ def _start_gateway_make_shutdown_signal_handler(runner, _signal_initiated_shutdo
             # here, and a sibling-driven --replace takeover is not launchd-timed either, so both
             # keep the configured drain. _stop_impl uses this to cap the drain to the live budget.
             runner._stop_requested_by_signal = True
-        asyncio.create_task(runner.stop())
+        asyncio.create_task(runner.stop(restart=True) if planned_stop and planned_restart[0] else runner.stop())
     return shutdown_signal_handler
 
 
@@ -511,6 +513,8 @@ async def _start_gateway_start_control_socket(runner):
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
         _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
+        from gateway.room_link_listener import TARGET_VERB, target_verb
+        _control_server.private_handlers[TARGET_VERB] = target_verb(runner)
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)
@@ -1117,6 +1121,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # long ahead of it: one landing within the head start is in the runner's config; a slower one
         # (a clone, another installer's lock) leaves the ready platforms serving and starts when it lands.
         from gateway.run_platform_reconcile import recover_plugins_for_start, start_recovered_platforms
+        from gateway.run_catalog_recovery import begin_catalog_download
+        begin_catalog_download(profile_homes, skip=sessions_only)
         _recovered, _plugin_recovery = await recover_plugins_for_start(skip=sessions_only)
         if _recovered and config is None:
             resolved_config = _reload_config_keeping_multiplex_verdict(resolved_config)
@@ -1206,6 +1212,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             await await_session_socket_preload(ws_preload)
             # READY only once adapters, cron and housekeeping run; missing systemd state just disables watchdog.
             publish_gateway_runtime_ready(runner)
+            from gateway.run_catalog_recovery import start_owed_catalog_look
+            start_owed_catalog_look(runner)
             runner._start_systemd_watchdog()
             if idle_exit:
                 from gateway.run_idle_exit import arm_unmanaged_idle_exit

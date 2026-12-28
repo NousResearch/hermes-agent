@@ -37,9 +37,11 @@ _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride
 # along or a child that imports Hermes code loses the Kanban mutation guard
-# while still inheriting HERMES_HOME.
+# while still inheriting HERMES_HOME. HERMES_CRON_SCRIPT (agent.session_client_env)
+# likewise keeps `hermes kanban` from taking a scheduled job for a person.
 _HERMES_CHILD_ALLOWED = frozenset({
     "HERMES_HOME", "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV", "HERMES_DELEGATED_CHILD_CONTEXT",
+    "HERMES_CRON_SCRIPT",
 })
 
 # Windows-only: without these the CRT itself fails — socket.socket() raises

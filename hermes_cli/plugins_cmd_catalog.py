@@ -706,11 +706,14 @@ class RepinResult(NamedTuple):
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
                    "middleware": "middleware", "model_providers": "model provider packages",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
-                   "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
+                   "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for",
+                   "requires_env": "required environment variables", "mcp_servers": "MCP servers it starts or calls"}
 
 
 def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
-    """What an installed tree exposes: declared host capabilities, tools, hooks, Python deps, Desktop half."""
+    """What an installed tree exposes: declared host capabilities, tools, hooks, Python deps, Desktop half,
+    required env var names and the MCP servers a portable package launches (names only, never values)."""
+    from hermes_cli.agent_plugins import mcp_launch_surface
     from hermes_cli.plugin_oauth import oauth_surface
     from hermes_cli.plugins_cmd import _declared_capabilities_from_manifest
     manifest = manifest or {}
@@ -722,6 +725,7 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
                 return {str(x) for x in raw if isinstance(x, (str, int, float))}
         return set()
 
+    env = manifest.get("requires_env")
     return {
         "capabilities": set(_declared_capabilities_from_manifest(manifest, str(manifest.get("name") or "?"))),
         "tools": _list("provides_tools"), "hooks": _list("provides_hooks", "hooks"),
@@ -730,6 +734,8 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
+        "requires_env": {str(e.get("name") if isinstance(e, dict) else e) for e in (env if isinstance(env, list) else ())},
+        "mcp_servers": mcp_launch_surface(tree),
     }
 
 
@@ -753,7 +759,7 @@ def _added(surface: str, old: set, new: set) -> set:
 
 def surface_delta(old: dict[str, set], new: dict[str, set]) -> dict[str, list[str]]:
     """``{surface: [added...]}`` for every surface the new tree widens; empty when nothing widened."""
-    delta = {k: sorted(_added(k, old.get(k, set()), new.get(k, set()))) for k in _SURFACE_LABELS}
+    delta = {k: sorted(map(str, _added(k, old.get(k, set()), new.get(k, set())))) for k in _SURFACE_LABELS}
     return {k: v for k, v in delta.items() if v}
 
 

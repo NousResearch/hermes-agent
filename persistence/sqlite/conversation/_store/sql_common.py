@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
@@ -335,5 +336,5 @@ def absent_optional_columns(holder, table: str) -> frozenset[str]:
     reconciled its store on open and lacks none."""
     if not holder.read_only:
         return frozenset()
-    live = {row[0] for row in holder._read_all("SELECT name FROM pragma_table_info(?)", (table,))}
-    return READER_OPTIONAL_COLUMNS.get(table, frozenset()) - live
+    live = holder._read_one("SELECT json_group_array(name) FROM pragma_table_info(?)", (table,))[0]
+    return READER_OPTIONAL_COLUMNS.get(table, frozenset()) - set(json.loads(live))

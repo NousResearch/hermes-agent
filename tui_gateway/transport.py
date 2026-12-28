@@ -108,6 +108,16 @@ def write_stamped(transport: Transport, obj: dict, line: str | None) -> bool:
     return write(obj)
 
 
+def post_frame(transport: Transport, obj: dict) -> bool:
+    """Send a frame that goes to every client without waiting for this one's socket, when it can queue."""
+    post = getattr(type(transport), "post", None)
+    return post(transport, obj) if post is not None else transport.write(obj)
+
+
+# How far one client may fall behind before it is cut off to reconnect and resync.
+MAX_PENDING_BYTES = 4 * 1024 * 1024
+
+
 class StdioTransport:
     """Writes JSON frames to a stream (usually ``sys.stdout``) resolved via a callable, so runtime
     monkey-patches of the stream keep working."""
@@ -180,7 +190,7 @@ class FanoutTransport:
     # that fell ~95 KB behind on a loaded host (a `chat -q` turn then ended `session_replay_gap`)
     # while the 4 MB budget was 2% used.
     _MAX_PENDING_FRAMES = 16384
-    _MAX_PENDING_BYTES = 4 * 1024 * 1024
+    _MAX_PENDING_BYTES = MAX_PENDING_BYTES
 
     def __init__(self, *transports: Transport) -> None:
         self._lock = threading.Lock()

@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog, Shell } from 'electron'
+import { type App, type Dialog, ipcMain, type Shell } from 'electron'
 
 import {
   type BootProgress,
@@ -36,12 +36,13 @@ import { provisionCliLinks, shouldProvisionBundledCliLinks, wouldReplaceBundledC
 import { extractDeepLink } from './deep-link-protocol'
 import type { InstallStamp } from './install-stamp'
 import {
+  defaultReplaceAppImageFile,
   detectInstalledLinuxStableBundle,
   guardLinuxAppImageLaunch,
   type LinuxAppImageGuardDeps,
   type LinuxAppImageGuardResult,
   readChromiumSingletonLockPid,
-  readLinuxProcessAppImage
+  readLinuxProcessInstallStamp
 } from './linux-appimage-guard'
 import {
   classifyMacBundleLocation,
@@ -55,13 +56,15 @@ import { resolveMacAppBundle } from './mac-bundle-location'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
+import { replaceAppImage, startAppImage } from './previous-appimage'
 import {
   APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
-  cleanupPendingAppImageRollback,
   markPendingAppImageRollbackRequested,
   ownAppImage,
-  pausePendingAppImageRollbackTimeout
+  pausePendingAppImageRollbackTimeout,
+  releasePendingAppImageRollback,
+  retireAppImageBackup
 } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
@@ -70,7 +73,7 @@ import {
   type SourceMigrationExecutionResult,
   type SourceMigrationGuardResult
 } from './source-migration-guard'
-import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   checkBundledPayloadStateCompat,
   checkPayloadStateCompat,
@@ -104,7 +107,7 @@ export interface SecondaryBundleHandoffCheck {
   exists?: (file: string) => boolean
   readBundleVersion?: (bundlePath: string) => string | null
   readLockPid?: (userDataDir: string) => number | null
-  readProcessAppImage?: (pid: number) => string | null
+  readProcessInstallStamp?: (pid: number) => Readonly<InstallStamp> | null
 }
 
 export interface ProvisionBundledCliLinksOptions {
@@ -200,9 +203,7 @@ function shouldHandoffMacSecondary(check: SecondaryBundleHandoffCheck): boolean 
 }
 
 function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: NodeJS.ProcessEnv): boolean {
-  const runningAppImage = ownAppImage(check.execPath, env)
-
-  if (!runningAppImage) {
+  if (!ownAppImage(check.execPath, env)) {
     return false
   }
 
@@ -212,14 +213,17 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
     return false
   }
 
-  const ownerAppImage = (check.readProcessAppImage ?? readLinuxProcessAppImage)(lockPid)
+  // A Desktop built from source holds the same lock; it has no AppImage to update.
+  const owner = (check.readProcessInstallStamp ?? readLinuxProcessInstallStamp)(lockPid)
 
-  return Boolean(ownerAppImage && path.resolve(ownerAppImage) !== path.resolve(runningAppImage))
+  const ownerBuild = isStableBundledStamp(owner) ? payloadCopyKey(owner) : null
+
+  return ownerBuild !== null && ownerBuild !== payloadCopyKey(check.installStamp)
 }
 
 /**
  * Check Stable bundle eligibility before requesting the lock on macOS (different installed
- * version) or after losing it on Linux (different AppImage from the lock owner).
+ * version) or after losing it on Linux (different build from the lock owner's).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env
@@ -667,6 +671,13 @@ function createLinuxGuardOptions(
         )
       }
     },
+    replaceAppImageFile: (running, old) => {
+      adoptUpdaterBackup(userDataDir, runningBuildKey)
+
+      return replaceAppImage({ userDataDir, build: runningBuildKey, running }, old, keep =>
+        defaultReplaceAppImageFile(running, old, keep)
+      )
+    },
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
     checkStateCompat: buildPayloadStateCompatChecker(deps),
     log: deps.log
@@ -975,6 +986,43 @@ async function runSourceShortcutRepair(
   })
 }
 
+/** Take over the old version an in-app update left hidden. */
+export function adoptUpdaterBackup(
+  userDataDir: string,
+  build: string | null,
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const running = ownAppImage(execPath, env) ?? execPath
+
+  releasePendingAppImageRollback(
+    backup =>
+      void replaceAppImage({ userDataDir, build, running }, backup, keep => ({
+        activeAppImage: running,
+        replaced: true,
+        previous: retireAppImageBackup(backup, keep)
+      })),
+    execPath,
+    env
+  )
+}
+
+/** The guards let this AppImage start: keep the version it replaced until a window of this one connects. */
+function followAppImageStart(
+  deps: BundleLaunchGuardsDeps,
+  userDataDir: string,
+  guard: LinuxAppImageGuardResult | null
+): void {
+  const build = payloadCopyKey(deps.installStamp)
+  const moved = guard?.action === 'continue' ? guard.activeAppImage : undefined
+  const running = moved ?? ownAppImage(process.execPath, process.env)
+  adoptUpdaterBackup(userDataDir, build)
+
+  if (running) {
+    ipcMain.once('hermes:gateway:connected', startAppImage({ userDataDir, build, running }, deps.log))
+  }
+}
+
 /**
  * Full primary-instance startup guard sequence (ordered strictly AFTER macOS relocation
  * and BEFORE ensureLocalGateway / window creation):
@@ -1193,7 +1241,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }
     }
 
-    cleanupPendingAppImageRollback()
+    followAppImageStart(deps, userDataDir, linuxGuardResult)
     delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 

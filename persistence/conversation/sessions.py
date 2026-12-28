@@ -997,7 +997,7 @@ class SessionRepository(Protocol):
         ...
 
     def set_auto_title(self, session_id: SessionId, title: str, *, source: TitleSource) -> bool:
-        """Write a derived or llm title over an untitled row or a strictly lower provenance; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
+        """Write a derived or llm title over an untitled row or a strictly lower provenance, or a nonempty derived title over another derived one; False otherwise and on the hidden canonical Bot Chat. ``TitleSource.USER`` raises ``ValueError``; a held title raises :class:`TitleConflict`."""
         ...
 
     def set_title_source(self, session_id: SessionId, source: TitleSource) -> bool:

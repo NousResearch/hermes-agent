@@ -29,7 +29,9 @@ def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bo
         if backend.exists(base):
             yaml_cfg = backend.read_user_doc(base) or {}
     elif config_backend.config_exists(config_path):
-        yaml_cfg = config_backend.read_config_doc(config_path) or {}
+        # The parse is shared and re-read only when the file changes; the expansion below builds the
+        # caller's own copy of it.
+        yaml_cfg = config_backend.read_config_doc_readonly(config_path) or {}
 
     # ${VAR} / ${env:VAR} expansion — the same primitive the CLI loader applies, so platform
     # adapter settings (webhook secret, api_server key, teams credentials) arrive resolved

@@ -30,10 +30,12 @@ import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
 import { dePromptCache } from './de_prompt_cache'
 import { deReportExport } from './de_report_export'
+import { deReviewContext } from './de_review_context'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
 import { deUpdateChannel } from './de_update_channel'
 import { deUpdateWait } from './de_update_wait'
+import { deVersionHistory } from './de_version_history'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introDe } from './intro-de'
 import { portalComposerCopy } from './portal-composer-copy'
@@ -144,7 +146,7 @@ export const deOverrides = {
       reason: {
         finishSignIn: 'Schließen Sie die Anmeldung in Ihrem Browser ab.',
         reconnect: 'Verbinden Sie sich neu, damit diese App weiter funktioniert.',
-        serverError: 'Der Server hat die Verbindung abgelehnt.',
+        serverError: 'Hermes konnte keine Verbindung zu diesem Server herstellen.',
         serverNeedsAuth: 'Melden Sie sich an, damit dieser Server antworten kann.'
       }
     },
@@ -2111,6 +2113,9 @@ export const deOverrides = {
       authenticatedTitle: 'Authentifiziert',
       authenticatedMessage: (server, count) => `${server}: ${count} Tools`,
       authenticate: 'Authentifizieren',
+      signInKept: server => `Ihre bisherige Anmeldung bei ${server} wird weiter verwendet.`,
+      keepSignIn: 'Behalten',
+      signedOut: server => `Von ${server} abgemeldet.`,
       noOutput: 'Noch keine Ausgabe.',
       deepLinkTitle: 'MCP-Server hinzufügen?',
       deepLinkDescription:
@@ -2441,6 +2446,7 @@ export const deOverrides = {
     },
     providers: {
       connectAccount: 'Ein Konto verbinden',
+      signInCheckFailed: 'Diese Anmeldung konnte nicht geprüft werden',
       haveApiKey: 'Haben Sie stattdessen einen API-Key?',
       intro:
         'Melden Sie sich mit einem Abo an – kein API-Key zum Kopieren. Hermes übernimmt die Browser-Anmeldung für Sie, direkt hier in der App.',
@@ -4150,6 +4156,7 @@ export const deOverrides = {
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
     placeholderStarting: 'Hermes wird gestartet…',
+    placeholderPreparingPlugins: 'Plugins werden nach dem Update vorbereitet (Minuten)…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
     useSuggestion: 'Vorschlag übernehmen',
@@ -4387,6 +4394,9 @@ export const deOverrides = {
     queueStuckTitle: 'Eingereihte Nachricht nicht gesendet',
     queueStuckBody:
       'Ein eingereihter Turn konnte nicht gesendet werden. Er ist noch in der Warteschlange — versuchen Sie, ihn erneut zu senden.',
+    queueUnsavedTitle: 'Eingereihte Nachricht nicht gespeichert',
+    queueUnsavedBody:
+      'Hermes konnte Ihre eingereihte Nachricht auf diesem Gerät nicht speichern. Sie wird trotzdem gesendet, aber lassen Sie Hermes bis dahin geöffnet, sonst geht die Nachricht verloren.',
     queueDroppedTitle: 'Eingereihte Eingabe verworfen',
     queueDroppedBody:
       'Dieser Hintergrund-Eintrag wurde verworfen, da seine Sitzung nach wiederholten Versuchen nicht fortgesetzt werden konnte. Die übrige Warteschlange ist unverändert.',
@@ -4573,8 +4583,14 @@ export const deOverrides = {
       revertAll: 'Alles zurücksetzen',
       revertConfirm:
         'Änderungen an dieser Datei verwerfen und sie in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      revertFolderConfirm:
+        'Dieser ganze Ordner ist neu. Mit seinem gesamten Inhalt löschen? Das kann nicht rückgängig gemacht werden.',
       revertAllConfirm:
         'Alle Änderungen verwerfen und alle Dateien in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Verworfene Änderungen: ${count}${newFolders > 0 ? `, darunter neue Ordner samt Inhalt: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `${shown} von ${total} Änderungen werden angezeigt. „Alles stagen“, „Alles zurücksetzen“ und „Commit“ erfassen auch die übrigen.`,
       staged: 'Gestaged',
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',
@@ -4584,6 +4600,7 @@ export const deOverrides = {
       scopeLastTurn: 'Letzte Runde',
       pinnedTo: title => `Angeheftet an ${title}`,
       pinnedToOtherChat: 'An einen anderen Chat angeheftet',
+      ...deReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Nachricht (${shortcut} zum Committen)`,
@@ -5325,7 +5342,8 @@ export const deOverrides = {
       sentMessage: count => `Einträge aus dem Log (${count}) wurden zum Composer hinzugefügt`
     },
     web: dePreviewWeb,
-    reportExport: deReportExport
+    reportExport: deReportExport,
+    versionHistory: deVersionHistory
   },
   interfaceMode: {
     title: 'Oberflächenmodus',
@@ -5660,6 +5678,11 @@ export const deOverrides = {
       errorRetryScheduledCancel: 'Abbrechen',
       errorStartNewSession: 'Neue Session starten',
       errorSwitchProvider: 'Anbieter wechseln',
+      errorProviderMissing: {
+        title: 'Noch kein KI-Anbieter verbunden',
+        body: 'Verbinden Sie einen Anbieter und senden Sie Ihre Nachricht dann erneut.',
+        action: 'Anbieter verbinden'
+      },
       errorConnectProvider: 'Anderen Anbieter verwenden',
       errorChooseModel: 'Modell wählen',
       errorCompressConversation: 'Gespräch komprimieren',

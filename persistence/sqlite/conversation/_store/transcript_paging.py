@@ -239,7 +239,8 @@ def get_messages_page(
             else (TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE)
         )
     active_clause = _active_clause(include_inactive, include_compacted)
-    session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    session_ids = (_resume_lineage_ids(holder, session_id, display=effective_view is TranscriptView.DISPLAY)
+                   if include_ancestors else [session_id])
     _validate_page_args(
         after_id=after_id, latest=latest, offset=offset,
         include_compacted=include_compacted, include_ancestors=include_ancestors,

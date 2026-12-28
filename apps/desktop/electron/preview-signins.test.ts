@@ -14,6 +14,7 @@ import {
   migratePreviewSigninsForProfile,
   parseExportVerdict,
   PreviewSigninsRecord,
+  registerPreviewSigninsIpc,
   runSigninExport,
   syncPreviewSignins
 } from './preview-signins'
@@ -326,6 +327,66 @@ describe('cookieSetDetails', () => {
 })
 
 describe('runSigninExport', () => {
+  // Real children: whether `close` arrives depends on the OS, not on what a mocked emitter does.
+  const IGNORE_SIGTERM = `process.on('SIGTERM', () => {}); setTimeout(() => process.exit(), 20000);`
+
+  // Outlives its parent, and dies of EPIPE only once Desktop closes its end of the pipe.
+  const HOLD_PIPES = `require('node:child_process').spawn(process.execPath,
+    ['-e', 'setInterval(() => process.stdout.write("."), 50); setTimeout(() => process.exit(), 20000)'],
+    { stdio: ['ignore', 'inherit', 'inherit'] }).pid`
+
+  const isAlive = (pid: number) => {
+    try { return process.kill(pid, 0) } catch { return false }
+  }
+
+  it.each([
+    ['ignores SIGTERM', `${IGNORE_SIGTERM} ready(process.pid)`, 90_000, 'timed out'],
+    ['leaves a descendant holding its pipes', `ready(${HOLD_PIPES}); setTimeout(() => {}, 20000)`, 90_000, 'timed out'],
+    ['floods stdout and ignores SIGTERM', `${IGNORE_SIGTERM} ready(process.pid); process.stdout.write(Buffer.alloc(33 << 20))`, 0, 'size limit']
+  ])('an export child that %s cannot wedge the sign-in queue', async (_name, body, elapsed, reason) => {
+    const { deps, dir } = rig({ status: 'disabled' })
+    const pidFile = path.join(dir, 'pid')
+    const script = `const ready = pid => require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(pid)); ${body}`
+    const handlers = new Map<string, (...args: unknown[]) => Promise<unknown>>()
+    const realSetTimeout = setTimeout
+    const wait = (ms: number) => new Promise<void>(resolve => realSetTimeout(resolve, ms))
+    let pid = 0
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    try {
+      registerPreviewSigninsIpc({ handle: (channel: string, fn: never) => void handlers.set(channel, fn) } as never, {
+        ...deps,
+        exportSignins: () => runSigninExport({ command: process.execPath, args: ['-e', script] }, dir, dir, { PATH: process.env.PATH ?? '' })
+      })
+      const settled: unknown[] = []
+      void handlers.get('hermes:preview-signins:sync')!({ sender }, { enabled: true, profile: 'work' }).then(r => settled.push(r))
+      void handlers.get('hermes:preview-signins:profile-deleted')!({ sender }, { profile: 'old' }).then(r => settled.push(r))
+
+      for (let i = 0; i < 400 && !pid; i++) {
+        await wait(10)
+        pid = Number(fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8'))
+      }
+
+      await vi.advanceTimersByTimeAsync(elapsed)
+
+      for (let i = 0; i < 100 && settled.length < 2; i++) {
+        await wait(20)
+        await vi.advanceTimersByTimeAsync(100)
+      }
+
+      expect(settled).toEqual([expect.objectContaining({ status: 'error', error: expect.stringContaining(reason) }), { ok: true }])
+
+      for (let i = 0; i < 100 && isAlive(pid); i++) { await wait(20) }
+
+      expect(isAlive(pid)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+
+      if (pid && isAlive(pid)) { process.kill(pid, 'SIGKILL') }
+    }
+  })
+
   it('reads the verdict from the child stdout pipe', async () => {
     const line = JSON.stringify({ status: 'ok', cookies: [SESSION], skipped: 2 })
 

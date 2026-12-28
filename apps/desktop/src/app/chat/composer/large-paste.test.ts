@@ -14,6 +14,13 @@ describe('large paste policy', () => {
     expect(shouldConvertPasteToAttachment('a'.repeat(LARGE_PASTE_ATTACHMENT_THRESHOLD + 1))).toBe(true)
   })
 
+  it('attaches a paste that starts with a command sooner, so Enter does not run it', () => {
+    const transcript = '\n/new\n' + 'a'.repeat(3_000)
+
+    expect(shouldConvertPasteToAttachment(transcript)).toBe(true)
+    expect(shouldConvertPasteToAttachment(transcript.replace('/new', '/usr/bin'))).toBe(false)
+  })
+
   it('labels the chip by encoded byte size, not character count', () => {
     expect(pasteSizeLabel('a'.repeat(512))).toBe('512 B')
     expect(pasteSizeLabel('\u00e9'.repeat(1024))).toBe('2.0 KB')

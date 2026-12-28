@@ -11,7 +11,7 @@ import {
   toChatMessages,
   userTurnAttachmentRefs
 } from '@/lib/chat-messages'
-import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
+import { coerceGatewayText, coerceThinkingText, splitRuntimeFooter } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { executionAdmission } from '@/lib/execution-authority'
@@ -621,7 +621,10 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     playCompletionSound(sessionId)
     lightOwnMessagingTurn(sessionId, event.admission_id, event.profile)
 
-    const finalText = coerceGatewayText(payload?.text) || coerceGatewayText(payload?.rendered)
+    const { footer, text: finalText } = splitRuntimeFooter(
+      coerceGatewayText(payload?.text) || coerceGatewayText(payload?.rendered),
+      payload?.runtime_footer
+    )
 
     // This turn's end-of-turn report is still to come, and may arrive after the
     // next turn's message.start (turn-end-report.ts).
@@ -639,7 +642,8 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       Boolean(payload?.response_transformed),
       typeof payload?.status === 'string' ? payload.status : undefined,
       payload?.response_reused === true,
-      typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined
+      typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined,
+      footer
     )
 
     // The continuation a pause waited for has ended: sends held for it go now. Interrupted to be continued

@@ -298,7 +298,7 @@ function declaredPresentation(message: SessionMessage): 'notice' | 'user' | unde
 
 /** A row renders as a notice by its producer's declaration alone; an undeclared (older) row by its kind,
  *  exactly as before the declaration existed (a generic `internal_notification` stayed a user row). */
-function isNoticeRow(message: SessionMessage | undefined): boolean {
+export function isNoticeRow(message: SessionMessage | undefined): boolean {
   const declared = message && declaredPresentation(message)
 
   return declared ? declared === 'notice' : isMachineNotice(message?.display_kind)
@@ -509,6 +509,12 @@ function messageUidField(message: SessionMessage): Pick<ChatMessage, 'messageUid
   return {}
 }
 
+function runtimeFooterField(message: SessionMessage): Pick<ChatMessage, 'runtimeFooter'> {
+  const footer = message.role === 'assistant' && parseDisplayMetadata(message.display_metadata)?.runtime_footer
+
+  return typeof footer === 'string' && footer ? { runtimeFooter: footer } : {}
+}
+
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
@@ -533,6 +539,7 @@ function foldIntoToolBubble(
 ): void {
   bubble.parts = [...bubble.parts, ...parts]
   bubble.durableComplete = durableComplete
+  Object.assign(bubble, runtimeFooterField(message))
 
   if (messageInterrupted(message.display_metadata)) {
     bubble.interrupted = true
@@ -1027,6 +1034,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...promptSubmission(message),
       ...replyToField(message),
       ...voiceAsideField(message),
+      ...runtimeFooterField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

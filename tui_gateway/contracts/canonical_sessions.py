@@ -109,8 +109,9 @@ class CanonicalPendingAdmission(AdmissionStatus):
     input_id: str
     text: str
     # The queued-row verbs the owner serves for this row: ``steer`` (``prompt.steer_queued``) and
-    # ``replace`` (``prompt.replace_queued``). Absent from an owner that predates them.
-    controls: list[Literal['steer', 'replace']] | None = None
+    # ``replace`` (``prompt.replace_queued``) and ``send_next`` (``prompt.send_queued_next``). Absent
+    # from an owner that predates them.
+    controls: list[Literal['steer', 'replace', 'send_next']] | None = None
     # A queued admission in transfer to the running turn (``prompt.steer_queued``): listed ``started``
     # until that turn settles it, but it returns to ``queued`` if its text never reached the turn, so a
     # client keeps it at its queued rank. Absent from an owner that predates it.
@@ -315,6 +316,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     interrupted: bool = False
     voice_turn: bool = False
     voice_aside: VoiceAside | None = None
+    # With ``surface: voice-live``: the request was spoken in the HUD. Sent only where ``gateway.ready`` says ``hud_origin``.
+    hud_origin: bool = False
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
@@ -477,6 +480,11 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
                  doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "
                      "FIFO run. A no-op when nothing is held.")
+canonical_method('prompt.send_queued_next', params=CanonicalSteerQueuedParams, result=AdmissionStatus,
+                 doc="Run a still-queued admission next, alone, ahead of the rest of the FIFO, and "
+                     "interrupt the turn running now. It also resumes a queue a Stop held. An admission "
+                     "that already started answers its receipt and interrupts nothing. "
+                     "Refusals: admission_started (it already settled), unsupported_control, not_found.")
 canonical_method('prompt.replace_queued', params=CanonicalReplaceQueuedParams, result=AdmissionStatus,
                  doc="Cancel a still-queued admission and admit the edited prompt as a new admission "
                      "at the back of the FIFO, in one write bound to the replaced admission. "

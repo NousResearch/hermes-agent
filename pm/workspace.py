@@ -171,6 +171,14 @@ def _published_store_entries(directory: Path) -> frozenset[str]:
 _ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog"})
 
 
+def _copy_payload_file(src, dst):
+    # copy2 calls CopyFile2 on recent Windows Python. For MSIX files its
+    # per-file overhead can exceed the desktop startup budget in aggregate.
+    shutil.copyfile(src, dst)
+    shutil.copystat(src, dst)
+    return dst
+
+
 def _copy_core_inputs(source: Path, destination: Path) -> None:
     """Build from a writable snapshot, never from signed/read-only source."""
     import fnmatch
@@ -205,6 +213,10 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
         return [name for name in names if name in nested_excluded or name.startswith(".")
                 or name in published or name.endswith(".egg-info") or (Path(directory) / name).is_symlink()]
 
+    from pm.environments import payload_root
+
+    copy_file = _copy_payload_file if sys.platform == "win32" and payload_root(source) else shutil.copy2
+
     # Runtime data dirs ride the same one-pass directory sweep: they are read beside the
     # project root (agent/i18n.py, tools/skills_sync.py, hermes_cli/plugin_catalog.py),
     # not as package data, and are deliberately not setuptools packages. Naming them here
@@ -217,7 +229,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
                      or entry.name in _ROOT_DATA_DIRS
                      or any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in package_roots))):
             target = destination / entry.name
-            shutil.copytree(long_root(entry), long_root(target), ignore=ignore)
+            shutil.copytree(long_root(entry), long_root(target), ignore=ignore, copy_function=copy_file)
     for name in files:
         entry = source / name
         if not entry.is_file() or entry.is_symlink():
@@ -226,7 +238,7 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
             raise InstallError("venv", f"build input escapes the core project: {name}")
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(entry, target)
+        copy_file(entry, target)
 
 
 def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Path, *, source: Path,

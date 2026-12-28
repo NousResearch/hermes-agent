@@ -13,7 +13,7 @@ from gateway.config import PlatformConfig
 from gateway.platforms import api_server_store
 from gateway.platforms.api_server import APIServerAdapter
 from hermes_constants import get_hermes_home
-from persistence.conversation.messages import NewMessage, ReplaceMode
+from persistence.conversation.messages import NewMessage, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import RuntimeLock
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
@@ -298,6 +298,20 @@ async def test_fork_session_writes_branched_from_marker(adapter, session_db):
     if isinstance(cfg, str):
         cfg = json.loads(cfg)
     assert cfg["_branched_from"] == source_id
+
+
+@pytest.mark.asyncio
+async def test_fork_shows_a_join_of_replies_whose_originals_stay_in_the_source(adapter, session_db):
+    """A compaction can leave two replies joined for the model, with the originals archived (#172286).
+    The fork copies the live rows alone, so the join is the only thing left to show there."""
+    source_id = seed_session(session_db, "joined-source", "api_server")
+    session_db.messages.append(source_id, NewMessage("user", "ping"))
+    session_db.messages.append(source_id, NewMessage("assistant", "alpha\nbravo", display_metadata={"model_only": True}))
+    async with TestClient(TestServer(_create_session_app(adapter))) as cli:
+        assert (await cli.post(f"/api/sessions/{source_id}/fork", json={"id": "joined-fork"})).status == 201
+    shown = session_db.messages.read_transcript("joined-fork", TranscriptRead(view=TranscriptView.DISPLAY))
+    assert [row.content for row in shown] == ["ping", "alpha\nbravo"]
+
 
 @pytest.mark.asyncio
 async def test_run_agent_binds_api_session_context_for_tool_env(adapter, monkeypatch):

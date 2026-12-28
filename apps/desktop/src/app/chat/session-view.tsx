@@ -3,10 +3,12 @@ import { createContext, useContext } from 'react'
 
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { $projectTree } from '@/store/project-tree'
 import {
   $activeSessionId,
   $awaitingResponse,
   $busy,
+  $cronSessions,
   $currentCwd,
   $currentFastMode,
   $currentModel,
@@ -15,10 +17,13 @@ import {
   $currentReasoningEffortWire,
   $currentServiceTier,
   $messages,
+  $messagingSessions,
   $selectedStoredSessionId,
-  $turnStartedAt
+  $sessions,
+  $turnStartedAt,
+  $unlistedSessionOwnerRows
 } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
+import { $sessionStates, storedSessionCwd } from '@/store/session-states'
 
 import { lastVisibleMessageIsUser } from './thread-loading'
 
@@ -92,6 +97,40 @@ function primaryField<T>(select: (state: ClientSessionState) => T, $draft: Reada
   return $field
 }
 
+/**
+ * A chat's folder: its live state's, else its saved row's. A chat outside any project, a routine's
+ * run or a messaging chat can be live without a folder while its row names one (#173776).
+ * *$draft* is the folder of a surface that has no chat yet.
+ */
+export function chatCwd(
+  $state: ReadableAtom<ClientSessionState | undefined>,
+  $storedId: ReadableAtom<string | null>,
+  $draft?: ReadableAtom<string>
+): ReadableAtom<string> {
+  return computed(
+    // The row lists are what storedSessionCwd searches: named here so a row that lands later counts.
+    [
+      $state,
+      $storedId,
+      $draft ?? $storedId,
+      $sessions,
+      $cronSessions,
+      $messagingSessions,
+      $unlistedSessionOwnerRows,
+      $projectTree
+    ],
+    (state, storedId, draft) => {
+      if (!state && $draft) {
+        return draft ?? ''
+      }
+
+      const id = state?.storedSessionId ?? storedId
+
+      return id ? storedSessionCwd(id, state?.cwd) : (state?.cwd ?? '')
+    }
+  )
+}
+
 const $primaryMessages = primaryField<ChatMessage[]>(state => state.messages, $messages)
 
 /**
@@ -124,7 +163,7 @@ export const PRIMARY_SESSION_VIEW: SessionView = {
   kind: 'primary',
   $awaitingResponse: primaryField<boolean>(state => state.awaitingResponse, $awaitingResponse),
   $busy: $primaryBusy,
-  $cwd: primaryField<string>(state => state.cwd, $currentCwd),
+  $cwd: chatCwd($primaryState, $selectedStoredSessionId, $currentCwd),
   $fast: primaryField<boolean>(state => state.fast, $currentFastMode),
   $serviceTier: primaryField<string>(state => state.serviceTier, $currentServiceTier),
   $lastVisibleIsUser: computed($primaryMessages, lastVisibleMessageIsUser),

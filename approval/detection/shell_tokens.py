@@ -38,6 +38,16 @@ def _built_program_commands(text: str, preserved: str, command_words) -> list[st
             for start, _, word in command_words() if _BUILT_WORD_RE.search(word)]
 
 
+def unescape_quoted_expansions(text: str) -> str:
+    """*text* with the backslash of each double-quoted ``\\$`` / ``\\``` dropped, as the shell passes the word
+    on. ``shlex`` only drops it before a quote or a backslash, so the payload of ``sh -c "\\$(cmd)"`` kept an
+    escaped ``$`` and its substitution read as literal text."""
+    if "\\$" not in text and "\\`" not in text:
+        return text
+    return "".join(text[i + 1] if kind == "esc" and quote == '"' and text[i + 1] in "$`" else text[i:j]
+                   for kind, i, j, quote in _scan_shell(text))
+
+
 def _backtick_end_from(segment: str, i: int) -> int | None:
     """Index of the backtick closing the one opened at ``i``, or None when none follows."""
     j = segment.find("`", i + 1)

@@ -114,3 +114,35 @@ def test_fullwidth_quotes_do_not_split_quoted_strings(command):
 ])
 def test_cmd_and_ssh_text_is_read_for_payloads_and_command_words_too(command, description):
     assert detect_hardline_command(command) == (True, description)
+
+
+# Inside double quotes the shell drops the backslash of `\$` and `` \` ``, so the inner shell runs the substitution.
+@pytest.mark.parametrize("command", [
+    r'bash -c "\$(echo reboot)"',
+    r'sudo bash -c "\`echo reboot\`"',
+    r'eval "\$(echo reboot)"',
+    r'su -c "\$(echo reboot)"',
+    r'sh -c "bash\${IFS}-c\${IFS}reboot"',
+])
+def test_an_escaped_substitution_in_a_script_argument_is_code(command):
+    assert detect_hardline_command(command) == (True, "system shutdown/reboot")
+
+
+def test_env_split_string_with_an_escaped_expansion_still_blocks():
+    assert detect_hardline_command(r'env -S "nice reboot || echo \"\${X}\""') == (True, "system shutdown/reboot")
+
+
+@pytest.mark.parametrize("command", [
+    'echo "$(bash -c "reboot")"',
+    r'echo "$(bash -c "echo \"a ; b\"; reboot")"',
+])
+def test_a_carried_script_is_read_to_its_own_end(command):
+    assert detect_hardline_command(command)[0] is True
+
+
+@pytest.mark.parametrize("command", [
+    'x="$(bash -c "ls -la")"',
+])
+def test_a_carried_harmless_script_is_not_flagged(command):
+    assert detect_hardline_command(command) == (False, None)
+    assert detect_dangerous_command(command) == (False, None, None)

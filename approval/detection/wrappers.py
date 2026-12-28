@@ -304,17 +304,18 @@ def _carried_payloads(command: str):
         _shell_segment_tokens,
     )
 
-    for _, payload in _execution_flag_findings(command):
+    for _, payload in _execution_flag_findings(command, faithful=True):
         if payload:
             yield payload
-    for segment in _iter_top_level_shell_segments(command):
+    for segment in _iter_top_level_shell_segments(command, subst="q"):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
             if name not in ("env", "su", "runuser"):
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
             # the substitution is not su's argv and would leave the tokenizer an unmatched quote.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
+            # env -S reads its string itself: an escaped `$` is an error to it, not a substitution.
+            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0, script=name != "env")
             if not tokens:
                 continue
             payload = _env_split_payload(tokens) if name == "env" else _su_command_payload(tokens[1:])

@@ -31,7 +31,7 @@ from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FIL
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.quote_preserving import normalize_preserving_quotes
-from approval.detection.shell_tokens import _built_program_commands, _names_literal_backslash_shell, _shell_tokens_with_spans
+from approval.detection.shell_tokens import _built_program_commands, _names_literal_backslash_shell, _shell_tokens_with_spans, unescape_quoted_expansions
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
@@ -1182,22 +1182,24 @@ def _interpreter_family(executable: str) -> str | None:
     return next((family for family, name_re in _INTERPRETER_NAME_RES if name_re.fullmatch(name)), None)
 
 
-def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
+def _shell_segment_tokens(segment: str, start: int, script: bool = False) -> list[str] | None:
     """Tokenize an already-bounded command segment. ``None`` distinguishes malformed quoting from
     an empty segment so callers can fail closed for a program-bearing option rather than silently
-    skip it."""
+    skip it. With *script* (an argument is itself shell code) `"\\$(cmd)"` is read as the `$(cmd)` it passes on."""
+    text = segment[start:]
     try:
-        lexer = shlex.shlex(segment[start:], posix=True, punctuation_chars="<>")
+        lexer = shlex.shlex(unescape_quoted_expansions(text) if script else text, posix=True, punctuation_chars="<>")
         lexer.whitespace_split, lexer.commenters = True, ""
         return list(lexer)
     except ValueError:
         return None
 
 
-def _iter_top_level_shell_segments(command: str):
-    """Yield top-level command segments in one left-to-right pass."""
+def _iter_top_level_shell_segments(command: str, subst: str = ""):
+    """Yield top-level command segments in one left-to-right pass. With *subst* ``"q"`` a double-quoted
+    substitution stays in one piece: the `;` in `"$(sh -c "a; b")"` is no separator of *command*."""
     start = 0
-    for kind, i, j, quote in _scan_shell(command, comments=True):
+    for kind, i, j, quote in _scan_shell(command, subst=subst, comments=True):
         if kind == "comment" or (kind == "char" and quote is None and command[i] in ";&|\n"):
             if start < i:
                 yield command[start:i]
@@ -1328,12 +1330,15 @@ def _powershell_command_payload(args: list[str]) -> str | None:
     return None
 
 
-def _execution_flag_findings(command: str):
-    """Yield scoped execution mechanisms and any executable payloads."""
-    for segment in _iter_top_level_shell_segments(command):
+def _execution_flag_findings(command: str, faithful: bool = False):
+    """Yield scoped execution mechanisms and any executable payloads. With *faithful* the quotes of *command* are
+    the author's, so a command inside `"$(…)"` is read to its own end: `echo "$(sh -c "a; b")"` runs `a; b`."""
+    for segment in _iter_top_level_shell_segments(command, subst="q" if faithful else ""):
         for start, _, word in _iter_shell_command_word_spans(segment):
             executable = _deobfuscate_shell_word_for_detection(word)
-            tokens = _shell_segment_tokens(segment, start)
+            tokens = _shell_segment_tokens(segment, start, script=faithful)
+            if tokens is None and faithful:  # the outer `"` after the closer is not an open quote of its own
+                tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0, script=True)
             executable_name = os.path.basename(executable).lower()
             family = _interpreter_family(executable)
             if tokens is None:
@@ -1368,32 +1373,32 @@ def _eval_payload(args: list[str]) -> str | None:
     return " ".join(args) or None
 
 
-def _eval_payloads(command: str):
+def _eval_payloads(command: str, faithful: bool = False):
     """Yield the code each ``eval`` in *command* hands back to the shell, like a ``-c`` payload.
     Kept out of _execution_flag_findings: eval is not itself a dangerous mechanism, only its code is."""
-    for segment in _iter_top_level_shell_segments(command):
+    for segment in _iter_top_level_shell_segments(command, subst="q" if faithful else ""):
         for start, _, word in _iter_shell_command_word_spans(segment):
             if os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower() != "eval":
                 continue
             # Bound to eval's own command: a `$(eval …)` / backtick nested in an outer command ends at
             # its closing `)`/`` ` ``, so the outer command's arguments are not eval code.
-            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0)
+            tokens = _shell_segment_tokens(_shell_command_segment(segment, start), 0, script=faithful)
             payload = _eval_payload(tokens[1:]) if tokens else None
             if payload:
                 yield payload
 
 
-def _nested_payloads(source: str, eval_depth: int, capped: list[str] | None):
+def _nested_payloads(source: str, eval_depth: int, capped: list[str] | None, faithful: bool = False):
     """Yield ``(payload, eval_depth)`` for each program-bearing option and eval in *source*. eval code is
     one level deeper; past _MAX_EVAL_NESTING it is not surfaced (`eval eval … ls` made detection
     quadratic) and *source* is recorded in *capped* so the caller can fail closed."""
-    for _, payload in _execution_flag_findings(source):
+    for _, payload in _execution_flag_findings(source, faithful):
         if payload:
             yield payload, eval_depth
     if eval_depth < _MAX_EVAL_NESTING:
-        for payload in _eval_payloads(source):
+        for payload in _eval_payloads(source, faithful):
             yield payload, eval_depth + 1
-    elif capped is not None and next(_eval_payloads(source), None):
+    elif capped is not None and next(_eval_payloads(source, faithful), None):
         capped.append(source)
 
 
@@ -1704,7 +1709,7 @@ def _single_command_detection_variants(
     if capped:  # the caller fails closed; the passes below would only rescan the chain
         return
     # Recurse into program-bearing options and `eval` payloads; each payload is shorter than its source.
-    for payload, payload_depth in _nested_payloads(preserved, eval_depth, capped):
+    for payload, payload_depth in _nested_payloads(preserved, eval_depth, capped, faithful=True):
         if payload not in (command, preserved):
             yield from filter(fresh, _command_detection_variants(
                 payload, payload_depth, capped, floors=floors, literal_backslash=literal_backslash))

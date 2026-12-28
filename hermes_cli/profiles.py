@@ -20,7 +20,7 @@ from agent.file_safety import HOME_CREDENTIAL_DIRS
 from hermes_cli.archive_safe import (
     archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
 from hermes_cli import config_backend as _config_backend, projects_db
-from hermes_cli.plugin_identity import plugin_staging_dirs
+from hermes_cli.plugin_identity import plugin_working_copies
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, release_held_by_this_process, wait_profile_unowned
@@ -149,7 +149,7 @@ def _clone_all_copytree_ignore(source_dir: Path):
             # Fail open — better to over-copy than silently drop user data.
             at_root = False
         ignored = _non_exportable_entries(directory, names) | provider_plugin_snapshot_dir(directory, names, source_dir)
-        ignored |= plugin_staging_dirs(directory, names, source_dir)
+        ignored |= plugin_working_copies(directory, names, source_dir)
         if at_root:
             ignored.update(root_exclude & set(names))
             ignored.update(n for n in names if _GATEWAY_CONNECTION_STORE_RE.fullmatch(n.casefold()) or is_proxy_token_path((n,)))
@@ -1266,9 +1266,9 @@ def _strip_multiplex_flag(config_path: Path) -> None:
 
 
 def _clone_plugins_ignore(source_dir: Path):
-    """copytree ignore for a cloned ``plugins/``: :func:`_non_exportable_entries` and :func:`plugin_staging_dirs`."""
+    """copytree ignore for a cloned ``plugins/``: :func:`_non_exportable_entries` and :func:`plugin_working_copies`."""
     def _ignore(directory: str, names: list[str]) -> set:
-        return _non_exportable_entries(directory, names) | plugin_staging_dirs(directory, names, source_dir)
+        return _non_exportable_entries(directory, names) | plugin_working_copies(directory, names, source_dir)
     return _ignore
 
 
@@ -2073,7 +2073,7 @@ def _default_export_ignore(root_dir: Path):
 
     def _ignore(directory: str, contents: list) -> set:
         # Universal exclusions and credential names (any depth) plus npm lockfiles that can appear at root.
-        ignored = _non_exportable_entries(directory, contents) | plugin_staging_dirs(directory, contents, root_dir)
+        ignored = _non_exportable_entries(directory, contents) | plugin_working_copies(directory, contents, root_dir)
         ignored.update({"package.json", "package-lock.json"} & set(contents))
         ignored.update(_export_credential_entries(directory, contents))
         if Path(directory) == root_dir:
@@ -2109,7 +2109,7 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
     # copy under a temp dir named after the canonical id: root allow-list for default,
     # credential exclusion for named profiles.
     def _ignore_credentials(directory: str, contents: list) -> set:
-        ignored = _non_exportable_entries(directory, contents) | plugin_staging_dirs(directory, contents, profile_dir)
+        ignored = _non_exportable_entries(directory, contents) | plugin_working_copies(directory, contents, profile_dir)
         ignored.update(_export_credential_entries(directory, contents))
         rel = Path(directory).relative_to(profile_dir).parts
         ignored.update(e for e in contents if profile_path_is_private((*rel, e)))

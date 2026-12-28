@@ -77,6 +77,9 @@ class PendingControls:
                 prompt['effect'] = effect
             if data.get('file_diff'):  # a file write's change, redacted where it was built (files/guards.py)
                 prompt['file_diff'] = deepcopy(data['file_diff'])
+            if data.get('card'):  # the generic diff card: metadata and changed fields (approval/diff_card.py)
+                from approval.diff_card import redact_card
+                prompt['card'] = redact_card(deepcopy(data['card']), redact=_redact_approval_command)
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

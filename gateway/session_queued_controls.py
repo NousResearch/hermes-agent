@@ -72,11 +72,18 @@ def _interactive(authority, session_id):
 def queued_controls(authority, row):
     """The queued-row verbs this owner serves for ``row``: a client shows only these (an older owner
     lists none, so its clients show none)."""
-    if row.get('status') != 'queued' or not _interactive(authority, row['target_session_id']):
+    if row.get('status') != 'queued':
         return []
     # A viewer's own input can run next as the whole turn it is (attachments, quote, command); a
     # producer's row waits its place.
-    return _text_controls(row.get('payload') or {}) + (['send_next'] if is_viewer_input(row) else [])
+    controls = _text_controls(row.get('payload') or {}) + (['send_next'] if is_viewer_input(row) else [])
+    return controls if controls and _interactive(authority, row['target_session_id']) else []
+
+
+def read_launch_source(authority, session_id):
+    """In an admission's worker, before its commit: cache what ``queued_controls`` asks of the session,
+    so publishing the new row on the owner loop reads no storage."""
+    _interactive(authority, session_id)
 
 
 def _text_controls(payload):
@@ -272,7 +279,7 @@ async def steer_queued(connection, ref, params):
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise await _started_refusal(authority, receipt)
-    if 'steer' not in queued_controls(authority, row):
+    if 'steer' not in await asyncio.to_thread(queued_controls, authority, row):
         raise AuthorityRefusal('unsupported_control')
     committed = await transfer_to_running(authority, ref, admission_id, row['payload']['text'], connection=connection,
                                           yield_goal=yield_goal, interrupted_at=interrupted_at)
@@ -366,7 +373,7 @@ async def send_queued_next(connection, ref, params):
         return asdict(receipt)
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
-    if 'send_next' not in queued_controls(authority, row):
+    if 'send_next' not in await asyncio.to_thread(queued_controls, authority, row):
         raise AuthorityRefusal('unsupported_control')
 
     async def sent(result):
@@ -407,7 +414,7 @@ async def replace_queued(connection, ref, params):
     if replacement is None:
         if receipt.status != 'queued':
             raise AuthorityRefusal('admission_started')
-        if 'replace' not in queued_controls(authority, row):
+        if 'replace' not in await asyncio.to_thread(queued_controls, authority, row):
             raise AuthorityRefusal('unsupported_control')
         authority.cancel_obligations.add(old_id)  # owed from before the write, like prompt.cancel
         from gateway.session_queue_hold import reserve

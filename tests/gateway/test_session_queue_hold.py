@@ -404,6 +404,31 @@ async def test_send_next_runs_the_queued_message_first_and_the_rest_in_order(tmp
 
 
 @pytest.mark.asyncio
+async def test_queueing_and_send_next_never_read_the_launch_source_on_the_owner_loop(tmp_path, monkeypatch):
+    import hermes_state_loop_guard as guard
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    guard.install('record')
+    try:
+        with db:
+            guard.clear()
+            await _submit(authority, 'A')
+            await asyncio.wait_for(turn.claimed.wait(), 30)
+            queued = await _submit(authority, 'B')
+            authority.launch_sources.clear()  # as after a restart or a retirement: the verb reads it itself
+            reply = await _call(conn, 'prompt.send_queued_next', admission_id=queued.admission_id)
+            assert 'error' not in reply, reply
+            await asyncio.wait_for(authority.sessions['s'].task, 30)
+            readers = {record['function'] for record in guard.recorded()}
+    finally:
+        turn.release.set()
+        guard.uninstall()
+    assert turn.ran == ['A', 'B']
+    assert '_interactive' not in readers, readers
+
+
+@pytest.mark.asyncio
 async def test_send_next_on_a_stopped_queue_resumes_it(tmp_path, monkeypatch):
     db, authority, turn, frames, conn = await _stop_with_queued_follow_up(tmp_path, monkeypatch, hold_queue=True)
     with db:

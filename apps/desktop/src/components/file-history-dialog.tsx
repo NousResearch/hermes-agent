@@ -224,6 +224,24 @@ function VersionRow({ current, onSelect, selected, version }: {
   )
 }
 
+function versionViews({ diff, text }: FileVersionPreview, language: string, labels: Translations['preview']) {
+  const views: { id: View; label: string }[] = []
+
+  if (diff?.trim()) {
+    views.push({ id: 'diff', label: labels.versionHistory.changes })
+  }
+
+  if (text !== undefined) {
+    if (language === 'markdown') {
+      views.push({ id: 'rendered', label: labels.renderedPreview })
+    }
+
+    views.push({ id: 'source', label: labels.source })
+  }
+
+  return views
+}
+
 function VersionPreview({ path, preview }: { path: string; preview: FileVersionPreview }) {
   const { t } = useI18n()
   const copy = t.preview.versionHistory
@@ -231,19 +249,7 @@ function VersionPreview({ path, preview }: { path: string; preview: FileVersionP
   const { diff, text } = preview
   const language = shikiLanguageForFilename(path) || 'text'
   const image = preview.image && RASTER_DATA_URL.test(preview.image) ? preview.image : null
-  const views: { id: View; label: string }[] = []
-
-  if (diff?.trim()) {
-    views.push({ id: 'diff', label: copy.changes })
-  }
-
-  if (text !== undefined) {
-    if (language === 'markdown') {
-      views.push({ id: 'rendered', label: t.preview.renderedPreview })
-    }
-
-    views.push({ id: 'source', label: t.preview.source })
-  }
+  const views = versionViews(preview, language, t.preview)
 
   const view = image ? undefined : (views.find(({ id }) => id === picked) ?? views[0])?.id
   let body: ReactNode
@@ -324,6 +330,10 @@ function BlockedState({ kind, target }: { kind: Blocked; target: FileHistoryTarg
   )
 }
 
+function isBlocked(kind: Load['kind']): kind is Blocked {
+  return kind !== 'ready' && kind !== 'loading' && kind !== 'error'
+}
+
 function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
   const { locale, t } = useI18n()
   const copy = t.preview.versionHistory
@@ -390,11 +400,7 @@ function FileHistoryBody({ target }: { target: FileHistoryTarget }) {
             </Button>
           </>
         )}
-        {(load.kind === 'disabled' ||
-          load.kind === 'empty' ||
-          load.kind === 'no-session' ||
-          load.kind === 'sandbox' ||
-          load.kind === 'unsupported') && <BlockedState kind={load.kind} target={target} />}
+        {isBlocked(load.kind) && <BlockedState kind={load.kind} target={target} />}
 
         {ready && (
           <div className="grid h-[min(56vh,34rem)] grid-cols-[15rem_minmax(0,1fr)] gap-3 max-sm:h-[60vh] max-sm:grid-cols-1 max-sm:grid-rows-[9rem_minmax(0,1fr)]">

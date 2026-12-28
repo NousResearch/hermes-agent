@@ -585,3 +585,24 @@ def test_skills_diff_reports_a_write_file_without_a_path(hermes_home):
 
     assert "(write_file would fail: " in preview and "-# Demo" not in preview, preview
     assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["pending_id"]]).startswith("Approved 0 ")
+
+
+@pytest.mark.parametrize("change", [
+    {"action": "write_file", "file_path": 123, "file_content": "new\n"},
+    {"action": "patch", "file_path": ["references/notes.md"], "old_string": "PRIVATE", "new_string": "X"},
+], ids=["write_file", "patch"])
+def test_skills_diff_reports_a_path_that_is_not_text(hermes_home, change):
+    """A flat call is staged before its argument types are checked; the preview must report the path, not raise."""
+    from pathlib import Path
+    from tools.skill_manager_tool import skill_manage
+
+    skill = Path(hermes_home, "skills", "demo")
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\n\n# Demo\n", encoding="utf-8")
+    _set_approval("skills", True)
+    staged = json.loads(skill_manage(name="demo", **change))
+
+    preview = commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["pending_id"]])
+
+    assert f"({change['action']} would fail: file_path must be a string.)" in preview, preview
+    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["pending_id"]]).startswith("Approved 0 ")

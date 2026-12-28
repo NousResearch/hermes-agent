@@ -303,6 +303,8 @@ def _refused_target(name: str, action: str, file_path: Optional[str]) -> Optiona
     write handler checks it, so the preview applies the same check before it reads anything."""
     if action == "patch" and not file_path:
         return None  # approval patches SKILL.md itself
+    if file_path is not None and not isinstance(file_path, str):
+        return "file_path must be a string."  # a flat call is staged before its argument types are checked
     manager, skill_dir = _skill_manager(), _find_skill_path(name)
     if manager is None or skill_dir is None:
         return None  # no installed skill, so the preview reads nothing

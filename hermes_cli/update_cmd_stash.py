@@ -249,7 +249,7 @@ def _stash_local_changes_if_needed(
     intent_to_add = _intent_to_add_paths(status.stdout)
     if intent_to_add:
         print(f"→ Making {len(intent_to_add)} intent-to-add file(s) stashable...")
-        add = _git_run(git_cmd, ["add", "--", *intent_to_add], cwd)
+        add = _git_run(git_cmd, ["add", "--", *(_literal(p) for p in intent_to_add)], cwd)
         if add.returncode != 0:
             _print_nonempty(add.stderr)
 

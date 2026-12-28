@@ -346,11 +346,11 @@ def _autostash_dirty_tree(git_exe: str, target: Path) -> tuple[str, str]:
         return "", ""
     # `git add -N` entries make `git stash push` fail outright (see update_cmd_stash), so promote them
     # to real staged adds first; the checkout's own local edits are otherwise unstashable.
-    from hermes_cli.update_cmd_stash import _intent_to_add_paths
+    from hermes_cli.update_cmd_stash import _intent_to_add_paths, _literal
 
     intent_to_add = _intent_to_add_paths(status.stdout)
     if intent_to_add:
-        _pc()._run_plugin_git(git_exe, target, "add", "--", *intent_to_add)
+        _pc()._run_plugin_git(git_exe, target, "add", "--", *(_literal(p) for p in intent_to_add))
     pre_stash = _stash_ref(git_exe, target)
     push = _pc()._run_plugin_git(
         git_exe, target, "stash", "push", "--include-untracked", "-m", "hermes-plugin-update-autostash")

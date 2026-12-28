@@ -72,6 +72,7 @@ describe('PreviewMidi', () => {
     view.rerender(<LocalFilePreview reloadKey={0} target={target} />)
     expect(await screen.findByLabelText('Play MIDI')).toBeTruthy()
     expect(readFileDataUrl).toHaveBeenCalledWith(path, { maxBytes: 16 * 1024 * 1024 })
+    expect(screen.getByTestId('file-history-trigger')).toBeTruthy()
   })
 
   it('opens a MapInfo .mid table as text and rechecks the bytes on reload', async () => {
@@ -90,6 +91,26 @@ describe('PreviewMidi', () => {
     expect(await screen.findByLabelText('Play MIDI')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
     expect(readFileText).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads confirmed MapInfo text without the data URL limit and recognizes a replacement score', async () => {
+    const path = '/tmp/cities.mid'
+    const byteSize = 2 * 1024 * 1024
+    const readFileText = vi.fn()
+      .mockResolvedValueOnce({ binary: false, byteSize, path, text: 'Paris,1', truncated: false })
+      .mockResolvedValueOnce({ binary: true, byteSize: 35, path, text: '', truncated: false })
+    const readFileDataUrl = vi.fn(async () => 'data:audio/midi;base64,' + btoa(String.fromCharCode(...sampleMidiBytes())))
+    vi.stubGlobal('hermesDesktop', { readFileDataUrl, readFileText })
+    const target = {
+      kind: 'file' as const, path, source: path, url: 'file://' + path,
+      ...classifyLocalPreviewFile(path), binary: false, byteSize
+    }
+    const view = render(<LocalFilePreview reloadKey={0} target={target} />)
+    expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy()
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    view.rerender(<LocalFilePreview reloadKey={1} target={target} />)
+    expect(await screen.findByLabelText('Play MIDI')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   })
 
   it('keeps the large text preview opt-in for a MapInfo table above the score limit', async () => {

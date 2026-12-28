@@ -4,6 +4,8 @@ import { createElement, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PreviewMidi } from '@/app/chat/right-rail/preview-midi'
+import { MidiPlayback } from '@/components/chat/midi-playback'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 
 import { type ParsedMidiFile, parseMidiBytes } from './midi-parser'
 import { MidiWebAudioPlayer } from './midi-player'
@@ -178,6 +180,29 @@ describe('MidiWebAudioPlayer', () => {
     77, 84, 114, 107, 0, 0, 0, 13,
     0, 0x90, 60, 100, 0x83, 0x60, 0x80, 60, 0, 0, 0xff, 0x2f, 0
   ])
+
+  it('plays a partial score in chat with a warning and releases audio when hidden', async () => {
+    vi.useRealTimers()
+    const damaged = noteBytes.slice(0, -4)
+    const readFileDataUrl = vi.fn(async () => 'data:audio/midi;base64,' + btoa(String.fromCharCode(...damaged)))
+    vi.stubGlobal('hermesDesktop', { readFileDataUrl })
+    const score = (value: boolean) => createElement(PaneVisibleContext.Provider, { value },
+      createElement(MidiPlayback, { path: '/work/song.mid' }))
+    const view = render(score(true))
+    fireEvent.click(screen.getByLabelText('Play MIDI'))
+    fireEvent.click(await screen.findByLabelText('Pause MIDI'))
+    expect(screen.getByRole('status').textContent).toContain('incomplete')
+    const ctx = lastCtx!
+    expect(ctx.oscillators[0]!.stop).toHaveBeenCalledWith()
+    const count = ctx.oscillators.length
+    fireEvent.click(screen.getByLabelText('Play MIDI'))
+    await screen.findByLabelText('Pause MIDI')
+    expect(ctx.oscillators.length).toBeGreaterThan(count)
+    expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+    expect(readFileDataUrl).toHaveBeenCalledWith('/work/song.mid', { maxBytes: 16 * 1024 * 1024 })
+    view.rerender(score(false))
+    expect(ctx.close).toHaveBeenCalledOnce()
+  })
 
   it('cuts every source at All Sound Off and leaves later notes playable on seek', async () => {
     const track = [

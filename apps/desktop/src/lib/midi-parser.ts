@@ -707,13 +707,17 @@ function pairStoppedKey(notes: PendingNote[], stops: ChannelChange[]) {
   }
 }
 
-function matchRetriggers(notes: PendingNote[], stops: Map<number, ChannelChange[]>) {
+function matchRetriggers(
+  notes: PendingNote[],
+  stops: Map<number, ChannelChange[]>,
+  channelKey: (track: number, destination: number) => number
+) {
   if (!stops.size) {
     return
   }
   const keys = new Map<number, PendingNote[]>()
   for (const note of notes) {
-    if (stops.has(note.destination)) {
+    if (stops.has(channelKey(note.track, note.destination))) {
       const key = ((note.track * 2048 + note.destination) << 7) | note.pitch
       const group = keys.get(key) ?? []
       group.push(note)
@@ -722,7 +726,8 @@ function matchRetriggers(notes: PendingNote[], stops: Map<number, ChannelChange[
   }
   for (const group of keys.values()) {
     if (group.length > 1) {
-      pairStoppedKey(group, stops.get(group[0]!.destination)!)
+      const { track, destination } = group[0]!
+      pairStoppedKey(group, stops.get(channelKey(track, destination))!)
     }
   }
 }
@@ -847,7 +852,7 @@ function readTracks(data: Uint8Array, header: ReturnType<typeof readHeader>) {
 
       retainNote(notes, {
         ...opened, channel: destination % 16, destination, endSec: 0, endTick: stop?.tick ?? tick, offOffset: stop?.offset ?? tpos,
-        pitch, program: 0, startSec: 0, track: trackIndex, unclosed: end === 'unclosed' || (format === 1 && stop !== undefined)
+        pitch, program: 0, startSec: 0, track: trackIndex, unclosed: end !== undefined
       }, compare)
     }
 
@@ -1181,9 +1186,7 @@ function readTracks(data: Uint8Array, header: ReturnType<typeof readHeader>) {
   const silenceEvents = silence.sorted()
 
   notes.sort(compare)
-  if (format === 1) {
-    matchRetriggers(notes, allOffEvents)
-  }
+  matchRetriggers(notes, allOffEvents, channelKey)
   matchReleases(notes, releases.sorted())
   function resolveNote(note: PendingNote) {
     const key = channelKey(note.track, note.destination)

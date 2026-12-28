@@ -173,7 +173,12 @@ function restoreFilePreview(tab: PreviewTab): PreviewTab {
   }
 
   const mime = target.mimeType?.toLowerCase()
-  const pathname = URL.parse(target.url)?.pathname
+  let pathname: string | undefined
+  try {
+    pathname = new URL(target.url).pathname
+  } catch {
+    // Relative file references still have a path or source.
+  }
   if (
     target.previewKind === 'binary' &&
     (mime === 'application/pdf' || [target.path, target.source, pathname].some(path => path && /\.pdf$/i.test(path)))

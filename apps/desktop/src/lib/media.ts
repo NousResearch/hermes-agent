@@ -296,7 +296,7 @@ export function deferNetworkPreview(target: string): boolean {
 
 type NativeReadFileDataUrl = NonNullable<NonNullable<typeof window.hermesDesktop>['readFileDataUrl']>
 
-export type MediaReadIntent = 'automatic' | 'open'
+export type MediaReadIntent = 'automatic' | 'open' | { maxBytes: number }
 
 async function readNativeHostMediaDataUrl(
   readFileDataUrl: NativeReadFileDataUrl,
@@ -309,7 +309,7 @@ async function readNativeHostMediaDataUrl(
   }
 
   const filePath = filePathFromMediaPath(path)
-  const readIntent = intent === 'open' ? undefined : 'automatic'
+  const readIntent = intent === 'open' ? undefined : intent
   let dataUrl = await readFileDataUrl(filePath, readIntent)
 
   // A docker agent's container path misses on this disk; retry once with its host path (#143098).

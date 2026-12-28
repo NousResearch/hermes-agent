@@ -6,7 +6,7 @@ import { useTranscriptOrigin } from '@/hooks/use-local-file'
 import { useI18n } from '@/i18n'
 import { Pause, Play } from '@/lib/icons'
 import { resolveMediaDisplaySrc } from '@/lib/media'
-import { dataUrlToUint8Array, formatMidiClock } from '@/lib/midi-data'
+import { dataUrlToUint8Array, formatMidiClock, MAX_MIDI_PREVIEW_BYTES } from '@/lib/midi-data'
 import type { MidiWebAudioPlayer } from '@/lib/midi-player'
 
 export function MidiPlayback({ path }: { path: string }) {
@@ -17,7 +17,7 @@ export function MidiPlayback({ path }: { path: string }) {
   return visible ? (
     <Controls
       key={JSON.stringify([path, connectionId, profile, sessionId])}
-      load={() => resolveMediaDisplaySrc(path, { connectionId, profile }, sessionId || undefined, 'open')}
+      load={() => resolveMediaDisplaySrc(path, { connectionId, profile }, sessionId || undefined, { maxBytes: MAX_MIDI_PREVIEW_BYTES })}
     />
   ) : null
 }
@@ -26,7 +26,7 @@ function Controls({ load }: { load: () => Promise<string> }) {
   const { t } = useI18n()
   const player = useRef<MidiWebAudioPlayer | null>(null)
   const [state, setState] = useState<'ready' | 'loading' | 'playing' | 'failed'>('ready')
-  const [duration, setDuration] = useState(0)
+  const [{ duration, incomplete }, setScore] = useState({ duration: 0, incomplete: false })
   const [time, setTime] = useState(0)
   const playing = state === 'playing'
   const button = useRef<HTMLButtonElement>(null)
@@ -61,7 +61,7 @@ function Controls({ load }: { load: () => Promise<string> }) {
         if (!midi.notes.length || !midi.durationSec) {
           throw new Error('Empty MIDI score')
         }
-        setDuration(midi.durationSec)
+        setScore({ duration: midi.durationSec, incomplete: midi.warnings.length > 0 })
         player.current = new MidiWebAudioPlayer(midi, {
           onEnded: () => {
             setTime(0)
@@ -79,7 +79,7 @@ function Controls({ load }: { load: () => Promise<string> }) {
   }
 
   return (
-    <span className="flex w-full items-center gap-2 text-xs text-muted-foreground">
+    <span className="flex w-full flex-wrap items-center gap-2 text-xs text-muted-foreground">
       <button
         aria-label={playing ? t.midi.pause : t.midi.play}
         className="grid size-7 shrink-0 place-items-center rounded-full bg-muted hover:bg-accent"
@@ -115,6 +115,7 @@ function Controls({ load }: { load: () => Promise<string> }) {
           {formatMidiClock(time)} / {formatMidiClock(duration)}
         </span>
       )}
+      {incomplete && <span className="w-full" role="status">{t.midi.incomplete}</span>}
     </span>
   )
 }

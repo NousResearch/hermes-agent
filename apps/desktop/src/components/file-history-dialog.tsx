@@ -242,13 +242,17 @@ function versionViews({ diff, text }: FileVersionPreview, language: string, labe
   return views
 }
 
+function rasterPreview(image?: string) {
+  return image && RASTER_DATA_URL.test(image) ? image : null
+}
+
 function VersionPreview({ path, preview }: { path: string; preview: FileVersionPreview }) {
   const { t } = useI18n()
   const copy = t.preview.versionHistory
   const [picked, setPicked] = useState<null | View>(null)
   const { diff, text } = preview
   const language = shikiLanguageForFilename(path) || 'text'
-  const image = preview.image && RASTER_DATA_URL.test(preview.image) ? preview.image : null
+  const image = rasterPreview(preview.image)
   const views = versionViews(preview, language, t.preview)
 
   const view = image ? undefined : (views.find(({ id }) => id === picked) ?? views[0])?.id

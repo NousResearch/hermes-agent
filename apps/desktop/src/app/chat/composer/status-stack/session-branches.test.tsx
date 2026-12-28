@@ -115,18 +115,22 @@ describe('the coding row of a conversation working in several checkouts', () => 
     expect(container.querySelector('[data-slot="coding-status-folder"]')?.textContent).toBe('repo')
   })
 
-  it("drops a lane whose PR merges after the list first asked, on the next poll or focus", async () => {
+  it('drops a lane whose PR merges after the list first asked, on the next poll or focus', async () => {
     backendReports([
       { branch: 'main', goal: null, path: '/repo', repo: '/repo', subagent_id: null },
       lane('lane-1', 'feat/parser', 'sub-1', 'Fix the parser')
     ])
     const pr = (state: string) => ({ branch: 'feat/parser', draft: false, number: 101, state, title: 'P', url: '' })
-    prList.mockImplementation(async (_root, branches) => ({ prs: branches.includes('feat/parser') ? [pr('open')] : [] }))
+    prList.mockImplementation(async (_root, branches) => ({
+      prs: branches.includes('feat/parser') ? [pr('open')] : []
+    }))
 
     render(<CodingStatusRow onOpen={() => undefined} repoPath="/repo" sessionId="chat" />)
     await screen.findByRole('button', { name: /2 branches/ })
 
-    prList.mockImplementation(async (_root, branches) => ({ prs: branches.includes('feat/parser') ? [pr('merged')] : [] }))
+    prList.mockImplementation(async (_root, branches) => ({
+      prs: branches.includes('feat/parser') ? [pr('merged')] : []
+    }))
     const later = Date.now() + 61_000
     vi.spyOn(Date, 'now').mockReturnValue(later)
     fireEvent.focus(window)
@@ -167,7 +171,9 @@ describe('the coding row of a conversation working in several checkouts', () => 
     render(<CodingStatusRow onOpen={() => undefined} repoPath="/repo" sessionId="chat" />)
 
     fireEvent.click(await screen.findByRole('button', { name: /2 branches/ }))
-    await waitFor(() => expect(screen.getAllByRole('listitem')[1]?.textContent).toMatch(/lane-1.*202.*feat\/parser.*12.*3/))
+    await waitFor(() =>
+      expect(screen.getAllByRole('listitem')[1]?.textContent).toMatch(/lane-1.*202.*feat\/parser.*12.*3/)
+    )
     expect(gitOwners).toContainEqual({ connectionId: 'remote-1', profile: 'default' })
     expect(prList.mock.calls.some(([, branches]) => branches.includes('feat/parser'))).toBe(false)
   })

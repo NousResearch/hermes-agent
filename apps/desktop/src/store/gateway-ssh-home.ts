@@ -33,7 +33,8 @@ const refusedAgent = (connectionId: null | string, profile: string): boolean =>
   [...HOME_METHODS].some(method => refused.has(refusalKey(connectionId, profile, method)))
 
 function sshAgent(connectionId: null | string, profile: string): boolean {
-  const row = profile === HOME_PROFILE ? undefined : $connectionsRegistry.get()?.connections.find(c => c.id === connectionId)
+  const row =
+    profile === HOME_PROFILE ? undefined : $connectionsRegistry.get()?.connections.find(c => c.id === connectionId)
 
   // A pinned `remoteProfile` serves every Desktop agent as that one profile: nothing to share.
   return row?.kind === 'ssh' && !row.remoteProfile

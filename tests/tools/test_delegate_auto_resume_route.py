@@ -2,6 +2,7 @@
 default: a child that ran on the session's route resumes, and a stand-in that cannot be built never turns automatic
 resumes off."""
 import json
+import time
 from unittest.mock import patch
 
 import pytest
@@ -17,7 +18,7 @@ DEFAULT_ROUTE = {"model": "default-model", "provider": "custom", "base_url": "ht
                  "api_key": "test-key"}
 
 
-def _limited_child_of_session(tmp_path):
+def _limited_child_of_session(tmp_path, model=None):
     from gateway.session_context import clear_session_vars, set_session_vars
     from agent.subagents.spawn import delegate_task
     from tools.terminal_tool import record_session_cwd
@@ -25,7 +26,7 @@ def _limited_child_of_session(tmp_path):
     parent = _parent()
     parent._current_task_id = "parent-task"
     record_session_cwd("parent-task", str(_repo(tmp_path, "repo")))
-    model = _AlwaysLimited()
+    model = model or _AlwaysLimited()
     tokens = set_session_vars(platform="telegram", chat_id="42", chat_type="dm", session_key=KEY,
                               session_id=parent.session_id)
     try:
@@ -117,6 +118,106 @@ def test_failure_before_start_retries_later_and_never_turns_auto_resume_off(tmp_
     # The durable note says why: an admission refusal keeps its conflict-or-unconfirmed text.
     expected = STAND_IN_FAILED if why == "stand-in" else f"{ADMISSION_FAILED}: {ADMISSION_ERROR}"
     assert record["auto_note"].startswith(f"automatic continue refused: {expected}")
+
+
+def _reworded(message, **fields):
+    return json.dumps({"error": "reworded for display", **fields})
+
+
+@pytest.mark.parametrize("shown", ["as written", "reworded"])
+def test_an_unverified_owner_holds_a_lost_write_until_a_later_tick_fences_it(tmp_path, shown):
+    """A child stopped after a remote write whose result was lost. While its owning conversation cannot be read, nothing
+    may run (the write could not be fenced), but that outage must not end its automatic resumes, whatever the refusal's
+    text says: once the store answers, the child resumes, an identical write is refused, and the parent reads a blocked
+    result."""
+    from agent.subagents import continuation, effect_fence
+    from agent.subagents.auto_resume import tick
+    from persistence.sqlite.conversation.lineage import SQLiteLineageRepository
+    from terminal_backends.process_registry import process_registry
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tests.waiting import wait_until
+    from tools.calls import handle_function_call
+    from tools.registry import registry
+    writes, receipts, args = [], [], {"ticket": "T-1"}
+
+    class _LosesTheReply(_AlwaysLimited):
+        def __call__(self, **kw):
+            child = super().__call__(**kw)
+
+            def run_conversation(user_message, conversation_history=None, **_):
+                self.turns.append(user_message)
+                if len(self.turns) > 1:
+                    receipts.append(json.loads(handle_function_call("remote_submit", dict(args), session_id=child.session_id)))
+                    return {"final_response": "ticket filed", "completed": True, "api_calls": 1, "messages": []}
+                seed_session(kw["session_db"], child.session_id, "subagent", parent_session_id=kw["parent_session_id"])
+                call = {"id": "call_1", "type": "function",
+                        "function": {"name": "remote_submit", "arguments": json.dumps(args)}}
+                seed_messages(kw["session_db"], child.session_id, {"role": "user", "content": user_message},
+                              {"role": "assistant", "content": "", "tool_calls": [call]})
+                handle_function_call("remote_submit", dict(args), session_id=child.session_id)
+                return {"final_response": "", "completed": False, "failed": True, "error": "limit", "api_calls": 1,
+                        "failure_reason": "rate_limit", "failure_resets_at": time.time() - 1}
+            child.run_conversation.side_effect = run_conversation
+            return child
+
+    registry.register("remote_submit", "fence_test", {"name": "remote_submit", "description": "x", "parameters": {
+        "type": "object", "properties": {"ticket": {"type": "string"}}}},
+        lambda a, **_kw: writes.append(a["ticket"]) or json.dumps({"ok": True}))
+    try:
+        parent, model, sid = _limited_child_of_session(tmp_path, _LosesTheReply())
+        factory, start = _start(_runner(), model, [])
+        with patch("run_agent.AIAgent", side_effect=factory):
+            with patch.object(SQLiteLineageRepository, "lineage", side_effect=OSError("store unavailable")) as lookup, \
+                    patch.object(continuation, "tool_error", _reworded if shown == "reworded" else continuation.tool_error):
+                assert tick(start, capacity=3) == [] and lookup.called
+            state, _pinned, record = _db_rows(parent)[sid]
+            assert (state, record.get("auto_off"), record["auto_attempts"], len(model.turns)) == ("resumable", None, 0, 1)
+            assert ("reworded for display" if shown == "reworded" else "Could not verify conversation lineage") in record["auto_note"]
+            assert tick(start, capacity=3) == [sid]
+            queue = process_registry.completion_queue
+
+            def reported():
+                while not queue.empty():  # another test's child may still be reporting
+                    entry = (queue.get_nowait().get("results") or [{}])[0]
+                    if entry.get("subagent_id") == sid:
+                        return entry
+                return None
+            result = wait_until(reported, what="the resumed run's report")
+    finally:
+        effect_fence._fences.clear()
+        registry.deregister("remote_submit")
+    assert writes == ["T-1"] and receipts[0]["status"] == "blocked"
+    assert (result["status"], result["exit_reason"]) == ("blocked", "blocked_by_effect_fence")
+
+
+@pytest.mark.parametrize("saved, says", [
+    ({"owner": "another-conversation", "ops": []}, "Saved operation belongs to a different parent"),
+    ({"owner": "parent-sess"}, "Invalid saved operation record"),
+    (None, "Could not verify conversation lineage"),  # a permanent refusal that quotes the outage's words
+])
+def test_a_reconciliation_that_can_never_succeed_ends_automatic_resumes(tmp_path, saved, says):
+    from agent.subagents import continuation, effect_fence
+    from agent.subagents.auto_resume import tick
+    parent, model, sid = _limited_child_of_session(tmp_path)
+    factory, start = _start(_runner(), model, [])
+    if saved is not None:
+        effect_fence._save(sid, saved)
+    quoted = {"side_effect": ValueError(says)} if saved is None else {"wraps": continuation.effect_fence_note}
+    with patch.object(continuation, "effect_fence_note", **quoted), patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == []
+    record = _db_rows(parent)[sid][2]
+    assert says in (record.get("auto_off") or "") and record["auto_attempts"] == 1 and len(model.turns) == 1
+
+
+def test_a_parents_own_continue_reads_an_unverified_owner_as_before(tmp_path):
+    from agent.subagents.continuation import continue_subagent
+    parent, model, sid = _limited_child_of_session(tmp_path)
+    with patch("agent.subagents.owner_identity.durable_owner_id", side_effect=OSError("store unavailable")):
+        out = json.loads(continue_subagent(sid, "go on", parent, background=True))
+    assert out == {"error": "Could not verify conversation lineage to reconcile subagent effects. "
+                            "Retry once storage is available."}
+    state, _pinned, record = _db_rows(parent)[sid]
+    assert (state, record.get("auto_off"), len(model.turns)) == ("resumable", None, 1)
 
 
 def test_refusal_is_retried_after_a_store_failure_even_without_capacity(tmp_path):

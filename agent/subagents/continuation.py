@@ -30,6 +30,11 @@ _NOT_FOUND = (
 )
 
 
+class _OwnerUnread(str):
+    """``_start``'s refusal text when storage could not say which conversation owns the child. Its type, never its
+    words, tells an automatic continue to try again; a record that names another owner is not one."""
+
+
 def _claim_resume(sid: str, parent_agent: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """Take the finished child's resume spec out of its record, so a second continue can never run the same
     conversation twice at once (the attribution stub stays). ``(spec, None)`` or ``(None, error)``."""
@@ -200,7 +205,8 @@ def _start(
         try:
             owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db, strict=True)
         except Exception:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
-            return None, "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
+            return None, _OwnerUnread("Could not verify conversation lineage to reconcile subagent effects. "
+                                      "Retry once storage is available.")
         message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
         from agent.subagents.resumable import hold_claim, last_workspace
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
@@ -291,6 +297,9 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
         if record is not None and not auto:
             from agent.subagents.resumable import release
             release(parent_agent, sid, record)
+        if auto and isinstance(err, _OwnerUnread):  # storage could not admit it and nothing ran: the scheduler retries
+            from agent.subagents.background import ADMISSION_FAILED
+            return tool_error(err, reason=ADMISSION_FAILED)
         return tool_error(err)
     return result
 

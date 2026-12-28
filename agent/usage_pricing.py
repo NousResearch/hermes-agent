@@ -673,6 +673,7 @@ def get_pricing_entry(
     model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> Optional[PricingEntry]:
+    """The published price of the route, never a user's ``pricing_overrides`` rate."""
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     if route.billing_mode == "subscription_included":
         return _INCLUDED_ENTRY
@@ -855,7 +856,7 @@ def _cache_write_buckets(usage: CanonicalUsage, entry: PricingEntry) -> tuple[tu
     """``(tokens, rate, rate_above, note)`` rows for the cache writes: the 1h-tier tokens the usage
     names at 2x input, the rest at the table's (5-minute) write rate."""
     one_hour = min(dict(usage.cache_write_by_ttl).get("1h", 0), usage.cache_write_tokens)
-    if one_hour and entry.source == "provider_models_api":
+    if one_hour and entry.source in {"provider_models_api", "user_override"}:
         rate = entry.cache_write_1h_cost_per_million or entry.cache_write_cost_per_million
         return ((usage.cache_write_tokens - one_hour, entry.cache_write_cost_per_million, None, _WRITE_NOTE),
                 (one_hour, rate, None, _WRITE_NOTE))
@@ -902,8 +903,10 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
 
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
-    base_url: Optional[str] = None, api_key: Optional[str] = None,
+    base_url: Optional[str] = None, api_key: Optional[str] = None, use_declared: bool = True,
 ) -> CostResult:
+    """Cost of *usage*. A caller that decides something from the amount passes ``use_declared=False`` to get the
+    published price: a user's ``pricing_overrides`` rate is for reports."""
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
@@ -919,6 +922,9 @@ def estimate_usage_cost(
             pricing_version="included-route", notes=(_INCLUDED_NOTE,),
         )
 
+    from agent.pricing_overrides import declared_pricing_entry
+    if use_declared and (declared := declared_pricing_entry(route)):  # final: no served-speed premium on top of the user's own rate
+        return _priced(usage, declared, route)
     entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
     if route.provider == "anthropic" and _served_fast(usage):
         entry = _anthropic_fast_mode_entry(route.model)
@@ -935,7 +941,10 @@ def estimate_usage_cost(
             return _unknown_cost("official_docs_snapshot", "ultrafast pricing unavailable for model")
     if not entry:
         return _unknown_cost("none")
+    return _priced(usage, entry, route)
 
+
+def _priced(usage: CanonicalUsage, entry: PricingEntry, route: BillingRoute) -> CostResult:
     charges, missing = _usage_charges(usage, entry)
     if missing is not None:
         return _unknown_cost(entry.source, *missing)
@@ -964,7 +973,9 @@ def has_known_pricing(
     api_key: Optional[str] = None,
 ) -> bool:
     """True if pricing data exists for this model+route (direct lookup, no dummy usage)."""
-    return get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key) is not None
+    from agent.pricing_overrides import declared_pricing_entry
+    route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
+    return declared_pricing_entry(route) is not None or get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key) is not None
 
 
 def format_duration_compact(seconds: float) -> str:

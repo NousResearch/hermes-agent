@@ -2774,6 +2774,33 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 
 `show_commentary` (default `true`) controls Codex Responses models' commentary channel — the polished progress narration these models produce alongside their private reasoning. When enabled, each completed commentary message is delivered as a visible mid-turn update (on the gateway this also requires `interim_assistant_messages`). Set it to `false` if the extra narration annoys you: commentary then falls back to the reasoning channel and is only shown when `show_reasoning` is enabled.
 
+## Pricing Overrides
+
+Hermes estimates cost from token counts and the prices it can look up. Some providers publish no price, and a relay or a private deal can bill differently from the list price. Declare your own rates in `config.yaml` and cost reports use them (`/usage`, `hermes insights`, the status bar with `display.show_cost`):
+
+```yaml
+pricing_overrides:
+  - provider: custom:my-relay    # see below
+    model: kimi-k2p6             # full model id, or its last path segment
+    input_per_million: 0.95      # required, USD per 1M input tokens
+    output_per_million: 4.00     # required, USD per 1M output tokens
+    cache_read_per_million: 0.16 # optional, default: the input rate
+    cache_write_per_million: 1.2 # optional, default: the input rate
+    request_cost: 0              # optional, flat USD per request
+    source_url: https://example.com/pricing  # optional note
+    pricing_version: contract-2026           # optional note
+```
+
+`provider` is one of:
+
+- `custom:<name>` for a [named custom provider](../integrations/providers.md): the entry applies to calls that go to that provider's `base_url`. Two providers with the same `base_url` share the entry.
+- `custom` for any custom endpoint.
+- a built-in provider name. Aliases work, so `zai`, `z-ai` and `glm` are the same.
+
+The first matching entry wins. An entry without both required rates, or with a rate that is not a number of 0 or more, is skipped.
+
+These rates are for reports only. They never limit, block or retry-cap a request. A cost the provider reports itself still comes first, and a route included in a subscription stays `included`. Chat turns already recorded keep the cost they were recorded with.
+
 ## Privacy
 
 ```yaml

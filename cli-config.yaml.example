@@ -347,6 +347,31 @@ model:
 #                             # (approval prompts, clarify) never count against it.
 
 # =============================================================================
+# Pricing Overrides (your own rates for cost reports)
+# =============================================================================
+# Declare what a model costs you when Hermes has no price for it (custom
+# endpoints, relays) or shows the wrong one. A matching entry replaces every
+# other price source in cost reports. It never limits, blocks or changes a
+# request, and subscription-included routes stay "included".
+#
+#   provider                 required - "custom:<name>" for a named custom provider, "custom" for
+#                            any custom endpoint, or a built-in provider name (aliases work: z-ai, zai)
+#   model                    required - full model id or its last path segment
+#   input_per_million        required - USD per 1M tokens
+#   output_per_million       required
+#   cache_read_per_million   optional - default: the input rate
+#   cache_write_per_million  optional - default: the input rate
+#   request_cost             optional - flat USD per request
+#   source_url, pricing_version  optional - notes for yourself
+#
+# pricing_overrides:
+#   - provider: custom:my-relay
+#     model: kimi-k2p6
+#     input_per_million: 0.95
+#     output_per_million: 4.00
+#     cache_read_per_million: 0.16
+
+# =============================================================================
 # OpenRouter Provider Routing (only applies when using OpenRouter)
 # =============================================================================
 # Control how requests are routed across providers on OpenRouter.

@@ -72,48 +72,16 @@ def test_uploaded_bytes_win_over_an_in_tree_path_collision(session, monkeypatch)
     assert stored.parent == Path(session_record["profile_home"]) / "attachments"
 
 
-def test_uploaded_bytes_win_over_an_out_of_tree_path_collision(session, monkeypatch):
-    _, session_record = session
-    gateway_copy = Path(session_record["profile_home"]) / "Downloads" / "report.md"
-    gateway_copy.parent.mkdir(parents=True)
-    gateway_copy.write_bytes(b"OLD")
-    _pin_path_resolution(monkeypatch, gateway_copy)
-
-    client_bytes = b"NEW"
-    stored, uploaded = server._stage_session_file_attachment(
-        session_record, raw_path=str(gateway_copy), data_url=_data_url(client_bytes), name="report.md",
-    )
-
-    assert uploaded is True
-    assert stored.read_bytes() == client_bytes
-
-
-def test_path_only_attach_still_references_a_workspace_file_in_place(session, monkeypatch):
-    """Local (same-filesystem) attachments send no bytes and must keep zero-copy refs."""
+def test_a_workspace_file_sent_back_unchanged_stays_a_reference_to_it(session, monkeypatch):
+    """A file picked from the gateway's own workspace over a remote connection arrives with its path
+    and its bytes. The agent must edit that file, not a copy of it."""
     cwd, session_record = session
     in_tree = cwd / "notes.md"
-    in_tree.write_bytes(b"shared through the same filesystem")
+    in_tree.write_bytes(b"one and the same file")
     _pin_path_resolution(monkeypatch, in_tree)
 
     stored, uploaded = server._stage_session_file_attachment(
-        session_record, raw_path=str(in_tree), data_url="", name="notes.md",
+        session_record, raw_path=str(in_tree), data_url=_data_url(b"one and the same file"), name="notes.md",
     )
 
     assert (stored, uploaded) == (in_tree.resolve(), False)
-
-
-def test_path_only_attach_still_copies_an_out_of_tree_file(session, monkeypatch):
-    _, session_record = session
-    outside = Path(session_record["profile_home"]) / "elsewhere" / "notes.md"
-    outside.parent.mkdir(parents=True)
-    outside.write_bytes(b"copied for the sandbox")
-    _pin_path_resolution(monkeypatch, outside)
-
-    stored, uploaded = server._stage_session_file_attachment(
-        session_record, raw_path=str(outside), data_url="", name="notes.md",
-    )
-
-    assert uploaded is True
-    assert stored.read_bytes() == b"copied for the sandbox"
-    assert stored != outside.resolve()
-

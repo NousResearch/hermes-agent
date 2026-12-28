@@ -193,21 +193,21 @@ delegate_task(
 
 ## 继承的工具访问权限
 
-子代理会继承父代理已启用的工具集。`delegate_task` 不接受面向模型的 `toolsets` 参数，因此委派任务无法自行授予父代理没有的能力。如果委派任务需要网络、终端、文件或其他访问权限，请在开始对话前配置父代理的工具。Hermes 仍会移除 `clarify`、`memory` 和 `execute_code` 等对子代理屏蔽的工具。
+子代理会继承父代理已启用的工具集。`delegate_task` 不接受面向模型的 `toolsets` 参数，因此委派任务无法自行授予父代理没有的能力。如果委派任务需要网络、终端、文件或其他访问权限，请在开始对话前配置父代理的工具。Hermes 仍会移除 `clarify`、`memory` 和 `send_message` 等工具。父代理启用的 `execute_code` 可供子代理使用。
 
 ---
 
 ## 约束条件
 
-- **默认 3 个并行任务**：批次默认并发 3 个子代理（可通过 config.yaml 中的 `delegation.max_concurrent_children` 配置，无硬性上限，最低为 1）
-- **嵌套委托需显式启用**：叶子子代理（默认）无法调用 `delegate_task`、`clarify`、`memory`、`send_message` 或 `execute_code`。编排器子代理（`role="orchestrator"`）保留 `delegate_task` 以支持进一步委托，但仅在 `delegation.max_spawn_depth` 高于默认值 1 时生效（支持 1-3）；其余四项仍被禁用。可通过 `delegation.orchestrator_enabled: false` 全局禁用。
+- **默认 10 个并行任务**：批次默认并发 10 个子代理（可通过 config.yaml 中的 `delegation.max_concurrent_children` 配置，无硬性上限，最低为 1）
+- **嵌套委托需显式启用**：叶子子代理（默认）无法调用 `delegate_task`、`clarify`、`memory`、`send_message`、`desktop_project` 或 `cronjob_manage`。深度低于上限的子代理保留 `delegate_task` 以支持进一步委托，但仅在 `delegation.max_spawn_depth` 高于默认值 1 时生效（最小值为 1，没有固定上限）；其他限制仍然有效。可通过 `delegation.orchestrator_enabled: false` 全局禁用。
 
 ### 调整并发数与深度
 
 | 配置项 | 默认值 | 范围 | 效果 |
 |--------|---------|-------|--------|
-| `max_concurrent_children` | 3 | >=1 | 每次 `delegate_task` 调用的并行批次大小 |
-| `max_spawn_depth` | 1 | 1-3 | 可进一步生成子代理的委托层级数 |
+| `max_concurrent_children` | 10 | >=1 | 每次 `delegate_task` 调用的并行批次大小 |
+| `max_spawn_depth` | 1 | >=1 | 可进一步生成子代理的委托层级数 |
 
 示例：运行 30 个并行 worker 并启用嵌套子代理：
 

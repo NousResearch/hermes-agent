@@ -27,9 +27,12 @@ scope; a hosted scope refuses) is decided in ``agent/runtime_scope.py``.
 from __future__ import annotations
 
 import weakref
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Mapping, NamedTuple, cast
+from typing import Any, Callable, Mapping, NamedTuple, ParamSpec, TypeVar, cast
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
 
 LOCAL_TENANT = "local"
 
@@ -328,3 +331,18 @@ def pop_state(token: StateToken) -> None:
                 f"a reset would leave hosted agent {before.scope.agent!r} (tenant "
                 f"{before.scope.tenant!r}) from inside it; only the bind that entered it can")
     _STATE.set(rebuilt)
+
+
+def carry(fn: Callable[_P, _R]) -> Callable[_P, _R]:
+    """Wrap *fn* to run in a fresh copy of the caller's ``contextvars`` context.
+
+    Threads and executor workers do not inherit the caller's bound :class:`ScopeState`; wrapping a
+    target or callback with ``carry(fn)`` preserves the bound profile home, secrets, and terminal
+    policy across thread hops and stays safe to invoke repeatedly.
+    """
+    captured = copy_context()
+
+    def _run(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        return captured.copy().run(fn, *args, **kwargs)
+
+    return _run

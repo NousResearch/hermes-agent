@@ -1,0 +1,21 @@
+{
+  "label": "llama.cpp vs MLX, same 4-bit vision model",
+  "hardware": {"chip": "Apple M-series (fill in)", "memory_gb": 32, "os": "macOS (fill in)"},
+  "model": {"family": "Qwen3-VL-8B-Instruct", "quantization": "4bit"},
+  "settings": {"temperature": 0, "max_tokens": 256, "context_tokens": 8192, "seed": 7},
+  "baseline": "llama-server",
+  "backends": [
+    {"name": "llama-server", "base_url": "http://127.0.0.1:8080/v1", "model_id": "qwen3-vl-8b-q4", "server_pid": null},
+    {"name": "mlx", "base_url": "http://127.0.0.1:8090/v1", "model_id": "qwen3-vl-8b-4bit", "server_pid": null}
+  ],
+  "cases": [
+    {"id": "describe-image", "kind": "vision", "prompt": "Name the main object in this image in one word.",
+     "image_path": "your_image.png", "expect_any": ["replace-me"]},
+    {"id": "weather-tool", "kind": "tool", "prompt": "What is the weather in Paris? Use the tool.",
+     "tool": {"name": "get_weather", "description": "Current weather for a city",
+              "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}},
+     "expect_tool": "get_weather", "expect_args": {"city": "Paris"}},
+    {"id": "short-answer", "kind": "text", "prompt": "What is the capital of France? One word.", "expect_any": ["Paris"]}
+  ],
+  "runs": {"cold": 1, "warm": 3}
+}

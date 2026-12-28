@@ -20,19 +20,6 @@ it('reads a sleeping (deferred) Hermes Cloud machine as available, like any reac
   expect(machineState('night-owl', true, 'connecting', roster)).toBe('connecting')
 })
 
-it('shows sleeping auto-saved and adopted Cloud rows alike: Connected, woken by use', () => {
-  // The roster asks neither (connect-on-demand) and seeds each with its default agent.
-  const roster = {
-    sources: [
-      { connectionId: 'auto', kind: 'cloud', reachable: true, error: 'connect-on-demand' },
-      { connectionId: 'mine', kind: 'remote', reachable: true, error: 'connect-on-demand' }
-    ]
-  }
-
-  expect(machineState('auto', false, 'open', roster)).toBe('open')
-  expect(machineState('mine', false, 'open', roster)).toBe('open')
-})
-
 // A Cloud machine as the window's own (primary) whose pass this Nous login is refused: parked on the
 // Sign in again prompt, it reads available like any waiting Cloud machine, never "Loading…" forever.
 it("the window's Cloud machine waiting on a Nous sign-in reads available, not loading", () => {

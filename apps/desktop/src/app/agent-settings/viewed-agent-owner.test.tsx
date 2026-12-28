@@ -152,7 +152,14 @@ function answer({ path, method = 'GET' }: Request): unknown {
     },
     '/api/actions/gateway-restart/status': { exit_code: 0, lines: [], name: 'gateway-restart', pid: null, running: false },
     '/api/gateway/restart': { name: 'gateway-restart', ok: true },
-    '/api/status': {}
+    '/api/status': {},
+    '/api/tools/browser/real-profile': {
+      browsers: [],
+      error: null,
+      resolved_browser: 'chrome',
+      resolved_profile: 'Default',
+      supported: true
+    }
   }
 
   return routes[pathname] ?? {}
@@ -307,6 +314,8 @@ it('reads and saves tool keys on the viewed agent', async () => {
   // The rows regroup once the toolsets land, so the field is looked up again for every event.
   const key = () => within(baseElement.querySelector<HTMLElement>('#credential-key-FAL_KEY')!).getByRole('textbox')
   await waitFor(key)
+  // Tool API keys are everyday configuration, not something behind Advanced.
+  expect(baseElement.querySelector('#credential-key-FAL_KEY')!.closest('details')).toBeNull()
   fireEvent.focus(key())
   fireEvent.change(key(), { target: { value: 'fal-secret' } })
   fireEvent.keyDown(key(), { key: 'Enter' })
@@ -334,6 +343,8 @@ it('switches real-profile browsing on the viewed agent', async () => {
   mount('&panel=settings&tab=config:browser&page=network')
   const realProfile = await screen.findByRole('switch', { name: 'Use My Real Browser Profile' })
   await waitFor(() => expect((realProfile as HTMLButtonElement).disabled).toBe(false))
+  // The consent toggle stays on the page; only the browser network plumbing is folded.
+  expect(realProfile.closest('details')).toBeNull()
   fireEvent.click(realProfile)
   const save = await write('PUT', '/api/config')
 

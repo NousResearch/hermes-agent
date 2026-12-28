@@ -10,13 +10,15 @@
 
 import * as sdk from '@hermes/plugin-sdk'
 import {
+  Button,
   Checkbox,
   GlyphSpinner,
   host,
   Input,
   queryClient,
   surfaceModelSwitchConfirm,
-  Textarea
+  Textarea,
+  useI18n
 } from '@hermes/plugin-sdk'
 import { useState } from 'react'
 
@@ -25,6 +27,7 @@ import { CapabilitiesFrame, labeled } from './dialog-parts'
 import { botsText, useBots } from './i18n'
 import { ModelPicker } from './model-picker'
 import { botBackendProfileScope, requestForBot, resolveBotConnectionRoute } from './routing'
+import { rpcMethodMissing } from './rpc-errors'
 import { ensureMessagingProtocol } from './soul'
 import type { RosterRow } from './types'
 
@@ -105,6 +108,8 @@ interface AdvancedConfigState {
   dirtySoul: boolean
   dirtyToolsets: boolean
   loaded: boolean
+  /** SOUL.md as the editor loaded it; a save may only replace that. */
+  loadedSoul: string
   mcp: CapabilityEntry[]
   model: string
   provider: string
@@ -119,9 +124,10 @@ interface AdvancedProfileConfigProps {
 }
 
 export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileConfigProps) {
+  const { t } = useI18n()
   const b = useBots()
   const [loaded, setLoaded] = useState(false)
-  const [unsupported, setUnsupported] = useState(false)
+  const [loadError, setLoadError] = useState<unknown>(null)
   const [skillFilter, setSkillFilter] = useState('')
   // Component body = render path: degrade an orphaned row to the bot's own
   // name scope instead of throwing into the dialog's error boundary.
@@ -149,6 +155,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           provider: res.model?.provider || '',
           model: res.model?.default || '',
           soul: res.soul || '',
+          loadedSoul: res.soul || '',
           skills: res.skills || [],
           toolsets: res.toolsets || [],
           mcp: (res.mcp_servers || []).map(m => ({
@@ -158,11 +165,31 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           loaded: true
         }))
       })
-      .catch(() => setUnsupported(true))
+      .catch(err => setLoadError(err ?? new Error(t.profiles.failedLoadSoul)))
   }
 
-  if (unsupported) {
+  if (rpcMethodMissing(loadError)) {
     return <div className="px-2 py-3 text-center text-xs text-(--ui-text-tertiary)">{b.editor.fullConfigHint}</div>
+  }
+
+  if (loadError !== null) {
+    return (
+      <div className="flex items-start gap-2 text-xs text-destructive" role="alert">
+        <span className="min-w-0 flex-1 wrap-anywhere">
+          {loadError instanceof Error ? loadError.message : String(loadError)}
+        </span>
+        <Button
+          onClick={() => {
+            setLoadError(null)
+            setLoaded(false)
+          }}
+          size="xs"
+          variant="ghost"
+        >
+          {t.common.retry}
+        </Button>
+      </div>
+    )
   }
 
   if (!state.loaded) {
@@ -447,6 +474,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
 export function emptyAdvancedState(): AdvancedConfigState {
   return {
     loaded: false,
+    loadedSoul: '',
     provider: '',
     model: '',
     soul: '',
@@ -480,6 +508,19 @@ interface ProfileConfigureResult {
   applied?: Record<string, boolean>
   confirm_message?: string
   confirm_required?: boolean
+}
+
+/** SOUL.md's current text when it is no longer the one this editor loaded, else null. Asked before a save, so a
+ *  newer SOUL.md is never replaced unseen. */
+export async function newerSoul(bot: RosterRow, state: AdvancedConfigState): Promise<null | string> {
+  if (!state.loaded || !state.dirtySoul) {
+    return null
+  }
+
+  const res = (await requestForBot(bot, 'profiles.describe', { name: bot.name })) as ProfileDescribeResponse
+  const current = res.soul || ''
+
+  return current === state.loadedSoul || current === state.soul ? null : current
 }
 
 /** Persist only the dirty sections of the advanced editor. */

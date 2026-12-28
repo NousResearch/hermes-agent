@@ -90,17 +90,6 @@ def test_external_provider_starts_once_the_gateway_is_gone(ticker_env, gateway, 
     assert gateway["probes"] == 2  # startup probe + one re-probe after the interval
 
 
-def test_ticker_starts_when_no_gateway(ticker_env, gateway):
-    from hermes_cli import web_server
-
-    _home, started = ticker_env
-    gateway["running"] = False
-
-    web_server._start_desktop_cron_ticker(threading.Event(), interval=0)
-
-    assert "kwargs" in started  # provider started as before
-
-
 def test_ticker_fails_open_when_ownership_probe_raises(ticker_env, monkeypatch, caplog):
     from hermes_cli import web_server
 

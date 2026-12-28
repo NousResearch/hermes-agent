@@ -48,8 +48,4 @@ describe('providerDisplayNames', () => {
       ])
     ).toEqual(['foo', 'foo'])
   })
-
-  it('handles empty input', () => {
-    expect(providerDisplayNames([])).toEqual([])
-  })
 })

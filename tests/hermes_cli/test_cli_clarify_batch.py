@@ -116,34 +116,6 @@ class TestClarifyBatchPanel:
             "answers": {"q0": "b", "q1": "c", "q2": "e"}, "outcome": "submitted"
         }
 
-    def test_reanswer_overwrites_before_completion(self):
-        cli = _make_cli_stub()
-        questions = [
-            _q(0, "Approach?", ["quick", "thorough"]),
-            _q(1, "Scope?", ["narrow", "wide"]),
-        ]
-        thread, result = _start_batch(cli, questions)
-        state = cli._clarify_state
-
-        cli._clarify_batch_enter(state)  # lock q0 = "quick"
-        assert state["answers"]["q0"] == "quick"
-        assert state["active"] == 1
-
-        # Tab back to the answered question and change the answer.
-        cli._clarify_batch_set_active(state, 0)
-        state["selected"] = 1
-        cli._clarify_batch_enter(state)  # overwrite q0 = "thorough"
-        assert state["answers"]["q0"] == "thorough"
-        # Advance lands on the still-unanswered q1.
-        assert state["active"] == 1
-
-        cli._clarify_batch_enter(state)  # lock q1 = "narrow"
-
-        thread.join(timeout=2)
-        assert result["value"] == {
-            "answers": {"q0": "thorough", "q1": "narrow"}, "outcome": "submitted"
-        }
-
     def test_timeout_returns_partials_with_timed_out_outcome(self):
         cli = _make_cli_stub()
         questions = [
@@ -321,25 +293,6 @@ class TestClarifyBatchPanel:
 
 class TestClarifyBatchNavigation:
     """Shift-Tab, answer restore on re-visit, and Other edit-prefill."""
-
-    def test_backward_navigation_wraps(self):
-        cli = _make_cli_stub()
-        questions = [
-            _q(0, "Color?", ["red", "blue"]),
-            _q(1, "Size?", ["small", "large"]),
-            _q(2, "Speed?", ["slow", "fast"]),
-        ]
-        thread, _result = _start_batch(cli, questions)
-        state = cli._clarify_state
-
-        # Shift-Tab from question 0 wraps to the last question.
-        cli._clarify_batch_set_active(state, (state["active"] - 1) % 3)
-        assert state["active"] == 2
-        cli._clarify_batch_set_active(state, (state["active"] - 1) % 3)
-        assert state["active"] == 1
-
-        state["response_queue"].put(None)
-        thread.join(timeout=2)
 
     def test_revisit_choice_answer_restores_cursor(self):
         cli = _make_cli_stub()

@@ -19,6 +19,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email.parser import BytesHeaderParser
 from email.utils import formatdate, getaddresses, parseaddr
+from html import unescape as _html_unescape
 from email import encoders
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -56,8 +57,8 @@ _CHARSET_ALIASES = {"unknown-8bit": "utf-8", "unknown": "utf-8", "x-unknown": "u
                     "gb2312": "gb18030", "gbk": "gb18030", "ks_c_5601-1987": "cp949"}
 # Ordered (pattern, replacement) substitutions for _strip_html.
 _HTML_SUBS = ((re.compile(r"<br\s*/?>", re.IGNORECASE), "\n"), (re.compile(r"<p[^>]*>", re.IGNORECASE), "\n"),
-              (re.compile(r"</p>", re.IGNORECASE), "\n"), (re.compile(r"<[^>]+>"), ""), (re.compile(r"&nbsp;"), " "),
-              (re.compile(r"&amp;"), "&"), (re.compile(r"&lt;"), "<"), (re.compile(r"&gt;"), ">"), (re.compile(r"\n{3,}"), "\n\n"))
+              (re.compile(r"</p>", re.IGNORECASE), "\n"), (re.compile(r"<[^>]+>"), ""))
+_BLANK_RUN_RE = re.compile(r"\n{3,}")
 # ``display <bracketed>`` split for the _extract_email_address fallback (linear: neither part can match the other's delimiters).
 _SINGLE_BRACKET_FROM_RE = re.compile(r'([^"<>]*)<([^<>\s]+)>\s*')
 # Exactly one addr-spec: a bracketed ``a@x,b@y`` would become a multi-recipient chat_id and reply To:, and a ``:``
@@ -288,7 +289,10 @@ def _strip_html(html: str) -> str:
     """Naive HTML tag stripper for fallback text extraction."""
     for pattern, repl in _HTML_SUBS:
         html = pattern.sub(repl, html)
-    return html.strip()
+    # One unescape pass after tag removal: each entity layer decodes once (``&amp;lt;`` stays ``&lt;``),
+    # and named/numeric entities (``&#39;``, ``&rsquo;``) reach the agent as text, not markup.
+    html = _html_unescape(html).replace("\xa0", " ")
+    return _BLANK_RUN_RE.sub("\n\n", html).strip()
 
 
 def _extract_email_address(raw: str) -> str:
@@ -470,6 +474,12 @@ class EmailAdapter(BasePlatformAdapter):
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
     # mail that arrived during the outage. Keyed by address (multiplex runs several accounts); same-process only.
     _seen_uids_snapshot: dict[str, set] = {}
+    # SMTP auth failures since the last successful SMTP login, per address. A 535 is ambiguous —
+    # a wrong password and a transient provider-side block look identical (Zoho answers 535 while
+    # throttling auth right after a failed IMAP burst) — so the first few are retryable and only a
+    # sustained run demotes the platform to fatal (see _probe_smtp, #161791).
+    _smtp_auth_streak: dict[str, int] = {}
+    _SMTP_AUTH_RETRY_LIMIT = 5
     # Accounts already warned about a missing authserv_id pin. Per address, not per first connect: an account whose
     # first connect fails is brought up by the reconnect watcher (is_reconnect=True) and must still warn once.
     _missing_pin_warned: set = set()
@@ -602,15 +612,35 @@ class EmailAdapter(BasePlatformAdapter):
             smtp = self._connect_smtp()
             try:
                 smtp.login(self._address, self._password)
+                EmailAdapter._smtp_auth_streak.pop(self._address, None)
             finally:
-                smtp.quit()
+                try:
+                    smtp.quit()
+                except Exception:  # health: allow BLE001 -- preserve login() result; QUIT teardown error must not mask auth verdict
+                    logger.debug("[Email] SMTP QUIT after probe failed", exc_info=True)
             logger.info("[Email] SMTP connection test passed.")
             return True
         except smtplib.SMTPAuthenticationError as e:
-            # Typed auth failure (535 & friends) can never self-heal, so drop out of the reconnect queue — unambiguous, unlike IMAP4.error.
+            # 535 is ambiguous (wrong password vs transient throttling after IMAP burst, #161791),
+            # so retry up to _SMTP_AUTH_RETRY_LIMIT 5xx replies since last login; 4xx/malformed never spend budget.
+            permanent_5xx = 500 <= (e.smtp_code or 0) < 600
+            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + (1 if permanent_5xx else 0)
+            retryable = (not permanent_5xx) or streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            if retryable:
+                EmailAdapter._smtp_auth_streak[self._address] = streak
+            else:
+                # Clear exhausted streak on terminal demotion so a later /platforms resume or password
+                # fix starts with a fresh retry budget rather than failing on its first transient 535.
+                EmailAdapter._smtp_auth_streak.pop(self._address, None)
+            suffix = (
+                f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT})"
+                if permanent_5xx
+                else "(temporary 4xx rejection; will retry)"
+            )
+            detail = (f"SMTP authentication failed for {self._address}: {e} {suffix}. Check "
+                      "EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, not the account password).")
             return self._fail("[Email] SMTP authentication failed: %s", e, "email_auth_error",
-                              f"SMTP authentication failed for {self._address}: {e}. Check EMAIL_PASSWORD (for Gmail/Outlook "
-                              "this must be an app password, not the account password).", retryable=False)
+                              detail, retryable=retryable)
         except Exception as e:
             return self._fail("[Email] SMTP connection failed: %s", e, "email_smtp_connect_error",
                               f"SMTP connection to {self._smtp_host} failed: {e}", retryable=True)

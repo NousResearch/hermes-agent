@@ -28,7 +28,7 @@ from typing import Optional
 
 from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
-from hermes_cli.urllib_security import open_credentialed_url
+from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
 
 logger = logging.getLogger(__name__)
 
@@ -55,14 +55,17 @@ _MEDIA_USER_AGENT = "HermesAgent-Relay/1.0 (+https://github.com/NousResearch/her
 
 
 def media_base_url(relay_dial_url: str) -> str:
-    """Map the ``ws(s)://…/relay`` dial URL to the ``http(s)://…`` connector base."""
+    """Map the ``ws(s)://…/relay`` dial URL to the ``http(s)://…`` connector base.
+
+    Every connector HTTP route carries a bearer, so a plaintext base off loopback
+    raises ``ValueError`` (``require_tls_or_loopback``)."""
     raw = (relay_dial_url or "").strip().rstrip("/")
     if raw.startswith("ws://"):
         raw = "http://" + raw[len("ws://") :]
     elif raw.startswith("wss://"):
         raw = "https://" + raw[len("wss://") :]
     raw = raw.removesuffix("/relay")
-    return raw
+    return require_tls_or_loopback(raw)
 
 
 class RelayMediaClient:
@@ -91,7 +94,7 @@ class RelayMediaClient:
         any host that names that path. Userinfo is refused outright so a parser
         differential (``https://evil\\@connector/…``) cannot split host and target.
         """
-        from hermes_cli.urllib_security import url_origin
+        from hermes_cli.urllib_security import dials_loopback, url_origin
 
         try:
             candidate = urllib.parse.urlsplit(url or "")
@@ -102,6 +105,10 @@ class RelayMediaClient:
         if "@" in candidate.netloc or "\\" in candidate.netloc or origin[0] not in ("http", "https"):
             return False
         if not origin[1] or origin != base_origin:
+            return False
+        # Plaintext only to a host the credentialed opener dials directly (``127.0.0.1.``
+        # matches the origin but keeps the installed proxy, which would see the bearer).
+        if origin[0] == "http" and not dials_loopback(url):
             return False
         # A normalizing proxy in front of a multi-tenant connector would resolve `..`
         # (also `%2e%2e`, `..%5c`) out of this base path with this tenant's bearer.

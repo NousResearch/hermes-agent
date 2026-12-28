@@ -8,7 +8,6 @@ import pytest
 
 from gateway import hosted_room_driver as driver, hosted_rooms
 from persistence.gateway import hosted_rooms as contract
-from persistence_assembly import store_location
 from tests.gateway import test_session_group_peers as peers
 from tui_gateway.hosted_room_peer_http import PeerRunsHTTPError
 
@@ -42,7 +41,7 @@ async def test_slow_retry_rechecks_ownership_and_watches_the_same_run(
                 clock=runtime.clock)
         elif fence == 'authority':
             hosted_rooms.claim_authority(
-                store_location(db.scope), room_id='linked', expected_gateway_id=binding.gateway_id,
+                db, placement='profile', room_id='linked', expected_gateway_id=binding.gateway_id,
                 expected_epoch=binding.authority_epoch, new_gateway_id='new-authority',
                 event_id='takeover', now=now[0])
         elif fence == 'cancel':

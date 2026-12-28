@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
+
+from hermes_cli.gateway_service_owner import separate_service_operations
 
 
 def _gw():
@@ -54,11 +55,18 @@ _PLATFORMS = [
 ]
 
 
+def _matrix_unsupported() -> bool:
+    """Hide Matrix exactly where pm refuses its extra: [tool.hermes.extras-platforms] is the one
+    authority for which extra installs where (today: not on Android)."""
+    from pm.extras import extra_supported
+    return not extra_supported("matrix", importable=lambda _anchor: False)
+
+
 def _all_platforms(catalog: bool = False) -> list[dict]:
     """Built-in ``_PLATFORMS`` plus registry plugin platforms (same dict shape, source in
     ``_registry_entry``). Plugins are discovered here (idempotent) so the setup menu works without a
     running gateway; user-installed ones still need ``plugins.enabled`` (untrusted code). Matrix is
-    hidden on Windows: python-olm has no wheel or native build (use WSL). ``catalog`` (the pick menus)
+    hidden where its extra cannot install (``_matrix_unsupported``). ``catalog`` (the pick menus)
     appends the catalog platforms nothing loaded provides yet (``_catalog_platform``): picking one
     installs it first. Status summaries leave it off: a row that is not installed is no progress."""
     try:
@@ -67,7 +75,7 @@ def _all_platforms(catalog: bool = False) -> list[dict]:
     except Exception as e:
         _gw().logger.debug("plugin discovery failed during platform enumeration: %s", e)
 
-    hide_matrix = sys.platform == "win32"
+    hide_matrix = _matrix_unsupported()
     platforms = [dict(p) for p in _gw()._PLATFORMS if not (hide_matrix and p.get("key") == "matrix")]
     by_key = {p["key"]: p for p in platforms}
 
@@ -112,7 +120,12 @@ def _platform_status(platform: dict) -> str:
         try:
             if entry.is_connected is not None:
                 from gateway.config import PlatformConfig
-                configured = bool(entry.is_connected(PlatformConfig(enabled=True)))
+                view = PlatformConfig(enabled=True)
+                if entry.is_connected_reads_config:
+                    from gateway.config_env import saved_platform_config, seeded_platform_config
+                    from hermes_constants import get_hermes_home
+                    view = seeded_platform_config(entry, saved_platform_config(get_hermes_home(), entry.name))
+                configured = bool(entry.is_connected(view))
             else:
                 configured = bool(entry.check_fn())
         except Exception:
@@ -584,6 +597,9 @@ def _wizard_post_setup() -> None:
         _gw()._print_info_lines(*(line.format(home=home) for line in _WIZARD_NO_SERVICE_LINES[reason]))
 
 
+# A system unit's start/install adopts its HERMES_HOME; the platform loop and post-setup checks after
+# it must run for this home, so each service call restores it on return, not at the dispatcher's end.
+@separate_service_operations()
 def gateway_setup():
     """Interactive setup for messaging platforms + gateway service."""
     if _gw().is_managed():

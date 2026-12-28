@@ -236,7 +236,10 @@ def test_r2_signature_cache_steps_skip_an_admitted_commit_without_the_helper(tmp
         )
     ctx = {**_step_ctx(_TRUSTED_CANDIDATE, "win32-x64"), "secrets": {}}
     for job_name, step in _signature_cache_steps():
-        outputs = workflow_steps.outputs(step, ctx, tmp_path)
+        # The script itself must skip cleanly; the darwin steps' continue-on-error (a 5 min
+        # backstop for a dead R2 link) must not be what keeps the leg green.
+        script = {key: value for key, value in step.items() if key != "continue-on-error"}
+        outputs = workflow_steps.outputs(script, ctx, tmp_path)
         if has_helper:
             assert json.loads(outputs["argv"])[0] in ("restore", "save"), (job_name, step["name"])
         else:

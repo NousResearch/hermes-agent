@@ -2,9 +2,68 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setAlwaysExternalLinks } from '@/store/external-links'
-import { $previewTabs } from '@/store/preview'
+import { $previewTabs, $visiblePreviewTabs } from '@/store/preview'
+import { $connection, $selectedStoredSessionId, setSessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
 
-import { MarkdownPreview } from './preview-file'
+import { LocalFilePreview, MarkdownPreview } from './preview-file'
+
+it("keeps a pinned note's diff and links on the note's machine while a local chat is open", async () => {
+  const gitRoot = vi.fn(async () => '/vault')
+  const fileDiff = vi.fn(async () => '@@ -1 +1 @@\n-local\n+private')
+
+  const api = vi.fn(async ({ path }: { connectionId?: string; path: string }) => {
+    if (path.startsWith('/api/fs/git-root')) {
+      return { root: '/vault' }
+    }
+
+    return path.startsWith('/api/git/file-diff')
+      ? { diff: '@@ -1 +1 @@\n-old\n+box line' }
+      : { binary: false, byteSize: 16, language: 'markdown', text: '[next](other.md)' }
+  })
+
+  $previewTabs.set([])
+  vi.stubGlobal('hermesDesktop', { api, git: { fileDiff }, gitRoot })
+  $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+  setSessions([
+    { connection_id: 'local', id: 'here', profile: 'default' } as SessionInfo,
+    { connection_id: 'box', id: 'box-chat', profile: 'default' } as SessionInfo
+  ])
+  $selectedStoredSessionId.set('here')
+
+  try {
+    const path = '/vault/note.md'
+    render(
+      <LocalFilePreview
+        reloadKey={0}
+        sessionId="box-chat"
+        target={{ kind: 'file', label: 'note.md', path, previewKind: 'text', source: path, url: `file://${path}` }}
+      />
+    )
+
+    await screen.findByRole('button', { name: /^diff$/i })
+    expect(gitRoot).not.toHaveBeenCalled()
+    expect(fileDiff).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: /^preview$/i }))
+    fireEvent.click(await screen.findByRole('link', { name: 'next' }))
+
+    // Read from Box, yet shown beside the local chat.
+    await waitFor(() =>
+      expect($visiblePreviewTabs.get().map(tab => [tab.target.path, tab.sessionId])).toEqual([
+        ['/vault/other.md', 'box-chat']
+      ])
+    )
+    expect(new Set(api.mock.calls.map(([request]) => request.connectionId))).toEqual(new Set(['box']))
+  } finally {
+    cleanup()
+    vi.unstubAllGlobals()
+    $previewTabs.set([])
+    $connection.set(null)
+    $selectedStoredSessionId.set(null)
+    setSessions([])
+  }
+})
 
 // Behavior tests for the .md file preview renderer: input markdown goes
 // through normalizeFilePreviewMath -> Streamdown (+ KaTeX math plugin) and must
@@ -14,9 +73,13 @@ import { MarkdownPreview } from './preview-file'
 describe('MarkdownPreview', () => {
   afterEach(() => {
     cleanup()
+    vi.unstubAllGlobals()
   })
 
   it('renders block and inline math through KaTeX', () => {
+    // Nothing to wait for: every equation counts as in view.
+    vi.stubGlobal('IntersectionObserver', undefined)
+
     // KaTeX marks its output; raw "$" delimiters must be gone.
     const { container } = render(
       <MarkdownPreview

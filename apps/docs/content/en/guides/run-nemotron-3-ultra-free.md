@@ -1,48 +1,23 @@
 ---
 sidebar_position: 0
-title: "Run Nemotron 3 Ultra free in Hermes Agent"
-description: "Try NVIDIA Nemotron 3 Ultra on Nous Portal — free June 4–18 — with day 0 support in Hermes Agent"
+title: "Run Nemotron 3 Ultra in Hermes Agent"
+description: "Use NVIDIA Nemotron 3 Ultra in Hermes Agent through OpenRouter's free variant or NVIDIA Build"
 ---
 
-# Run Nemotron 3 Ultra free in Hermes Agent
+# Run Nemotron 3 Ultra in Hermes Agent
 
-Nous Research has been inducted into the **Nemotron Coalition** of leading AI labs working with **NVIDIA** to advance open frontier foundation models. In honor of this, we've partnered with **Nebius** to provide **Nemotron 3 Ultra** free on [Nous Portal](https://portal.nousresearch.com) for two weeks (**June 4th – June 18th**). Follow the instructions below to try the model in your Hermes Agent today.
+**Nemotron 3 Ultra** is NVIDIA's open frontier model, and Hermes Agent supports it out of the box.
 
-:::info[Limited-time offer]
-The `nvidia/nemotron-3-ultra:free` tier is available from **June 4th to June 18th**. The `:free` tag is what keeps it on the no-cost plan — pick that exact variant.
+:::note[The Nous Portal free promotion has ended]
+Nemotron 3 Ultra was free on [Nous Portal](https://portal.nousresearch.com) for a limited time (June 4–18, 2026). That offer is over, and the `:free` variant is not part of the Nous Portal model list. Use one of the routes below instead.
 :::
 
-Pick whichever install fits you. The **desktop app** is the easiest — no terminal required. If you live in a terminal, the **command-line** install is right below it.
+| Route | Provider | Model ID | Cost |
+|---|---|---|---|
+| OpenRouter | `openrouter` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Free variant (OpenRouter's free-tier limits apply) |
+| NVIDIA Build | `nvidia` | `nvidia/nemotron-3-ultra-550b-a55b` | NVIDIA Build API key; see NVIDIA's pricing and limits |
 
-## Option A — Desktop app (recommended)
-
-The simplest path: a one-click installer with a guided, point-and-click setup. No terminal needed.
-
-### 1. Download and install
-
-[Download the Hermes Desktop installer](https://hermesagent.com/) for macOS or Windows, then open it. On first launch it finishes setting itself up (usually under a minute).
-
-### 2. Connect Nous Portal
-
-When the app opens, you'll see a "Let's get you set up" screen. Click **Nous Portal** (marked **Recommended**). Your browser opens — create a [Nous Portal](https://portal.nousresearch.com) account (or sign in), choose the **Free** plan, and authorize Hermes. The app connects automatically.
-
-### 3. Pick the free Nemotron 3 Ultra model
-
-After connecting, the app shows a **Default model** card. Click **Change**, search for **nemotron 3 ultra**, and select the variant tagged **Free tier**:
-
-```
-nvidia/nemotron-3-ultra:free
-```
-
-The `:free` tag is what keeps it on the no-cost tier — pick that variant.
-
-### 4. Start chatting
-
-Click **Start chatting**. That's it — you're talking to Nemotron 3 Ultra, free.
-
-## Option B — Command line
-
-Prefer the terminal?
+## Option A — OpenRouter (free variant)
 
 ### 1. Install Hermes Agent
 
@@ -58,66 +33,60 @@ On Windows, run
 iex (irm https://hermesagent.com/install.ps1)
 ```
 
-Prefer to review first? Download [`install.sh`](https://hermesagent.com/install.sh), inspect it, then run it.
+Prefer to review first? Download [`install.sh`](https://hermesagent.com/install.sh), inspect it, then run it. You can also use the [Desktop App](../user-guide/desktop.md) and pick OpenRouter during its setup.
 
-After it finishes, reload your shell:
+### 2. Add your OpenRouter key
 
-```bash
-source ~/.bashrc   # or source ~/.zshrc
-```
-
-### 2. Run setup
+Create a key at [openrouter.ai/keys](https://openrouter.ai/keys), then run `hermes model`, choose **OpenRouter**, and paste the key when prompted. You can also add it to `~/.hermes/.env` yourself:
 
 ```bash
-hermes setup
+OPENROUTER_API_KEY=sk-or-...
 ```
 
-At **How do you want to power Hermes?**, select **Sign in to Nous Portal**. Hermes opens a browser tab and waits for you to finish the next steps.
+### 3. Select the free variant
 
-### 3. Create a Nous Portal account
-
-In the browser, create a [Nous Portal](https://portal.nousresearch.com) account (or sign in) and choose the **Free** plan.
-
-### 4. Connect your account
-
-When prompted to connect your account to Hermes Agent, click **Connect**. You'll see a confirmation once it's linked.
-
-### 5. Select the free Nemotron 3 Ultra model
-
-Return to your terminal. From the model list, select:
+In `hermes model`, pick:
 
 ```
-nvidia/nemotron-3-ultra:free
+nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
-The `:free` tag is what keeps it on the no-cost tier, so make sure you pick that variant.
+The `:free` suffix selects OpenRouter's no-cost variant; without it you use the paid listing.
 
-### 6. Start chatting
-
-Setup finishes with a short list of next steps. Then run:
+### 4. Start chatting
 
 ```bash
 hermes
 ```
 
-That's it — you're talking to Nemotron 3 Ultra, free.
+## Option B — NVIDIA Build
+
+Create an API key at [build.nvidia.com/settings/api-keys](https://build.nvidia.com/settings/api-keys) and add it to `~/.hermes/.env`:
+
+```bash
+NVIDIA_API_KEY=nvapi-...
+```
+
+Then run:
+
+```bash
+hermes chat --provider nvidia --model nvidia/nemotron-3-ultra-550b-a55b
+```
+
+To make it your default, run `hermes model`, choose **NVIDIA NIM**, and select the model. See [NVIDIA NIM](../integrations/providers.md#nvidia-nim) for local and on-premises NIM endpoints.
 
 ## Switching to it later
 
-Already set up with another model?
-
-- **Desktop app:** open the model picker, search for **nemotron 3 ultra**, and select the **Free tier** variant.
-- **CLI / TUI:** switch any time from inside a session with `/model nvidia/nemotron-3-ultra:free`, or run `/model` to open the picker and choose it from the list.
+- **Desktop app:** open the model picker, search for **nemotron 3 ultra**, and select it under the provider you connected.
+- **CLI / TUI:** inside a session, run `/model nvidia/nemotron-3-ultra-550b-a55b:free --provider openrouter` (or the NVIDIA Build ID with `--provider nvidia`), or run `/model` to open the picker.
 
 ## Troubleshooting
 
-- **Don't see the model in the list?** Make sure you finished the Nous Portal connection and that you're on the **Free** plan. In the CLI, `hermes portal info` confirms you're logged in and routing through Nous.
-- **Picked the wrong variant?** Re-select `nvidia/nemotron-3-ultra:free` — the `:free` suffix is required to stay on the no-cost tier.
-- **Browser didn't open / you're on a remote host (CLI)?** See [OAuth over SSH / Remote Hosts](./oauth-over-ssh.md) for port-forwarding workarounds.
+- **Don't see the model in the list?** Check that the matching key (`OPENROUTER_API_KEY` or `NVIDIA_API_KEY`) is set, then run `hermes model` again.
+- **Being billed on OpenRouter?** Re-select the ID ending in `:free`.
 
 ## See also
 
-- **[Desktop App](../user-guide/desktop.md)** — The native one-click app (macOS, Windows, Linux)
-- **[Run Hermes Agent with Nous Portal](./run-hermes-with-nous-portal.md)** — Full Portal walkthrough: models, Tool Gateway, and verification
-- **[Nous Portal integration](../integrations/nous-portal.md)** — What's in the subscription
+- **[AI Providers](../integrations/providers.md)** — Every supported provider and its setup
+- **[Run Hermes Agent with Nous Portal](./run-hermes-with-nous-portal.md)** — Portal models, Tool Gateway, and verification
 - **[Quickstart](../getting-started/quickstart.mdx)** — Install-to-chat in under 5 minutes

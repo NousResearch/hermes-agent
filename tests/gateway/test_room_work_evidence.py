@@ -79,8 +79,9 @@ def test_capture_survives_authority_transfer_and_fences_prior_owner(store):
     def check_historical_immutable(conn):
         old = conn.execute(f"SELECT disposition FROM {SOURCE_TABLE} WHERE producer_epoch=1").fetchone()
         assert old["disposition"] == "historical"
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(f"UPDATE {SOURCE_TABLE} SET room_id='other' WHERE producer_epoch=1")
+        for change in ("room_id='other'", "record_json='tampered'"):
+            with pytest.raises(sqlite3.IntegrityError, match="historical work record is immutable"):
+                conn.execute(f"UPDATE {SOURCE_TABLE} SET {change} WHERE producer_epoch=1")
     write(store, check_historical_immutable)
     with pytest.raises(WorkRecordError):
         capture(store, room_id="room", local_gateway_id="owner-a")
@@ -131,4 +132,22 @@ def test_migration_preserves_bytes_invalid_rows_and_caller_transaction(store, mo
         work.initialize(conn)
         with pytest.raises(WorkRecordCapacityError):
             work.capture_locked(conn, room_id="over_budget", local_gateway_id="owner-a")
+        with pytest.raises(sqlite3.IntegrityError, match="work record storage is full"):
+            conn.execute(
+                f"INSERT INTO {SOURCE_TABLE} "
+                "(room_id, revision, digest, record_json, producer_gateway_id, producer_epoch, disposition) "
+                "VALUES ('over_budget', 1, 'd', '{}', 'owner-a', 1, 'current')"
+            )
     write(store, full_store)
+
+
+def test_reinitializing_current_work_storage_leaves_the_schema_cookie_alone(store):
+    """#167447: a cookie that moves on every initialization makes session watchers rescan every session."""
+    def cookie(conn):
+        work.initialize(conn)
+        return conn.execute("PRAGMA schema_version").fetchone()[0]
+
+    create(store)  # the authority-transition trigger is defined on hosted_rooms
+    first = write(store, cookie)
+
+    assert write(store, cookie) == first

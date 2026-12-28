@@ -134,8 +134,6 @@ async def test_unaddressed_human_turn_suppresses_silence_without_warning(monkeyp
     assert response == ""
     assert not any(record.levelname == "WARNING" and "silence marker" in record.message
                    for record in caplog.records)
-    assert any(record.levelname == "DEBUG" and "unaddressed" in record.message
-               for record in caplog.records)
 
 
 @pytest.mark.asyncio

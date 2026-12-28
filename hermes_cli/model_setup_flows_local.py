@@ -107,19 +107,17 @@ def _start(lm, start) -> str | None:
     return result.get("job_id")
 
 
-def _row_label(row: dict, active_id: str | None) -> str:
+def _row_label(row: dict) -> str:
     label = f"{'★ ' if row.get('recommended') else '  '}{row['display_name']} ({row['size_label']}"
     label += ", downloaded)" if row.get("downloaded") else ")"
-    label += f" — {row.get('fit_summary', '')}"
-    if active_id and active_id in (row.get("downloaded_model_id"), row.get("model_id")):
-        label += "  ← currently active"
-    return label
+    return label + f" — {row.get('fit_summary', '')}"
 
 
 def _model_flow_local(config, current_model=""):
     """Pick a catalog model sized for this machine (or one already on disk) and make it the default,
     installing the pinned engine and downloading the model as needed."""
     del config, current_model
+    from hermes_cli.config import is_managed, managed_error
     from hermes_cli.main_provider_setup import _prompt_provider_choice
     from hermes_cli.setup import prompt_yes_no
     from hermes_cli.web_routers import local_models as lm
@@ -133,7 +131,7 @@ def _model_flow_local(config, current_model=""):
         print(f"  Engine:   llama.cpp {status['tag']} ({status['runtime_backend']})"
               + ("  (update available)" if status.get("update_available") else ""))
     else:
-        print(f"  Engine:   not installed; llama.cpp {status['configured_tag']} installs with your first model")
+        print(f"  Engine:   not installed; select a model to install llama.cpp {status['configured_tag']}")
     print()
 
     rows = lm.local_models_catalog()["models"]
@@ -141,29 +139,38 @@ def _model_flow_local(config, current_model=""):
     catalog_ids = {r.get("downloaded_model_id") for r in rows}
     staged = [m for m in status["models"] if m["id"] not in catalog_ids]
     active_id = status.get("active_model_id")
-    labels = [_row_label(r, active_id) for r in choices]
-    labels += [f"  {m['id']} — {m['size_label']} · on disk" + ("  ← currently active" if m["id"] == active_id else "")
-               for m in staged]
+    labels = [_row_label(r) for r in choices]
+    labels += [f"  {m['id']} — {m['size_label']} · on disk" for m in staged]
     labels.append("Leave unchanged")
     skipped = len(rows) - len(choices)
     if skipped:
         print(f"  {skipped} catalog model(s) need more memory or a newer engine than this machine has.")
-    default = next((i for i, r in enumerate(choices)
-                    if active_id and active_id in (r.get("downloaded_model_id"), r.get("model_id"))),
-                   next((i for i, r in enumerate(choices) if r.get("recommended")), 0))
+    # A missing companion can leave the same GGUF in both lists. Prefer it over Quickstart.
+    targets = {r.get("downloaded_model_id") or r.get("model_id"): i for i, r in enumerate(choices)}
+    targets.update((m["id"], i) for i, m in enumerate(staged, start=len(choices)))
+    if active_id and active_id in targets:
+        default = targets[active_id]
+        labels[default] += "  ← currently active"
+    else:
+        default = next((i for i, r in enumerate(choices) if r.get("recommended")), 0)
     idx = _prompt_provider_choice(labels, default=default, title="Select a local model (★ recommended for this machine):")
     if idx is None or idx == len(labels) - 1:
         print("No change.")
         return
 
+    # Recovery bypasses the dashboard's write check and can install an engine before activation.
+    if is_managed():
+        managed_error("activate a local model")
+        return
+
     if idx < len(choices):
         row = choices[idx]
-        name, use_downloaded = row["display_name"], row.get("downloaded") and status["runtime_installed"]
-        if not use_downloaded:
+        name = row["display_name"]
+        # Quickstart picks a variant for today's hardware. Keep the user's exact download instead.
+        if not row.get("downloaded"):
             need = [] if status["runtime_installed"] else [f"the llama.cpp engine ({status['configured_tag']})"]
-            if not row.get("downloaded"):
-                need.append(f"{name} ({row['size_label']})")
-            if need and not prompt_yes_no(f"  Download {' and '.join(need)}?", True):
+            need.append(f"{name} ({row['size_label']})")
+            if not prompt_yes_no(f"  Download {' and '.join(need)}?", True):
                 print("No change.")
                 return
             job_id = _start(lm, lambda: lm.local_models_quickstart(lm.QuickstartBody(model_id=row["id"])))
@@ -176,6 +183,7 @@ def _model_flow_local(config, current_model=""):
         model_id = staged[idx - len(choices)]["id"]
         name = model_id
 
+    stop_generation = None
     if not status["runtime_installed"]:
         if not prompt_yes_no(f"  Download the llama.cpp engine ({status['configured_tag']})?", True):
             print("No change.")
@@ -183,6 +191,12 @@ def _model_flow_local(config, current_model=""):
         job_id = _start(lm, lambda: lm.local_models_runtime_install(lm.RuntimeInstallBody()))
         if job_id is None or _follow_job(lm, job_id) != "done":
             return
-    job_id = _start(lm, lambda: lm.local_models_activate(lm.ModelActivateBody(model_id=model_id)))
+        with lm._JOBS_LOCK:
+            stop_generation = lm._JOBS[job_id]["_stop_generation"]
+    # An explicit pick can turn on a disabled server, but not undo a later stop during recovery.
+    recovering = not status["runtime_installed"] and status["enabled"]
+    job_id = _start(lm, lambda: lm._activate_model(
+        model_id, require_enabled=recovering, stop_generation=stop_generation,
+    ))
     if job_id is not None and _follow_job(lm, job_id) == "done":
         print(f"Default model set to: {name} (via Local models · llama.cpp)")

@@ -820,7 +820,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
 ```bash
 # On the source machine
-hermes profile export work ./work-backup.tar.gz
+hermes profile export work -o ./work-backup.tar.gz
 
 # Copy the file to the target machine, then:
 hermes profile import ./work-backup.tar.gz work

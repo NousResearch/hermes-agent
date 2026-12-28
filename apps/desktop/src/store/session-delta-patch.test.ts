@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
@@ -16,6 +17,7 @@ import { $projectTree } from '@/store/projects'
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSessionMock = vi.fn()
@@ -145,6 +147,49 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const tree = $projectTree.get()
     expect(tree[0]?.previewSessions?.find(r => r.id === 's1')?.title).toBe('Renamed S1')
     expect(tree[1]).toBe(untouchedProject)
+  })
+
+  it('keeps a voice-only chat (no message, `_voice_chat`) in the list, and still drops an empty draft', async () => {
+    setSessions([])
+    const rows: Record<string, SessionInfo> = {
+      draft: makeSession({ id: 'draft', message_count: 0, title: 'Named draft' }),
+      voice: makeSession({ _voice_chat: true, id: 'voice', message_count: 0, title: 'Tell me about owls' })
+    }
+    getSessionMock.mockImplementation(async (id: string) => rows[id])
+
+    await applySessionsChangeDelta(
+      [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['voice', 'draft']), treeChanged: false }],
+      'local'
+    )
+
+    expect($sessions.get().map(r => r.id)).toEqual(['voice'])
+  })
+
+  it('keeps a first send listed when the row is read before its message is stored', async ({ onTestFinished }) => {
+    onTestFinished(clearAllSessionStates)
+    const sent = makeSession({ id: 'new-chat', message_count: 0, preview: 'Review my notes', title: null })
+    const refresh = async (stored: Partial<SessionInfo>) => {
+      getSessionMock.mockResolvedValueOnce({ ...sent, preview: null, ...stored })
+      await applySessionsChangeDelta(
+        [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set([sent.id]), treeChanged: false }],
+        'local'
+      )
+
+      return $sessions.get()
+    }
+
+    publishSessionState('runtime', { ...createClientSessionState(sent.id), busy: true })
+    expect(await refresh({ title: 'Not listed yet' })).toEqual([])
+
+    setSessions([sent])
+    expect(await refresh({})).toEqual([sent])
+
+    publishSessionState('runtime', createClientSessionState(sent.id))
+    expect(await refresh({})).toEqual([sent])
+    expect(await refresh({ message_count: 1, title: 'Notes' })).toMatchObject([{ message_count: 1, title: 'Notes' }])
+
+    clearAllSessionStates()
+    expect(await refresh({})).toEqual([])
   })
 
   it('removes deletedIds everywhere without calling getSession', async () => {
@@ -1620,7 +1665,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(emptyCatalogLoose.stalePortalProjects).toEqual([])
   })
 
-  it('updates project totalTokens and totalCostUsd on steady-state replies and subtracts them on deletion', async () => {
+  it('updates project totalTokens on steady-state replies and subtracts them on deletion', async () => {
     const row1 = makeSession({
       actual_cost_usd: 0.12,
       id: 's-tot-1',
@@ -1658,12 +1703,11 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
         ],
         sessionCount: 2,
         sessionIds: ['s-tot-1', 's-tot-2'],
-        totalCostUsd: 0.17,
         totalTokens: 400
       }
     ])
 
-    // Reply adds +300 tokens and +$0.08 cost to s-tot-1.
+    // Reply adds +300 tokens to s-tot-1.
     getSessionMock.mockResolvedValueOnce(
       makeSession({
         actual_cost_usd: 0.2,
@@ -1689,9 +1733,8 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
     expect($projectTree.get()[0]?.totalTokens).toBe(700)
-    expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.25, 6)
 
-    // Deleting s-tot-1 subtracts its 450 tokens and $0.20, leaving row2's 250 tokens and $0.05.
+    // Deleting s-tot-1 subtracts its 450 tokens, leaving row2's 250.
     await applySessionsChangeDelta(
       [
         {
@@ -1706,7 +1749,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
       'local'
     )
     expect($projectTree.get()[0]?.totalTokens).toBe(250)
-    expect($projectTree.get()[0]?.totalCostUsd).toBeCloseTo(0.05, 6)
   })
 
   it('requests a project-tree refresh when totals cannot be delta-adjusted for an uncached sessionIds-only row, while keeping zero-count fast path', async () => {
@@ -1728,7 +1770,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
         ],
         sessionCount: 2,
         sessionIds: ['s-uncached-1', 's-uncached-2'],
-        totalCostUsd: 0.4,
         totalTokens: 1000
       }
     ])
@@ -1795,7 +1836,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
         ],
         sessionCount: 1,
         sessionIds: ['s-only'],
-        totalCostUsd: 0.3,
         totalTokens: 500
       }
     ])
@@ -1814,7 +1854,6 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
     expect(delLast.needsProjectTreeRefresh).toBe(false)
     expect($projectTree.get()[0]?.totalTokens).toBe(0)
-    expect($projectTree.get()[0]?.totalCostUsd).toBe(0)
   })
 
   it('keeps a reaped session at its real last activity instead of jumping it to ended_at', async () => {
@@ -1917,5 +1956,34 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     const project = $projectTree.get()[0]
     expect(project?.lastActive).toBe(2000)
     expect(project?.previewSessions?.map(r => r.id)).toEqual(['s-proj-top', 's-proj-idle'])
+  })
+
+  it('does not flag needsProjectTreeRefresh for an unpinned session outside all truncated folder-backed projects', async () => {
+    const page1Row = makeSession({ id: 's-p1', last_active: 1000, source: 'cli', title: 'Page 1' })
+    const delta = (id: string) =>
+      applySessionsChangeDelta(
+        [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set([id]), treeChanged: false }],
+        'local'
+      )
+
+    $projectTree.set([
+      { hasMore: true, id: 'proj-alpha', label: 'Alpha', lastActive: 1000, path: '/srv/workspaces/alpha', previewSessions: [page1Row], repos: [], sessionCount: 30, sessionIds: ['s-p1'] }
+    ])
+
+    // Unpinned session in /srv/workspaces/home (outside alpha) -> no tree reload.
+    getSessionMock.mockResolvedValueOnce(makeSession({ cwd: '/srv/workspaces/home', id: 's-home', last_active: 2000, project_id: null, source: 'cli' }))
+    expect((await delta('s-home')).needsProjectTreeRefresh).toBe(false)
+
+    // Unpinned session inside /srv/workspaces/alpha/sub -> still flags tree reload.
+    getSessionMock.mockResolvedValueOnce(makeSession({ cwd: '/srv/workspaces/alpha/sub', id: 's-alpha-old', last_active: 3000, project_id: null, source: 'cli' }))
+    expect((await delta('s-alpha-old')).needsProjectTreeRefresh).toBe(true)
+
+    // With a truncated isNoProject ("Home") bucket, an outside session still flags tree reload.
+    $projectTree.set([
+      ...$projectTree.get(),
+      { hasMore: true, id: 'home-bucket', isNoProject: true, label: 'Home', lastActive: 1000, path: null, previewSessions: [page1Row], repos: [], sessionCount: 50, sessionIds: ['s-p1'] }
+    ])
+    getSessionMock.mockResolvedValueOnce(makeSession({ cwd: '/srv/workspaces/home', id: 's-home-2', last_active: 4000, project_id: null, source: 'cli' }))
+    expect((await delta('s-home-2')).needsProjectTreeRefresh).toBe(true)
   })
 })

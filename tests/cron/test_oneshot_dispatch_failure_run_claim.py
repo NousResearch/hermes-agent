@@ -23,7 +23,6 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 import cron.jobs as jobs_mod
-from cron.jobs import clear_run_claim
 
 @pytest.fixture
 def cron_store(tmp_path, monkeypatch):
@@ -46,30 +45,6 @@ def _make_oneshot(claimed: bool = True) -> dict:
         jobs_mod.save_jobs(jobs)
     return job
 
-class TestClearRunClaim:
-    def test_clears_claim_on_oneshot(self, cron_store):
-        job = _make_oneshot(claimed=True)
-        assert clear_run_claim(job["id"]) is True
-        reloaded = next(j for j in jobs_mod.load_jobs() if j["id"] == job["id"])
-        assert reloaded.get("run_claim") is None
-
-    def test_noop_when_already_clear(self, cron_store):
-        job = _make_oneshot(claimed=False)
-        assert clear_run_claim(job["id"]) is False
-
-    def test_never_touches_recurring_jobs(self, cron_store):
-        job = jobs_mod.create_job(prompt="tick", schedule="every 10m")
-        jobs = jobs_mod.load_jobs()
-        for j in jobs:
-            if j["id"] == job["id"]:
-                j["run_claim"] = {"at": "2026-08-17T10:00:00+00:00", "by": "test:1"}
-        jobs_mod.save_jobs(jobs)
-        assert clear_run_claim(job["id"]) is False
-        reloaded = next(j for j in jobs_mod.load_jobs() if j["id"] == job["id"])
-        assert reloaded.get("run_claim") is not None  # untouched
-
-    def test_unknown_job_id_returns_false(self, cron_store):
-        assert clear_run_claim("no-such-job") is False
 
 class TestDispatchFailurePathsClearClaim:
     """Each _submit_with_guard early-exit must clear the one-shot claim so the

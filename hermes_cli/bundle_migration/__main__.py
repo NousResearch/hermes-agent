@@ -27,11 +27,20 @@ def main(argv: list[str] | None = None) -> int:
     migrate_p = sub.add_parser("migrate", help="Migrate a source install to the running bundled Desktop app")
     _add_shared_args(migrate_p)
     migrate_p.add_argument("--keep-checkout", action="store_true", help="Switch gateway & CLI only; keep checkout folder")
+    # Both Desktop paths recheck eligibility; only the warning can authorize a downgrade.
+    desktop = migrate_p.add_mutually_exclusive_group()
+    desktop.add_argument("--require-compatible", action="store_true", help=argparse.SUPPRESS)
+    desktop.add_argument("--confirmed-downgrade", action="store_true", help=argparse.SUPPRESS)
     migrate_p.add_argument("--force-stop", action="store_true", help="Stop a source gateway even with active turns")
     migrate_p.add_argument(
         "--no-reregister-service",
         action="store_true",
         help="Do not re-register gateway service against the bundled runtime",
+    )
+    migrate_p.add_argument(
+        "--repair-dangling-shims",
+        action="store_true",
+        help=argparse.SUPPRESS,  # internal: retry stale source CLI launchers only (needs --yes --keep-checkout)
     )
     migrate_p.add_argument("-y", "--yes", action="store_true", help="Non-interactive confirmation")
     migrate_p.add_argument("--dry-run", action="store_true", help="Inspect without changing anything")

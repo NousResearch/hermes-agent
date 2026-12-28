@@ -45,8 +45,10 @@ export interface FixtureOptions {
   maximized?: boolean
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
+  stackedChats?: boolean
 }
 
+const SECOND_CHAT_PANE_ID = 'session-tile:second'
 const $fixtureModal = atom<'dialog' | 'sheet' | null>(null)
 const controlClicks: string[] = []
 const modalDismissals: string[] = []
@@ -103,7 +105,7 @@ function registerFixturePanes() {
   registry.register({
     area: 'panes',
     data: { placement: 'main' },
-    id: 'session-tile:second',
+    id: SECOND_CHAT_PANE_ID,
     render: () => <div className="p-6">Second chat</div>,
     title: 'Windows layout check'
   })
@@ -128,7 +130,7 @@ function registerFixturePanes() {
 const FIXTURE_TREE = split(
   'row',
   [
-    group(['workspace', 'session-tile:second'], { active: 'workspace', id: 'main-zone' }),
+    group(['workspace', SECOND_CHAT_PANE_ID], { active: 'workspace', id: 'main-zone' }),
     group([OVERVIEW_PANE_ID, 'files'], { active: OVERVIEW_PANE_ID, id: 'side-zone' })
   ],
   [1, 0.35],
@@ -301,6 +303,7 @@ function setFixtureState(options: FixtureOptions) {
     rootFontSize,
     shell = 'portal',
     showWcoGuide = false,
+    stackedChats = false,
     theme = 'dark',
     wcoWidth = 0
   } = options
@@ -331,6 +334,10 @@ function setFixtureState(options: FixtureOptions) {
   for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
     setTreePaneHidden(paneId, !panelOpen || (mode === 'simple' && paneId === 'files'))
   }
+
+  // Simple mode's lone floating toggle is the one-chat column; stacked Simple chats get a 48px
+  // tab bar instead (#165125), measured separately through `stackedChats`.
+  setTreePaneHidden(SECOND_CHAT_PANE_ID, mode === 'simple' && !stackedChats)
 
   // Trigger a fresh tree snapshot if needed so TreeSplit recomputes visibleOrder immediately.
   if (isSidePanelZone([OVERVIEW_PANE_ID, 'files'])) {

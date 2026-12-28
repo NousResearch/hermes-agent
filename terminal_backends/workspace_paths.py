@@ -259,7 +259,7 @@ def _live_or_started_env(task_id: str):
     """The task's live terminal environment, else one brought up through the file tools' own creator. A failed
     bring-up is remembered briefly, so one tool call's several path resolutions don't each wait out the
     backend's connect timeout; the tool's own backend call reports the error."""
-    from tools.file_tools import _get_file_ops
+    from tools.builtin.files.tool import _get_file_ops
     from tools.terminal_tool import _resolve_container_task_id
     from terminal_backends.lifecycle import get_active_env
 

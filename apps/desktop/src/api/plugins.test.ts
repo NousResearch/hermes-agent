@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { RECONNECT_STABLE_OPEN_MS } from '@hermes/shared'
+import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS } from '@/lib/with-timeout'
 
-import { activeConnection, pluginSocket } from './plugins'
+import { activeConnection, pluginSocket, setPluginRequestOwner } from './plugins'
 
 // desktop.getConnection/getConnectionFor are IPC round-trips into the main
 // process with no timeout of their own (#93454). A wedged main-process
@@ -329,7 +330,7 @@ describe('pluginSocket credentials and refusals (PLG-1)', () => {
     resolveAlpha(remote('alpha'))
     await vi.advanceTimersByTimeAsync(600_000)
 
-    expect(FakeSocket.all.map(socket => socket.url)).toEqual(['ws://beta.invalid/api/plugins/kanban/events?token=tok'])
+    expect(FakeSocket.all.map(socket => socket.url)).toEqual(['ws://beta.invalid/api/plugins/kanban/events?profile=beta&token=tok'])
     dispose()
   })
 
@@ -383,6 +384,32 @@ describe('pluginSocket credentials and refusals (PLG-1)', () => {
     live.onmessage?.({ data: '{"profile":"alpha"}' })
     expect(frames).toEqual([{ profile: 'alpha' }])
     dispose()
+  })
+
+  it('a token remote serving several agents gets the focused agent as ?profile= on every dial', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', FakeSocket)
+    desktop({ authMode: 'token', baseUrl: 'http://shared.invalid', token: 'tok' })
+    const owner = atom<null | { connectionId: string; profile: string }>({ connectionId: 'shared', profile: 'default' })
+    setPluginRequestOwner(owner)
+
+    try {
+      const dispose = pluginSocket('kanban', '/events?board=b', () => undefined)
+      await vi.advanceTimersByTimeAsync(0)
+      FakeSocket.all[0].onopen?.()
+
+      // Focusing work's chat moves ctx.rest to work; the socket must follow, not stay on the launch profile.
+      owner.set({ connectionId: 'shared', profile: 'work' })
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(FakeSocket.all.map(socket => socket.url)).toEqual([
+        'ws://shared.invalid/api/plugins/kanban/events?board=b&profile=default&token=tok',
+        'ws://shared.invalid/api/plugins/kanban/events?board=b&profile=work&token=tok'
+      ])
+      dispose()
+    } finally {
+      setPluginRequestOwner(null)
+    }
   })
 
   it('keeps reconnecting a socket that stayed open before it dropped', async () => {

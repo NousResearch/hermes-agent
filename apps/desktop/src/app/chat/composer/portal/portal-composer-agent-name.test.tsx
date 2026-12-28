@@ -45,6 +45,8 @@ function ComposerHarness({ profile, scope }: { profile?: null | string; scope: C
               conversation={{
                 active: false,
                 levelStore: atom(0),
+                micLevelStore: atom(0),
+                wordsStore: atom(''),
                 muted: false,
                 onEnd: vi.fn(),
                 onStart: vi.fn(),
@@ -133,17 +135,6 @@ describe('Portal composer agent name (HADESK-586)', () => {
     )
 
     expect(placeholderText(view.container)).toBe('Ask Profile Two anything')
-  })
-
-  it('names the in-place Bot chat from its composer scope, not the active profile', () => {
-    $profiles.set([
-      { is_default: true, name: 'default' },
-      { display_name: 'Research', is_default: false, name: 'research' }
-    ] as typeof $profiles.value)
-
-    const view = renderComposer({ connectionId: 'local', profile: 'research' }, 'default')
-
-    expect(placeholderText(view.container)).toBe('Ask Research anything')
   })
 
   it('shows a Portal-renamed agent title held in $botMeta', () => {

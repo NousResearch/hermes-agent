@@ -1,0 +1,18 @@
+name: tunesizzle
+title: TuneSizzle
+repo: https://github.com/PeacekeeperMCP/tunesizzle-mcp
+sha: 30cbb96c7d6a42d5753c65105db22037221088ba
+version: "1.0.1"
+description: "TuneSizzle's hosted MCP server (Streamable HTTP at https://tunesizzle.com/mcp): search public songs, read lyrics and style tags, browse your library, toggle track visibility, and generate AI songs, music videos, and release packages (9 tools). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — hosted-only connector with no local code. Prompts, searches and song requests go to tunesizzle.com, a closed-source service run by Peacekeeper Enterprises, LLC; its privacy page says outside AI providers process prompts and generated content and may use them to improve their services. Sign-in uses its Supabase authorization server and Hermes stores the token. Tools can publish your songs to the public feed or make them private, and spend credits on songs, videos and release artwork; checking a job also moves it forward. Hermes asks before every call by default, reads included, and refuses unattended calls without a grant. The tools are served at run time and are not covered by the pinned commit."
+maintainer: PeacekeeperMCP
+tier: community
+category: tools
+docs_url: https://tunesizzle.com/connect
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

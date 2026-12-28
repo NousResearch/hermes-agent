@@ -113,7 +113,7 @@ export function ModelPill({
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
   const scope = useComposerScope()
-  const menu = usePaneGatedMenu()
+  const menu = usePaneGatedMenu({ keepsKeyboard: true })
   const { paneVisible, setOpen } = menu
 
   // Every transition goes through here — Radix's onOpenChange and the hotkey alike — so this composer's claim can

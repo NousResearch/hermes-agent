@@ -29,7 +29,7 @@ from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
     resolve_cua_driver_cmd)
 from tools.computer_use.cua_backend_input import _InputMixin
-from tools.computer_use.cua_backend_parse import _action_result_from
+from tools.computer_use.cua_backend_parse import _action_result_from, _target_refused
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
 
 from tools.computer_use.notebook import Notebook
@@ -471,12 +471,17 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._write_only_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
+    def local_env(self) -> Optional[dict[str, str]]:
+        """Environment of the desktop the driver acts on, or None when that is not on this machine."""
+        if type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+            return None
+        return cua_driver_child_env()
+
     def _local_x11(self) -> Optional[dict[str, str]]:
         """Probe env for the local X11 screen the driver acts on (a running Bot Desktop wins over this
         process's DISPLAY), or None when focus there cannot be read from this machine."""
-        if sys.platform != "linux" or type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+        if sys.platform != "linux" or (env := self.local_env()) is None:
             return None
-        env = cua_driver_child_env()
         if (not env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
                 or env.get("XDG_SESSION_TYPE", "x11") != "x11"):
             return None
@@ -660,5 +665,11 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             or (str(structured.get("message", "")) if isinstance(structured, dict) else "")
         # Merge data + structuredContent into meta, structured winning on overlap (canonical verdict surface).
         meta = {k: v for part in (data, structured) if isinstance(part, dict) for k, v in part.items()}
-        return _action_result_from(name, not out["isError"], message, meta, structured,
-                                   requested_delivery=args.get("delivery_mode"))
+        result = _action_result_from(name, not out["isError"], message, meta, structured,
+                                     requested_delivery=args.get("delivery_mode"))
+        if _target_refused(result):
+            # Same contract as our own pre-input refusal: capture again. Until then neither the old index nor the
+            # old point may be used, because another control may be there now. The driver's own code stays in meta.
+            result.code = "stale_element"
+            self._clear_active_target()
+        return result

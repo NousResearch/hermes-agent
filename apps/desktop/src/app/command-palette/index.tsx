@@ -112,11 +112,11 @@ import {
   CRON_ROUTE,
   MESSAGING_ROUTE,
   navigateToWorkspacePage,
-  NEW_CHAT_ROUTE,
   PROFILES_ROUTE,
   SETTINGS_ROUTE,
   STARMAP_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 import { BACKUP_SETTINGS_HREF, backupPaletteEntries } from '../settings/backup-palette'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings/settings-search'
@@ -124,6 +124,7 @@ import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { AfterOpeningFrame } from './after-opening-frame'
 import { useAgentSettingsItems } from './agent-settings-items'
+import { useWithAskHermes } from './ask-hermes'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
@@ -131,6 +132,7 @@ import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
 import { settingsDestinationItems } from './settings-destinations'
+import { useTopRow } from './use-top-row'
 import { useUpdateRowLabel } from './use-update-row-label'
 
 /** Portal has no project scope to enter: its sidebar never shows `$projectScope`, so a project row
@@ -172,6 +174,8 @@ interface PaletteItem {
   detail?: string
   /** `state` when the row will change what `detail` says (a toggle's on/off). */
   detailVariant?: keyof typeof HUD_NOTE_VARIANT
+  /** Listed, but not to be marked or chosen yet. */
+  disabled?: boolean
   icon: IconComponent
   id: string
   /** Keep the palette open after running (live-preview pickers like theme/mode). */
@@ -359,8 +363,13 @@ interface PaletteGroupsProps {
   groups: PaletteGroup[]
   modHeld: boolean
   noResultsLabel: string
+  /** Other rows are on screen, or another one is on top. */
+  onRows: (page: string | null, search: string) => void
   onSelectItem: (item: PaletteItem) => void
   onSelectMods: (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => void
+  page: string | null
+  /** Enter is waiting: show the rows for the typed text at once. */
+  rowsNow: boolean
   search: string
 }
 
@@ -373,29 +382,40 @@ function PaletteGroups(props: PaletteGroupsProps) {
   )
 }
 
-/** Changes to the rows are deferred, so typing stays ahead of them. */
+/** Changes to the rows are deferred, so typing stays ahead of them. `onRows` keeps
+ *  the top row marked (use-top-row.ts). */
 const PaletteGroupList = memo(function PaletteGroupList({
   bindings,
   groups,
   modHeld,
   noResultsLabel,
+  onRows,
   onSelectItem,
   onSelectMods,
+  page,
+  rowsNow,
   search
 }: PaletteGroupsProps) {
-  const deferred = useDeferredValue(groups)
+  const latest = useMemo(() => ({ groups, page, search }), [groups, page, search])
+  const following = useDeferredValue(latest)
+  const shown = rowsNow ? latest : following
+
+  const topId = shown.groups[0]?.items[0]?.id
+
+  useEffect(() => onRows(shown.page, shown.search), [onRows, shown.page, shown.search, topId])
+
   // While the rows are still catching up, an empty list means "not rendered
   // yet", not "nothing matched" — don't flash the empty state.
-  const pending = deferred !== groups
+  const pending = shown !== latest
 
   return (
     <>
       {/* Filtering happens in rankGroups, so cmdk's own CommandEmpty
           (keyed to its internal filter count) would never fire. */}
-      {deferred.length === 0 && !pending && (
+      {shown.groups.length === 0 && !pending && (
         <div className="py-6 text-center text-sm text-muted-foreground">{noResultsLabel}</div>
       )}
-      {deferred.map((group, index) => (
+      {shown.groups.map((group, index) => (
         <CommandGroup className={HUD_HEADING} heading={group.heading} key={group.heading ?? `palette-group-${index}`}>
           {group.items.map(item => (
             <PaletteRow
@@ -442,6 +462,7 @@ const PaletteRow = memo(function PaletteRow({
   return (
     <CommandItem
       className={cn(HUD_ITEM, HUD_TEXT)}
+      disabled={item.disabled}
       keywords={item.keywords}
       onMouseDown={onSelectMods}
       onSelect={() => onSelectItem(item)}
@@ -750,6 +771,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const [search, setSearch] = useState(() => $commandPaletteSeed.get() ?? '')
   const [page, setPage] = useState(pendingPage)
   const inputRef = useRef<HTMLInputElement>(null)
+  const { command, isUnasked, rows } = useTopRow(search, page)
 
   const updateVersionLabel = useUpdateRowLabel()
 
@@ -974,7 +996,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             id: 'nav-new',
             keywords: ['chat', 'create'],
             label: cc.nav.newChat.title,
-            run: go(NEW_CHAT_ROUTE)
+            run: () => runNewSessionCommand()
           },
           ...(canOpenNewWindow()
             ? [
@@ -1671,9 +1693,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   )
 
   const activePage = page ? subPages[page] : null
-  const unrankedGroups = activePage ? activePage.groups : groups
-  const visibleGroups = useMemo(() => rankGroups(unrankedGroups, search), [unrankedGroups, search])
-  const placeholder = activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder
+  const matches = useMemo(() => rankGroups(activePage?.groups ?? groups, search), [activePage, groups, search])
+  const visibleGroups: PaletteGroup[] = useWithAskHermes(matches, search, page)
 
   // The HighlightWatcher inside <Command> reports the highlighted row (arrows
   // or hover) from the cmdk store. Resolve it back to its PaletteItem so
@@ -1695,13 +1716,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     (value: string) => {
       const item = itemByValue.get(value)
 
-      if (item?.onHighlight) {
+      if (!isUnasked(value) && item?.onHighlight) {
         item.onHighlight()
       } else {
         clearThemePreview()
       }
     },
-    [clearThemePreview, itemByValue]
+    [clearThemePreview, isUnasked, itemByValue]
   )
 
   // A preview lives only while its rows show. If the page changes, give the
@@ -1787,7 +1808,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         }}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
-        <Command className="bg-transparent" loop shouldFilter={false}>
+        <Command className="bg-transparent" loop shouldFilter={false} {...command}>
           <HighlightWatcher onValue={handleHighlight} />
           {activePage && (
             <button
@@ -1823,7 +1844,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
               }
             }}
             onValueChange={setSearch}
-            placeholder={placeholder}
+            placeholder={activePage ? activePage.placeholder : t.commandCenter.searchPlaceholder}
             ref={inputRef}
             right={page === 'pets' ? <PetInlineToggle /> : undefined}
             value={search}
@@ -1848,7 +1869,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 noResultsLabel={t.commandCenter.noResults}
                 onSelectItem={handleSelect}
                 onSelectMods={noteSelectMods}
-                search={search}
+                {...rows}
               />
             )}
           </CommandList>

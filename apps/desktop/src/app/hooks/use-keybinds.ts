@@ -25,7 +25,6 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
-import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
 import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
@@ -87,7 +86,6 @@ import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
   $activeGatewayProfile,
-  $newChatProfile,
   cycleProfile,
   requestProfileCreate,
   switchProfileToSlot,
@@ -123,7 +121,6 @@ import {
   switcherJustClosed
 } from '@/store/session-switcher'
 import { $portalShell } from '@/store/shell-variant'
-import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { requestThreadPageScroll } from '@/store/thread-scroll'
 import { openNewWindow } from '@/store/windows'
@@ -152,6 +149,7 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+import { runNewSessionCommand } from '../session/new-session-command'
 
 import { stepTileReasoning } from './step-tile-reasoning'
 
@@ -453,20 +451,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.forward': historyForward,
 
     'session.new': () => {
-      // The redesigned sidebar's New-chat row claims this command and starts the chat in the agent of
-      // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
-      // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
-      // below — the chord is never swallowed by a sidebar that cannot service it.
-      if (requestSimplifiedNewSession()) {
-        return
-      }
-      // Match the sidebar New Session button. A plain keyboard new chat should
-      // target the current live profile, not a stale per-profile quick-create
-      // selection from a prior action.
-      setWorkspaceScope('sessions')
-      $newChatProfile.set(null)
-      deps.startFreshSession()
-      window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+      runNewSessionCommand(() => {
+        deps.startFreshSession()
+        window.dispatchEvent(new CustomEvent('hermes:new-session-shortcut'))
+      })
     },
     'session.newTab': () => deps.openNewSessionTab(),
     'session.newWindow': () => void openNewWindow(),

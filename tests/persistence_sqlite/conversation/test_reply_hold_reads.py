@@ -4,6 +4,7 @@ import pytest
 
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import append_messages_batch, archive_and_compact
+from persistence.sqlite.conversation._store import rare_rows, reply_hold_rows
 from persistence.sqlite.conversation._store.reply_delivery import pending_reply_holds, settle_reply_visibility
 from persistence.sqlite.conversation._store.sessions import create_session
 
@@ -202,3 +203,60 @@ def test_a_slow_check_does_not_forget_what_a_newer_one_found(tmp_path, monkeypat
         monkeypatch.setattr(reply_delivery, "_in_one_read", read)
         assert pending_reply_holds(db, "chat") == ()
         assert pending_reply_holds(db, "chat") == (("t1", "adm-t1"),)
+
+
+def _without_list(conn):
+    """The store as a version before the list left it."""
+    for name in ("insert", "update", "release"):
+        conn.execute(f"DROP TRIGGER IF EXISTS messages_reply_holds_{name}")
+    conn.execute("DROP TABLE IF EXISTS message_reply_holds")
+
+
+def test_the_first_check_after_a_restart_does_not_read_the_chat(tmp_path):
+    path, steps = tmp_path / "state.db", {}
+    with StoreHolder(path) as db:
+        for sid, rows in (("short", 4), ("long", 2000)):
+            _seed(db, sid, rows)
+        db._execute_write(_without_list)
+    with StoreHolder(path) as db:
+        reply_hold_rows.backfill_reply_holds(db)
+    with StoreHolder(path) as db:
+        for sid in ("short", "long"):
+            with db._read_ctx() as conn:
+                steps[sid] = _count_steps(conn, lambda sid=sid: pending_reply_holds(db, sid))
+            assert pending_reply_holds(db, sid) == (("t1", "adm-t1"), ("t2", "adm-t2"))
+    assert steps["long"] < 2 * steps["short"]
+
+
+def test_holds_are_complete_at_every_point_of_the_walk(tmp_path, monkeypatch):
+    """Every kind of change, on rows the walk has reached and on rows it has not."""
+    monkeypatch.setattr(rare_rows, "_BACKFILL_CHUNK", 7)
+    ticks = iter(range(10_000))
+    monkeypatch.setattr(rare_rows.time, "monotonic", lambda: next(ticks))
+    with StoreHolder(tmp_path / "state.db") as db:
+        create_session(db, "chat", "desktop")
+        append_messages_batch(db, "chat", [
+            row for i in range(20) for row in ({"role": "user", "content": f"q{i}"}, _held(f"t{i}"))])
+        db._execute_write(_without_list)
+        expected = {f"t{i}" for i in range(20)}
+
+        def check():
+            db.checked_reply_holds.clear()
+            assert {turn for turn, _admission in pending_reply_holds(db, "chat")} == expected
+
+        check()
+        step, covered = 0, None
+        while covered != 0:
+            reply_hold_rows.backfill_reply_holds(db, budget_s=2)  # one chunk a tick
+            covered = db._read_retrying_ioerr(lambda conn: rare_rows.covered_from(conn, "message_reply_holds"))
+            check()
+            for turn in (f"t{step}", f"t{19 - step}"):  # one the walk has not reached, one it has
+                assert settle_reply_visibility(db, "chat", None, turn_id=turn, hidden=False)
+                expected.discard(turn)
+            append_messages_batch(db, "chat", [_held(f"new{step}")])
+            expected.add(f"new{step}")
+            check()
+            step += 1
+        assert step > 3
+        listed = db._read_all("SELECT id FROM message_reply_holds WHERE session_id = 'chat'")
+        assert len(listed) == len(expected)  # released replies left the list

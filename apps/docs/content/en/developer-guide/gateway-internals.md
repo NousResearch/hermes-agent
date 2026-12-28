@@ -355,10 +355,10 @@ agent creation/import/activation, and agent rename/delete are not granted by
 this primary-agent credential. Native clients must not rewrite `all` to `current`
 or borrow the primary grant to hide a cross-agent failure.
 
-Creating an agent from native Desktop uses a separate, same-user
+Creating or importing an agent from native Desktop uses a separate, same-user
 `purpose: "native-profile-create"` grant carrying only `profiles:create`. It is
-accepted exclusively by `POST /api/profiles`; it does not authorize agent reads,
-import, activation, rename, deletion, or WebSocket access. The existing create
+accepted exclusively by `POST /api/profiles` and `POST /api/profiles/import` (which
+refuses a name that exists); it does not authorize agent reads, activation, rename, deletion, or WebSocket access. The existing create
 handler validates the name and clone options. Optional `soul` content is written
 inside the staged agent before publication, so creation does not need a follow-up
 write or a running new-agent gateway; `soul_set` confirms it was applied. Older

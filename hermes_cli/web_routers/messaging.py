@@ -1013,7 +1013,9 @@ async def get_messaging_platforms(profile: Optional[str] = None):
         # credentials/state, not the root install's. load_env() honors the HERMES_HOME contextvar override;
         # the gateway status readers do NOT (they resolve process-level paths), so the profile directory is
         # passed explicitly for those (#71211).
-        with _profile_scope(profile) as scoped_dir:
+        # Without ``_profile_scope``'s process-wide lock: this only reads, and the first read of a profile loads
+        # its plugins and the plugin catalog, which made every other scoped request wait for seconds.
+        with _config_profile_scope(profile) as scoped_dir:
             # Taken before the list is built: a move while it builds shows up as a changed signature on
             # the page's next poll instead of being lost.
             signature = platform_list_signature(get_hermes_home())

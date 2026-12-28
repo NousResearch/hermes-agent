@@ -87,6 +87,11 @@ the updated version. A detached waiter attempts automatic relaunch after the
 package version changes. A waiter-registration failure produces a manual-reopen
 warning.
 
+Windows can replace the app only once its gateway has stopped. If Hermes is
+working when you choose **Restart to update**, the update dialog lists that work
+first. Hermes then closes, waits up to 10 minutes for the work to finish, updates
+and reopens. Anything still running after 10 minutes is stopped.
+
 #### Background update pre-staging
 
 On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
@@ -122,8 +127,10 @@ entry lists its `blockMapSize`, else, or if that fails, the full image), unpacks
 Hermes runs from its FUSE mount), stops app-owned backends, moves the new AppImage
 into the same folder, and relaunches into the new version, which updates CLI links. A versioned file name such as
 `HermesBundled-<version>-linux-x86_64.AppImage` gives way to the new version's
-file name, and the old file is removed once the new one is in place; a file name
-without a version number is kept.
+file name; a file name without a version number is kept.
+The version you had stays in its folder with `-previous` added to its name until
+the new version's window has opened and connected, then Hermes removes it. If the
+new version cannot start, quit Hermes and open the `-previous` file to go back.
 An ordinary quit does not install a pending download, and local builds without a
 baked feed URL are replaced externally.
 

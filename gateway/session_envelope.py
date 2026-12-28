@@ -16,6 +16,7 @@ import os
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_ingress_media import capture_native_media, restore_native_media
+from gateway.session_private_reply import mark_private
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -286,6 +287,7 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         # Keyed by this build's delivery identity (``webhook._delivery_id``); an earlier build's row,
         # keyed by the provider's id header, lacks it (``webhook_ingress._pre_upgrade_retry``).
         envelope['webhook_identity'] = 1
+    mark_private(runner._adapter_for_source(event.source), event, envelope)
     if event.source.role_authorized:
         envelope['reauthorize'] = 'roles'
     if provenance is not None:

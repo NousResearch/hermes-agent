@@ -62,10 +62,10 @@ def test_sampling_away_the_transition_does_not_demote_later_corrections(monkeypa
     messages[6:6] = [{"role": "assistant", "content": "noted"}, {"role": "user", "content": "Cancel release"}]
     original = ContextCompressor._sample_summary_records
 
-    def sample(self, records, slices):
+    def sample(self, records, slices, **kwargs):
         # Simulate the sampler dropping the first post-summary record.
         records[:] = ["" if "next step" in record else record for record in records]
-        return original(records, slices)
+        return original(records, slices, **kwargs)
 
     monkeypatch.setattr(ContextCompressor, "_sample_summary_records", sample)
     request, _ = _run(monkeypatch, messages)

@@ -52,6 +52,7 @@ PRIMARY = "primary"   # the profile's own login, not a pool row
 NEW = "new"           # a fresh login directory joining the pool
 _EXPIRES_IN = 15 * 60
 _OUTPUT_CAP = 16_384
+_LAST_OUTPUT_WAIT = 3.0  # bounded: a helper the CLI left running can hold its output open
 # The managed login directories live here, per provider, under the owning profile's home.
 LOGIN_DIRS = "cli-logins"
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
@@ -185,9 +186,10 @@ async def start(provider_id: str, profile: Optional[str], account: Optional[str]
 
     fields = await asyncio.to_thread(_begin)
     sid, sess = _new_oauth_session(provider_id, FLOW, profile=profile)
+    reader = spawn_context_thread(_read_output, args=(sess,), name=f"cli-login-out-{sid[:6]}")
     with _oauth_sessions_lock:
-        sess.update(fields, expires_at=time.time() + _EXPIRES_IN)
-    spawn_context_thread(_read_output, args=(sess,), name=f"cli-login-out-{sid[:6]}").start()
+        sess.update(fields, expires_at=time.time() + _EXPIRES_IN, _reader=reader)
+    reader.start()
     _start_poller(_wait_for_exit, sid, prefix="cli-login")
     return {"session_id": sid, "flow": FLOW, "account": account, "expires_in": _EXPIRES_IN, "poll_interval": 1}
 
@@ -227,7 +229,9 @@ def refresh(sess: dict[str, Any]) -> None:
 def poll_fields(sess: dict[str, Any]) -> dict[str, Any]:
     """The cli_login keys of a /poll body. Caller holds ``_oauth_sessions_lock``."""
     refresh(sess)
-    return {"account": sess.get("account"), "auth_url": sess.get("auth_url"), "callback_url": sess.get("callback_url"),
+    # A failed CLI's pages are dead, and its outcome may still wait for its last output: offer none meanwhile.
+    urls = {} if sess["_proc"].returncode else sess
+    return {"account": sess.get("account"), "auth_url": urls.get("auth_url"), "callback_url": urls.get("callback_url"),
             "cli_message": _last_line(sess.get("_reply") or "") or None}
 
 
@@ -285,6 +289,8 @@ def _wait_for_exit(session_id: str) -> None:
                 break
         close(sess)
         release_process_group_once_empty(proc.pid, proc=proc)
+        if returncode:  # its last line is the error message, and the reader may not have stored it yet
+            sess["_reader"].join(_LAST_OUTPUT_WAIT)
         if sess.get("cancelled"):
             outcome = {"status": "cancelled"}
         elif returncode == 0:

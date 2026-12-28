@@ -87,6 +87,7 @@ import { transcriptAccess } from './transcript-access'
 import {
   backfillOlderTranscriptPage,
   mergeOlderTranscriptPage,
+  olderPageRows,
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
@@ -394,6 +395,7 @@ export function ChatRuntimeBoundary({
         // resolves after the user moved on — same pattern as isCurrentResume.
         isCurrent: () => view.$storedId.get() === storedId && view.$runtimeId.get() === runtimeId,
         heldMessages: () => view.$messages.get(),
+        limit: olderPageRows(view.$messages.get()),
         applyOlderPage: olderPage => {
           const current = view.$messages.get()
 
@@ -811,7 +813,7 @@ const ChatViewContent = memo(function ChatViewContent({
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
           {connection.blocksFullPane && routedSessionId && (
-            <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
+            <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
           <ClassicComposerHeartField />

@@ -86,6 +86,9 @@ const NOTICE_LABELS = new Map([
   ['authority.lost', 'authorityLost']
 ] as const satisfies [string, string][])
 
+/** One line when a member's machine goes offline with turns waiting, one when it is back. */
+const OUTAGE_NOTICES = new Map<string, 'peerBack' | 'peerOfflineUnnamed'>([['member_offline', 'peerOfflineUnnamed'], ['member_back', 'peerBack']])
+
 type NoticeKind = Parameters<typeof NOTICE_LABELS.get>[0]
 
 /** Whether an event draws a row. Most of a busy room's log is bookkeeping (settled turns, tool records) that does not. */
@@ -236,7 +239,7 @@ function EventBody({ decorateText, event, labels, notice }: {
 }) {
   if (notice) {
     const reason = event.payload.error || event.payload.reason || event.payload.reason_code
-    const detail = reason === 'member_unavailable' ? labels.turnNoAnswer : groupReasonText(event.payload.error, labels) ||
+    const detail = reason === 'member_unavailable' || reason === 'member_not_reached' ? labels.turnNoAnswer : groupReasonText(event.payload.error, labels) ||
       groupReasonText(event.payload.reason, labels) || groupReasonText(event.payload.reason_code, labels)
 
     return <p className="min-w-0 text-[length:calc(0.6875rem*var(--conversation-meta-scale,1))] text-(--ui-text-tertiary)" data-selectable-text="true">
@@ -402,6 +405,16 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
   </Fragment>)}</>
 }
 
+function OutageRow({ event, roster }: { event: CanonicalGroupEvent; roster: Map<string, CanonicalRoomMember> }) {
+  const labels = useCanonicalGroupLabels()
+  const seat = roster.get(event.payload.member_id ?? '')
+
+  return <RoomNoticeRow kind={event.kind}>
+    {fill(labels[OUTAGE_NOTICES.get(event.payload.reason_code ?? '') ?? 'peerOfflineUnnamed'],
+      { name: seat?.display_name || seat?.handle || event.payload.member_id || '' })}
+  </RoomNoticeRow>
+}
+
 interface HistoryRowProps extends Pick<CanonicalGroupHistoryProps, 'avatarFor' | 'binding' | 'onReply'> {
   decorateText?: (children: ReactNode) => ReactNode
   disabled: boolean
@@ -436,6 +449,8 @@ function HistoryRow({ avatarFor, binding, decorateText, disabled, event, onReply
   const noticeLabel = NOTICE_LABELS.get(event.kind as NoticeKind)
   const notice = isBoundedActivity(event) ? labels.workLimitReached : noticeLabel && labels[noticeLabel]
   const isMessage = MESSAGE_KINDS.has(event.kind)
+
+  if (OUTAGE_NOTICES.has(event.payload.reason_code ?? '')) {return <OutageRow event={event} roster={roster} />}
 
   if (!notice && !isMessage) {return null}
   const author = eventAuthor(event, roster, isMessage, labels.you)

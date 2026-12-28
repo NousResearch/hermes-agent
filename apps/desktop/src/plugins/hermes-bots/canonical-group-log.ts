@@ -75,10 +75,49 @@ async function readLogAfter(readPage: ReadLogPage, last: CanonicalGroupEvent | u
   }
 }
 
-/** What a room's state adds to the log a view holds: whether that log still counts, and the pages after it. */
+/** How many events the kept logs may hold together. */
+const KEPT_EVENTS = 20_000
+/** The logs this window has read, by room key, longest unused first. */
+export const keptLogs = new Map<string, AppliedLog>()
+
+/** Holds a room's log for its next open in this window, dropping the longest-unused rooms over the limit. A room
+ *  over the limit by itself is not held: it would push every other one out. */
+export function keepRoomLog(roomKey: string, applied: AppliedLog) {
+  keptLogs.delete(roomKey)
+
+  if (applied.log.length && applied.log.length <= KEPT_EVENTS) {keptLogs.set(roomKey, applied)}
+  let held = [...keptLogs.values()].reduce((sum, { log }) => sum + log.length, 0)
+
+  for (const [key, { log }] of keptLogs) {
+    if (held <= KEPT_EVENTS) {break}
+    keptLogs.delete(key)
+    held -= log.length
+  }
+}
+
+/** The log a room view applies to. A room this window opened before starts from the log it had read then, unshown
+ *  until its first read proves it. */
+export function useAppliedLog(roomKey: string) {
+  const [opened] = useState(() => keptLogs.get(roomKey))
+  // Not inside the returned object: the React Compiler caches that, and the hooks in it, after the first render.
+  const applied = useRef<AppliedLog>(opened ?? { log: [] })
+  const unproven = useRef(!!opened)
+
+  return { applied, unproven }
+}
+
+/** Reads the page after a kept log beside groups.state, so proving that log adds no round trip. Null when the room
+ *  has another log, or is more than one page ahead: it then opens like a new one. */
+export const proveKeptLog = (readPage: ReadLogPage, { log }: AppliedLog, invalidCursor: string) =>
+  readPageAfter(readPage, log.at(-1), 0, invalidCursor)
+    .then(page => page && !page.more ? [page.fresh].filter(fresh => fresh.length) : null)
+    .catch(() => null)
+
+/** What a room's state adds to the log a view holds: whether that log still counts, and the pages after it. `kept`
+ *  is the proof of a log from an earlier view, absent for the view's own. */
 export async function readNewEvents(
   readPage: ReadLogPage, base: AppliedLog, room: { authority_epoch?: number; latest_seq?: number; updated_at?: number },
-  invalidCursor: string
+  invalidCursor: string, kept?: ReturnType<typeof proveKeptLog>
 ): Promise<{ continues: boolean; pages: CanonicalGroupEvent[][] }> {
   const { authority_epoch: epoch, latest_seq: latest, updated_at: updatedAt } = room
   const last = base.log.at(-1)
@@ -90,7 +129,7 @@ export async function readNewEvents(
     // append stamps the room with its event's time, so another time on a log just as long means another log.
     // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
     const unmoved = latest === last.seq && [undefined, last.created_at].includes(updatedAt)
-    const pages = unmoved ? [] : await readLogAfter(readPage, last, 0, invalidCursor)
+    const pages = kept ? await kept : unmoved ? [] : await readLogAfter(readPage, last, 0, invalidCursor)
 
     if (pages) {return { continues: true, pages }}
   }

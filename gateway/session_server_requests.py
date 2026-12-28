@@ -31,8 +31,8 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "recipients", "replay",
-                 "result", "session_id", "target", "value")
+    __slots__ = ("addressed", "answered_by", "declined", "error", "event", "events", "locked", "method", "params",
+                 "qids", "recipients", "replay", "result", "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
@@ -58,6 +58,10 @@ class _Pending:
         # settles unanswered once every recipient declined or disconnected. A viewer attaching later never
         # received it, so it is no recipient.
         self.recipients = frozenset()
+        # The asker chose the recipients itself (the windows showing a group chat, none of them attached to
+        # the member's session: ``gateway/room_windows.py``): they, and nobody else, may settle it.
+        self.addressed = False
+        self.answered_by = None  # the connection whose answer (not its decline) settled it
         self.declined = set()
 
 
@@ -127,7 +131,10 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             return False
         if pending.target is not None and transport is not pending.target:
             return False
-        if not session_ok(pending.session_id, pending.events):
+        if pending.addressed:
+            if transport not in pending.recipients:
+                return False
+        elif not session_ok(pending.session_id, pending.events):
             return False
         if pending.target is None and _is_decline(frame):
             if transport is None:
@@ -135,6 +142,8 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             pending.declined.add(transport)
             if not _all_declined(pending):
                 return True
+        else:
+            pending.answered_by = transport
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
     result = frame.get("result") if "error" not in frame else None
@@ -161,6 +170,15 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
     ``replay=False``: a reconnecting viewer is not handed it again (``open_requests``)."""
     pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=replay)
     return pending.value if pending is not None else ""
+
+
+def ask_connections(events, session_id, method, params, recipients, *, cancelled=lambda: False,
+                    timeout=REQUEST_TIMEOUT_S):
+    """Ask *recipients* instead of the session's viewers: ``(value, connection)`` of the first answer,
+    ``("", None)`` when every one declined, None when the wait ended undecided (one may still act on it)."""
+    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=False,
+                   recipients=recipients)
+    return (pending.value, pending.answered_by) if pending is not None else None
 
 
 def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
@@ -239,13 +257,16 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     return remaining
 
 
-def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None):
-    if target is None and not events.fanout.transports():
+def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None,
+         recipients=None):
+    if target is None and not (events.fanout.transports() if recipients is None else recipients):
         return None
     if target is not None and getattr(target, "closed", False):
         return None
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
     pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay, target)
+    if recipients is not None:
+        pending.addressed, pending.recipients = True, frozenset(recipients)
     with _lock:
         _open[request_id] = pending
     frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params}
@@ -254,6 +275,9 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             with _lock:
                 _open.pop(request_id, None)
             return None
+    elif recipients is not None:
+        for transport in recipients:
+            transport.write(frame)
     else:
         with _lock:
             pending.recipients = frozenset(events.fanout.transports())

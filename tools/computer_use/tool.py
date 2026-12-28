@@ -670,7 +670,8 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     )
     if result.get("approved"):
         return None
-    return json.dumps({"error": result.get("message") or "denied by user", "action": action})
+    return json.dumps({"error": result.get("message") or "denied by user", "action": action,
+                       **({"policy_stop": True} if result.get("policy_stop") else {})})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""
@@ -1210,6 +1211,13 @@ def _do_program(backend, action, args, fence, session_id):
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _do_host_call(backend, action, args, fence, session_id):
+    """In-process hosts only (``tab_switch``): run a callable inside this tool's lease, lock and fence. JSON tool
+    arguments cannot carry a callable, so for a model this is an unknown action."""
+    if not callable(run := args.get("run")):
+        return json.dumps({"error": f"unknown action {action!r}"})
+    return run(backend, fence, session_id)
+
 def _step_stops(payload: dict[str, Any]) -> bool:
     """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
     action would have handed that verdict to the model before any further input."""
@@ -1386,6 +1394,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
     "run_steps": _ActionSpec(_do_batch),
     "program": _ActionSpec(_do_program),
+    "host_call": _ActionSpec(_do_host_call),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),

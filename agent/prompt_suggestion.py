@@ -1,4 +1,4 @@
-"""Next-prompt suggestions: the message the user is most likely to type after a finished turn.
+"""Next-prompt suggestions: predict the user's next message or suggest a useful next step.
 
 After a person's turn ends with a text reply, the turn's request inputs are captured on the turn
 thread (:func:`capture_after_turn`). Once the session is idle, its owner spends that capture on ONE
@@ -54,6 +54,15 @@ PROMPT = (
     "Predict the next message the user will type in this chat, in their own voice. "
     "Reply with only that message: one line of 2 to 12 words, no quotes, no tools. "
     "Reply NONE only if there is no plausible follow-up."
+)
+
+NEXT_STEP_PROMPT = (
+    "Suggest one message the user could type to advance their current goal, in their language and voice. "
+    "Compare the request with what is already verified. Pick the smallest useful step that resolves "
+    "a specific uncertainty, tests an unverified result or helps decide between options. "
+    "Do not invent preferences, grant approval, request external actions or repeat completed work. "
+    "Reply NONE if the goal is met, only the user's decision remains or there is no concrete next step. "
+    "Otherwise reply with only the message: one line of 2 to 12 words, no quotes, no tools."
 )
 
 _LABEL = re.compile(r"^(?:suggestion|prediction|next|user|me)\s*:\s*", re.IGNORECASE)
@@ -225,12 +234,23 @@ def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Opt
     return _rejection(text, messages)[0]
 
 
+def _suggestion_prompt() -> str:
+    from hermes_cli.config import cfg_get, load_config_readonly
+
+    try:
+        if cfg_get(load_config_readonly(), "display", "prompt_suggestion_mode") == "next_step":
+            return NEXT_STEP_PROMPT
+    except Exception:
+        logger.debug("prompt suggestions: using default mode", exc_info=True)
+    return PROMPT
+
+
 def predict(capture: Any) -> Optional[str]:
     """Run the prediction request for ``capture``; the suggestion, or None. Call inside a copy of
     ``capture.context`` so the request runs under the turn's profile."""
     from agent.side_question_request import ask_text_only
 
-    answer = ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK,
+    answer = ask_text_only(capture, _suggestion_prompt(), timeout=_TIMEOUT_SECONDS, task=TASK,
                            reasoning_effort=_EFFORT, skip_cache_write=True)
     suggestion, why = _rejection(answer, capture.messages)
     if why:

@@ -72,6 +72,52 @@ def adopt_claude_code_login_enabled() -> bool:
     return adopt_external_logins_enabled() and not cli_login_served_by("claude_code")
 
 
+def found_credential_notice(agent) -> str:
+    """The sentence naming the credential *agent* runs on when Hermes found it on this computer (an environment
+    variable not set for Hermes, or another CLI's login) and how to stop using it; "" when the user gave it."""
+    key, provider = getattr(agent, "api_key", None), getattr(agent, "provider", "") or ""
+    if not key or not isinstance(key, str) or key == getattr(agent, "_launch_api_key", None):
+        return ""
+    cli = ""
+    if provider == "anthropic":
+        from agent.anthropic_credentials import read_claude_code_credentials
+        cli = "Claude Code" if (read_claude_code_credentials() or {}).get("accessToken") == key else ""
+    elif provider == "openai-codex" and adopt_external_logins_enabled():
+        from hermes_cli.auth_codex import _import_codex_cli_tokens
+        cli = "Codex CLI" if (_import_codex_cli_tokens() or {}).get("access_token") == key else ""
+    if cli:
+        return (f"Hermes is using your {cli} login, which it found on this computer. To stop, run "
+                "`hermes config set auth.adopt_external_logins false`, then pick a provider with `hermes model`.")
+    from hermes_cli.config import load_env
+    from hermes_cli.env_loader import get_secret_source
+    pool = getattr(agent, "_credential_pool", None)
+    source = next((e.source for e in (pool.entries() if pool else ()) if e.runtime_api_key == key), "")
+    name = source.removeprefix("env:")
+    if name == source or load_env().get(name) or get_secret_source(name):
+        return ""
+    return (f"Hermes is using {name}, which it found in your environment, for {provider}. To stop, run "
+            f"`hermes auth remove {provider} {name}`, then pick a provider with `hermes model`.")
+
+
+def tell_found_credential(agent, conversation_history) -> None:
+    """On the first turn of the home's first chat, show :func:`found_credential_notice` to the person reading it.
+    Later chats, messaging chats, one-shot runs, cron and subagents show nothing."""
+    from agent.session_source import is_attended
+    from agent.side_question_lease import is_unattended_turn
+    if (conversation_history or getattr(agent, "suppress_status_output", False) or is_unattended_turn(agent)
+            or not is_attended(agent) or (persistence := getattr(agent, "persistence", None)) is None):
+        return
+    try:
+        sessions = persistence.sessions
+        # This chat's own row may not be written yet.
+        if sessions.count_at_least(1 if sessions.get(agent.session_id) is None else 2):
+            return
+        if notice := found_credential_notice(agent):
+            agent._emit_startup_warning(notice)
+    except Exception:  # health: allow BLE001 -- a notice must never fail the turn; logged
+        logger.debug("found-credential notice failed", exc_info=True)
+
+
 def claude_code_row_off(provider: str, entry) -> bool:
     """A pooled anthropic ``claude_code`` row whose login is no longer borrowed. A pool loaded before the
     opt-out (or the serving plugin) keeps the row in memory, so leasing and refreshing ask again."""

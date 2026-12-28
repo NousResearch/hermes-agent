@@ -268,7 +268,8 @@ def test_powershell_option_walk_stays_cheap():
 import time
 from approval.detection.patterns import detect_dangerous_command
 detect_dangerous_command("ls")
-for piece in (" -config a", ' "-x" a', ' -wd "', " $(x", " -nop", " -wd -c", " 2>a -b", " pwsh -x", ' -a "pwsh -b"', " <pwsh"):
+for piece in (" -config a", ' "-x" a', ' -wd "', " $(x", " -nop", " -wd -c", " 2>a -b", " pwsh -x", ' -a "pwsh -b"', " <pwsh",
+              ' "$("$(', ' pwsh -a "$("$(', ' "${', ' $("a" ', " pwsh |"):
     command = "echo; pwsh" + piece * (12000 // len(piece)) + " done; ls"
     started = time.perf_counter()
     detect_dangerous_command(command)

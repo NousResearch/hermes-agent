@@ -296,26 +296,27 @@ def _maybe_title_session_at_turn_start(
         return
     try:
         from agent.agent_init_session import agent_interface
+        from agent.audio_eviction_policy import has_audio_or_video
         from agent.compaction.media import _content_has_images
         from session_rules.turns import flatten_message_text
         from agent.title_generator import TitleFollowup, apply_subagent_title, maybe_auto_title, title_runtime
 
-        # Turn's user message as text; image-only turns yield "" and are named from the reply.
+        # Turn's user message as text; turns with only an image or a clip yield "" and are named from the reply.
         user_text = ""
         title_preview = None
-        shows_image = False
+        shows_media = False
         for msg in reversed(messages or []):
             if isinstance(msg, dict) and msg.get("role") == "user":
                 user_text = flatten_message_text(msg.get("content")).strip()
-                shows_image = _content_has_images(msg.get("content"))
+                shows_media = _content_has_images(msg.get("content")) or has_audio_or_video([msg])
                 metadata = msg.get("display_metadata")
                 if isinstance(metadata, dict) and isinstance(metadata.get("title_preview"), str):
                     title_preview = metadata["title_preview"]
                 break
         if title_user_message is not None:
             user_text = title_user_message.strip()
-        image_only = shows_image and not user_text and title_user_message is None and platform != "subagent"
-        if not user_text and not image_only:
+        media_only = shows_media and not user_text and title_user_message is None and platform != "subagent"
+        if not user_text and not media_only:
             return
         # The session row is created lazily; force it now or the title write matches
         # zero rows.
@@ -340,8 +341,8 @@ def _maybe_title_session_at_turn_start(
             **title_runtime(agent),
         )
         agent._title_followup = TitleFollowup(
-            session_db, session_id, user_text, content_attached=shows_image, **request_kwargs)
-        if image_only:
+            session_db, session_id, user_text, content_attached=shows_media, **request_kwargs)
+        if media_only:
             agent._title_followup.expect_answer()
             return
         upgrade = maybe_auto_title(

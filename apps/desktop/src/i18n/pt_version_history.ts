@@ -5,7 +5,7 @@ export const ptVersionHistory: VersionHistoryTranslations = {
   previewFile: 'Pré-visualizar o arquivo',
   loading: 'Carregando versões',
   loadFailed: reason => `Não foi possível carregar as versões: ${reason}`,
-  retry: 'Tentar novamente',
+  retry: 'Tentar de novo',
   emptyTitle: 'Ainda não há versões salvas',
   emptyBody: 'O Hermes salva uma versão antes de alterar um arquivo. Nenhuma delas inclui este arquivo ainda.',
   disabledTitle: 'Os Checkpoints estão desligados',

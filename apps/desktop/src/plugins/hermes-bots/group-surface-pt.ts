@@ -126,7 +126,7 @@ export const GROUP_SURFACE_PT = {
     options: name => `Opções da seção ${name}`,
     headingTip: 'Solte bots aqui · clique duas vezes para renomear',
     emptyHint: 'Arraste bots para aqui',
-    moveTo: 'Mover para seção',
+    moveTo: 'Mover para a seção…',
     newSectionEllipsis: 'Nova seção…',
     removeFromSection: 'Remover da seção',
     deleted: (name, count) => (count === 0 ? `Seção “${name}” excluída` : `Seção “${name}” excluída — ${count} ${count === 1 ? 'bot' : 'bots'} sem seção`),

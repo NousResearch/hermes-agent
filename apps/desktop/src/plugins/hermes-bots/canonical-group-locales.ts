@@ -1784,7 +1784,7 @@ export const CANONICAL_GROUP_LOCALES = {
     emptyGroups: 'Nenhum chat de grupo encontrado.',
     driverUnavailable:
       'Este chat de grupo não está disponível. Atualize ou reconecte o gateway que o hospeda.',
-    invalidLogCursor: "Não foi possível carregar mais deste histórico de chat de grupo.",
+    invalidLogCursor: 'Não foi possível carregar mais do histórico deste chat de grupo.',
     allowOnce: 'Permitir uma vez',
     deny: 'Negar',
     discardUnknown: 'Descartar o turno',
@@ -1896,7 +1896,7 @@ export const CANONICAL_GROUP_LOCALES = {
     createRefused: 'O gateway não conseguiu criar este chat de grupo.',
     createGroupSize: 'Um chat de grupo hospedado neste gateway precisa de dois a seis bots.',
     createOtherConnection:
-      'Um chat de grupo hospedado neste gateway só pode sentar bots desta conexão.',
+      'Um chat de grupo hospedado neste gateway só pode incluir bots desta conexão.',
     createDuplicateMember:
       'Um chat de grupo hospedado neste gateway precisa de bots com perfis e identificadores diferentes; @all e @everyone são reservados.',
     createUncertain:
@@ -1904,7 +1904,7 @@ export const CANONICAL_GROUP_LOCALES = {
     createEnded:
       'O gateway recusou este chat de grupo, então ele pode ter sido alterado ou removido em outro lugar. Tente de novo para começar um novo.',
     legacyRoomElsewhere:
-      'Este chat de grupo não pode continuar aqui: ele tem bots em outros computadores, e um chat de grupo hospedado neste gateway senta bots de uma única conexão. Mude para a conexão onde esses bots rodam e comece um grupo lá, ou comece um chat de grupo novo com bots desta conexão. As mensagens anteriores não são copiadas para um grupo novo.',
+      'Este chat de grupo não pode continuar aqui: ele tem bots em outros computadores, e um chat de grupo hospedado neste gateway inclui bots de uma única conexão. Mude para a conexão onde esses bots rodam e comece um grupo lá, ou comece um chat de grupo novo com bots desta conexão. As mensagens anteriores não são copiadas para um grupo novo.',
     otherConnections: 'Bots em outras conexões: {connections}',
     legacyRoomBlocked:
       'O Desktop rodava este chat de grupo por conta própria, então ele não pode continuar neste gateway, e estes bots não conseguem formar um chat de grupo hospedado nele como estão (o motivo está abaixo). Comece um chat de grupo novo e escolha os bots dele. As mensagens anteriores não são copiadas para ele.',

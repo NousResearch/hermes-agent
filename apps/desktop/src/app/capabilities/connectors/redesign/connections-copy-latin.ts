@@ -840,7 +840,7 @@ export const es: ConnectionsCopy = {
   }
 }
 
-export const pt: ConnectionsCopy = {
+export const ptBR: ConnectionsCopy = {
   badges: { destructive: 'Destrutiva', off: 'Desativada', read: 'Leitura', write: 'Escrita' },
   bulk: {
     someOn: 'Algumas ativadas',

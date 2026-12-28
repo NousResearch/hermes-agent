@@ -30,7 +30,7 @@ const OVERLAYS = {
   es: esOverrides,
   fr: frOverrides,
   ja: jaOverrides,
-  pt: ptOverrides,
+  'pt-br': ptOverrides,
   ru: ruOverrides,
   zh: zhOverrides,
   'zh-hant': zhHantOverrides

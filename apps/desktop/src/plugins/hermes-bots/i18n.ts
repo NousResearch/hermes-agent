@@ -1772,7 +1772,7 @@ export const BOTS_LOCALES: PluginLocaleBundles = {
   fr: { canonical: CANONICAL_GROUP_LOCALES.fr, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.fr, ...GROUP_SURFACE_FR },
   de: { canonical: CANONICAL_GROUP_LOCALES.de, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.de, ...GROUP_SURFACE_DE },
   es: { canonical: CANONICAL_GROUP_LOCALES.es, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.es, ...GROUP_SURFACE_ES },
-  pt: { canonical: CANONICAL_GROUP_LOCALES.pt, crossGateway: CROSS_GATEWAY_GROUP_LOCALES.pt, ...GROUP_SURFACE_PT }
+  'pt-br': { canonical: CANONICAL_GROUP_LOCALES['pt-br'], crossGateway: CROSS_GATEWAY_GROUP_LOCALES['pt-br'], ...GROUP_SURFACE_PT }
 }
 
 export type BotsText = Bound<BotsMessages>

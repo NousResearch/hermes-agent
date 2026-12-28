@@ -48,7 +48,7 @@ const copy = {
     blank: 'بدء محادثة فارغة',
     blankHint: 'يستخدم الوكيل الافتراضي على هذا الجهاز.'
   },
-  pt: {
+  'pt-br': {
     newSessionIn: 'Novo chat em',
     blank: 'Iniciar chat em branco',
     blankHint: 'Usa o agente padrão desta máquina.'

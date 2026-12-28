@@ -465,7 +465,7 @@ const ar: DesignSystemCopy = {
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const pt: DesignSystemCopy = {
+const ptBR: DesignSystemCopy = {
   title: 'Sistema de design',
   description:
     'Os tokens e as primitivas com que o redesign é construído, extraídos do código que os entrega. O Figma define a direção; esta página, os tokens e o DESIGN.md são a referência.',
@@ -514,7 +514,7 @@ const pt: DesignSystemCopy = {
   stillToUnifyIntro: 'Onde a implementação ainda difere da linguagem, segundo o DESIGN.md, que mantém a lista.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
+const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const designSystemCopy = redesignCopy('designSystem', COPY)
 

@@ -82,7 +82,7 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     schedulesDescription: 'مهام ينفّذها وكلاؤك وفق جدول زمني. غيّر ما تفعله المهمة من إعدادات وكيلها.',
     webhooksTitle: 'خطافات الويب'
   },
-  pt: {
+  'pt-br': {
     agentsDescription:
       'Todos os agentes deste dispositivo e das máquinas que você conecta. Abra um para ver e mudar as configurações.',
     libraryDescription: 'Imagens, arquivos e links que os seus agentes criaram ou salvaram, tudo em um só lugar.',

@@ -141,7 +141,7 @@ const es: UsageStatsCopy = {
   }
 }
 
-const pt: UsageStatsCopy = {
+const ptBR: UsageStatsCopy = {
   card: {
     title: 'Compartilhar estatísticas de uso?',
     body: 'Ajude a melhorar sua experiência compartilhando o uso do Hermes.',
@@ -300,7 +300,7 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, pt, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, 'pt-br': ptBR, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const usageStatsCopy = redesignCopy('usageStats', COPY)
 

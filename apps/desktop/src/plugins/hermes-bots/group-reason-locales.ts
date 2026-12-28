@@ -220,7 +220,7 @@ export const GROUP_REASON_LOCALES = {
     reasonTargetBusy: "El bot está ocupado",
     reasonGatewayRestarted: "La pasarela del bot se reinició",
   },
-  'pt': {
+  'pt-br': {
     reasonMemberUnavailable: 'O bot está indisponível',
     reasonRuntimeOffline: 'O bot está offline',
     reasonQueuedExpired: 'O turno na fila expirou',

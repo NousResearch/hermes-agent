@@ -916,7 +916,7 @@ const ar: CloudMachinesCopy = {
   }
 }
 
-const pt: CloudMachinesCopy = {
+const ptBR: CloudMachinesCopy = {
   title: 'Hermes Cloud',
   desc: 'Máquinas que a sua conta Nous executa no Hermes Cloud. Cada uma é salva aqui, com os seus agentes, assim que fica pronta.',
   editorSignedIn:
@@ -1014,7 +1014,7 @@ const pt: CloudMachinesCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
+const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const cloudMachinesCopy = redesignCopy('cloudMachines', COPY)
 

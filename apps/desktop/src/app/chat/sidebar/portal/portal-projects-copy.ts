@@ -195,7 +195,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Asignaciones locales sincronizadas con este Hermes: ${count}.`,
     importNothing: 'Todas las asignaciones locales a proyectos ya estaban sincronizadas o ya no aplican.'
   },
-  pt: {
+  'pt-br': {
     newChat: 'Novo chat',
     newChatIn: project => `Novo chat em ${project}`,
     projectActions: project => `Ações do projeto: ${project}`,

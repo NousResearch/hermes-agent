@@ -127,7 +127,7 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDisabledNote: 'La imagen de fondo solo está disponible en el tema Portal predeterminado.',
     switchToPortal: 'Cambiar a Portal'
   },
-  pt: {
+  'pt-br': {
     intro: 'Escolha a aparência do Hermes. Todas as configurações de aparência estão nesta página.',
     reading: 'Leitura e exibição', size: 'Tamanho do texto',
     sizeDescription: 'Ajusta o texto do chat e o campo de mensagem.',

@@ -187,7 +187,7 @@ const copy = {
     running: 'قيد التشغيل',
     unread: 'غير مقروء'
   },
-  pt: {
+  'pt-br': {
     hiddenAgents: 'Agentes ocultos',
     hide: 'Ocultar da lista de chats',
     show: 'Mostrar',

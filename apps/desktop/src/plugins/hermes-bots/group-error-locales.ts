@@ -92,7 +92,7 @@ export const GROUP_CHAT_ERRORS = {
     attachmentFallback: "مرفق",
     pastedImage: "صورة ملصقة"
   },
-  'pt': {
+  'pt-br': {
     sendRouteRequired: 'Enviar para este chat de grupo exige a conexão, o perfil e o ID do chat de grupo',
     savedMessagesUnreadable: 'Não foi possível ler as mensagens salvas do chat de grupo',
     savedMessageUnreadable: 'Não foi possível ler uma mensagem salva do chat de grupo',

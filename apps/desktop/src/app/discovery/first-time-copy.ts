@@ -1600,7 +1600,7 @@ const ar: FirstTimeCopy = {
   }
 }
 
-const pt: FirstTimeCopy = {
+const ptBR: FirstTimeCopy = {
   splash: {
     eyebrow: 'Hermes Agent',
     title: 'Boas-vindas ao Hermes',
@@ -1763,7 +1763,7 @@ const pt: FirstTimeCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
+const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const firstTimeCopy = redesignCopy('firstTime', COPY)
 

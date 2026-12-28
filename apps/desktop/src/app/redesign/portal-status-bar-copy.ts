@@ -73,7 +73,7 @@ const copy = {
     reorderInstructions:
       'لنقل هذا العنصر، اضغط على مسافة أو Enter. استخدم مفاتيح الأسهم لنقله، ومسافة أو Enter لإفلاته، أو Escape للإلغاء.'
   },
-  pt: {
+  'pt-br': {
     collapse: 'Recolher a barra de status',
     open: 'Abrir a barra de status',
     resetOrder: 'Redefinir a ordem',

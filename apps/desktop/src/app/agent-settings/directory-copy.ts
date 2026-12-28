@@ -80,7 +80,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
         'Organiza agentes bajo un encabezado, como Clientes. Después de crearla, usa el menú de un agente para moverlo aquí.'
     }
   },
-  pt: {
+  'pt-br': {
     addSection: 'Adicionar seção',
     importAgent: 'Importar agente de um arquivo…',
     createAgent: 'Criar agente',

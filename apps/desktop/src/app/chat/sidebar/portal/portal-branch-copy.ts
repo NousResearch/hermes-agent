@@ -90,7 +90,7 @@ const COPY: Record<BundledLocale, PortalBranchCopy> = {
     openParentChat: parentTitle => `Abrir el chat principal: ${parentTitle}`,
     untitledChat: 'Chat sin título'
   },
-  pt: {
+  'pt-br': {
     moreBranches: count => (count === 1 ? '1 branch a mais' : `${count} branches a mais`),
     branchOf: parentTitle => `branch de ${parentTitle}`,
     branchedFrom: { before: 'Ramificado de ', after: '' },

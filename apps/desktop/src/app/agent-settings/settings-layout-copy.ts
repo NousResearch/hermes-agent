@@ -192,7 +192,7 @@ const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
       vault: ['Contraseñas e inicios de sesión', 'Credenciales que puede usar el agente del navegador.']
     }
   },
-  pt: {
+  'pt-br': {
     groups: {
       responses: 'Respostas',
       memory: 'Memória',

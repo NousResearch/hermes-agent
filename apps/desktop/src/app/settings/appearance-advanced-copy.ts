@@ -238,7 +238,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
     pricing: ['أسعار النماذج', 'يعرض الأسعار لكل مليون رمز في منتقي النموذج.'],
     welcome: ['شاشة الترحيب', 'الشعار والتلميح في محادثة فارغة.']
   },
-  pt: {
+  'pt-br': {
     groups: { text: 'Texto', chat: 'Chat', layout: 'Layout', device: 'Este dispositivo' },
     interfaceScale: [
       'Escala da interface',
@@ -285,7 +285,7 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
   'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
   ru: { comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
   ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' },
-  pt: { comfortable: 'Confortável', wide: 'Largo', full: 'Total' }
+  'pt-br': { comfortable: 'Confortável', wide: 'Largo', full: 'Total' }
 }
 
 export const readingWidthLabels = redesignCopy('readingWidthLabels', READING_WIDTH_LABELS)

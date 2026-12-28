@@ -102,7 +102,7 @@ const ar: SshAgentToolsCopy = {
   toolOnlyBadge: 'أدوات الوكيل فقط'
 }
 
-const pt: SshAgentToolsCopy = {
+const ptBR: SshAgentToolsCopy = {
   toggleTitle: 'Permitir ferramentas do agente',
   toggleDesc: 'Deixa seu agente executar ferramentas de terminal e de arquivos nesta máquina via SSH.',
   rowBadge: 'Ferramentas do agente',
@@ -111,7 +111,7 @@ const pt: SshAgentToolsCopy = {
   notePlaceholder: 'Servidor com GPU rápida: use para builds e testes'
 }
 
-const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
+const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const sshAgentToolsCopy = redesignCopy('sshAgentTools', COPY)
 

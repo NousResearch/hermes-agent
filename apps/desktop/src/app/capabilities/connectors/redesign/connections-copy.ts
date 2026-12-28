@@ -3,7 +3,7 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
-import { de, es, fr, pt } from './connections-copy-latin'
+import { de, es, fr, ptBR } from './connections-copy-latin'
 import type { ToolFacet } from './filter-logic'
 import type { ConnectionCategoryId, ConnectionSubgroupId } from './taxonomy'
 
@@ -506,7 +506,7 @@ const COPY: Record<BundledLocale, ConnectionsCopy> = {
   es,
   fr,
   ja,
-  pt,
+  'pt-br': ptBR,
   ru,
   zh,
   'zh-hant': zhHant

@@ -621,7 +621,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       advanced: 'بدء التشغيل والحدود والاستيراد والتصدير وخيارات تقنية أخرى'
     }
   },
-  pt: {
+  'pt-br': {
     description: {
       firstVisit:
         'Como o Hermes trabalha para você, em todos os agentes. As configurações de um único agente ficam na página dele.',

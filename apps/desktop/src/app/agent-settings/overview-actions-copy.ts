@@ -41,7 +41,7 @@ const copy = {
     copyPath: 'Copiar ruta de la carpeta del agente',
     defaultUnavailable: 'No se puede establecer un agente predeterminado para esta máquina en esta aplicación.'
   },
-  pt: {
+  'pt-br': {
     disconnectedTitle: '{name} está desconectado',
     disconnectedHelp: 'As mensagens enviadas para lá não chegarão a este agente até você reconectá-lo.',
     duplicate: 'Duplicar agente',

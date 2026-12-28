@@ -216,7 +216,7 @@ const copy = {
       limits: 'Dónde se ejecutan los comandos de este agente y hasta dónde puede llegar cada ejecución.'
     }
   },
-  pt: {
+  'pt-br': {
     general: 'Geral',
     access: 'Acesso',
     runtime: 'Execução',
@@ -491,7 +491,7 @@ const duplicate = {
   fr: 'Dupliquer',
   de: 'Duplizieren',
   es: 'Duplicar',
-  pt: 'Duplicar',
+  'pt-br': 'Duplicar',
   ja: '複製',
   zh: '复制',
   'zh-hant': '複製',
@@ -606,7 +606,7 @@ const general = {
     isDefaultAgentDescription:
       'Se usa en los chats nuevos cuando no eliges un agente. Para cambiarlo, haz que otro agente sea el predeterminado.'
   },
-  pt: {
+  'pt-br': {
     identity: 'Identidade',
     nameDescription: 'Aparece na lista de agentes e nos cabeçalhos de conversa.',
     profile: 'Arquivos',

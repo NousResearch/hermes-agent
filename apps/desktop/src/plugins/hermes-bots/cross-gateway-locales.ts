@@ -259,7 +259,7 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
     memberRollbackFailed: (connection, bot) =>
       `Miembros no guardados, y el cambio ya hecho para ${bot} en ${connection} no se pudo deshacer: puede que ${connection} todavía lo tenga. El chat de grupo muestra lo último que informó ${connection}; vuelve a conectarlo y revisa los miembros.`
   },
-  pt: {
+  'pt-br': {
     runsOn: (owner, local = false) => local
       ? `Roda neste dispositivo. Ele responde só enquanto este computador está ligado; você pode fechar esta janela.`
       : `Roda em ${owner}, inclusive quando esta janela está fechada.`,

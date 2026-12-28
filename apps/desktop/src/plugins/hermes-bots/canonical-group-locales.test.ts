@@ -25,7 +25,7 @@ const localDevice = [
   ['fr', 'cet appareil', 'cet appareil'],
   ['de', 'diesem Gerät', 'Dieses Gerät'],
   ['es', 'este dispositivo', 'este dispositivo'],
-  ['pt', 'neste dispositivo', 'este dispositivo']
+  ['pt-br', 'neste dispositivo', 'este dispositivo']
 ] as const
 
 it.each(localDevice)('uses natural local-device wording and preserves remote names (%s)', (locale, onDevice, device) => {
@@ -46,7 +46,7 @@ const bannedTerms = {
   fr: /chats? de groupe|\bsalons?\b|groupes? de (?:la )?passerelle|pilote de groupe|canonique/iu,
   de: /\b(?:gruppen|chat)?(?:raum|räume)|Gateway-Gruppe|Gruppentreiber|kanonisch/iu,
   es: /chats? grupal(?:es)?|(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? de (?:la )?pasarela|controlador de grupo|canónic/iu,
-  pt: /(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? (?:de|do) gateway|controlador de grupo|canônic/iu
+  'pt-br': /(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? (?:de|do) gateway|controlador de grupo|canônic/iu
 } satisfies Record<keyof typeof BOTS_LOCALES, RegExp>
 
 function visibleStrings(value: unknown): string[] {

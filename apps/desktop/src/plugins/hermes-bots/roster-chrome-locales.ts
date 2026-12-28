@@ -112,7 +112,7 @@ export const ROSTER_CHROME = {
     currentGateway: "البوابة الحالية",
     hidden: "مخفي"
   },
-  'pt': {
+  'pt-br': {
     title: 'Bots',
     toastsOn: 'Avisos de atividade ligados — clique para silenciar',
     toastsOff: 'Avisos de atividade desligados — clique para ligar',

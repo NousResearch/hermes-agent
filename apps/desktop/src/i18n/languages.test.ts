@@ -16,10 +16,10 @@ describe('desktop i18n languages', () => {
     expect(normalizeLocale('AR-SA')).toBe('ar')
     expect(normalizeLocale('Русский')).toBe('ru')
     expect(normalizeLocale('ES-419')).toBe('es')
-    expect(normalizeLocale('pt-BR')).toBe('pt')
-    expect(normalizeLocale('pt_BR')).toBe('pt')
-    expect(normalizeLocale('PT')).toBe('pt')
-    expect(normalizeLocale('Português')).toBe('pt')
+    expect(normalizeLocale('pt-BR')).toBe('pt-br')
+    expect(normalizeLocale('pt_BR')).toBe('pt-br')
+    expect(normalizeLocale('PT')).toBe('pt-br')
+    expect(normalizeLocale('Português')).toBe('pt-br')
   })
 
   it('falls back to English for empty or unsupported values', () => {

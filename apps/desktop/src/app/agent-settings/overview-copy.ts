@@ -403,7 +403,7 @@ const copy = {
     needsSetupSummary: (name: string, more: number) =>
       more ? `${name} y ${more} más necesitan configuración` : `${name} necesita configuración`,
   },
-  pt: {
+  'pt-br': {
     needsAttention: 'Precisa da sua atenção',
     attentionNoProvider: 'Nenhum provedor de IA está configurado. Adicione um para começar a conversar.',
     attentionChatApp: (app: string) => `${app} está desconectado.`,

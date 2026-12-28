@@ -694,7 +694,7 @@ const ar: LibraryCopy = {
   }
 }
 
-const pt: LibraryCopy = {
+const ptBR: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'itens'}${time ? ` · Atualizado ${time}` : ''}`,
   tabs: { all: 'Tudo', image: 'Imagens', file: 'Arquivos', link: 'Links' },
   search: {
@@ -738,7 +738,7 @@ const pt: LibraryCopy = {
   imageUnavailable: 'Imagem indisponível'
 }
 
-const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
+const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, 'pt-br': ptBR }
 
 export const libraryCopy = redesignCopy('library', COPY)
 

@@ -793,7 +793,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       reset: 'إعادة الضبط…'
     }
   },
-  pt: {
+  'pt-br': {
     archive: 'Arquivo',
     newSessions: 'Novos chats',
     hostIntro: {

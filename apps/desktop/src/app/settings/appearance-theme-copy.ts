@@ -104,7 +104,7 @@ const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
       rows: ['Muy compacta', 'Máxima densidad para ver tantos chats como sea posible.']
     }
   },
-  pt: {
+  'pt-br': {
     colorMode: ['Modo de cor', 'Use cores claras ou escuras, ou siga a configuração do sistema.'],
     accent: ['Cor de destaque', 'Define a cor dos realces e dos controles selecionados.'],
     sidebarView: 'Visualização da barra lateral',

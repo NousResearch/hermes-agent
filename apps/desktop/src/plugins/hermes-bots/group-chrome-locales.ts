@@ -292,7 +292,7 @@ export const GROUP_CHAT_CHROME = {
     activityHeld: "متوقف مؤقتًا بأمرك — أشر إليه أو اطلب الاستئناف",
     activityStopped: "أوقف محادثة المجموعة — الأدوار المتبقية متوقفة مؤقتًا"
   },
-  'pt': {
+  'pt-br': {
     createAndJoin: 'Criar e entrar',
     deleting: 'Excluindo…',
     deletedLabel: 'Excluído',

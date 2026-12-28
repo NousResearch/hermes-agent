@@ -94,7 +94,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
     agentSettings: 'إعدادات الوكيل',
     agentSettingsDescription: 'النموذج والأمان والذاكرة والمزيد، لكل وكيل'
   },
-  pt: {
+  'pt-br': {
     accountPlan: 'Conta e plano',
     models: 'Modelos',
     gateways: 'Máquinas',

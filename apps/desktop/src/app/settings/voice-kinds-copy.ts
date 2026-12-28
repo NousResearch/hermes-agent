@@ -210,7 +210,7 @@ const copy = {
     menuChat: 'تستخدم المكالمات Voice Chat (غير مباشر)',
     menuLiveHint: 'يحتاج الصوت المباشر إلى حساب Nous بوصول مدفوع، أو تسجيل الدخول باستخدام ChatGPT، أو مفتاح OpenAI أو xAI أو Gemini'
   },
-  pt: {
+  'pt-br': {
     autoOption: 'Auto: ao vivo quando pronto',
     chatOption: 'Voice Chat (não ao vivo)',
     callLive: engine => `O botão de chamada inicia a voz ao vivo com ${engine}.`,

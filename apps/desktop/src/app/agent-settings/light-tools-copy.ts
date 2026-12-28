@@ -62,7 +62,7 @@ const copy: Record<BundledLocale, Copy> = {
     failed: 'No se pudieron descargar o verificar estas herramientas.',
     removeFailed: 'No se pudieron eliminar estas herramientas. Puede que un agente aún las esté usando.'
   },
-  pt: {
+  'pt-br': {
     title: 'Comandos e Computer use',
     commands: 'Comandos',
     computerUse: 'Computer use',

@@ -127,7 +127,7 @@ const copy = {
     connected: 'Conectado',
     disconnected: 'Desconectado'
   },
-  pt: {
+  'pt-br': {
     back: 'Voltar para o chat',
     overview: 'Visão geral',
     history: 'Histórico',

@@ -97,7 +97,7 @@ const es: ChatItemsCopy = {
   close: 'Cerrar'
 }
 
-const pt: ChatItemsCopy = {
+const ptBR: ChatItemsCopy = {
   pane: 'Itens',
   tabs: { all: 'Tudo', artifacts: 'Biblioteca', files: 'Arquivos', web: 'Web' },
   tabsLabel: 'Itens do chat',
@@ -203,7 +203,7 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, pt, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, 'pt-br': ptBR, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const chatItemsCopy = redesignCopy('chatItems', COPY)
 

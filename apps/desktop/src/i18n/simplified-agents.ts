@@ -323,7 +323,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       other: 'سبب آخر'
     }
   },
-  pt: {
+  'pt-br': {
     title: 'Interface redesenhada',
     description: 'Use a nova navegação, a barra lateral e o layout do chat. Desative para restaurar a interface clássica.',
     chats: 'Chats',

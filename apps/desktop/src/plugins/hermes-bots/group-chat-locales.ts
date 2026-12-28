@@ -470,9 +470,9 @@ export const GROUP_CHAT_LOCALES = {
     groupPinned: group => `Grupo «${group}» fijado arriba`,
     groupUnpinned: group => `Grupo «${group}» ya no está fijado`
   },
-  pt: {
-    ...GROUP_CHAT_CHROME['pt'],
-    ...GROUP_CHAT_ERRORS['pt'],
+  'pt-br': {
+    ...GROUP_CHAT_CHROME['pt-br'],
+    ...GROUP_CHAT_ERRORS['pt-br'],
     mentionBot: 'Bot neste chat de grupo',
     mentionEveryone: 'Todo mundo no chat de grupo',
     mentionUser: 'Você — o chat de grupo está esperando uma pessoa',

@@ -213,7 +213,7 @@ const copy: Record<BundledLocale, Copy> = {
     returnHelp: 'بعد إعداد وكيلك في البوابة، حدّث القائمة هنا.',
     refreshList: 'تحديث قائمة الوكلاء'
   },
-  pt: {
+  'pt-br': {
     welcome: 'Boas-vindas ao Hermes Agent',
     intro: 'Crie uma conta Nous ou faça login com uma que você já tem.',
     other: 'Outras formas de usar o Hermes',

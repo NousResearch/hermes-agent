@@ -831,7 +831,7 @@ const es: RoutinesCopy = {
   openRoutines: 'Abrir Rutinas'
 }
 
-const pt: RoutinesCopy = {
+const ptBR: RoutinesCopy = {
   groups: { attention: 'Precisam de atenção', scheduled: 'Agendadas', external: 'Agendador externo', paused: 'Pausadas', finished: 'Concluídas' },
   search: 'Buscar rotinas',
   status: {
@@ -1813,7 +1813,7 @@ const ar: RoutinesCopy = {
   openRoutines: 'فتح المهام الروتينية'
 }
 
-const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, pt, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, 'pt-br': ptBR, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const routinesCopy = redesignCopy('routines', COPY)
 

@@ -70,10 +70,10 @@ export const LOCALE_OPTIONS = [
     configValue: 'es'
   },
   {
-    id: 'pt',
-    name: LOCALE_ENDONYMS.pt,
-    englishName: 'Portuguese',
-    configValue: 'pt'
+    id: 'pt-br',
+    name: LOCALE_ENDONYMS['pt-br'],
+    englishName: 'Portuguese (Brazil)',
+    configValue: 'pt-br'
   }
 ] as const satisfies readonly { configValue: string; englishName: string; id: BundledLocale; name: string }[]
 
@@ -213,14 +213,12 @@ const LOCALE_ALIASES: Record<string, BundledLocale> = {
   spanish: 'es',
   español: 'es',
   espanol: 'es',
-  pt: 'pt',
-  'pt-br': 'pt',
-  pt_br: 'pt',
-  'pt-pt': 'pt',
-  pt_pt: 'pt',
-  portuguese: 'pt',
-  português: 'pt',
-  portugues: 'pt'
+  pt: 'pt-br',
+  'pt-br': 'pt-br',
+  pt_br: 'pt-br',
+  portuguese: 'pt-br',
+  'português': 'pt-br',
+  portugues: 'pt-br'
 }
 
 /** A language the app can render right now: bundled or registered. Aliases

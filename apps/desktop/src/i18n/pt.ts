@@ -51,7 +51,7 @@ import { ptVersionHistory } from './pt_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ptOverrides = {
-  simplifiedAgents: simplifiedAgentsCopy['pt'],
+  simplifiedAgents: simplifiedAgentsCopy['pt-br'],
   externalOpenFailed: ptExternalOpenFailed,
   githubPrLink: ptGithubPrLink,
   linearIssueLink: ptLinearIssueLink,
@@ -5961,4 +5961,4 @@ export const ptOverrides = {
   }
 } satisfies TranslationOverrides
 
-export const pt = defineLocale(ptOverrides)
+export const ptBR = defineLocale(ptOverrides)

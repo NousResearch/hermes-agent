@@ -1764,8 +1764,8 @@ export const CANONICAL_GROUP_LOCALES = {
     moreActions: 'Más acciones',
     noPurpose: 'Añadir un propósito o notas compartidas'
   },
-  pt: {
-    ...GROUP_REASON_LOCALES['pt'],
+  'pt-br': {
+    ...GROUP_REASON_LOCALES['pt-br'],
     roomStopped: 'Parada pedida',
     roomDisbanded: 'Grupo dissolvido',
     memberAdded: '{name} foi adicionado ao chat de grupo',

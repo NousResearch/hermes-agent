@@ -4,7 +4,7 @@ import { ROSTER_CHROME } from './roster-chrome-locales'
 
 export const GROUP_SURFACE_PT = {
   group: {
-    ...GROUP_CHAT_LOCALES.pt,
+    ...GROUP_CHAT_LOCALES['pt-br'],
     newTitle: 'Novo chat de grupo',
     manageDesc: 'Um bot pode participar de vários chats de grupo. As participações sincronizam em todas as máquinas.',
     manageTitle: 'Gerenciar grupos',
@@ -75,7 +75,7 @@ export const GROUP_SURFACE_PT = {
     answerTo: member => `Responder a @${member}`
   },
   roster: {
-    ...ROSTER_CHROME.pt,
+    ...ROSTER_CHROME['pt-br'],
     search: 'Buscar bots e chats de grupo',
     searchPlaceholder: 'Buscar bots e chats de grupo…',
     newBotOrGroup: 'Novo bot ou chat de grupo',

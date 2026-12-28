@@ -250,7 +250,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       inAppDesc: 'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
     }
   },
-  pt: {
+  'pt-br': {
     showAll: count => `Mostrar tudo (${count})`,
     moreTools: count => `+${count} mais`,
     less: 'Menos',

@@ -341,7 +341,7 @@ const es: DiscoveryCopy = {
   formerlyLine: classic => `Antes ${classic}`
 }
 
-const pt: DiscoveryCopy = {
+const ptBR: DiscoveryCopy = {
   classicNames: {
     sessions: 'Sessões',
     profiles: 'Perfis',
@@ -738,7 +738,7 @@ const ar: DiscoveryCopy = {
   formerlyLine: classic => `سابقًا ${classic}`
 }
 
-const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, pt, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, 'pt-br': ptBR, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const discoveryCopy = redesignCopy('discovery', COPY)
 

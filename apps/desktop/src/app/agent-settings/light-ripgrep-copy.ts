@@ -42,7 +42,7 @@ const copy: Record<BundledLocale, Copy> = {
     invalid: 'No se pudo verificar esta copia. Elimínala antes de volver a instalarla.',
     unavailable: 'No disponible para este equipo.'
   },
-  pt: {
+  'pt-br': {
     description:
       'Faça o download do ripgrep do GitHub para buscar arquivos com rg. Todos os agentes com permissão de terminal neste computador podem usá-lo. A instalação não concede acesso ao dispositivo.',
     cancelled: 'Download cancelado.',

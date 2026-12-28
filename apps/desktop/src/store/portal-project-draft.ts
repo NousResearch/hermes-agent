@@ -15,6 +15,7 @@ import { $freshDraftKey } from './session'
  *  ends the armed filing, so the chat is never filed in one project while working in another's folder. */
 export function releasePendingPortalProjectForFolder(owner: AgentSidebarOwner, folder: string): void {
   const pending = $pendingPortalProjectForNewChat.get()
+  $composerDraftOwner.set(null)
 
   if (!pending || agentSidebarKey(pending.owner) !== agentSidebarKey(owner)) {
     return
@@ -52,8 +53,18 @@ export async function trackDraftProjectChange(key: string, change: Promise<unkno
 /** Settles with the chat's running change; undefined when there is none. */
 export const draftProjectSettled = (key: string): Promise<unknown> | undefined => changes.get(key)
 
-/** Whose folder main's draft was last given on its composer. */
-export const $composerDraftOwner = atom<null | { draftKey: string; ownerKey: string }>(null)
+/** Whose folder main's draft was last given on its composer, and whether that choice was No project. */
+export const $composerDraftOwner = atom<null | { detached: boolean; draftKey: string; ownerKey: string }>(null)
+
+/** No project was chosen for the chat `owner` is about to create. Without a folder the gateway uses its default
+ *  one, which may be inside a project, so the choice has to be written on the chat. */
+export function draftDetachedFor(owner: AgentSidebarOwner): boolean {
+  const picked = $composerDraftOwner.get()
+
+  return Boolean(
+    picked?.detached && picked.draftKey === $freshDraftKey.get() && picked.ownerKey === agentSidebarKey(owner)
+  )
+}
 
 /** The agent main's next chat goes to right now. */
 export function mainDraftOwnerKey(): string {

@@ -551,9 +551,14 @@ def test_v4a_addition_keeps_embedded_cr_and_original_bytes(tmp_path, hint, origi
     ("a\n\nfoo()\nb\n\nfoo()\nc\n", " \n-foo()\n+bar()", None),
     ("a\nfoo()\nb\nfoo()\n", "-foo()\n+bar()\n ", None),
     ("a\nfoo()\nc\n", " \n-foo()\n+bar()", "a\nbar()\nc\n"),
-], ids=["above", "above-with-spaces", "below", "two-places", "end-of-file-is-no-blank-line", "one-place-without-it"])
+    ("a\nfoo()\nb\n\nfoo().run()\n", " \n-foo()\n+bar()", None),
+    ("foo()\nb\nfoo()\nxfoo()\n\n", "-foo()\n+bar()\n ", None),
+    ("foo()\nb\nfoo()\n    foo()\n\n", "-foo()\n+bar()\n ", None),
+    ("a\nfoo()\n\nfoo().run()\n\nfoo()\n", " \n-foo()\n+bar()", "a\nfoo()\n\nfoo().run()\n\nbar()\n"),
+], ids=["above", "above-with-spaces", "below", "two-places", "end-of-file-is-no-blank-line", "one-place-without-it",
+        "longer-line-after", "longer-line-before", "other-indentation", "longer-line-skipped"])
 def test_v4a_blank_edge_line_tells_repeated_lines_apart(tmp_path, newline, before, hunk, after):
-    """A hunk's blank first or last line picks the place that has one; two such places stay refused."""
+    """A hunk's blank first or last line picks the one place whose whole lines match; anything else stays refused."""
     target = tmp_path / "f.py"
     target.write_bytes(before.replace("\n", newline).encode())
     read_file_tool(str(target))

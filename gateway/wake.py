@@ -15,6 +15,8 @@ import asyncio
 import logging
 from typing import Any, Optional
 
+from gateway.owner_privacy import WITHHOLD_MEMORY_HEADER
+
 logger = logging.getLogger(__name__)
 
 # A wake self-post runs the whole agent turn synchronously (stream=false); generous ceiling so long
@@ -287,6 +289,9 @@ async def _self_post_chat_completion(adapter: Any, *, text: str, session_id: str
         host = f"[{host}]"  # bare IPv6 literal
     url = f"http://{host}:{port}/v1/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "X-Hermes-Session-Id": session_id}
+    from gateway.session_api_turn import session_withholds_memory
+    if await asyncio.to_thread(session_withholds_memory, adapter, session_id):
+        headers[WITHHOLD_MEMORY_HEADER] = "1"
     payload = {"model": str(getattr(adapter, "_model_name", "") or "hermes-agent"),
                "messages": [{"role": "user", "content": text}], "stream": False,
                "hermes_wake": True}  # the turn is stored as a notice, not as a person's prompt

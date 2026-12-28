@@ -313,6 +313,28 @@ def test_the_scheduler_hands_the_answer_to_the_jobs_agent(tmp_path, withheld):
     assert built.call_args.kwargs["withhold_saved_memory"] is withheld
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asked", [True, False])
+async def test_a_wake_of_a_session_repeats_the_request_to_withhold(api, owner, monkeypatch, asked):
+    """A process or Kanban wake is a new API turn; over HTTP or in-process it says what the last turn said."""
+    from gateway.session_api_turn import admit_api_turn
+    from gateway.wake import deliver_wake
+    from tests.gateway.test_proxy_mode import _FakeSession, _FakeSSEResponse
+
+    admit_api_turn(api, session_id="chat", user_message="hi", conversation_history=[], withhold_saved_memory=asked)
+    api._api_key = "key-TEST"
+    post = _FakeSession(_FakeSSEResponse())
+    post._response.read = AsyncMock()
+    monkeypatch.setattr("aiohttp.ClientSession", lambda **_: post)
+    await deliver_wake(api, text="done", session_id="chat")
+    assert ("X-Hermes-Withhold-Memory" in post.captured_headers) is asked
+
+    ran = AsyncMock(return_value=({}, {}))
+    monkeypatch.setattr(api, "_run_agent", ran)
+    await deliver_wake(api, text="done", session_id="chat", profile="served")
+    assert ran.call_args.kwargs["withhold_saved_memory"] is asked
+
+
 def test_the_memory_tool_comes_back_when_a_chat_is_allowed_it_again(home):
     """The rebuilt agent restores the session's saved tool list in the same process."""
     from agent.tool_snapshot import persist_agent_tool_names, restore_agent_tool_prefix

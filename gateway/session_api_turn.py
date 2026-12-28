@@ -50,6 +50,19 @@ def api_settings(authority, ref):
     return json.loads(saved) if saved else {}
 
 
+def session_withholds_memory(adapter, session_id) -> bool:
+    """Whether this session's last turn was withheld the owner's saved memory at the request of the gateway in
+    front (``WITHHOLD_MEMORY_HEADER``). A wake Hermes posts to the session itself repeats that request: it is a
+    turn of its own, so its settings would otherwise replace the stored ones."""
+    from gateway.session_authorities import active_authority
+    from gateway.session_contract import SessionRef
+    authority = active_authority(getattr(adapter, 'gateway_runner', None))
+    if authority is None:
+        return False
+    ref = SessionRef(authority.profile_id, authority.logical_owner(session_id))
+    return api_settings(authority, ref).get('withhold_saved_memory') is True
+
+
 def check_api_turn(authority, ref, payload):
     live = authority.sessions[ref.session_id]
     if live.source.platform == Platform.API_SERVER:

@@ -314,6 +314,29 @@ describe('moving focus between panes', () => {
     expect(steps).toEqual(['got-it', 'got-it', 'go', 'go', 'below', 'got-it', 'go', 'above'])
   })
 
+  it('goes on into a page opened from the nav, which focuses itself', () => {
+    pane('<nav data-slot="global-nav"><button aria-current="page" id="nav-page"></button></nav>', [0, 0, 200, 800])
+    pane(
+      '<div data-overlay-surface data-page-surface id="page" tabindex="-1"><button id="first"></button></div>',
+      [200, 0, 1400, 800]
+    )
+    byId('nav-page').focus()
+    press('l')
+    press('h')
+    expect(focusedId()).toBe('nav-page')
+
+    byId('page').focus()
+    expect(press('j', {}).defaultPrevented).toBe(true)
+    expect(focusedId()).toBe('first')
+
+    // Opened with the mouse, the page's letters stay its own.
+    byId('nav-page').focus()
+    byId('nav-page').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    byId('page').focus()
+    press('j', {})
+    expect(focusedId()).toBe('page')
+  })
+
   it('moves across radio tiles without picking one, by the tile rather than its hidden input', () => {
     pane('<nav data-slot="global-nav"><button aria-current="page" id="nav-page"></button></nav>', [0, 0, 200, 800])
     pane(

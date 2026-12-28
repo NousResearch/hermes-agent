@@ -14,7 +14,7 @@ import { $composerPopout } from '@/store/composer-popout'
 
 import { isElementInHiddenPane, queryAllVisible, queryVisible } from '../pane-visibility'
 
-import { holdKeyboardPane, keyboardPane, movingByKeyboard } from './keyboard-pane'
+import { holdKeyboardPane, keyboardPane, movingByKeyboard, PAGE_SURFACE } from './keyboard-pane'
 import { $activeTreeGroup, noteActiveTreeGroup } from './store'
 
 export type PaneDirection = 'down' | 'left' | 'right' | 'up'
@@ -24,8 +24,7 @@ type Box = Pick<DOMRect, 'bottom' | 'left' | 'right' | 'top'>
 /** Every surface the keys can land on: the global nav, the layout's zones, and the full page
  *  (Settings, Agents, …) that covers those zones in the redesign. A zone's kept-alive panes and its
  *  composer render in hosts that repeat its `data-tree-group`; only the zone itself is a region. */
-const REGION =
-  '[data-slot="global-nav"],[data-tree-group]:not([data-pane-host],[data-composer-owner]),[data-overlay-surface][data-page-surface]:not([data-in-tile])'
+const REGION = `[data-slot="global-nav"],[data-tree-group]:not([data-pane-host],[data-composer-owner]),${PAGE_SURFACE}`
 
 const TERMINAL_SLOT = '[data-terminal-slot]'
 

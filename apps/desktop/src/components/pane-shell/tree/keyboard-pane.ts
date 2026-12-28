@@ -6,6 +6,9 @@
 
 import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
 
+/** A full page (Settings, Agents, …) that covers the layout's zones in the redesign. */
+export const PAGE_SURFACE = '[data-overlay-surface][data-page-surface]:not([data-in-tile])'
+
 let held: HTMLElement | null = null
 
 const contains = (pane: HTMLElement, el: Element) =>
@@ -41,7 +44,14 @@ export function trackKeyboardPane(): () => void {
   const onFocusIn = (event: FocusEvent) => {
     const target = event.target
 
-    if (held && target instanceof Element && !contains(held, target) && !target.closest(OVERLAY_SURFACE)) {
+    if (!held || !(target instanceof HTMLElement) || contains(held, target)) {
+      return
+    }
+
+    // A page opened from the pane (Enter on Settings in the nav) focuses itself: the keyboard moves on to it.
+    if (target.matches(PAGE_SURFACE)) {
+      holdKeyboardPane(target)
+    } else if (!target.closest(OVERLAY_SURFACE)) {
       release()
     }
   }

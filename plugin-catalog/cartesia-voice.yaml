@@ -1,7 +1,7 @@
 name: cartesia-voice
 title: Cartesia Voice (Sonic TTS & Ink STT)
 repo: https://github.com/UtkarshDixit-py/hermes-cartesia-voice-plugin
-sha: a9b509bd9ab931a6e4942a30a9b0883f8c57b6b7
+sha: acbde16fbf79a023cb2a877066260cab4f0aa576
 description: >-
   Cartesia Sonic text-to-speech (tts.provider: cartesia) with 24 kHz raw PCM streaming and voice-bubble
   support, plus Cartesia Ink speech-to-text (stt.provider: cartesia) with batch file transcription and
@@ -18,7 +18,7 @@ tier: community
 category: voice
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/UtkarshDixit-py/hermes-cartesia-voice-plugin#readme
-version: "1.0.0"
+version: "1.0.1"
 readme: true
 platforms: []
 capabilities:

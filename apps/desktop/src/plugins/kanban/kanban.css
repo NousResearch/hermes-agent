@@ -126,7 +126,7 @@
 }
 
 /* The pinned group's card carries a contour, drawn outside its border. */
-[data-pinned='true'] {
+.kanban-card[data-task-id][data-pinned='true'] {
   outline: 2px solid var(--dt-composer-ring);
   outline-offset: 1px;
 }

@@ -86,10 +86,10 @@ GUIDES = (
         gate="hosted-artifacts",
     ),
     GatewaySkillEntry(
-        name="gateway:talaria",
-        description="Use for the agent's own Talaria mail, drafts and calendar.",
-        toolkit="talaria",
-        gate="talaria",
+        name="gateway:hermes-mail",
+        description="Use for the agent's own Hermes Mail, drafts and calendar.",
+        toolkit="hermes_mail",
+        gate="hermes-mail",
     ),
 )
 

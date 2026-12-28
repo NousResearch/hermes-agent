@@ -22,7 +22,7 @@ from pathlib import Path
 
 from hermes_cli.local_runtime.devices import GGML_DEVICE_GPU
 from hermes_cli.local_runtime.estimator import HardwareBudget
-from hermes_platform.host.facts import gpu_class
+from hermes_platform.host.facts import cgroup_memory_available_bytes, cgroup_memory_limit_bytes, gpu_class
 
 logger = logging.getLogger(__name__)
 
@@ -143,8 +143,20 @@ def _windows_memory_status():
         return None
 
 
+def _cgroup_clamped_ram(total: int, available: int) -> tuple[int, int]:
+    """Meminfo reports the host's RAM; inside a container the cgroup limit and its remaining
+    budget are what a local model can actually use."""
+    limit = cgroup_memory_limit_bytes()
+    if limit is None:
+        return total, available
+    cgroup_available = cgroup_memory_available_bytes()
+    if cgroup_available is None:
+        cgroup_available = limit
+    return min(total, limit), min(available, cgroup_available, limit)
+
+
 def _ram_bytes() -> tuple[int, int]:
-    """(total, available) physical memory, cross-platform stdlib."""
+    """(total, available) usable memory, cross-platform stdlib."""
     stat = _windows_memory_status()
     if stat is not None:
         return stat.ullTotalPhys, stat.ullAvailPhys
@@ -173,7 +185,7 @@ def _ram_bytes() -> tuple[int, int]:
             if meminfo is not None:
                 linux_ram = _linux_ram_from_meminfo(meminfo)
                 if linux_ram is not None:
-                    return linux_ram
+                    return _cgroup_clamped_ram(*linux_ram)
         # POSIX
         page = int(_stdout("getconf", "PAGE_SIZE") or 4096)
         total = int(_stdout("getconf", "_PHYS_PAGES") or 0) * page

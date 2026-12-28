@@ -125,6 +125,76 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
         assert (state, pinned) == ("stopped", 0)
 
 
+@pytest.mark.parametrize("stop", ["session", "child"])
+def test_both_stops_keep_partial_output_but_only_a_child_stop_delivers_it(stop):
+    import queue
+    import threading
+
+    from agent.subagents import background
+    from agent.subagents.spawn import delegate_task
+    from terminal_backends.process_registry import process_registry
+    from tests.waiting import wait_until
+
+    started, interrupted, release = threading.Event(), threading.Event(), threading.Event()
+    model = _ScriptedModel()
+
+    def build(**kw):
+        child = model(**kw)
+        ok = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            started.set()
+            release.wait(10)
+            if not interrupted.is_set():
+                return ok(user_message, **rest)
+            return {"final_response": "Operation interrupted.", "interrupted": True, "completed": False,
+                    "messages": [{"role": "user", "content": user_message},
+                                 {"role": "assistant", "content": "partial finding"},
+                                 {"role": "assistant", "content": "Operation interrupted."}]}
+
+        def stop_child(*_a, **_k):
+            interrupted.set()
+            release.set()
+        child.run_conversation.side_effect = run_conversation
+        child.hard_interrupt.side_effect = child.interrupt.side_effect = stop_child
+        return child
+
+    parent = _parent()
+    with patch.object(process_registry, "completion_queue", queue.Queue()) as completions, \
+            patch("run_agent.AIAgent", side_effect=build):
+        try:
+            out = json.loads(delegate_task(tasks=[{"goal": "long job"}], background=True, parent_agent=parent))
+            sid, unit = out["subagent_ids"][0], out["delegation_id"]
+            assert started.wait(10)
+            assert _db_rows(parent)[sid][0] == "running"
+            if stop == "session":
+                assert background.interrupt_for_session(parent_session_id=parent.session_id,
+                                                        reason="stop_command") == 1
+            else:
+                stopping = json.loads(delegate_task(action="stop", subagent_id=sid, parent_agent=parent))
+                assert stopping["status"] == "interrupt_requested", stopping
+            assert interrupted.wait(10), "the stop never reached the child"
+        finally:
+            release.set()
+            wait_until(lambda: not background.has_live_for_session(parent_session_id=parent.session_id),
+                       what="the unit to finish")
+        events = list(completions.queue)
+    stored = background.get_durable_delegation(unit)
+    assert stored is not None and stored["result"] is not None
+    kept = stored["result"]["results"][0]
+    assert (kept["status"], kept["summary"]) == ("interrupted", "partial finding"), kept
+    replayed = queue.Queue()
+    if stop == "session":
+        assert events == [] and stored["delivery_state"] == "dropped"
+        assert background.restore_undelivered_completions(replayed) == 0
+    else:
+        assert [e["delegation_id"] for e in events] == [unit], events
+        assert events[0]["results"][0]["summary"] == "partial finding"
+        assert stored["delivery_state"] == "pending"
+        assert background.restore_undelivered_completions(replayed) == 1
+        assert replayed.get_nowait()["delegation_id"] == unit
+
+
 def _git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
                    env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",

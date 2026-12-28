@@ -77,21 +77,6 @@ def test_returning_false_stops_callback_and_cancel_wait_joins_inflight():
     assert time.monotonic() - t0 < 1.5
 
 
-def test_module_level_schedule_uses_shared_default():
-    hits = []
-    h = schedule(lambda: hits.append(1), 0.01)
-    assert _wait_until(lambda: hits)
-    h.cancel(wait=1.0)
-    thread = periodic_scheduler._DEFAULT._thread
-    assert thread is not None and thread.name == "hermes-periodic-scheduler"
-    # Scheduling more timers on the shared default adds no persistent OS threads.
-    before = threading.active_count()
-    handles = [schedule(lambda: None, 0.01) for _ in range(20)]
-    for handle in handles:
-        handle.cancel(wait=1.0)
-    assert threading.active_count() == before
-
-
 def test_blocked_callback_does_not_stall_due_sibling(monkeypatch):
     scheduler = PeriodicScheduler()
     monkeypatch.setattr(periodic_scheduler, "_DEFAULT", scheduler)

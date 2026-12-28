@@ -1,5 +1,6 @@
 """Provider wordings that name a cause without the generic phrases the classifier keys on:
-invalid keys sent as HTTP 400, and context overflows phrased as input-length validation errors."""
+invalid keys sent as HTTP 400, context overflows phrased as input-length validation errors, and a
+missing model whose id sits between "model" and "not found"."""
 
 import pytest
 
@@ -80,6 +81,9 @@ class TestInputLengthOverflowWordings:
         # SiliconFlow code 20015.
         (400, 'Error code: 400 - {"code":20015,"message":"length of prompt_tokens (51353) must be less than '
               'max_seq_len (32768).","data":null}'),
+        # OpenCode Go upstreams.
+        (400, 'Error code: 400 - [BadRequestError] Input too long: model context limit 1048576 tokens exceeded'),
+        (400, "Error code: 400 - This text request is too large for the model's configured input limit."),
     ])
     def test_input_length_rejection_compresses(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
@@ -93,6 +97,15 @@ class TestInputLengthOverflowWordings:
     def test_sibling_validation_rejections_stay_format_errors(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
         assert result.reason == FailoverReason.format_error
+
+
+@pytest.mark.parametrize("code", ["invalid_type", "integer_below_min_value"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_bad_max_tokens_is_not_a_prompt_overflow(code, wrapped):
+    payload = {"message": "Invalid max_tokens", "code": code, "param": "max_tokens"}
+    error = MockAPIError(payload["message"], status_code=400, body={"error": payload} if wrapped else payload)
+    result = classify_api_error(error, provider="custom", approx_tokens=90000)
+    assert (result.reason, result.should_compress, result.retryable) == (FailoverReason.format_error, False, False)
 
 
 class TestOverflowByErrorCode:
@@ -112,3 +125,16 @@ class TestOverflowByErrorCode:
         body = {"error": {"message": "slow down", "code": "context_length_exceeded"}}
         result = classify_api_error(MockAPIError("slow down", status_code=429, body=body), provider="custom")
         assert (result.reason, result.should_compress) == (FailoverReason.rate_limit, False)
+
+
+class TestModelIdBetweenTheWords:
+    """A server that names the missing model between "model" and "not found" matches no fixed phrase.
+    llama-server's 400 is a row in ``test_error_classifier_observed.py``; this is Ollama's 404, which
+    was retried as an unknown error."""
+
+    def test_ollama_404_for_a_model_it_does_not_have_is_model_not_found(self):
+        body = {"error": {"message": 'model "llama3.1-8b" not found, try pulling it first', "type": "api_error",
+                          "param": None, "code": None}}
+        error = MockAPIError(f"Error code: 404 - {body}", status_code=404, body=body)
+        result = classify_api_error(error, provider="custom")
+        assert (result.reason, result.retryable, result.should_fallback) == (FailoverReason.model_not_found, False, True)

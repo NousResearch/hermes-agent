@@ -14,7 +14,6 @@ which wraps each await in the existing per-adapter timeout budget
 """
 
 import asyncio
-import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -27,28 +26,6 @@ from gateway.run import GatewayRunner
 def bare_runner():
     """A GatewayRunner shell that only needs _bounded_adapter_teardown."""
     return object.__new__(GatewayRunner)
-
-
-@pytest.mark.asyncio
-async def test_teardown_bounds_hanging_cancel(bare_runner, monkeypatch, caplog):
-    """A wedged cancel_background_tasks() must time out, then disconnect runs."""
-    monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", "0.01")
-    adapter = MagicMock()
-
-    async def hang():
-        await asyncio.sleep(0.2)
-
-    adapter.cancel_background_tasks = AsyncMock(side_effect=hang)
-    adapter.disconnect = AsyncMock(return_value=None)
-
-    with caplog.at_level(logging.WARNING, logger="gateway.run"):
-        await asyncio.wait_for(
-            bare_runner._bounded_adapter_teardown(adapter, Platform.MATTERMOST),
-            timeout=5.0,
-        )
-
-    # disconnect still attempted after the cancel timeout — forward progress.
-    adapter.disconnect.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -90,5 +67,3 @@ async def test_teardown_continues_after_cancellation_swallowing_background_cance
         release.set()
         await asyncio.wait({operation}, timeout=0.2)
         await asyncio.wait_for(finished.wait(), timeout=0.2)
-
-

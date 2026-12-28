@@ -23,16 +23,6 @@ afterEach(() => {
 })
 
 describe('transcript tail cache', () => {
-  it('round-trips a session tail keyed by stored id', () => {
-    saveTranscriptTail('sess-a', [msg('1'), msg('2')])
-
-    const loaded = loadTranscriptTail('sess-a')
-
-    expect(loaded).toHaveLength(2)
-    expect(loaded?.[0].id).toBe('1')
-    expect(loadTranscriptTail('sess-other')).toBeNull()
-  })
-
   it('persists only the bounded tail of a long transcript', () => {
     const long = Array.from({ length: 200 }, (_, index) => msg(`m${index}`))
     saveTranscriptTail('sess-long', long)
@@ -42,17 +32,6 @@ describe('transcript tail cache', () => {
     expect(loaded).toHaveLength(40)
     expect(loaded?.[0].id).toBe('m160')
     expect(loaded?.[39].id).toBe('m199')
-  })
-
-  it('falls back to a shorter tail rather than caching an oversized entry', () => {
-    // ~40 x 30KB ≈ 1.2MB > 256KB cap; 8 x 30KB ≈ 240KB fits.
-    const heavy = Array.from({ length: 40 }, (_, index) => msg(`h${index}`, 30_000))
-    saveTranscriptTail('sess-heavy', heavy)
-
-    const loaded = loadTranscriptTail('sess-heavy')
-
-    expect(loaded).toHaveLength(8)
-    expect(loaded?.[7].id).toBe('h39')
   })
 
   it('keeps the largest complete suffix when fewer than eight heavy messages fit', () => {

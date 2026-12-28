@@ -61,10 +61,28 @@ const read = (of: keyof typeof CONNECTOR_LIFETIMES) => ({
   staleTime: CONNECTOR_LIFETIMES[of].staleTime
 })
 
+/**
+ * The account read as one state every entry path reads. `pending`: no list yet and a read is underway
+ * (a first read, or a retry after a failure). `failed`: no list and the read stopped with an error, so
+ * only a new read can help. `ready`: a list is held, empty or not; a background refresh, or its failure,
+ * keeps the list it had (an account missing from it is judged by `accountsLoaded`).
+ */
+export type AccountsReadStatus = 'failed' | 'pending' | 'ready'
+
+export function accountsReadStatus(read: { data: unknown; isError: boolean; isFetching: boolean }): AccountsReadStatus {
+  if (read.data !== undefined) {
+    return 'ready'
+  }
+
+  return read.isError && !read.isFetching ? 'failed' : 'pending'
+}
+
 export interface HostedConnectorsView {
   accounts: readonly ConnectorAccountRow[]
   /** The account list has answered and no read is in flight, so an account missing from it is gone. */
   accountsLoaded: boolean
+  /** Where the account list stands; see `accountsReadStatus`. */
+  accountsStatus: AccountsReadStatus
   listSlugs: ReadonlySet<string>
   phase: HostedPhase
   policy: ConnectorPolicyView
@@ -189,6 +207,7 @@ export function useHostedConnectors(scope: ProfileScope): HostedConnectorsView {
   return {
     accounts: accounts.data?.accounts ?? [],
     accountsLoaded: accounts.data !== undefined && !accounts.isFetching,
+    accountsStatus: accountsReadStatus(accounts),
     listSlugs,
     phase,
     policy: policyView,

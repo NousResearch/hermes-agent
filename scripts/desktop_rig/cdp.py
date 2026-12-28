@@ -31,6 +31,8 @@ class Leg:
         self.records: dict[str, object] = {}
         self._ws = connect(ws_url, max_size=128 * 1024 * 1024, open_timeout=20)
         self._next = 0
+        self._frames: list[tuple[float, Path]] | None = None
+        self._frame_dir: Path | None = None
         width, height = size
         # Headless Electron lays out at ~444 px (or 0 x 0) until a metrics override, and the
         # override lives only as long as this socket: drive and shoot in one session.
@@ -42,10 +44,14 @@ class Leg:
 
     def cdp(self, method: str, **params) -> dict:
         self._next += 1
-        self._ws.send(json.dumps({"id": self._next, "method": method, "params": params}))
+        want = self._next
+        self._ws.send(json.dumps({"id": want, "method": method, "params": params}))
         while True:
             msg = json.loads(self._ws.recv(timeout=90))
-            if msg.get("id") == self._next:
+            if msg.get("method") == "Page.screencastFrame":
+                self._keep_frame(msg["params"])
+                continue
+            if msg.get("id") == want:
                 if "error" in msg:
                     raise RuntimeError(f"{method}: {msg['error']}")
                 return msg.get("result", {})
@@ -132,6 +138,57 @@ class Leg:
             self.click(labels[0])  # the rendered text, so click()'s exact match finds it
             time.sleep(1.0)
         raise RuntimeError(f"[{self.name}] first-run cards still open after {rounds} clicks: {labels}")
+
+    # ── video: the renderer's own screencast frames, kept at their real timestamps ──────────
+
+    def start_video(self, frame_dir: Path) -> None:
+        """Record the page from now on. Frames arrive while the scenario talks to the page
+        (every eval/click/wait), and :meth:`hold` keeps reading them through a pause."""
+        frame_dir.mkdir(parents=True, exist_ok=True)
+        self._frames, self._frame_dir = [], frame_dir
+        self.cdp("Page.startScreencast", format="png", everyNthFrame=1)
+
+    def hold(self, seconds: float) -> None:
+        """Pause like ``time.sleep`` while still collecting frames."""
+        deadline = time.monotonic() + seconds
+        while self._frames is not None and time.monotonic() < deadline:
+            try:
+                msg = json.loads(self._ws.recv(timeout=max(0.05, deadline - time.monotonic())))
+            except TimeoutError:
+                break
+            if msg.get("method") == "Page.screencastFrame":
+                self._keep_frame(msg["params"])
+        if self._frames is None:
+            time.sleep(max(0.0, deadline - time.monotonic()))
+
+    def stop_video(self) -> Path:
+        """Stop recording; write ``frames.ffconcat`` (each frame held until the next one) and
+        return it. ``ffmpeg -f concat -safe 0 -i frames.ffconcat -vf fps=30 -pix_fmt yuv420p out.mp4``
+        turns it into a video (ffmpeg 7+ has no ``-vsync``)."""
+        frame_dir = self._frame_dir
+        if frame_dir is None:
+            raise RuntimeError("stop_video() called without start_video()")
+        self.cdp("Page.stopScreencast")
+        frames = self._frames or []
+        self._frames = None
+        lines = ["ffconcat version 1.0"]
+        for (stamp, path), nxt in zip(frames, [*frames[1:], None]):
+            lines += [f"file '{path.name}'", f"duration {max(0.001, (nxt[0] if nxt else stamp + 1.0) - stamp):.3f}"]
+        if frames:
+            lines.append(f"file '{frames[-1][1].name}'")
+        out = frame_dir / "frames.ffconcat"
+        out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return out
+
+    def _keep_frame(self, params: dict) -> None:
+        self._next += 1  # ack without waiting: the reply is skipped like any other stray message
+        self._ws.send(json.dumps({"id": self._next, "method": "Page.screencastFrameAck",
+                                  "params": {"sessionId": params["sessionId"]}}))
+        if self._frames is None or self._frame_dir is None:
+            return
+        path = self._frame_dir / f"f{len(self._frames):05d}.png"
+        path.write_bytes(base64.b64decode(params["data"]))
+        self._frames.append((float(params["metadata"]["timestamp"]), path))
 
     def record(self, key: str, value: object) -> None:
         self.records[key] = value

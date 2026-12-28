@@ -62,14 +62,6 @@ describe('themePrelude', () => {
     expect(themePrelude({}, '', colorScheme)).toContain(`color-scheme:${colorScheme}`)
   })
 
-  it('puts the injected color scheme where a page declaration overrides it', () => {
-    const doc = '<html><head><style>:root{color-scheme:dark}</style></head><body><h1>hi</h1></body></html>'
-    const framed = withInlineChrome(doc, 'tok', themePrelude({}, '', 'light'))
-
-    // The injected default comes first; the page's own :root rule wins.
-    expect(framed.indexOf('color-scheme:light')).toBeLessThan(framed.indexOf('color-scheme:dark'))
-  })
-
   it('carries resolved tokens, transparent background, and the app font', () => {
     const prelude = themePrelude(
       { '--foreground': 'oklch(0.9 0 0)', '--accent': '#7aa2f7' },

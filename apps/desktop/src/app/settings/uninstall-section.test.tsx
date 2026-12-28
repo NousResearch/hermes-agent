@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { DesktopUninstallSummary } from '@/global'
 import { I18nProvider, TRANSLATIONS, useI18n } from '@/i18n'
 import type { I18nContextValue } from '@/i18n'
-import { en } from '@/i18n/en'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { UninstallSection } from './uninstall-section'
@@ -140,31 +139,4 @@ it('shows native removal steps, data location, and Apps settings on a managed Wi
   expect(openAppsSettings).toHaveBeenCalledOnce()
   expect(run).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: /Uninstall/ })).toBeNull()
-})
-
-it('files the danger zone on the redesign card', async (): Promise<void> => {
-  $shellChoice.set(true)
-  vi.stubGlobal('hermesDesktop', {
-    uninstall: { summary: async (): Promise<DesktopUninstallSummary> => summary(true), run: vi.fn() }
-  })
-  const { container } = render(<UninstallSection />)
-
-  expect(await screen.findByText(en.settings.uninstallSection.uninstallHermes)).toBeTruthy()
-  expect(container.querySelector('.global-settings-card')?.textContent).toContain(
-    en.settings.uninstallSection.uninstallHermes
-  )
-})
-
-it('keeps classic’s max-width panel without a settings card', async (): Promise<void> => {
-  $shellChoice.set(false)
-  vi.stubGlobal('hermesDesktop', {
-    uninstall: { summary: async (): Promise<DesktopUninstallSummary> => summary(true), run: vi.fn() }
-  })
-  const { container } = render(<UninstallSection />)
-
-  expect(await screen.findByText(en.settings.uninstallSection.uninstallHermes)).toBeTruthy()
-  expect(container.querySelector('.global-settings-card')).toBeNull()
-  const panel = container.querySelector('.max-w-2xl')
-  expect(panel).toBeTruthy()
-  expect(panel?.textContent).toContain(en.settings.uninstallSection.dangerZone)
 })

@@ -19,9 +19,17 @@ from agent.prompt_builder import STEER_MARKER_OPEN
 from hermes_state import SessionDB
 from run_agent import AIAgent
 from tests.agent.test_run_agent import _mock_response
+from tools.context import clear_current_thread_interrupt
 
 SESSION = "steer-stop-finalizer"
 TEXT = "SAME_TEXT_FOR_BOTH"  # plain steer and ticketed transfer carry identical text
+
+
+@pytest.fixture(autouse=True)
+def _no_stop_left_on_this_thread():
+    """A Stop left pending here (one test ends that way) would cut short the waits of the next test file."""
+    yield
+    clear_current_thread_interrupt()
 
 
 def _agent(db: SessionDB) -> AIAgent:
@@ -153,7 +161,7 @@ def test_soft_interrupt_during_finalizer_cleanup_still_hands_back(tmp_path):
 
 
 def _backoff_exit(agent):
-    from agent.turn_recovery import interruptible_backoff_sleep
+    from agent.turn_interrupt_exit import interruptible_backoff_sleep
 
     agent.steer(TEXT)
     agent.steer(TEXT, ticket="transfer-1")

@@ -7,6 +7,8 @@ export const ruGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Хост Hermes',
   webappHostDesc:
     'Webapp всегда работает на хосте Hermes, который её обслуживает. Сохранённые подключения ниже — список этого компьютера, общий с приложением Hermes Desktop; другие шлюзы доступны через этот хост.',
+  useTokenInstead: 'Использовать токен сессии',
+  signInInstead: 'Войти без токена',
   webappOauthPaste: {
     title: 'Завершить вход',
     description:
@@ -74,6 +76,7 @@ export const ruGatewayHost: GatewayHostTranslations = {
       'Для запуска команд здесь нужен Git for Windows. Установите его с git-scm.com и перезапустите Hermes.',
     computerUseOn: 'Управление компьютером доступно.',
     computerUseOff: 'Управление компьютером не установлено на этом компьютере.',
-    failed: 'Не удалось изменить настройку'
+    failed: 'Не удалось изменить настройку',
+    notAsked: 'Ещё не спрашивали: Hermes спросит, когда этот агент впервые обратится к этому компьютеру.'
   }
 }

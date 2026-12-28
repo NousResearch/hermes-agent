@@ -92,6 +92,9 @@ hermes_activation_current() {
     sentinel="${__HERMES_ACTIVATED//\\//}"
     stamps="${sentinel%/*}/inputs"
     [ -f "$stamps/.project-root" ] && [ -f "$stamps/.test-environment" ] || return 1
+    # Test environments are shared and reclaimed once no checkout selects them,
+    # so one this shell composed may be gone (or was never composed); then the shell is stale too.
+    [ -n "${__HERMES_TEST_PYTHON:-}" ] && [ -e "${__HERMES_TEST_PYTHON//\\//}" ] || return 1
     local owner="$repo" recorded
     recorded="$(< "$stamps/.project-root")"
     if command -v cygpath >/dev/null 2>&1; then

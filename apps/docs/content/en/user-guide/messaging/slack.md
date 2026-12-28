@@ -345,9 +345,8 @@ overlap, and a command that arrives while the gateway starts up and waits in
 memory until it is ready. Each command that waits in the session queue behind
 other turns uses its own private lane while the gateway runs, for the text its
 turn sends and for its answer, also when the queue runs it before the command's
-own handler resumes. A queued command the queue picks up before its lane data
-is recorded, in the brief moment right after it is queued, answers in the
-channel instead. A `/steer` that
+own handler resumes. A command still waiting in that queue when the gateway
+restarts is answered with `chat.postEphemeral`. A `/steer` that
 runs as its own queued turn answers privately to its sender; text steered into
 a turn that is already running is answered in that turn's lane, or in the
 channel when it runs after that turn as a turn of its own. When a gateway
@@ -358,11 +357,15 @@ command in the same turn is not recovered after an unclean restart either;
 resend it. If the gateway cannot clear an earlier turn's restart record, a
 channel slash command that starts its own turn is not started and you are
 asked to resend it.
-Not covered, and they may post in the channel: a command still waiting in the
-session queue when the gateway restarted, a reply the session queue replays
-after a restart, a command Hermes runs again after the conversation ran out of
-room and could not be compressed, and files, streamed replies and interactive
-prompts the command sends. In a DM, which is already private, only a first
+Files in a private answer go to your direct message with Hermes, because Slack
+cannot show a file to one person in a channel. What the command leaves running,
+such as a background process or a subagent, also reports to your direct
+message, text and files: it can finish much later, and Slack does not keep an
+ephemeral message for someone who is away.
+These still post in the channel: the work of `/goal` and `/loop`, scheduled
+jobs and Kanban cards, approval requests, the model picker and confirmation
+buttons. A command Hermes runs again after the conversation ran out of room and
+could not be compressed may post there too. In a DM, which is already private, only a first
 reply within two minutes replaces the placeholder. (Commands typed as regular
 messages — `!cmd` in threads, `@Hermes /cmd` — reply as normal visible messages
 instead.)
@@ -698,6 +701,19 @@ slack:
     - "hey hermes"
     - "hermes,"
 ```
+
+Each of these keys also has an environment variable for the agent's `.env`, and a few more Slack switches exist only as config key + env pair:
+
+| Config key (`slack:`) | Environment variable | Effect |
+|---|---|---|
+| `strict_mention` | `SLACK_STRICT_MENTION` | See above |
+| `thread_require_mention` | `SLACK_THREAD_REQUIRE_MENTION` | See the table below |
+| `ignore_other_user_mentions` | `SLACK_IGNORE_OTHER_USER_MENTIONS` | See below |
+| `require_mention_channels` | `SLACK_REQUIRE_MENTION_CHANNELS` | See above |
+| `mention_patterns` | `SLACK_MENTION_PATTERNS` | JSON list, or newline/comma-separated regexes |
+| `disable_dms` | `SLACK_DISABLE_DMS` | `true` ignores 1:1 direct messages to the bot |
+| `ignored_channels` | `SLACK_IGNORED_CHANNELS` | Comma-separated channel IDs the bot never responds in |
+| `reactions` | `SLACK_REACTIONS` | `false` turns off the `:eyes:` / outcome reactions (default `true`) |
 
 :::tip[When to use `strict_mention`]
 Set this to `true` in busy workspaces where Slack's default "the bot remembers this thread" behavior surprises users — for example, a long tech-support thread where the bot helped at the start and you'd rather it stay silent unless explicitly pinged again. DMs and active interactive sessions are unaffected.

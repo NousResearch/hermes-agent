@@ -1,6 +1,8 @@
 """The packaged desktop app's update pause for the gateways that run from its MSIX package."""
 
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -49,8 +51,8 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
     release.pause(4242, record)
 
     # The ordinary update pause (restart when idle), never the force that stops live work.
-    assert requests == [("default", {})]
-    assert json.loads(record.read_text(encoding="utf-8")) == {
+    assert requests == [("default", {"timeout": gateway.control_socket.UPDATE_PAUSE_CLIENT_TIMEOUT})]
+    assert json.loads(record.read_text(encoding="utf-8-sig")) == {
         "owner_pid": 4242,
         "package": OLD,
         "gateways": [{"pid": 41, "started": 1041.0, "profile": "default", "home": str(tmp_path / "default"),
@@ -68,7 +70,7 @@ def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeyp
         _gateway(42, "work", tmp_path / "work"),
     ])
 
-    def pause(home):
+    def pause(home, **_):
         if home.name == "work":
             raise TimeoutError
         return {"pausing": True, "pid": 41, "waiting_on": [{"kind": "turn"}]}
@@ -78,7 +80,7 @@ def test_first_pause_survives_interruption_during_next_profile(tmp_path, monkeyp
         release.pause(4242, record)
 
     assert record.exists()
-    saved = json.loads(record.read_text(encoding="utf-8"))
+    saved = json.loads(record.read_text(encoding="utf-8-sig"))
     assert saved["owner_pid"] == 4242
     assert [(g["pid"], g["paused"]) for g in saved["gateways"]] == [(41, True)]
 
@@ -130,33 +132,45 @@ def test_cancel_starts_again_a_gateway_whose_stop_had_already_begun(tmp_path, mo
     assert not record.exists()
 
 
-def test_cancel_does_not_wait_on_a_process_that_reused_the_gateways_pid(tmp_path, monkeypatch):
+def test_store_rollback_does_not_cancel_or_wait_on_a_reused_pid(tmp_path, monkeypatch):
     import psutil
 
     import hermes_cli.gateway_runtime
+    from hermes_cli import update_lock
 
     record = tmp_path / "pause.json"
-    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
-        {"pid": 41, "started": 1000.0, "home": str(tmp_path / "default"), "paused": True},
-    ]}), encoding="utf-8")
-    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause", lambda home, **_: {"cancelled": False})
+    monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
+    monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
+    monkeypatch.setattr(update_lock, "update_marker_path", lambda: tmp_path / "marker")
+    monkeypatch.setattr(release, "_process_exe", lambda pid: PAYLOAD_PYTHON)
+    monkeypatch.setattr(release, "_wait_for_release", lambda *args: [])
+    monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes",
+                        lambda: [_gateway(41, "default", tmp_path / "default")])
+    requests = []
 
-    class Stranger:  # pid 41 now belongs to a long-lived process started after the gateway exited
+    def request(home, verb, **kwargs):
+        requests.append(verb)  # The idle gateway exits before its ACK arrives.
+        return {"pausing": True, "pid": 41}, True
+
+    class Process:
         def __init__(self, pid):
             self.pid = pid
 
         def create_time(self):
-            return 5000.0
+            return 1000.25 if requests else 1000.0
 
         def wait(self, timeout=None):
             raise psutil.TimeoutExpired(timeout)
 
     ensured = []
-    monkeypatch.setattr(psutil, "Process", Stranger)
+    monkeypatch.setattr(gateway.control_socket, "query_gateway_control_checked", request)
+    monkeypatch.setattr(psutil, "Process", Process)
     monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
                         lambda home, **_: ensured.append(Path(home).name) or SimpleNamespace(state="ready"))
 
+    release.pause(4242, record, wait_seconds=1)
     assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "restarted": True}]}
+    assert requests == ["pause-for-update"]
     assert ensured == ["default"]
 
 
@@ -178,7 +192,7 @@ def test_a_failed_update_restarts_each_gateway_in_the_mode_it_ran_in(tmp_path, m
     monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
         _gateway(41, "default", homes[41]), _gateway(42, "work", homes[42])])
 
-    def pause(home):  # both were idle: each exits at once and takes its PID record with it
+    def pause(home, **_):  # both were idle: each exits at once and takes its PID record with it
         (Path(home) / "gateway.pid").unlink()
         return {"pausing": True, "waiting_on": []}
 
@@ -186,7 +200,7 @@ def test_a_failed_update_restarts_each_gateway_in_the_mode_it_ran_in(tmp_path, m
     record = tmp_path / "pause.json"
     release.pause(4242, record)
 
-    saved = json.loads(record.read_text(encoding="utf-8"))["gateways"]
+    saved = json.loads(record.read_text(encoding="utf-8-sig"))["gateways"]
     assert [(g["pid"], g["sessions_only"], g["idle_exit"]) for g in saved] == [(41, True, True), (42, False, False)]
 
     def exited(pid):
@@ -259,3 +273,132 @@ def test_cancel_leaves_a_gateway_that_went_back_to_its_own_planned_restart(tmp_p
     assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "plan_restored": True}]}
     assert touched == []
     assert not record.exists()
+
+
+@pytest.fixture
+def start(tmp_path, monkeypatch):
+    """Start a real process whose executable lies in this package's folder (a copy of ``sleep``)."""
+    folder = tmp_path / "pf" / "WindowsApps" / OLD
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "pf"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr("sys.executable", str(folder / "python"))
+    procs = []
+
+    def _start(exe: str, seconds: float) -> subprocess.Popen:
+        if not (folder / exe).exists():
+            shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
+        procs.append(subprocess.Popen([str(folder / exe), str(seconds)], stdin=subprocess.DEVNULL))
+        return procs[-1]
+
+    yield _start
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.platforms("posix")
+def test_store_wait_returns_once_the_packages_other_processes_exit(tmp_path, start):
+    app = start("Hermes", 600)
+    start("Hermes", 600)  # the app's own helper processes share its executable and never block
+    gateway = start("gateway", 1.5)
+
+    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=30)
+
+    assert gateway.poll() is not None
+    assert (result["all_exited"], result["remaining"]) == (True, [])
+
+
+@pytest.mark.platforms("posix")
+def test_store_counts_a_bundled_ancestor_above_desktop_but_not_the_helpers_launcher(start, monkeypatch):
+    import psutil
+
+    gateway, app, launcher = (start(name, 600) for name in ("gateway", "Hermes", "launcher"))
+    with monkeypatch.context() as patch:
+        patch.setattr(psutil.Process, "parents", lambda self: [launcher, app, gateway])
+        assert release._package_processes(OLD, app.pid) == [{"pid": gateway.pid, "exe": "gateway"}]
+
+
+@pytest.mark.platforms("posix")
+def test_store_wait_fails_on_a_package_process_no_profile_scan_found(tmp_path, start):
+    # A gateway of an unreadable profile: the profile scan never finds it, so it is never paused.
+    app = start("Hermes", 600)
+    stray = start("gateway", 600)
+
+    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
+
+    assert stray.poll() is None  # reported, never stopped
+    assert (result["all_exited"], result["remaining"]) == (False, [{"pid": stray.pid, "exe": "gateway"}])
+
+
+@pytest.mark.platforms("posix")
+def test_store_wait_matches_the_package_whatever_the_case_of_its_folder_name(tmp_path, start, monkeypatch):
+    # Windows names one folder however a path spells it: the helper's own path reporting the package
+    # name lowercased must still find a process running from the folder as installed.
+    app = start("Hermes", 600)
+    stray = start("gateway", 600)
+    monkeypatch.setattr("sys.executable", str(tmp_path / "pf" / "WindowsApps" / OLD.lower() / "python"))
+
+    result = release.pause(app.pid, tmp_path / "pause.json", wait_seconds=1)
+
+    assert (result["all_exited"], [entry["pid"] for entry in result["remaining"]]) == (False, [stray.pid])
+
+
+@pytest.mark.platforms("posix")
+def test_store_pause_holds_the_update_marker_for_the_app_until_cancel(tmp_path, start):
+    from hermes_cli.gateway_windows_startup import _update_running
+    from hermes_cli.update_lock import update_marker_path
+
+    app = start("Hermes", 600)
+    record = tmp_path / "pause.json"
+
+    assert release.pause(app.pid, record, wait_seconds=1)["all_exited"] is True
+
+    # The install runs after this helper exits: the claim names the app, so the Startup login item
+    # does not relaunch (and ``gateway ensure`` does not start) a gateway the pause drained.
+    marker = update_marker_path()
+    assert marker.read_text(encoding="ascii").splitlines()[0] == str(app.pid)
+    assert _update_running(marker)
+    assert release.cancel(record) == {"gateways": []}
+    assert not marker.exists()
+
+    # Another update's live claim: nothing would keep the drained gateways down, so nothing is paused.
+    from hermes_cli.update_lock import claim_marker_for
+
+    assert claim_marker_for(app.pid) is not None
+    other = start("Hermes", 600)
+    assert release.pause(other.pid, record, wait_seconds=1) == {
+        "owner_pid": other.pid, "package": OLD, "gateways": [], "all_exited": False,
+        "error": "update_marker_unavailable"}
+    assert not record.exists()
+
+
+def test_cancel_keeps_the_record_of_a_gateway_it_could_not_start_again(tmp_path, monkeypatch):
+    import psutil
+
+    import hermes_cli.gateway_runtime
+
+    record = tmp_path / "pause.json"
+    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
+        {"pid": 41, "home": str(tmp_path / "default"), "paused": True},
+        {"pid": 42, "home": str(tmp_path / "work"), "paused": True},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause", lambda home, **_: {"cancelled": False})
+
+    def exited(pid):
+        raise psutil.NoSuchProcess(pid)
+
+    monkeypatch.setattr(psutil, "Process", exited)
+    monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
+                        lambda home, **_: SimpleNamespace(state="ready" if Path(home).name == "work" else "failed"))
+
+    assert release.cancel(record)["gateways"][0] == {"pid": 41, "cancelled": False, "restarted": False}
+    assert [g["pid"] for g in json.loads(record.read_text(encoding="utf-8-sig"))["gateways"]] == [41]
+
+
+def test_cancel_of_an_unreadable_record_reports_the_marker_may_still_stand(tmp_path):
+    record = tmp_path / "pause.json"
+    record.mkdir()  # reads fail like a record another process holds open
+
+    assert release.cancel(record)["marker_withdrawn"] is False
+    assert release.cancel(tmp_path / "missing.json") == {"gateways": []}

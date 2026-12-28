@@ -124,6 +124,9 @@ class DashboardAuthProvider(ABC):
     ``single_account`` (True only when the provider itself can never admit more than one account,
     e.g. one username/password; unset, the startup log, ``hermes doctor`` and Desktop's Web Access
     pane warn that everyone it admits acts as the owner — see ``dashboard_auth.single_owner``).
+    ``issuer_id`` (read-only) is the public identifier of this provider's registration with its
+    identity issuer (an OAuth client id), or None; ``/api/status`` reports it to direct local
+    callers, and a same-machine proxy can relay that to anyone, so it must never be a secret.
     """
     name: str = ""
     display_name: str = ""
@@ -134,6 +137,10 @@ class DashboardAuthProvider(ABC):
     interactive_login: bool = True
     refresh_reuse_detection: bool = True
     single_account: bool = False
+
+    @property
+    def issuer_id(self) -> Optional[str]:
+        return None
 
     @abstractmethod
     def start_login(self, *, redirect_uri: str) -> LoginStart: ...

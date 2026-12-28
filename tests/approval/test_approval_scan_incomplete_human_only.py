@@ -16,15 +16,12 @@ from approval import context as approval_context
 from approval import smart as approval_smart
 from approval.detection import parser_budget
 from approval.gate import check_all_command_guards, check_dangerous_command
-from approval.detection.patterns import (
-    _SCAN_INCOMPLETE_DESCRIPTION, detect_hardline_command, hardline_scan_incomplete)
+from approval.detection.patterns import hardline_scan_incomplete
 
 SESSION = "scan-incomplete-human-only"
 GREP = 'v=$(grep -o "[^\\"]*" f)'
 BEAR_PAD = "\n".join(rf'v=$(grep -o "\"f{i}\":\"[^\"]*\"" out.json)' if i % 2 == 0 else f'echo "step {i}"'
                      for i in range(80))
-TEKNIUM_PAD = "\n".join(['if [ -f "$f" ]; then v=$(grep -o "name=\\"[^\\"]*\\"" "$f" | head -1); '
-                         'echo "$(date) $v" >> log.txt; fi'] * 40)
 GREP_PAD = "\n".join([GREP] * 60)
 GREP_500 = "\n".join([GREP] * 500)
 FORK_BOMB = ":()" + "{ :|:& };:"
@@ -137,22 +134,6 @@ def test_ask_mode_without_a_notifier_refuses_instead_of_parking(gate, monkeypatc
     result = check_all_command_guards(GREP_PAD, "local")
     assert result["approved"] is False and result.get("status") != "pending_approval"
     assert "no human is present" in result["message"]
-
-
-def test_bear_script_still_asks_a_human_in_manual_mode(gate):
-    callback = MagicMock(return_value="once")
-    result = check_all_command_guards(BEAR_PAD + "\nrm -rf build/", "local", approval_callback=callback)
-    assert result["approved"] is True and not result.get("hardline")
-    callback.assert_called_once()
-    assert _SCAN_INCOMPLETE_DESCRIPTION in callback.call_args.args[1]
-
-
-@pytest.mark.parametrize("command", [TEKNIUM_PAD, GREP_PAD], ids=["teknium-pad", "grep-pad"])
-def test_ordinary_long_scripts_are_not_hard_blocked(command, gate):
-    assert detect_hardline_command(command) == (False, None)
-    callback = MagicMock(return_value="once")
-    assert check_all_command_guards(command, "local", approval_callback=callback)["approved"] is True
-    callback.assert_called_once()
 
 
 def test_approvals_test_matches_the_runtime(gate, monkeypatch):

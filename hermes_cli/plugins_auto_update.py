@@ -68,9 +68,17 @@ class HeldWithRef(Exception):
 def held_with_ref(record: Any) -> bool:
     """A catalog install the user put on a commit of their choosing (``install <name> --ref <sha>``:
     ``pinned`` with an empty ``catalog.pin``). Only an explicit ``hermes plugins update <name>`` moves
-    it: unattended paths would otherwise silently undo a deliberate rollback."""
-    block = record.get("catalog") if isinstance(record, dict) else None
-    return isinstance(block, dict) and record.get("pinned") is True and not block.get("pin")
+    it: unattended paths would otherwise silently undo a deliberate rollback. A pinned clone of a catalog
+    entry's own repo + subdirectory that predates installs recording the link (``install <repo>#<subdir>
+    --ref <sha>``) is judged by the block adoption will give it: held unless it is at the reviewed sha."""
+    if not isinstance(record, dict) or record.get("pinned") is not True:
+        return False
+    block = record.get("catalog")
+    if isinstance(block, dict):
+        return not block.get("pin")
+    from hermes_cli.plugins_cmd_catalog import same_source_link
+    link = None if record.get("catalog_name") else same_source_link(None, record)
+    return link is not None and not link["pin"]
 
 
 def unattended_gate(name: str, target: Path):

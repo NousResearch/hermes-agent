@@ -50,7 +50,8 @@ export const enBoot = {
       permission: "Hermes couldn't write to its data folder (permission problem).",
       diskFull: 'The disk is full, so Hermes could not start.',
       portInUse: 'Another program is using the network port Hermes needs.',
-      installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back."
+      installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back.",
+      savedState: "This version of Hermes can't read some of your saved work, so it didn't start."
     },
     failure: {
       title: "Hermes couldn't start",
@@ -72,6 +73,9 @@ export const enBoot = {
       bundledReinstallHint:
         'This bundled install can’t repair itself from inside the app — reinstall the app to restore its backend.',
       reinstallApp: 'Reinstall the app',
+      savedStateGuide: 'Open recovery guide',
+      savedStateHint:
+        'If you recently moved to an older version of Hermes, install the newer one again. Otherwise, use the guide to restore your chats from before the update.',
       remoteSignInHint: signInLabel =>
         `Signs out of the saved remote browser session, then opens ${signInLabel}. Use local gateway to switch to the bundled backend instead.`,
       signOutAndSignIn: 'Sign out & sign in',
@@ -118,6 +122,20 @@ export const enBoot = {
       confirmKeepWaiting: 'Keep waiting',
       confirmStart: 'Start anyway',
       startAnywayRefused: 'What holds the install changed before Hermes could start. Review it and try again.'
+    },
+    crashNotice: {
+      rendererTitle: 'Hermes reloaded its window',
+      rendererMessage: reason =>
+        `The window stopped unexpectedly (Chromium reported: ${reason}) and Hermes reloaded it. Chats saved before then are kept.`,
+      killedHint:
+        '“killed” means something outside the window ended it — often the system reclaiming memory, but it can be another program too.',
+      uncleanTitle: "Hermes didn't close normally last time",
+      uncleanMessage:
+        'Hermes last stopped without a normal quit — for example a crash, a force-quit, the system ending it when memory ran low, or the computer shutting down. Chats saved before then are kept; a reply that was still in progress may be incomplete.',
+      nextSteps:
+        'If this happens again, open the logs or run hermes debug share --local in a terminal. Review the report and remove private details before sharing it with support. This notice sends nothing.',
+      openLogs: 'Open logs',
+      getHelp: 'Get help'
     }
   }
 } satisfies Pick<Translations, 'boot'>

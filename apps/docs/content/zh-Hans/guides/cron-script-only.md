@@ -51,7 +51,7 @@ Hermes 将此称为**无 agent 模式**。这是去掉 LLM 的 cron 系统。
 
 > **你：** 每 5 分钟检查一次，如果内存超过 85% 就在 telegram 通知我
 >
-> **Hermes：** *（写入 `~/.hermes/scripts/memory-watchdog.sh`，然后以 `no_agent=true` 调用 `cronjob(...)`）*
+> **Hermes：** *（写入 `~/.hermes/scripts/memory-watchdog.sh`，然后以 `no_agent=true` 调用 `cronjob_manage(...)`）*
 >
 > 已设置。每 5 分钟运行一次，仅在内存超过 85% 时告警 Telegram。脚本：`memory-watchdog.sh`。任务 ID：`abc123`。
 
@@ -71,7 +71,7 @@ fi
 )
 
 # 2. 调度任务 — no_agent=True 在每次触发时跳过 LLM
-cronjob(
+cronjob_manage(
     action="create",
     schedule="every 5m",
     script="memory-watchdog.sh",
@@ -85,7 +85,7 @@ cronjob(
 
 ### agent 为你决定的内容
 
-当你的请求类似"当 X 时告警我"或"每 N 分钟检查 Y，如果 Z 则通知我"，Hermes 的 `cronjob` 工具描述会指示它在消息内容完全由脚本决定时使用 `no_agent=True`。当请求需要推理时（*"总结新 issue"*、*"挑选最有趣的头条"*、*"起草一条友好提醒"*），则回退到普通的 LLM 驱动路径。
+当你的请求类似"当 X 时告警我"或"每 N 分钟检查 Y，如果 Z 则通知我"，Hermes 的 `cronjob_manage` 工具描述会指示它在消息内容完全由脚本决定时使用 `no_agent=True`。当请求需要推理时（*"总结新 issue"*、*"挑选最有趣的头条"*、*"起草一条友好提醒"*），则回退到普通的 LLM 驱动路径。
 
 你不必自己指定 `--no-agent`。只需描述你想要的行为即可。
 
@@ -95,13 +95,13 @@ agent 可以用与创建任务相同的方式暂停、恢复、编辑和删除�
 
 > **你：** 今晚先停掉内存看门狗
 >
-> **Hermes：** *（调用 `cronjob(action='pause', job_id='abc123')`）*
+> **Hermes：** *（调用 `cronjob_manage(action='pause', job_id='abc123')`）*
 >
 > 已暂停。说"重新开启"或执行 `hermes cron resume abc123` 可恢复。
 
 > **你：** 改成每 15 分钟一次
 >
-> **Hermes：** *（调用 `cronjob(action='update', job_id='abc123', schedule='every 15m')`）*
+> **Hermes：** *（调用 `cronjob_manage(action='update', job_id='abc123', schedule='every 15m')`）*
 
 完整生命周期（创建 / 列出 / 更新 / 暂停 / 恢复 / 立即运行 / 删除）均可由 agent 操作，无需你学习任何 CLI 命令。
 
@@ -181,7 +181,7 @@ hermes cron create "0 8 * * *" \
   --deliver telegram
 ```
 
-与 `--model` 一样，这是用户自有的设置：通过 `hermes cron create/edit` 设置；agent 的 `cronjob` 工具无法设置它。
+与 `--model` 一样，这是用户自有的设置：通过 `hermes cron create/edit` 设置；agent 的 `cronjob_manage` 工具无法设置它。
 
 规则：
 

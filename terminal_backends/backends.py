@@ -10,6 +10,8 @@ import subprocess
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import get_secret, serves_routed_profile
+from hermes_cli.plugin_host import is_hosted_object
+from terminal_backends.plugin import hosted_shell
 from terminal_backends.device import build_device_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
 from terminal_backends.local import LocalEnvironment as _LocalEnvironment
@@ -55,7 +57,9 @@ _SUPPORTED_VERCEL_RUNTIMES = ("node24", "node22", "python3.13")
 # Config -> kwargs shapers, driven by (out_key, config_key, default) tables. The container table's
 # (key, default) literal is intentionally greppable; tools/terminal_tool.py keeps its own for the AST test.
 _SSH_KEYS = (("host", "ssh_host", ""), ("user", "ssh_user", ""), ("port", "ssh_port", 22),
-             ("key", "ssh_key", ""), ("persistent", "ssh_persistent", True))
+             ("key", "ssh_key", ""), ("persistent", "ssh_persistent", True),
+             ("sync_files", "ssh_sync_files", True), ("passthrough_env", "ssh_passthrough_env", True),
+             ("allow_empty_user", "ssh_allow_empty_user", False))
 _RESOURCE_KEYS = (("cpu", "container_cpu", 1), ("memory", "container_memory", 5120),
                   ("disk", "container_disk", 51200), ("persistent_filesystem", "container_persistent", True))
 _CONTAINER_KEYS = (
@@ -208,11 +212,14 @@ _build_vercel_env = functools.partial(_build_sandbox_env, "vercel_sandbox")
 
 
 def _build_ssh_env(*, cwd, timeout, ssh_config, probe_only=False, **_):
-    if not ssh_config or not ssh_config.get("host") or not ssh_config.get("user"):
+    if not ssh_config or not ssh_config.get("host") or (
+            not ssh_config.get("user") and not ssh_config.get("allow_empty_user")):
         raise ValueError("SSH environment requires ssh_host and ssh_user to be configured")
-    return _SSHEnvironment(host=ssh_config["host"], user=ssh_config["user"], port=ssh_config.get("port", 22),
+    return _SSHEnvironment(host=ssh_config["host"], user=ssh_config.get("user", ""), port=ssh_config.get("port", 22),
                            key_path=ssh_config.get("key", ""), cwd=cwd, timeout=timeout, probe_only=probe_only,
-                           persistent=ssh_config.get("persistent", True))
+                           sync_files=ssh_config.get("sync_files", True),
+                           persistent=ssh_config.get("persistent", True),
+                           passthrough_env=ssh_config.get("passthrough_env", True))
 
 
 def _stamp_sandbox_home(env_obj, provider, cwd) -> None:
@@ -239,7 +246,6 @@ def _stamp_sandbox_home(env_obj, provider, cwd) -> None:
 
 
 def _refuse_plugin_host_provider(provider, env_type) -> None:
-    from hermes_cli.plugin_host import is_hosted_object
     if is_hosted_object(provider):
         # The environment would come back as an opaque placeholder, and its execute() would run outside
         # this process's interrupt, activity and terminal-scope state: refuse before the host starts a
@@ -264,9 +270,12 @@ def _stamp_plugin_env(env_obj, provider, cwd):
 def _build_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
     provider = _get_plugin_env_provider(env_type)
     if provider is not None:
-        _refuse_plugin_host_provider(provider, env_type)
+        if is_hosted_object(provider) and not getattr(provider, "_hermes_host_sandbox", False):
+            _refuse_plugin_host_provider(provider, env_type)
         env_obj = provider.create_environment(cwd=cwd, timeout=timeout, task_id=task_id, image=image,
                                               container_config=cc)
+        if is_hosted_object(provider):
+            env_obj = hosted_shell(env_obj)
         return _stamp_plugin_env(env_obj, provider, cwd)
     try:
         from agent.terminal_env_registry import plugin_backend_names
@@ -294,9 +303,13 @@ _BOUND_ENV_TYPES = frozenset({"device"})
 
 
 def bound_env_type(overrides: dict[str, Any]) -> Optional[str]:
-    """The bound backend a task's overrides name (``device``), else None."""
+    """The bound backend a task's overrides name (``device``, or ``ssh`` with a bound host), else None."""
     bound = overrides.get("env_type")
-    return bound if bound in _BOUND_ENV_TYPES else None
+    if bound in _BOUND_ENV_TYPES:
+        return bound
+    if bound == "ssh" and overrides.get("ssh_host"):
+        return "ssh"
+    return None
 
 
 def task_env_type(config: dict[str, Any], overrides: dict[str, Any]) -> str:

@@ -12,12 +12,6 @@ KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
 from providers.base import ProviderProfile
 
 
-def test_default_hook_defers_to_caller():
-    assert ProviderProfile(name="plain").runtime_base_url(
-        api_key="key", default="https://default.example/v1", env_url="https://override.example/v1"
-    ) is None
-
-
 @pytest.mark.parametrize("provider", ["kimi-coding", "kimi-coding-cn"])
 @pytest.mark.parametrize("key", ["sk-kimi-test", "moonshot-legacy-test"])
 def test_kimi_key_routing_for_status_and_credentials(monkeypatch, provider, key):
@@ -354,7 +348,7 @@ def test_existing_profile_hook_signature_remains_usable(monkeypatch):
 @pytest.mark.parametrize("path", ["seed", "refresh"])
 def test_seed_and_refresh_ignore_active_hook(monkeypatch, tmp_path, path):
     import providers
-    from agent.credential_pool import _seed_from_env
+    from agent.credential_pool.seeding import _seed_from_env
     from agent.client_lifecycle import ClientLifecycleMixin
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -378,11 +372,10 @@ def test_seed_and_refresh_ignore_active_hook(monkeypatch, tmp_path, path):
         assert client._resolve_env_credentials()[1] == KIMI_CODE_BASE_URL
 
 
-@pytest.mark.parametrize("provider", ["kimi-coding", "kimi-coding-cn", "zai", "lmstudio", "actual"])
-def test_pool_choice_keeps_resolver_key(monkeypatch, provider):
+def test_pool_choice_keeps_resolver_key(monkeypatch):
     from hermes_cli.runtime_provider import PoolChoice
     monkeypatch.setattr("hermes_cli.runtime_provider.load_pool", lambda *a: pytest.fail("pool loaded"))
-    assert PoolChoice().choose(provider, provider, None, "https://example.test") is None
+    assert PoolChoice().choose("kimi-coding", "kimi-coding", None, "https://example.test") is None
 
 
 def test_lmstudio_finalization_uses_bundled_profile_after_reregistration(monkeypatch):

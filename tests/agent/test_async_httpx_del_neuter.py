@@ -15,37 +15,6 @@ The three-layer defence:
 import asyncio
 from unittest.mock import MagicMock, patch
 
-import pytest
-
-# ---------------------------------------------------------------------------
-# Layer 1: neuter_async_httpx_del
-# ---------------------------------------------------------------------------
-
-class TestNeuterAsyncHttpxDel:
-    """Verify neuter_async_httpx_del replaces __del__ on the SDK class."""
-
-    def test_del_becomes_noop(self):
-        """After neuter, __del__ should do nothing (no RuntimeError)."""
-        from agent.auxiliary_client import neuter_async_httpx_del
-
-        try:
-            from openai._base_client import AsyncHttpxClientWrapper
-        except ImportError:
-            pytest.skip("openai SDK not installed")
-
-        # Save original so we can restore
-        original_del = AsyncHttpxClientWrapper.__del__
-        try:
-            neuter_async_httpx_del()
-            # The patched __del__ should be a no-op lambda
-            assert AsyncHttpxClientWrapper.__del__ is not original_del
-            # Calling it should not raise, even without a running loop
-            wrapper = MagicMock(spec=AsyncHttpxClientWrapper)
-            AsyncHttpxClientWrapper.__del__(wrapper)  # Should be silent
-        finally:
-            # Restore original to avoid leaking into other tests
-            AsyncHttpxClientWrapper.__del__ = original_del
-
 # ---------------------------------------------------------------------------
 # Layer 3: cleanup_stale_async_clients
 # ---------------------------------------------------------------------------

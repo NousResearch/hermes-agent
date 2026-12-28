@@ -126,7 +126,7 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] :is([data-slot='portal-chat-bar-leading'], [data-slot='portal-chat-bar-tools']) .portal-chrome-button {
+:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chrome-button {
   inline-size: 1.75rem;
   block-size: 1.75rem;
 }

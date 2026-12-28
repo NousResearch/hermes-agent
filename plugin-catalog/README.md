@@ -115,8 +115,9 @@ meaningful:
    `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
    which honours the active agent (a bare `os.environ` read can pick up another
    agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
-   today) is used only through `credentialed_provider_request` with
-   `requires_auth`, so Hermes attaches the token and the plugin never holds it. An
+   or Nous Portal) is used only through `credentialed_provider_request` with
+   `requires_auth`: Hermes attaches the token itself, never hands the plugin its
+   auth objects, and redacts that token from what the response echoes back. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
    example) is declared under `oauth:` in `plugin.yaml`, signed in with
    `hermes auth add <plugin>:<id>` and used through the same helper; Hermes
@@ -209,6 +210,12 @@ meaningful:
    such as USDC, payments (x402 and similar), multi-coin wallets, exchanges and
    markets, price tickers, safety and scam checks, and broadly adopted assets
    such as Bitcoin, Ethereum and Solana.
+21. **The file is named after the entry.** An entry lives in
+   `plugin-catalog/<name>.yaml`, where `<name>` is exactly its `name:` field, not
+   the repository's name when the two differ. The structural check
+   (`scripts/validate_plugin_catalog.py`) fails any other file name and prints
+   the expected one. `removed.yaml` is not an entry and keeps its name, so
+   `removed` is reserved and cannot name an entry.
 <!-- admission-rules:end -->
 
 The step-by-step submission guide, with the same rules and what reviewers check,
@@ -257,11 +264,17 @@ the plugin integrates into Hermes, and that company is well known or reputable.
 `verified`; a contributor PR that sets either is changed to `community` in
 review. The required `Plugin catalog trusted-tier approval` check
 (`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
-entry at `official` or `verified`, moves an entry onto one of them, newly sets
-`default: true`, or leaves an entry carrying `reviewed_scan_findings` with any
-change beyond its display-only keys (`description`, `title`, `category`,
-`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
-an entry already at its tier are not gated.
+entry at `official` or `verified`, moves an entry onto one of them, changes the
+`name`, `repo` or `subdir` of such an entry (also while moving it to `community`),
+sets or changes `default` (`true` or a version spec), changes `platforms`,
+`requires_hermes` or `category` on an entry with `default` on, takes a plugin off
+`removed.yaml`, touches a catalog YAML file whose path is not all lower case, or
+leaves an entry carrying `reviewed_scan_findings` with any change beyond its
+display-only keys (`description`, `title`, `category`, `docs_url`, `image`,
+`screenshots`, `readme`, `known_issues`), until @teknium1 or
+@unsupportedpastels approves it. Pin bumps of an entry already at its tier, dropping a `default`, a move to `community` that
+keeps the source and adding a `removed.yaml` row are not gated. An entry or a
+`removed.yaml` the check cannot read is.
 
 `default: true` ships an entry to every Hermes home at its pinned commit and
 enables it automatically:

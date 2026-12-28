@@ -95,7 +95,9 @@ def owner_execution_runner():
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_seed import seed_session
 
-    def run(job, *, extra_prompt=None, cancel_event=None, execution_id=None):
+    def run(job, *, extra_prompt=None, cancel_event=None, execution_id=None, pregate=None, booked=None):
+        # ``pregate``/``booked`` (#140222) are ignored: this seam never affirms consumes_prepared,
+        # so the owner gates the fire itself, as an owner without the pre-admission gate does.
         from cron.scheduler import _get_hermes_home
 
         store = open_persistence(profile_scope(home=_get_hermes_home()))

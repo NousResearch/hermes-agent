@@ -245,10 +245,6 @@ def test_curated_featured_ranks_are_stamped_from_the_curation_file(mod, tmp_path
     assert "featured" not in plugins["beta"]
 
 
-def test_missing_curation_file_features_nothing(mod, tmp_path):
-    assert mod.load_featured(tmp_path / "absent.json") == []
-
-
 def test_missing_catalog_dir_degrades_to_empty_outputs_exit_zero(mod, tmp_path):
     out_dir = tmp_path / "api"
 

@@ -131,7 +131,7 @@ from gateway.platforms._shared import bearer_token, coerce_port as _coerce_port,
 from gateway.platforms.plugin import install_plugin_route_dispatcher
 from gateway.platforms.tcp_site import start_tcp_site
 from persistence import RetiredSessionError, SessionWriteGuarded
-from persistence.conversation.messages import ConversationRequest, NewMessage, ReplaceMode, TranscriptRead, TranscriptView
+from persistence.conversation.messages import ConversationRequest, ReplaceMode, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import CanonicalTitleLocked, NewSession, RuntimeLock, SessionExists, \
     SessionLineageKind, SessionOrder, SessionQuery, SessionWindow, TitleConflict
 
@@ -2678,9 +2678,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             system_prompt=source.get("system_prompt"), parent_session_id=source_id,
             lineage_kind=SessionLineageKind.BRANCH))
         await sessions.end(source_id, "branched")
-        rows = await store.aio.messages.read_transcript(source_id)
+        from gateway.platforms.api_server_store import forked_messages
         await store.aio.messages.replace_transcript(
-            fork_id, [NewMessage.from_live(row.as_wire_row()) for row in rows], ReplaceMode.DESTRUCTIVE)
+            fork_id, forked_messages(await store.aio.messages.read_transcript(source_id)), ReplaceMode.DESTRUCTIVE)
         title = body.get("title")
         if title is None:
             base = source.get("title") or "fork"

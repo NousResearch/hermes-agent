@@ -1,0 +1,21 @@
+name: noema
+repo: https://github.com/RuralNative/Noema
+sha: 44d6477446edfe2b001c632b0fbd6c51f4aeeecc
+subdir: integrations/hermes
+description: >-
+  On-demand vault retrieval guidance only; separate read-only MCP, Noema engine and local embedding/index setup.
+  Disclosure — Enabling exposes only the noema:vault-retrieval skill with no tools, hooks, network calls, credentials, telemetry or updater; the separately configured read-only Noema MCP sends note text and queries to your local embedding process and returns source excerpts to the conversation model and transcripts, keeps a private index that may retain source text, runs the engine under a configurable memory budget that is not an enforced RAM cap, and is not filesystem containment; removing this guidance does not remove that MCP, engine, models, index or notes.
+maintainer: RuralNative
+tier: community
+category: tools
+requires_hermes: ">=1.0.7"
+version: "1.0.0"
+platforms: [linux]
+readme: true
+onboarding: false
+default: false
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

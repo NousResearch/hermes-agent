@@ -38,6 +38,7 @@ import {
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
+import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { notifyError } from '@/store/notifications'
 import { notifyRemoteOverrideAuthFailure } from '@/store/profile-remote-override'
 import { dismissProfileSwitchFailure, invalidateProfileSwitch, trackProfileSwitch } from '@/store/profile-switch-state'
@@ -541,13 +542,23 @@ function profilePickConnectionId(profile?: string): null | string {
   return null
 }
 
+// The owner a gateway switch in flight is moving to; null while none is.
+let switchingTo: null | { connectionId: null | string; profile: string } = null
+
+/** The profile a new chat nobody picked an owner for belongs to: the one the window is moving to
+ *  while a switch is in flight, else the active one. A clicked chat is painted before its gateway
+ *  switch lands, so the active profile can still be the previous chat's (#170832). */
+export function ambientNewChatProfile(): string {
+  return normalizeProfileKey(switchingTo?.profile ?? $activeGatewayProfile.get())
+}
+
 /**
  * The EXACT owner route the next new chat is created on, or null for the
  * legacy ambient path. An explicit agent route ($newChatRoute) wins; else,
  * whenever a registry source is live, the (connection, profile) pair is
  * derived from the source captured with the profile intent — falling back to
- * the source a profile pick would dial (an uncaptured intent), or to the
- * active source when there is no profile intent at all — so session.create,
+ * the source a profile pick would dial (an uncaptured intent), or, with no
+ * profile intent at all, to the source the window is on or moving to — so session.create,
  * the owner hint, the optimistic row and every later session-scoped RPC name
  * the same registry entry. A legacy profile-only activation yields null.
  */
@@ -567,7 +578,9 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   const connectionId = (
     (intentProfile
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
-      : activeGatewayConnectionId()) ?? ''
+      : switchingTo
+        ? switchingTo.connectionId
+        : activeGatewayConnectionId()) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -576,7 +589,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+    profile: normalizeProfileKey(intentProfile || ambientNewChatProfile())
   }
 }
 
@@ -890,6 +903,7 @@ export async function ensureGatewayProfile(
     return
   }
 
+  switchingTo = { connectionId: null, profile: target }
   $gatewaySwapTarget.set(target)
   gatewaySwitch = (async () => {
     // A Webapp tab routes on its cached served set, which predates a profile
@@ -952,6 +966,7 @@ export async function ensureGatewayProfile(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }
@@ -1070,6 +1085,33 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
   })
 }
 
+/** The gateway activation that put the published agent in front. Every activation moves the epoch
+ *  on as it starts and it never goes back, so any other one (a Retry still dialing, a removed
+ *  connection's fallback) leaves this behind and the next selection takes the full path, which
+ *  supersedes it. */
+let frontActivationEpoch: null | number = null
+
+/** Whether the open foreground socket, the profile pointer and the published descriptor all name
+ *  this agent. Any one of them alone can lag the others (see `ensureGatewayProfile`). */
+function agentIsInFront(connectionId: string, target: string): boolean {
+  const descriptor = $connection.get()
+
+  if (
+    !descriptor ||
+    $gateway.get()?.connectionState !== 'open' ||
+    activeGatewayConnectionId() !== connectionId ||
+    (descriptor.connectionId || (descriptor.mode === 'local' ? 'local' : '')) !== connectionId ||
+    normalizeProfileKey($activeGatewayProfile.get()) !== target
+  ) {
+    return false
+  }
+
+  return (
+    normalizeProfileKey(activeGatewayProfileKey()) === target ||
+    (descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+  )
+}
+
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
@@ -1088,6 +1130,24 @@ export async function ensureGatewayAgent(
 
   profileSelectionRevision += 1
 
+  // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
+  // main for the same descriptor and republished $connection, which redrew every mounted chat.
+  // A caller with a commit hook still gets its serialized section.
+  if (
+    !gatewaySwitch &&
+    !beforeActivate &&
+    $gatewayActivationEpoch.get() === frontActivationEpoch &&
+    agentIsInFront(connection, target)
+  ) {
+    if (!preserveFailureRetry) {
+      dismissProfileSwitchFailure()
+    }
+
+    setComposerSelectionOwner(connection, target)
+
+    return
+  }
+
   // Serialize against any in-flight profile/agent switch (shared mutex). A
   // loop, not a single await: several waiters wake from the same settled
   // switch, and the first to re-acquire starts a new one the rest must also
@@ -1101,6 +1161,7 @@ export async function ensureGatewayAgent(
   }
 
   suppressFailureDismissOnSwap = preserveFailureRetry === true
+  switchingTo = { connectionId: connection, profile: target }
 
   try {
     $gatewaySwapTarget.set(target)
@@ -1129,6 +1190,9 @@ export async function ensureGatewayAgent(
     const activation = signal
       ? ensureGatewayForAgent(connection, target, { signal })
       : ensureGatewayForAgent(connection, target)
+
+    // Both of its routes move the epoch before their first await, so this is this activation's own.
+    const activationEpoch = $gatewayActivationEpoch.get()
 
     const [descriptor, activated] = await Promise.all([resolveConnectionForAgent(connection, target), activation])
 
@@ -1161,6 +1225,7 @@ export async function ensureGatewayAgent(
       // atom wakes forced model reseeds or a picker can persist a selection.
       setComposerSelectionOwner(connection, target)
       $activeGatewayProfile.set(target)
+      frontActivationEpoch = activationEpoch
     })
   })()
 
@@ -1172,6 +1237,7 @@ export async function ensureGatewayAgent(
     await gatewaySwitch
   } finally {
     gatewaySwitch = null
+    switchingTo = null
     $gatewaySwapTarget.set(null)
   }
 }

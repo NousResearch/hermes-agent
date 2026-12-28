@@ -9,7 +9,7 @@ import pytest
 
 from agent.context_compressor import ContextCompressor
 from agent.compaction.stubs import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.compaction.turn.context_compaction import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
 from agent.compaction.stubs import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope

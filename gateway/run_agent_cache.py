@@ -629,6 +629,12 @@ class GatewayAgentCacheMixin:
         _generation_at_interrupt = self._interrupt_running_turn(
             session_key, interrupt_reason=interrupt_reason, invalidation_reason=invalidation_reason,
         )
+        # The blocked worker reads its interrupt only about once a second. Withdraw its prompts before
+        # the stop is acknowledged, or an /approve sent right after /stop still runs the stopped action.
+        from gateway.run_turn_followup_ack import _withdraw_abandoned_prompts
+        with _log_suppressed(logging.WARNING, "Failed to withdraw pending prompts for %s; continuing",
+                             session_key, exc_info=True):
+            _withdraw_abandoned_prompts(session_key, interrupt_reason)
         from gateway.run import _AGENT_PENDING_SENTINEL
         signal_turn_marker_cancel(running_event)
         if running_agent is _AGENT_PENDING_SENTINEL:

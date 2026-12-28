@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 from session_rules.turns import INFLIGHT_TASK_RESTATEMENT, MODEL_ONLY_DISPLAY_METADATA_KEY, _INFLIGHT_TASK_REPLAY_HEADER
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import legacy_copy_filter, not_a_later_copy_sql
 
@@ -369,8 +370,8 @@ def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True,
         return {}
     groups: dict[str, Group] = {}
     hint = f"INDEXED BY {UID_INDEX} " if has_uid_index(conn) else ""
-    for uid, row_id, ts, active in conn.execute(
-            f"SELECT f.message_uid, f.id, f.timestamp, f.active FROM messages AS f {hint}"
+    for uid, row_id, ts, active in fetch_rows(
+            conn, f"SELECT f.message_uid, f.id, f.timestamp, f.active FROM messages AS f {hint}"
             f"WHERE f.session_id = ? AND f.message_uid IN (SELECT value FROM json_each(?)) "
             f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', indexed=indexed, users_only=users_only)}", (session_id, json.dumps(uids))):
         if uid not in groups:

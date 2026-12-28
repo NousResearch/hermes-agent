@@ -46,6 +46,7 @@ import {
   $newChatProfile,
   $profiles,
   type AgentProfileRoute,
+  ambientNewChatProfile,
   ensureGatewayAgent,
   ensureGatewayProfile,
   invalidateNewChatIntent,
@@ -549,7 +550,7 @@ export function useSessionActions({
         // reduce the owner to a bare profile name that later RPCs dial on a
         // different socket than the one that minted the runtime.
         const capturedRoute = resolveNewChatOwnerRoute()
-        const capturedProfile = $newChatProfile.get() || normalizeProfileKey($activeGatewayProfile.get())
+        const capturedProfile = $newChatProfile.get() || ambientNewChatProfile()
         const { params, pendingProject } = await buildSendSessionCreate(
           cwd,
           capturedRoute,
@@ -895,7 +896,7 @@ export function useSessionActions({
         // active profile is still the owner. Unique non-default local roster
         // names stay authoritative; default/remote/duplicate stay unresolved.
         const requestedProfile = normalizeProfileKey(
-          optionProfile || defaultTarget?.profile || $newChatProfile.get() || $activeGatewayProfile.get()
+          optionProfile || defaultTarget?.profile || $newChatProfile.get() || ambientNewChatProfile()
         )
 
         const legacyOwnerProfile =

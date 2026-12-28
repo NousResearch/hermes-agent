@@ -75,7 +75,9 @@ import {
   isStrictAnswerTextExtension,
   lastFoldedResponseText,
   livePlaceOnCommittedPage,
-  replyAfterLastTool
+  pageAccountsForReply,
+  replyAfterLastTool,
+  settledReplyPastTool
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
@@ -727,14 +729,17 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    // Same for a reply whose completion receipt proved persistence: compaction
-    // can re-insert it under a newer id, so absence here is not loss. #117867
-    if (
-      isPendingAssistant &&
-      message.durableComplete === true &&
-      message.rowId !== undefined &&
-      message.rowId <= lastStoredRowId
-    ) {
+    // Same for a reply whose completion receipt proved persistence. #117867 #168519
+    if (isPendingAssistant && pageAccountsForReply(nextMessages, storedRowIds, message)) {
+      continue
+    }
+
+    // The page was read between the turn's last tool result and its answer.
+    const answerPastTool = settledReplyPastTool(nextMessages, message)
+
+    if (answerPastTool) {
+      preserved.push(answerPastTool)
+
       continue
     }
 
@@ -747,12 +752,8 @@ export function preserveLocalPendingTurnMessages(
     const authoritative =
       ordinalMatch && !conflictingTranscriptIdentity(message, ordinalMatch) ? ordinalMatch : undefined
 
-    // A settled stream row (`pending: false` after message.complete) whose reply
-    // the authoritative transcript already carries under its committed id is
-    // stale: ordinal pairing can't see it, because the commit shifted the row
-    // one ordinal earlier, and re-appending it renders the same answer twice
-    // (#70209). Only text-identical rows are dropped — a settled row the backend
-    // has NOT committed yet is the only copy of that reply and must survive.
+    // A commit can move a settled answer one ordinal earlier (#70209).
+    // Drop an exact copy, never a different answer still missing from the page.
     if (
       (isPendingAssistant || isSettledUnpersistedAssistant) &&
       message.pending !== true &&
@@ -1340,6 +1341,8 @@ export function overlayConcurrentMessageChanges(
       message.role === 'assistant' && message.id.startsWith('assistant-stream-') && !baselineById.has(message.id)
   )
 
+  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+
   // message.complete settled this stream row while REST was in flight, and
   // the page already carries the same reply under its committed id (#70209).
   // Only a row the page newly added counts: one already in the baseline is an
@@ -1353,12 +1356,7 @@ export function overlayConcurrentMessageChanges(
     return (
       Boolean(text) &&
       overlaid.some((message, index) => {
-        if (
-          !(index > lastUser) ||
-          message.role !== 'assistant' ||
-          baselineById.has(message.id) ||
-          isLiveTailRow(message)
-        ) {
+        if (index <= lastUser || message.role !== 'assistant' || !committedNewRow(message)) {
           return false
         }
 
@@ -1402,7 +1400,6 @@ export function overlayConcurrentMessageChanges(
     )
   }
 
-  const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
   const claimedBackgroundRows = claimedRowIds(currentMessages)
 
   const representedOnPage = (current: ChatMessage): boolean =>
@@ -1417,17 +1414,19 @@ export function overlayConcurrentMessageChanges(
     // or REST committed the stored background card before message.complete bound rowId.
     (isTurnPrompt(current) && representedByStoredRow(current)) ||
     isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundRows)
-  for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
-    const baseline = baselineById.get(current.id)
-    const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)
 
-    if (!changedSinceBaseline) {
+  for (const live of withoutStoredPluginCards(nextMessages, currentMessages)) {
+    const baseline = baselineById.get(live.id)
+
+    if (baseline && chatMessagesEquivalent(baseline, live)) {
       continue
     }
 
+    const tail = settledReplyPastTool(overlaid, live)
+    const current = tail ?? live
     const nextIndex = nextIndexById.get(current.id)
 
-    if (representedOnPage(current)) {
+    if (!tail && representedOnPage(current)) {
       if (nextIndex !== undefined) {
         dropped.add(current.id)
       }

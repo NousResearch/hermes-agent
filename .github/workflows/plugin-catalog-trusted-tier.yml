@@ -1,9 +1,14 @@
 name: Plugin catalog trusted tier
 
-# Merge gate: a PR that adds a plugin-catalog entry at `tier: official` or `tier: verified`, or
-# moves an entry onto one of those tiers, or newly sets `default: true` (installed in every home),
-# or adds/changes `reviewed_scan_findings` (or moves the pin of an entry carrying it),
-# needs an approval from teknium1 or unsupportedpastels.
+# Merge gate: a PR needs an approval from teknium1 or unsupportedpastels when it
+#   - adds a plugin-catalog entry at `tier: official` or `tier: verified`, or moves one onto them;
+#   - changes the `name`, `repo` or `subdir` of an entry that had one of those tiers;
+#   - sets or changes `default` (installed in every home), or changes `platforms`,
+#     `requires_hermes` or `category` on an entry with `default` on;
+#   - takes a plugin off `removed.yaml`;
+#   - touches a catalog YAML file whose path is not all lower case;
+#   - leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys;
+#   - or changes an entry, a `removed.yaml` or more files than the script can read.
 # scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
 # "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
 # it is posted on EVERY PR into the default branch (success at once when no entry changes tier);

@@ -1050,6 +1050,18 @@ class TestContainerTypeRefusal:
         saved = _yaml.safe_load(_read_config(_isolated_hermes_home))
         assert saved["agent"]["disabled_toolsets"] == ["web"]
 
+    def test_bare_name_for_skills_disabled_list_slot_is_stored_as_one_item_list(
+            self, _isolated_hermes_home):
+        # #177952: skills.disabled is in _SCALAR_AS_ONE_ITEM_LIST_KEYS but had no seeded list
+        # slot, so a fresh profile stored a bare string instead of the documented one-item list.
+        self._write_config(_isolated_hermes_home, {"model": {"default": "m"}})
+
+        set_config_value("skills.disabled", "web")
+
+        import hermes_yaml as _yaml
+        saved = _yaml.safe_load(_read_config(_isolated_hermes_home))
+        assert saved["skills"]["disabled"] == ["web"]
+
 
 class TestProviderSwitchClearsBaseUrl:
     """``config set model.provider X`` must not carry the previous provider's route (#113719,

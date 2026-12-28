@@ -2742,7 +2742,7 @@ def _expected_container_type(key: str, user_config: dict[str, Any]) -> Optional[
     schema_node = cfg_get(DEFAULT_CONFIG, *parts)
     if len(parts) == 1 and isinstance(schema_node, dict):
         schema_node = None
-    existing = _get_nested(user_config, key)
+    existing = "list" if key in _SCALAR_AS_ONE_ITEM_LIST_KEYS else _get_nested(user_config, key)
     for node in (schema_node, _KNOWN_CONTAINER_TYPES.get(key), existing):
         if isinstance(node, dict) or node == "mapping":
             return "mapping"

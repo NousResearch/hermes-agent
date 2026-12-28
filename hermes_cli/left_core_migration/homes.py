@@ -175,14 +175,17 @@ def _home_env(home: Path, name: str, *, process_env: bool) -> str:
 
 def gateway_ran_platform(home: Path, platform: str) -> bool:
     """A gateway serving *home* ran *platform*, by the record every gateway keeps of the platforms it started
-    (``gateway_state.json``: *home*'s own, or the multiplexer's ``<profile>:<platform>`` entry in the root home).
+    (``gateway_state.json``: *home*'s own, or the multiplexer's ``<profile>:<platform>`` entry in the root home,
+    or in *home* itself when its profile launched the multiplexer; the bare names there are the default's).
     It sees what this process cannot: credentials only the gateway service's environment holds. Profile clones
     and backup imports leave the file out, so an entry is this home's own."""
     from gateway.status import profile_platforms_from_multiplexer, read_runtime_status
     from hermes_constants import get_default_hermes_root, profile_name_for_home
-    own = (read_runtime_status(home / "gateway_state.json") or {}).get("platforms") or {}
+    profile = profile_name_for_home(home) or ""
+    own = read_runtime_status(home / "gateway_state.json") or {}
     host = read_runtime_status(get_default_hermes_root(home=home) / "gateway_state.json")
-    return platform in own or platform in profile_platforms_from_multiplexer(host, profile_name_for_home(home) or "")
+    ran = profile_platforms_from_multiplexer(own, profile) if own.get("served_profiles") else own.get("platforms") or {}
+    return platform in ran or platform in profile_platforms_from_multiplexer(host, profile)
 
 
 def plugin_present(plugin: str, home: Path) -> bool:

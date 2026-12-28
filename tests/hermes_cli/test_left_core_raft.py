@@ -127,6 +127,20 @@ def test_credentials_only_the_gateway_service_has(tmp_path, monkeypatch, profile
     assert len(said) == 1 and ("plugins install raft`" in said[0]) is not ran_in_core
 
 
+def test_the_record_of_a_multiplexer_launched_from_a_named_profile_is_read_per_profile(tmp_path):
+    """``hermes -p b gateway run`` keeps the host's record in b's home: ``b:<platform>`` is b's channel there, a
+    bare name is the default profile's."""
+    import json
+    home = tmp_path / ".hermes" / "profiles" / "b"
+    home.mkdir(parents=True)
+    (home / "gateway_state.json").write_text(json.dumps({
+        "served_profiles": ["default", "b"],
+        "platforms": {"b:raft": {"state": "connected"}, "sms": {"state": "connected"}},
+    }), encoding="utf-8")
+    from hermes_cli.left_core_migration.homes import gateway_ran_platform
+    assert [gateway_ran_platform(home, name) for name in ("raft", "sms")] == [True, False]
+
+
 @pytest.mark.parametrize("config", ["_config_version: 66\n", ""], ids=["set-up-after-the-move", "no-config-yaml"])
 def test_a_home_that_never_ran_it_in_core_is_told_the_install_command(tmp_path, config):
     """Labs code is installed only when asked."""

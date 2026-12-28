@@ -10,6 +10,7 @@ import {
   clearSpokenRepliesForTests,
   isLiveTailReplyId,
   markAssistantIdSpoken,
+  releaseUnplayedSpokenReply,
   resolveSpokenReply,
   spokenReplyOf,
   spokenSegmentKey
@@ -104,6 +105,58 @@ describe('resolveSpokenReply', () => {
     expect(resolveSpokenReply('session-a', after)?.id).toBe('42')
     expect(spokenReplyOf('session-b')).toBeNull()
     expect(resolveSpokenReply('session-b', after)).toBeNull()
+  })
+
+  it('learns the durable UID on hydration and follows it across successive compactions', () => {
+    const tail = (id: string) => ({ ...assistant(id), messageUid: 'answer' })
+    const prompts = [user('previous'), assistant('first'), user('latest')]
+    markAssistantIdSpoken('s', [...prompts, assistant('assistant-stream-s')], 'assistant-stream-s')
+    expect(resolveSpokenReply('s', [...prompts, tail('8')])?.messageUid).toBe('answer')
+
+    const marked = spokenReplyOf('s')
+    expect(resolveSpokenReply('s', [user('10'), tail('11')])).toMatchObject({ id: '11', ordinal: 0, turnIndex: 0 })
+    expect(resolveSpokenReply('s', [user('14'), tail('15')])?.id).toBe('15')
+
+    // A failure before playback starts still releases the original attempt.
+    releaseUnplayedSpokenReply('s', marked)
+    expect(spokenReplyOf('s')).toBeNull()
+  })
+
+  it('leaves a new reply in the same slot unspoken and keeps its mark on a late failure', () => {
+    const prompt = { ...user('u'), submissionId: 'send' }
+    markAssistantIdSpoken('s', [prompt, { ...assistant('8'), messageUid: 'old' }], '8')
+    const marked = spokenReplyOf('s')
+    const next = [prompt, { ...assistant('9'), messageUid: 'new' }]
+
+    expect(resolveSpokenReply('s', next)).toBe(marked)
+    markAssistantIdSpoken('s', next, '9')
+    releaseUnplayedSpokenReply('s', marked)
+    expect(spokenReplyOf('s')?.id).toBe('9')
+  })
+
+  it('does not migrate a live reply to a different submission at the same index', () => {
+    const live = assistant('assistant-stream-s')
+    markAssistantIdSpoken('s', [{ ...user('u1'), submissionId: 'first' }, live], live.id)
+    const next = [{ ...user('u2'), submissionId: 'second' }, assistant('9')]
+
+    expect(resolveSpokenReply('s', next)?.id).toBe(live.id)
+  })
+
+  it('follows the last text row of a folded tool bubble, not the progress row', () => {
+    const progress: SessionMessage = {
+      role: 'assistant',
+      id: 1,
+      message_uid: 'progress',
+      content: 'Checking.',
+      tool_calls: [{ id: 'tc', function: { name: 'terminal', arguments: '{}' } }]
+    }
+    const answer: SessionMessage = { role: 'assistant', id: 3, message_uid: 'final', content: 'Done.' }
+    const folded = toChatMessages([progress, { role: 'tool', tool_call_id: 'tc', content: 'ok' }, answer])
+    expect(folded).toHaveLength(1)
+
+    markAssistantIdSpoken('s', folded, folded[0].id)
+    const retained = toChatMessages([{ ...answer, id: 11 }])
+    expect(resolveSpokenReply('s', retained)?.id).toBe(retained[0].id)
   })
 
   it('lets a second turn at the next ordinal stay unspoken', () => {

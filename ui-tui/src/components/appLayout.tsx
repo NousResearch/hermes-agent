@@ -2,6 +2,7 @@
 import '../sdk/apps/index.js'
 
 import { AlternateScreen, Box, NoSelect, ScrollBox, stringWidth, Text } from '@hermes/ink'
+import { isBangCommand } from '@hermes/shared/interpolation'
 import { useStore } from '@nanostores/react'
 import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef } from 'react'
 
@@ -402,7 +403,7 @@ const ComposerPane = memo(function ComposerPane({
   const voicePartial = useStore($voicePartial)
   const T = useT()
   const isBlocked = useStore($isBlocked)
-  const sh = (composer.inputBuf[0] ?? composer.input).startsWith('!')
+  const sh = isBangCommand(composer.inputBuf[0] ?? composer.input)
 
   const promptText = composerPromptText(
     ui.theme.brand.prompt,

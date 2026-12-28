@@ -9,6 +9,7 @@ import builtins
 import copy
 import json
 import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -48,6 +49,12 @@ class TestBangDetection:
     ])
     def test_non_leading_bang_is_not_bang(self, text):
         assert is_bang_command(text) is False
+
+    def test_shared_corpus(self):
+        """The TUI reads the same corpus (ui-tui/src/__tests__/bangCommand.test.tsx)."""
+        corpus = json.loads((Path(__file__).parents[1] / "fixtures/bang_command_corpus.json").read_text(encoding="utf-8"))
+        assert [text for text in corpus["shell"] + corpus["shell_in_cli_only"] if not is_bang_command(text)] == []
+        assert [text for text in corpus["message"] if is_bang_command(text)] == []
 
     @pytest.mark.parametrize("text,expected", [
         ("!ls", "ls"),

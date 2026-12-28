@@ -315,6 +315,7 @@ Start a line with `!` to run it as a shell command instead of sending it to the 
 - **Approvals still apply.** A dangerous command (`rm -rf`, writes to `~/.hermes/config.yaml`, etc.) goes through the same approval prompt the agent's `terminal` tool uses. `!` is a cost/latency shortcut, not a security bypass.
 - **Non-zero exits are shown.** A failing command prints `! exited <code>` after its output.
 - `!` on its own prints a one-line usage reminder.
+- Two or more `!` before text is an ordinary message: `!!! that is wrong, redo it` goes to the agent. `!!` does not repeat the last command.
 
 Shell mode is CLI-only. Gateway platforms (Discord, Telegram, Slack) and cron runs ignore it — those users already have their own shells.
 

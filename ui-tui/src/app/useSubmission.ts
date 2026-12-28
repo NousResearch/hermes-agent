@@ -1,5 +1,5 @@
 import type { ShellExecResponse } from '@hermes/shared/gateway-types'
-import { hasInterpolation, INTERPOLATION_RE } from '@hermes/shared/interpolation'
+import { hasInterpolation, INTERPOLATION_RE, isBangCommand } from '@hermes/shared/interpolation'
 import { looksLikeSlashCommand, parseSlashCommand } from '@hermes/shared/slash'
 import { completionToApplyOnSubmit } from '@hermes/shared/slash-input'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
@@ -253,7 +253,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return send(text, true, item.display, value => value, { destination, queueItem: item, skipDetectDrop: true })
       }
 
-      if (text.startsWith('!')) {
+      if (isBangCommand(text)) {
         return shellExec(text.slice(1).trim(), destination, item)
       }
 
@@ -432,7 +432,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return
       }
 
-      if (full.startsWith('!')) {
+      if (isBangCommand(full)) {
         composerActions.clearIn()
 
         return shellExec(full.slice(1).trim())
@@ -603,7 +603,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
       const full = [...composerState.inputBuf, value].join('\n')
 
-      if (!/^[/!]/.test(full.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+      if (!full.trimStart().startsWith('/') && !isBangCommand(full) && composerRefs.deferRestoreSubmit?.current?.(value)) {
         return
       }
 

@@ -7,6 +7,7 @@
 //    non-empty, non-slash message while it is armed rewinds the session to just before that prompt
 //    and sends the edit (`rewindAndSend`); nothing is cut before that send.
 
+import { isBangCommand } from '@hermes/shared/interpolation'
 import { atom } from 'nanostores'
 
 import { t } from '../i18n/runtime.js'
@@ -81,7 +82,7 @@ export function sendPendingRewind(submission: RewindSubmission, sid: null | stri
 
   const typed = submission.display
 
-  if (pending.sid !== sid || !typed.trim() || /^[/!]/.test(typed.trimStart())) {
+  if (pending.sid !== sid || !typed.trim() || typed.trimStart().startsWith('/') || isBangCommand(typed)) {
     return false
   }
 

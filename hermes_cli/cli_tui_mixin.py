@@ -24,7 +24,7 @@ from hermes_cli.cli_modal_mixin import (
     connection_primary_label,
     connection_render_layout,
 )
-from hermes_cli import prompt_suggestion
+from hermes_cli import bang_shell, prompt_suggestion
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -1396,7 +1396,7 @@ class CLITuiMixin:
         # A bang command is treated like a slash command while the agent is busy: it must never
         # be routed into steer/redirect (injecting `!git status` into the model's context as a
         # prompt). It queues and runs locally once the loop drains.
-        _is_local_dispatch = bool(text) and (_looks_like_slash_command(text) or text.strip().startswith("!"))
+        _is_local_dispatch = bool(text) and (_looks_like_slash_command(text) or bang_shell.is_bang_command(text))
         if self._agent_running and not _is_local_dispatch:
             self._tui_enter_while_busy(text, images, payload)
         else:

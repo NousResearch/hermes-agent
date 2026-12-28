@@ -24,18 +24,23 @@ def is_bang_command(text: Optional[str]) -> bool:
     """True when *text* is a ``!`` shell-mode submission.
 
     Only a leading ``!`` (after surrounding whitespace) counts; ``fix the bug!`` is an ordinary
-    prompt and must reach the agent untouched.
+    prompt and must reach the agent untouched. So is ``!!! that is wrong``: a shell has no history
+    to repeat here, so text after two or more ``!`` is a message. ``isBangCommand``
+    (apps/shared/src/interpolation.ts) is the TUI's rule; there the ``!`` must be the first character.
     """
-    return isinstance(text, str) and text.strip().startswith("!")
+    if not isinstance(text, str):
+        return False
+    line = text.strip()
+    return line == "!!" or (line.startswith("!") and not line.startswith("!!"))
 
 
 def parse_bang_command(text: str) -> str:
     """The shell command inside a bang submission (``""`` when bare).
 
-    ``!  ls -la`` -> ``ls -la``; ``!!`` -> ``!`` — a literal second bang belongs to the user's shell
-    (history expansion), not to Hermes.
+    ``!  ls -la`` -> ``ls -la``. Exactly one bang is stripped, so ``!!`` -> ``!``.
     """
-    return text.strip()[1:].strip() if is_bang_command(text) else ""
+    line = text.strip()
+    return line[1:].strip() if line.startswith("!") else ""
 
 
 def bang_shell_enabled() -> bool:

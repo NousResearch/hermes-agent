@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from agent.i18n import t
+from hermes_cli.bang_shell import is_bang_command
 
 
 _BROWSE_KEYS = ("left", "right", "h", "l", "up", "down", "j", "k", "pageup", "pagedown", "enter", "q", "f")
@@ -285,7 +286,7 @@ class CLIBacktrackMixin:
             self._backtrack_cancel_edit()
             return None
         if (self._agent_running or self._attached_images or _looks_like_slash_command(text)
-                or text.startswith("!")):
+                or is_bang_command(text)):
             self._backtrack_cancel_edit()
             return super()._tui_submit_buffer(event, buf)
         self._backtrack_edit = None

@@ -807,14 +807,7 @@ def _resolve_toolsets(params, config, source, safe_mode, coding_posture=False, b
             _refuse('toolsets', f"not available on this surface: {', '.join(sorted(requested - effective))}")
     if explicit is None and source in {'tui', 'gui'}:
         # Same surface toolsets as the native TUI factory, without its env inference.
-        # The fold-in lands after _get_platform_tools subtracted agent.disabled_toolsets, so
-        # subtract again or `disabled_toolsets: [project]` is a no-op here (#54433).
-        # desktop_ui is the client's own control surface, not a model toolset.
-        from agent.skill_utils import parse_config_string_list
-        from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-        disabled = set(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')))
-        surface = set(CLIENT_SURFACE_TOOLSETS) if source == 'gui' else {'project'}
-        enabled |= surface - (disabled - {'desktop_ui'})
+        enabled |= client_surface_toolsets(config, desktop=source == 'gui')
     if safe_mode:
         # Plugin toolsets are user customizations; the safe worker never imports them.
         from tools.toolsets import _get_plugin_toolset_keys
@@ -1309,61 +1302,43 @@ def _valid_client_env(value, kind: type = str):
         kind is str or all(isinstance(item, str) for item in v)) for k, v in env.items())
 
 
-def turn_surface_toolsets(toolsets, policy, surface=None, config=None):
-    """*toolsets* with the client-surface toolsets of the committed turn *surface* (#174473).
+def client_surface_toolsets(config, *, desktop):
+    """The toolsets the CLIENT answering a session brings: the Desktop's, else a terminal's.
 
-    The creation fold in ``_resolve_toolsets`` reads the session's SOURCE: a session started in the
-    TUI keeps ``source='tui'`` when the Desktop app continues it, so the desktop turn never gets
-    ``desktop_ui``/``catalog``.  The reply surface the turn was admitted with names the interface
-    answering THIS turn (``gateway/session_surface.py`` ``surface_v1``): a Desktop client surface
-    folds in ``CLIENT_SURFACE_TOOLSETS``, a terminal surface leaves ``project`` only (desktop ->
-    TUI drops the desktop tools; the tool pin names them inert, ``agent/surface_switch.py``).  An
-    explicit toolset pick stays as picked, under ``_resolve_toolsets``'s own rule.
-
-    *config* is the turn's resolved config (``policy.config()``); a following session's
-    ``agent.disabled_toolsets`` is a profile setting read from it, not from the frozen
-    ``policy.config_json``, so the fold drops what the profile disables now.  Without *config*
-    the frozen policy's own config is read.
-    """
-    if not surface:
-        return toolsets
-    from gateway.session_surface import DESKTOP_CLIENT_SURFACES
-    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
-    try:
-        request = json.loads(policy.request_json)
-    except (AttributeError, TypeError, ValueError):
-        return toolsets
-    if not isinstance(request, dict) or 'toolsets' in request or getattr(policy, 'editor_mcp_json', None) is not None:
-        return toolsets
-    platform = getattr(policy, 'platform', None)
-    created = set(CLIENT_SURFACE_TOOLSETS) if platform == 'desktop' else {'project'} if platform == 'tui' else set()
-    wanted = set(CLIENT_SURFACE_TOOLSETS) if surface in DESKTOP_CLIENT_SURFACES else {'project'} if surface == 'tui' else set()
-    if wanted == created:
-        return toolsets
+    The fold-in lands after ``_get_platform_tools`` subtracted ``agent.disabled_toolsets``, so they are
+    subtracted again here or ``disabled_toolsets: [project]`` is a no-op (#54433). ``desktop_ui`` is the
+    client's own control surface, not a model toolset."""
     from agent.skill_utils import parse_config_string_list
-    if config is None:
-        try:
-            config = json.loads(policy.config_json)
-        except (AttributeError, TypeError, ValueError):
-            config = None
-    agent = config.get('agent') if isinstance(config, dict) else None
-    disabled = set(parse_config_string_list((agent if isinstance(agent, dict) else {}).get('disabled_toolsets')))
-    fold = lambda names: names - (disabled - {'desktop_ui'})
-    kept = set(toolsets) - fold(created)
-    kept |= fold(wanted)
-    return sorted(kept)
+    from tools.toolsets import CLIENT_SURFACE_TOOLSETS
+    disabled = set(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')))
+    return (set(CLIENT_SURFACE_TOOLSETS) if desktop else {'project'}) - (disabled - {'desktop_ui'})
+
+
+def turn_surface_toolsets(toolsets, policy, config):
+    """*toolsets*, plus the Desktop's own when the Desktop app answers this turn of a terminal chat (#174473).
+
+    A chat keeps the source it was created with, so the creation fold in ``_resolve_toolsets`` never sees
+    the app that continues it. Add only: no surface takes a tool away, and the saved tool pin keeps the
+    request prefix as it was (``agent/tool_snapshot.py``). An explicit toolset pick stays as picked."""
+    from gateway.session_surface import desktop_answers_turn
+    if (policy.source not in {'cli', 'tui', 'oneshot', 'tool'} or not desktop_answers_turn()
+            or 'toolsets' in json.loads(policy.request_json)):
+        return toolsets
+    return sorted({*toolsets, *client_surface_toolsets(config, desktop=True)})
 
 
 def policy_turn_toolsets(authority, policy, config, session_id):
-    """A local turn's toolsets: the policy's current set with the committed turn surface's client
-    toolsets (``turn_surface_toolsets``), plus ``onboarding`` for an onboarding chat
+    """A local turn's toolsets: the policy's current set, plus the Desktop's when it answers this turn
+    (``turn_surface_toolsets``) and ``onboarding`` for an onboarding chat
     (``agent.onboarding_session.onboarding_chat_toolsets``)."""
     from agent.onboarding_session import onboarding_chat_toolsets
     from gateway.session_persistence import authority_persistence
-    from gateway.session_surface import committed_turn_surface
-    store = authority_persistence(authority) if authority is not None else None
-    toolsets = turn_surface_toolsets(list(policy.current_toolsets(config)), policy, committed_turn_surface(), config)
-    return onboarding_chat_toolsets(toolsets, store, session_id, persistence=store)
+    toolsets = list(policy.current_toolsets(config))
+    if authority is None:  # a managed worker: the Desktop's window bridges live in the gateway process
+        return onboarding_chat_toolsets(toolsets, None, session_id, persistence=None)
+    store = authority_persistence(authority)
+    return onboarding_chat_toolsets(turn_surface_toolsets(toolsets, policy, config), store, session_id,
+                                    persistence=store)
 
 
 def local_desktop_turn(runner, source, scope):

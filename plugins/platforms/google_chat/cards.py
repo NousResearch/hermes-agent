@@ -62,7 +62,8 @@ def format_message(content: str) -> str:
     text = _INVISIBLE_RE.sub("", text)
     # Collapse double spaces left over from stripped chars.
     text = re.sub(r"  +", " ", text)
-    for key, value in placeholders.items():
+    # Newest first: a link label or heading can hold the placeholder of code or bold stashed before it.
+    for key, value in reversed(placeholders.items()):
         text = text.replace(key, value)
     return text
 

@@ -12,8 +12,9 @@ type FieldEntry = [string, ConfigFieldSchema]
 
 /** Settings almost nobody changes that a settings page drew unfolded on a default install. The
  *  redesign draws one only while it differs from the shipped default, or a link or Show asked for it; search
- *  always lists them. Voice provider tuning is not here: it already shows only for the chosen
- *  provider. Safety switches are not here either: a page must show that one is on. */
+ *  always lists them. Voice tuning is not here: text-to-speech shows only the chosen
+ *  provider's, and the live engines fold theirs into a row each. Safety switches are not here either: a page
+ *  must show that one is on. */
 export const RARE_FIELDS: ReadonlySet<string> = new Set([
   'agent.tool_use_enforcement',
   'browser.auto_local_for_private_urls',
@@ -32,11 +33,7 @@ export const RARE_FIELDS: ReadonlySet<string> = new Set([
   'tool_output.max_line_length',
   'tool_output.max_lines',
   'toolsets',
-  'updates.non_interactive_local_changes',
-  'voice.elevenlabs_live.instructions',
-  'voice.gemini_live.instructions',
-  'voice.gemini_live.turn_detection',
-  'voice.grok_live.instructions'
+  'updates.non_interactive_local_changes'
 ])
 
 /** Subpages that draw rows which are not config fields, so they are never left empty. */

@@ -48,6 +48,7 @@ export type ChatActions = Pick<
   | 'onRestoreToMessage'
   | 'onRetryResume'
   | 'onSteer'
+  | 'onStartVoiceChat'
   | 'onSteerHidden'
   | 'onSubmit'
   | 'onThreadMessagesChange'

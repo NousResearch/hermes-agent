@@ -50,6 +50,10 @@ hermes update --set-channel stable   # 恢复为仅正式版本
 
 想在拉取前确认是否有更新？运行 `hermes update --check` — 它会与所选渠道的目标（默认最新 stable 版本，main 渠道为 `origin/main`）比较。不修改任何文件，不重启 gateway。适合在以"是否有更新"为条件的脚本和 cron 任务中使用。
 
+### 无人值守更新：`--yes`
+
+`hermes update --yes`（或 `-y`）在运行过程中不会停下来等待任何提示，适合脚本和 cron 任务。它会应用配置迁移（跳过 API key 的输入；之后运行 `hermes config migrate` 补填），跳过 fork 上游提示且不添加远程仓库，并像非交互式更新一样处理本地源码改动：由 `updates.non_interactive_local_changes` 决定恢复还是丢弃这些改动。
+
 ### 完整更新前备份：`--backup`
 
 对于高价值智能体（生产环境 gateway、团队共享安装），可选择在拉取前对 `HERMES_HOME`（配置、认证、会话、技能、配对数据）进行完整备份：
@@ -93,6 +97,8 @@ $ hermes update
 ```
 
 关闭列出的进程后重试。如果你确定并发进程不会造成干扰（极少见 — 通常仅在杀毒软件 shim 被误判时有用），可传入 `--force` 跳过检查。此时更新程序仍会以指数退避方式重试 `.exe` 重命名操作，对于顽固的文件锁，会通过 `MoveFileEx(MOVEFILE_DELAY_UNTIL_REBOOT)` 将替换操作安排在下次重启时执行，以确保更新能够完成。
+
+要准确查看哪些进程占用了安装的 Python 环境，运行 `hermes update --list-venv-holders`。它不做任何修改：以 JSON 列表形式打印更新会因之拒绝运行的进程，每项为 `{pid, exe, argv, kind}`（`kind` 为 `gateway`、表示桌面后端的 `backend`、`hermes:<subcommand>` 或 `python`）；环境空闲时退出码为 `0`，存在占用进程时为 `3`。计划任务可以只停止这些进程后重试。在 Linux 和 macOS 上该列表始终为空。
 
 预期输出如下：
 

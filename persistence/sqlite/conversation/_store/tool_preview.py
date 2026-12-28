@@ -17,6 +17,7 @@ from persistence.conversation.messages import (
     TOOL_PREVIEW_ENVELOPE_FAMILIES,
     WHOLE_CARD_TOOL_NAMES,
 )
+from persistence.sqlite._state.packed_rows import fetch_rows
 
 def _sql_in_list(names: Sequence[str], *, named_prefix: Optional[str] = None) -> tuple[str, dict[str, Any] | list[Any]]:
     if named_prefix is not None:
@@ -219,8 +220,8 @@ def fetch_rows_by_ids_with_preview(
         placeholders = ", ".join("?" for _ in chunk)
         selected.update({
             row["id"]: row
-            for row in conn.execute(
-                f"SELECT {cols_sql} FROM messages WHERE id IN ({placeholders})",
+            for row in fetch_rows(
+                conn, f"SELECT {cols_sql} FROM messages WHERE id IN ({placeholders})",
                 [*preview_params, *chunk],
             )
         })
@@ -256,7 +257,7 @@ def read_plain_rows_with_preview(
     if limit is not None or offset:
         sql += " LIMIT ? OFFSET ?"
         params.extend([-1 if limit is None else limit, offset])
-    return conn.execute(sql, params).fetchall()
+    return fetch_rows(conn, sql, params)
 
 
 def get_display_message(
@@ -272,7 +273,7 @@ def get_display_message(
 
     if not session_id or type(message_id) is not int or message_id <= 0:
         return None
-    session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    session_ids = _resume_lineage_ids(holder, session_id, display=True) if include_ancestors else [session_id]
     if not session_ids:
         return None
     placeholders = ", ".join("?" for _ in session_ids)

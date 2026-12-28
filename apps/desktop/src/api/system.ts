@@ -13,6 +13,9 @@ import type {
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
   MemoryStatusResponse,
+  PendingMemoryApproveResponse,
+  PendingMemoryDiscardResponse,
+  PendingMemoryResponse,
   UpdateActiveWorkResponse
 } from '@/types/hermes'
 
@@ -107,6 +110,66 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   return hermesApi<MemoryStatusResponse>({
     ...capabilityScoped(profile),
     path: '/api/memory'
+  })
+}
+
+function pendingMemoryApi<T>(
+  profile: ProfileScope | undefined,
+  request: { body?: unknown; method?: 'GET' | 'POST'; path: string }
+): Promise<T> {
+  if (profile && typeof profile === 'object') {
+    // Explicit OwnerScope (including frozen untagged `{ connectionId: null, profile }`):
+    // route via `hermesApiAs` so an untagged half never inherits a newly switched ambient connection.
+    return hermesApiAs<T>(
+      {
+        connectionId: (profile.connectionId ?? '').trim() || null,
+        profile: (profile.profile ?? '').trim() || null
+      },
+      {
+        ...(profile.authHost ? { authHost: true as const } : {}),
+        priority: 'foreground',
+        ...request
+      }
+    )
+  }
+
+  return hermesApi<T>({
+    ...capabilityScoped(profile),
+    ...request
+  })
+}
+
+export function getPendingMemoryWrites(profile?: ProfileScope): Promise<PendingMemoryResponse> {
+  return pendingMemoryApi<PendingMemoryResponse>(profile, {
+    path: '/api/memory/pending'
+  })
+}
+
+/** `pendingId` is an 8-hex record id or `all`; `ids` narrows an `all` batch to
+ *  the exact records the user reviewed. */
+export function approvePendingMemoryWrite(
+  pendingId: string,
+  profile?: ProfileScope,
+  ids?: string[]
+): Promise<PendingMemoryApproveResponse> {
+  return pendingMemoryApi<PendingMemoryApproveResponse>(profile, {
+    body: ids ? { ids } : {},
+    method: 'POST',
+    path: `/api/memory/pending/${encodeURIComponent(pendingId)}/approve`
+  })
+}
+
+/** `pendingId` is an 8-hex record id or `all`; `ids` narrows an `all` batch to
+ *  the exact records the user reviewed. */
+export function discardPendingMemoryWrite(
+  pendingId: string,
+  profile?: ProfileScope,
+  ids?: string[]
+): Promise<PendingMemoryDiscardResponse> {
+  return pendingMemoryApi<PendingMemoryDiscardResponse>(profile, {
+    body: ids ? { ids } : {},
+    method: 'POST',
+    path: `/api/memory/pending/${encodeURIComponent(pendingId)}/discard`
   })
 }
 
@@ -209,9 +272,19 @@ export function cancelHermesUpdate(
 
 /** Query the connected backend's own update state. In remote mode this is the
  *  authoritative source for the backend's behind-count + "what's changed",
- *  distinct from the Electron client clone's git state. */
-export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise<BackendUpdateCheckResponse> {
-  const request = { path: `/api/hermes/update/check${force ? '?force=true' : ''}` }
+ *  distinct from the Electron client clone's git state. `passive` asks only an
+ *  already-warm backend (main never dials, bootstraps or spawns for it);
+ *  `timeoutMs` bounds the request for a caller the user is waiting on. */
+export function checkHermesUpdate(
+  force = false,
+  owner?: ResolvedOwner,
+  { passive, timeoutMs }: { passive?: boolean; timeoutMs?: number } = {}
+): Promise<BackendUpdateCheckResponse> {
+  const request = {
+    path: `/api/hermes/update/check${force ? '?force=true' : ''}`,
+    ...(passive ? { passive: true } : {}),
+    ...(timeoutMs ? { timeoutMs } : {})
+  }
 
   return owner
     ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
@@ -301,14 +374,18 @@ export const AUDIO_TTS_LEASE_REQUEST_TIMEOUT_MS = 180_000
  * (`active: true`) or release it once no surface needs it (`active: false`).
  * `lease` names the toggle — `desktop:read-aloud`, `desktop:conversation`.
  */
-export function setTtsLease(lease: string, active: boolean): Promise<AudioTtsLeaseResponse> {
-  return hermesApi<AudioTtsLeaseResponse>({
-    ...profileScoped(),
+/** `owner`: the agent whose engine the lease warms (a call's pinned agent); omitted, the active route. */
+export function setTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<AudioTtsLeaseResponse> {
+  const request = {
     path: '/api/audio/tts-lease',
     method: 'POST',
     body: { active, lease },
     timeoutMs: AUDIO_TTS_LEASE_REQUEST_TIMEOUT_MS
-  })
+  }
+
+  return owner
+    ? hermesApiAs<AudioTtsLeaseResponse>(owner, request)
+    : hermesApi<AudioTtsLeaseResponse>({ ...profileScoped(), ...request })
 }
 
 // Same cold-start class as TTS: acquiring a lease pre-loads the local STT

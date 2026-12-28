@@ -147,14 +147,14 @@ def test_skill_safety_rule_survives_prune_only_and_salvage_rewrites():
         COMPRESSED_SUMMARY_METADATA_KEY, SKILL_PRUNED_MARKER_PREFIX, ContextCompressor, _SUMMARY_END_MARKER,
         _skill_pruned_marker, salvage_grown_transcript,
     )
-    from agent.context_compressor_tail import SKILL_SAFETY_RULE
+    from agent.compaction.attempt import SKILL_SAFETY_RULE
 
     def texts(messages):
         return "\n".join(str(m.get("content") or "") for m in messages)
 
     # Prune-only: no handoff exists, so the row the prune turns into a marker carries the rule itself.
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-        c = ContextCompressor(model="test", quiet_mode=True, threshold_percent=0.5, protect_first_n=2,
+        c = ContextCompressor(model="test", quiet_mode=True, threshold_percent=0.5, protect_first_n=0,
                               protect_last_n=4, proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000)
     calls = [("skill_view", '{"name":"pdf"}', "P" * 9000)] + [("terminal", '{"cmd":"ls"}', ch * 9000) for ch in "AB"]
     calls += [("terminal", '{"cmd":"ls"}', "ok")] * 5

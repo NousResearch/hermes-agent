@@ -15,7 +15,9 @@ import { notifyError } from '@/store/notifications'
 import {
   $reviewCommitDefault,
   $reviewCommitMsgBusy,
+  $reviewFallbackMode,
   $reviewFiles,
+  $reviewIsRepo,
   $reviewScope,
   $reviewScopeTarget,
   $reviewShipBusy,
@@ -38,6 +40,8 @@ export function ReviewShipBar() {
   const c = t.statusStack.coding
   const files = useStore($reviewFiles)
   const scope = useStore($reviewScope)
+  const isRepo = useStore($reviewIsRepo)
+  const fallbackMode = useStore($reviewFallbackMode)
   const ship = useStore($reviewShipInfo)
   const scopeTarget = useStore($reviewScopeTarget)
   const busy = useStore($reviewShipBusy)
@@ -49,6 +53,21 @@ export function ReviewShipBar() {
   const hasFiles = files.length > 0
   const canCommit = hasFiles && message.trim().length > 0 && !busy
   const canGenerate = hasFiles && !generating && !busy
+
+  if (fallbackMode) {
+    return (
+      <div
+        className="shrink-0 px-2 pb-1.5 text-center text-[0.64rem] text-(--ui-text-tertiary)"
+        data-suppress-pane-reveal-side=""
+      >
+        {c.readOnlyTurnDiff}
+      </div>
+    )
+  }
+
+  if (!isRepo) {
+    return null
+  }
 
   // Commit / push / PR operate on the working tree, so they only make sense for
   // the uncommitted scope — the branch / last-turn scopes are read-only views.

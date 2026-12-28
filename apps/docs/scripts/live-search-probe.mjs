@@ -1,16 +1,3 @@
-// API leg of the live docs search monitor, factored out of
-// scripts/check-live-search.mjs so behaviour can be tested against real
-// local HTTP fixtures (tests/live-search-monitor.test.mjs). The browser
-// modal leg stays in the CLI and is exercised against the real deployed site.
-//
-// The deployed site serves the Algolia search config at
-// ${DOCS_URL}/search-config.json, and index hits carry canonical site URLs.
-// A probe at another origin (a preview) still validates those hits: only
-// canonical URLs under the docs base path are remapped to the probed origin
-// — exactly what the modal's transformItems does in
-// src/components/doc-search.tsx — and everything else is a defect in the
-// index, not something to paper over.
-
 import { DOCS_BASE_PATH, LEGACY_SITE_URL, SITE_URL } from '../src/lib/urls.ts';
 
 // Terms that must always match many pages; one per major area of the docs.
@@ -93,7 +80,7 @@ export async function readDeployedConfig(docsUrl) {
     const reason =
       block ??
       (res.status === 404
-        ? 'HTTP 404 — the deployed export does not serve search-config.json, so the search modal cannot run; check the export step and redeploy'
+        ? 'HTTP 404: missing search-config.json'
         : `HTTP ${res.status}`);
     return { error: `docs search config ${url} is not reachable for visitors: ${reason}` };
   }
@@ -105,19 +92,14 @@ export async function readDeployedConfig(docsUrl) {
   };
 }
 
-// Where a hit URL opens when the probe runs: canonical docs URLs resolve at
-// the probed origin (a preview serves the same pages at its own origin/base
-// path), exactly like the modal's transformItems. Anything else is rejected —
-// remapping an unrelated URL would only turn an index defect into a confusing
-// "does not open" failure.
+// Fumadocs indexes root-relative paths. Open those on the deployment being checked.
 export function hitProbeUrl(hitUrl, docsUrl) {
   let url;
   try {
-    url = new URL(hitUrl);
+    url = new URL(hitUrl, SITE_URL);
   } catch {
     return { rejected: 'is not a valid URL' };
   }
-  // Records crawled before the host cutover still carry the old host, which redirects here.
   if (url.origin !== SITE_URL && url.origin !== LEGACY_SITE_URL) {
     return { rejected: `points off-site (${url.origin}); index records must use ${SITE_URL}` };
   }
@@ -127,9 +109,8 @@ export function hitProbeUrl(hitUrl, docsUrl) {
   return { probeUrl: new URL(url.pathname + url.search + url.hash, docsUrl).href };
 }
 
-// Query Algolia with the credentials the site is serving. Every hit must be a
-// canonical docs URL; the first hit of each query is returned (remapped to the
-// probed origin) for checkHitPagesOpen to open. The answer must carry exactly
+// Query Algolia with the credentials the site is serving. The first hit of each query (remapped to the
+// probed origin) goes to checkHitPagesOpen. The answer must carry exactly
 // one well-formed result page per query: an empty, truncated or malformed
 // response is a broken search path, not a passing check.
 export async function checkAlgolia({ appId, apiKey, indexName }, { docsUrl, algoliaBase }) {

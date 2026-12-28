@@ -81,6 +81,10 @@ jobs:
           test-environment: 'true'
           prune-python-cache: true
 
+      - name: Verify the Python SDK in the staged Agent package
+        if: matrix.slice == 1
+        run: '"$HERMES_PYTHON" -IB scripts/ci/check_plugin_sdk_package.py'
+
       - name: Check SQLite runs WAL
         # Hermes picks DELETE journal mode on a SQLite with the WAL-reset
         # bug. If the PM-pinned interpreter links one, every WAL test silently

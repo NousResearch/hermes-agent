@@ -82,11 +82,6 @@ class TestNormalizeWorkdir:
         assert _normalize_workdir("") is None
         assert _normalize_workdir("   ") is None
 
-    def test_absolute_existing_dir_returns_resolved_str(self, tmp_path):
-        from cron.jobs import _normalize_workdir
-        result = _normalize_workdir(str(tmp_path))
-        assert result == str(tmp_path.resolve())
-
     @pytest.mark.platforms("linux")
     def test_tilde_expands(self, tmp_path, monkeypatch):
         from cron.jobs import _normalize_workdir

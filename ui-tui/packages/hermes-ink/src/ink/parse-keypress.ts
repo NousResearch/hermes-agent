@@ -278,7 +278,8 @@ export const INITIAL_STATE: KeyParseState = {
 // any read inside the window makes it paste content. Once a read carried a
 // pasted line break, a read ending in CR is the tail of that paste and stays
 // content until input has been quiet for this long, however many reads the
-// paste spans. Mirrors hermes_cli/cli_enter_burst.py.
+// paste spans; a read that is only a CR is held there too, since a paste can be
+// split on either side of a line break. Mirrors hermes_cli/cli_enter_burst.py.
 export const BURST_END_QUIET_MS = 250
 
 interface TextBurst {
@@ -312,6 +313,12 @@ function parseTextToken(text: string, burst: TextBurst, tailOfRead: boolean, now
     burst.pendingReturn = true
 
     return parseTextKeypresses(body)
+  }
+
+  if (tailOfRead && text === '\r' && now - burst.pasteBurstAt < BURST_END_QUIET_MS) {
+    burst.pendingReturn = true
+
+    return []
   }
 
   if (text.length > 1 && /[\r\n]/.test(text)) {

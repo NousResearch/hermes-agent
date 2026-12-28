@@ -184,6 +184,26 @@ describe('host.state turn flags', () => {
     expect(host.state.awaitingResponse.get()).toBe(false)
   })
 
+  it('notifies busyBySession subscribers only when a busy flag flips, not per streamed delta', () => {
+    const state = { ...createClientSessionState('stored-stream'), busy: true }
+    publishSessionState('rt-stream', state)
+
+    const seen: Array<Record<string, boolean>> = []
+    const stop = host.state.busyBySession.listen(map => void seen.push(map))
+
+    // A streaming turn republishes the session state per message delta.
+    for (let i = 0; i < 25; i += 1) {
+      publishSessionState('rt-stream', { ...state, awaitingResponse: i % 2 === 0 })
+    }
+
+    expect(seen).toHaveLength(0)
+
+    publishSessionState('rt-stream', { ...state, busy: false })
+    stop()
+
+    expect(seen).toEqual([{ 'rt-stream': false }])
+  })
+
   it('does not pick up a background session', () => {
     setActiveSessionId('rt-focus')
     publishSessionState('rt-focus', createClientSessionState('stored-focus'))
@@ -282,6 +302,29 @@ describe('host.connections', () => {
     expect(Array.isArray(connections)).toBe(true)
     expect(connections.map(entry => entry.id)).toEqual(['local', 'homelab'])
     expect(connections[1]).toMatchObject({ kind: 'remote', label: 'Homelab', url: 'https://homelab.example' })
+  })
+
+  it('leaves a tool-only SSH machine out of the plugin connection list', async () => {
+    stubBridge(async () => ({
+      connections: [
+        connection('local', 'This Mac'),
+        {
+          agentExec: true,
+          agentToolsOnly: true,
+          host: 'hass.lan',
+          id: 'hass',
+          kind: 'ssh',
+          label: 'Hass',
+          tokenPreview: null,
+          tokenSet: false
+        }
+      ],
+      primary: 'local',
+      secureTokenStorage: true,
+      version: 2
+    }))
+
+    expect((await host.connections()).map(entry => entry.id)).toEqual(['local'])
   })
 
   it('folds the envelope-level primary id down onto the row that owns it', async () => {
@@ -506,5 +549,25 @@ describe('host.openWorkspace approval scope', () => {
     }
 
     expect(paneData('scope-probe')).toBeUndefined()
+  })
+})
+
+describe('host.openWorkspace plugin caption frame', () => {
+  it('wraps headerVeto workspaces in a data-plugin-page frame and leaves tabbed workspaces unwrapped', () => {
+    const closeVeto = host.openWorkspace('veto-probe', { headerVeto: true, render: () => 'veto-body' })
+    const closeTabbed = host.openWorkspace('tabbed-probe', { render: () => 'tabbed-body' })
+
+    try {
+      const vetoPane = registry.getArea('panes').find(pane => pane.id === 'plugin-workspace:veto-probe')
+      const tabbedPane = registry.getArea('panes').find(pane => pane.id === 'plugin-workspace:tabbed-probe')
+      const vetoTree = vetoPane?.render?.() as { props?: { 'data-plugin-page'?: string; children?: { props?: { children?: unknown } } } }
+
+      expect(vetoTree?.props?.['data-plugin-page']).toBe('')
+      expect(vetoTree?.props?.children?.props?.children).toBe('veto-body')
+      expect(tabbedPane?.render?.()).toBe('tabbed-body')
+    } finally {
+      closeVeto()
+      closeTabbed()
+    }
   })
 })

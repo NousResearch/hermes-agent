@@ -70,25 +70,6 @@ function activityDetail(args: Record<string, unknown> | undefined): string {
   return ''
 }
 
-const VOICE_ASIDE_OPENING = '[The user just said this out loud while you work on the task: "'
-
-/** What the running turn is told when the user speaks to chained Voice Chat mid-task: answer
- *  briefly, keep working. */
-export function voiceAsideNote(transcript: string): string {
-  return (
-    `${VOICE_ASIDE_OPENING}${transcript.replace(/\s+/g, ' ').trim()}". ` +
-    'It will be heard, not read: answer it in one short spoken sentence at the start of your next ' +
-    'reply text (a status question gets your progress so far), then continue the task. Do not restart it.]'
-  )
-}
-
-/** A user row that is an aside note: one the turn could not take any more (it was already
- *  finishing), so the gateway ran it as its own follow-up turn. It continues the voice turn that
- *  was running; it does not start a new one. */
-export function isVoiceAsideNote(text: string): boolean {
-  return text.trimStart().startsWith(VOICE_ASIDE_OPENING)
-}
-
 const COMMENTARY_MAX_CHARS = 200
 
 // Steps are counted as "taken", never "finished": a voice read "finished 9 steps" as a part of the
@@ -130,8 +111,9 @@ export function voiceProgressNote(progress: VoiceTurnProgress): null | string {
 const GIST_MAX_CHARS = 220
 
 /** The quiet note a live voice gets once the task is over, so a later "how far along are you?" is
- *  answered "That's done: …" instead of from the last progress note. `result` is what was said. */
-export function voiceFinishedNote(result: null | string): string {
+ *  answered "That's done: …" instead of from the last progress note. `result` is what was (or, with
+ *  `said` false, is about to be) said: a status question can land as the result arrives. */
+export function voiceFinishedNote(result: null | string, said = true): string {
   const clean = result?.replace(/\s+/g, ' ').trim() ?? ''
 
   if (!clean) {
@@ -140,9 +122,12 @@ export function voiceFinishedNote(result: null | string): string {
 
   const first = clean.split(/(?<=[.!?])\s+/)[0] ?? clean
   const gist = first.length > GIST_MAX_CHARS ? `${first.slice(0, GIST_MAX_CHARS).trimEnd()}…` : first
+  const state = said
+    ? 'the task is finished and its result was already said to the user'
+    : 'the task is done and its result is about to be said to the user'
 
   return (
-    `${NOTE_LABEL} the task is finished and its result was already said to the user: "${gist}" ` +
+    `${NOTE_LABEL} ${state}: "${gist}" ` +
     'If asked how it is going, say it is done and repeat that briefly; it is not still in progress.'
   )
 }

@@ -48,8 +48,7 @@ import {
 } from '@/store/session'
 import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
-import { activateConnectionSkins } from '@/themes/backend-sync'
+import { isPeerInstanceWindow, isRestartedWindow, windowProfileOverride } from '@/store/windows'
 
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
 
@@ -128,10 +127,8 @@ const $activeConnectionProfile = computed(
 // request scope (setApiRequestConnection) moved, so the refetches land on the
 // backend the tags now name. `listen` (not `subscribe`) skips the mount-time
 // fire, and the computed dedupes equal ids, so this only runs on a real switch.
-$activeConnectionId.listen(id => {
+$activeConnectionId.listen(() => {
   invalidateProfileScopedQueries()
-  // Same-named custom skins on two gateways: the picked one paints its own palettes.
-  activateConnectionSkins(id)
   // The star map is a scan of one backend's skills and memory; same-named
   // profiles on two gateways are different graphs.
   resetStarmapGraph()
@@ -159,8 +156,19 @@ $activeConnectionProfile.subscribe(({ connectionId, descriptorProfile, profile, 
   $lastProfileByConnection.set({ ...$lastProfileByConnection.get(), [connectionId]: profile })
 })
 
+/** The fresh-draft request count at window start, the new-chat twin of
+ *  LAUNCH_USER_SESSION_OPEN: `$freshSessionRequest` is `atom(0)` and only user
+ *  input bumps it, so a window starts at 0. A launch restore compares against
+ *  this, not the value it reads once boot reaches the registry: a New chat
+ *  started (and sent) in that gap would otherwise become the baseline, and the
+ *  restore would replace that live chat with a blank draft on the launch
+ *  source. A constant, not a load-time read, so modules that mock
+ *  `@/store/profile` without that atom still import this one. */
+let launchFreshSessionRequest = 0
+
 /** @internal Reset module-owned preferences and switch coordination for tests. */
 export function _resetConnectionsForTests(): void {
+  launchFreshSessionRequest = $freshSessionRequest.get()
   $lastProfileByConnection.set({})
   pendingTarget = null
   restoreAttempted = false
@@ -506,13 +514,15 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * active workspace.
  */
 function hasExplicitStartupTarget(): boolean {
-  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || browserDraftOwnerFromHash())
+  return Boolean(
+    isPeerInstanceWindow() || isRestartedWindow() || windowProfileOverride() || browserDraftOwnerFromHash()
+  )
 }
 
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
-  const freshSessionRequest = $freshSessionRequest.get()
-  // Counted from window start, not from here: a chat can be opened before boot
-  // reaches the registry.
+  // Both counted from window start, not from here: a chat can be opened or
+  // started before boot reaches the registry.
+  const freshSessionRequest = launchFreshSessionRequest
   const userOpenSince = LAUNCH_USER_SESSION_OPEN
   void window.hermesDesktop?.profile?.importConnections?.($lastProfileByConnection.get())?.catch(() => undefined)
 

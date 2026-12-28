@@ -10,6 +10,7 @@ import json
 import threading
 
 from agent import credential_pool as cp
+from agent.credential_pool.entries import _TERMINAL_AUTH_REASONS
 from agent.credential_pool import CredentialPool, PooledCredential
 
 _KEY = "sk-ant-api03-" + "Zq7Wm2Xr9Lk4Pv8Ty3Nb6Hc1Jd5Fg0Se" * 2
@@ -67,7 +68,7 @@ def test_string_error_body_reason_is_redacted_on_disk(tmp_path, monkeypatch):
 
 
 def test_terminal_reason_codes_survive_redaction():
-    for code in cp._TERMINAL_AUTH_REASONS:
+    for code in _TERMINAL_AUTH_REASONS:
         normalized = cp._normalize_error_context({"reason": code})
         assert normalized["reason"] == code
         assert CredentialPool._is_terminal_auth_failure(None, 401, normalized)

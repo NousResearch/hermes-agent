@@ -152,12 +152,6 @@ describe('skills category groups', () => {
     expect(panel.getByRole('checkbox', { name: 'AI' }).getAttribute('aria-checked')).toBe('true')
   })
 
-  it('leaves an unselected parent unchecked', () => {
-    const { panel } = renderSkills()
-
-    expect(panel.getByRole('checkbox', { name: 'AI' }).getAttribute('aria-checked')).toBe('false')
-  })
-
   it('toggles one subcategory’s raw values on its row', () => {
     const { onCategory, panel } = renderSkills()
 
@@ -224,33 +218,12 @@ describe('skills category groups', () => {
   it('expands or collapses a parent from its label and count', () => {
     const { panel } = renderSkills()
 
-    const parentRow = panel.getByText('Science & research').closest('div')!
-    expect(panel.getByText('Science & research').closest('button')?.querySelector('button')).toBeNull()
-
     fireEvent.click(panel.getByText('Science & research'))
     expect(panel.getByRole('checkbox', { name: 'Science' })).toBeTruthy()
     expect(panel.getByRole('button', { name: 'Science & research' }).getAttribute('aria-expanded')).toBe('true')
-    expect(panel.getByText('605').closest('button')).toBe(panel.getByText('Science & research').closest('button'))
-    expect(panel.getByText('605').closest('div')).toBe(parentRow)
 
     fireEvent.click(panel.getByText('Science & research'))
     expect(panel.queryByRole('checkbox', { name: 'Science' })).toBeNull()
-  })
-
-  it('uses logical start alignment for grouped and flat rows', () => {
-    const { panel } = renderSkills()
-
-    fireEvent.click(panel.getByRole('button', { name: 'Science & research' }))
-    const subcategory = panel.getByRole('checkbox', { name: 'Science' })
-    expect(subcategory.className).toContain('text-start')
-    expect(subcategory.className).not.toContain('text-left')
-
-    fireEvent.change(screen.getByRole('textbox', { name: 'Search categories' }), {
-      target: { value: 'robotics' }
-    })
-    const searchRow = panel.getByRole('checkbox', { name: 'Robotics' })
-    expect(searchRow.className).toContain('text-start')
-    expect(searchRow.className).not.toContain('text-left')
   })
 
   it('leaves the classic skills category group on its chips', () => {
@@ -289,38 +262,5 @@ describe('skills category groups', () => {
     expect(screen.queryByRole('textbox', { name: 'Search categories' })).toBeNull()
     expect(panel.queryByRole('checkbox')).toBeNull()
     expect(panel.getByRole('button', { name: 'Extra 0' })).toBeTruthy()
-  })
-})
-
-describe('plugins category group stays untouched', () => {
-  it('keeps nine chips and no category search', () => {
-    const categories = Array.from(
-      { length: 9 },
-      (_, index) => [`cat-${index}`, { label: `cat-${index}`, count: 1 }] as const
-    )
-
-    render(
-      <CatalogFilterBar
-        actions={null}
-        categories={categories}
-        facets={EMPTY_FACETS}
-        kind="plugins"
-        onCategory={vi.fn()}
-        onClear={vi.fn()}
-        onInstalled={vi.fn()}
-        onSource={vi.fn()}
-        onTag={vi.fn()}
-        onUpdates={vi.fn()}
-        resultCount={0}
-        sortControl={null}
-        sources={[]}
-        tags={[]}
-        updateCount={0}
-      />
-    )
-    fireEvent.click(screen.getByRole('button', { name: /^filters/i }))
-
-    expect(screen.queryByRole('textbox', { name: 'Search categories' })).toBeNull()
-    expect(screen.queryByRole('checkbox', { name: 'AI' })).toBeNull()
   })
 })

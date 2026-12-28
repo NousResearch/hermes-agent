@@ -5,6 +5,7 @@ publish; ``release.py publish`` refuses without ``--accept-waived`` and the sequ
 autopublishes such an attempt. Only an infrastructure red reruns, once.
 """
 import json
+import subprocess
 
 import pytest
 
@@ -30,7 +31,10 @@ PYTEST_LOG = """2026-12-08T09:40:00.0000000Z ============ test session starts ==
 
 def _row(name: str, step: str = "Run e2e tests", job_id: int = 1, conclusion: str = "failure") -> dict:
     return {"name": name, "conclusion": conclusion, "id": job_id, "html_url": f"https://example.test/job/{job_id}",
-            "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": conclusion}]}
+            "steps": [{"name": "Set up job", "conclusion": "success",
+                       "started_at": "2026-12-08T09:39:00Z", "completed_at": "2026-12-08T09:40:00Z"},
+                      {"name": step, "conclusion": conclusion,
+                       "started_at": "2026-12-08T09:40:00Z", "completed_at": "2026-12-08T09:41:02Z"}]}
 
 
 def test_the_excerpt_starts_at_the_first_failing_assertion_and_drops_timestamps():
@@ -47,8 +51,8 @@ def test_the_excerpt_starts_at_the_first_failing_assertion_and_drops_timestamps(
     ("Run ./.github/actions/setup-pm", "", True),
     ("Set up job", "", True),
     ("", "", True),  # no step failed: the runner was lost
-    ("Stage macOS packages and feed inputs to R2", "TimeoutError: [Errno 60] Operation timed out", True),
-    ("Fetch one exact downloadable artifact", "curl: (7) Failed to connect to releases.astral.sh", True),
+    ("Stage macOS packages and feed inputs to R2", "2026-12-08T09:41:02.1739980Z TimeoutError: Operation timed out", True),
+    ("Fetch one exact downloadable artifact", "2026-12-08T09:41:00Z curl: (7) Failed to connect to releases.astral.sh", True),
     ("Build and package", "error TS2304: Cannot find name 'x'", False),
     ("Run e2e tests", PYTEST_LOG, False),
 ])
@@ -57,12 +61,125 @@ def test_infra_is_a_red_that_never_reached_its_work_or_one_the_network_explains(
     assert failure_report.infra(row, log) is infra
 
 
+def test_only_network_errors_in_the_failed_build_step_can_trigger_a_rerun():
+    row = _row(BUILD, "Build and package")
+    row["steps"].append({"name": "Post Restore cache", "conclusion": "success",
+                         "started_at": "2026-12-08T09:41:02Z", "completed_at": "2026-12-08T09:41:05Z"})
+
+    def reruns(log):
+        return infra_red([row], lambda _: log)
+
+    # Setup recovered in the second the build started. The build itself printed nothing.
+    assert not reruns("2026-12-08T09:40:00.050Z Warning: 502 Bad Gateway while restoring cache\n")
+    assert not reruns("2026-12-08T09:39:59Z ECONNRESET\n2026-12-08T09:41:03Z ETIMEDOUT\n")
+    assert not reruns("Failed to connect to the cache\n")
+    exit_line = "2026-12-08T09:41:02.190Z ##[error]Process completed with exit code 1.\n"
+    post = "2026-12-08T09:41:02.300Z Warning: 503 Service Unavailable\n"
+    assert not reruns(exit_line + post)
+    assert not reruns(post)
+    later_exit = "2026-12-08T09:41:02.800Z ##[error]Process completed with exit code 1.\n"
+    assert not reruns("2026-12-08T09:41:01Z ##[error]Invalid configuration\n" + post + later_exit)
+    assert not reruns("2026-12-08T09:41:02.100Z ##[error]Invalid configuration\n" + post + later_exit)
+    assert not reruns("2026-12-08T09:41:02.210Z Post job cleanup.\n" + post + later_exit)
+    # The staging timeout and runner exit can both precede cleanup in that same second.
+    assert reruns("2026-12-08T09:41:02.1739980Z TimeoutError: Operation timed out\n" + exit_line)
+    assert reruns("2026-12-08T09:41:02.100Z ##[error]502 Bad Gateway\n")
+    row["steps"][1]["completed_at"] = None
+    assert not reruns("2026-12-08T09:41:01Z Operation timed out\n")
+
+
+def test_shared_start_error_blocks_shared_end_rerun(monkeypatch):
+    def bounded_row(prev_end="2026-12-08T09:40:00Z", end="2026-12-08T09:41:02Z",
+                    next_start="2026-12-08T09:41:02Z"):
+        row = _row(BUILD, "Build and package")
+        row["steps"][0]["completed_at"] = prev_end
+        row["steps"][1]["completed_at"] = end
+        row["steps"].append({"name": "Post Restore cache", "conclusion": "success",
+                             "started_at": next_start, "completed_at": "2026-12-08T09:41:05Z"})
+        return row
+
+    row = bounded_row()
+    shared_end = ("2026-12-08T09:41:02.300Z Warning: 503 Service Unavailable\n"
+                  "2026-12-08T09:41:02.800Z ##[error]Process completed with exit code 1.\n")
+    # Any ##[error] in the shared start second (including a process-exit marker or network error)
+    # never triggers a rerun itself and suppresses trusting a shared-end warning + exit.
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]Invalid configuration\n" + shared_end)
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]Invalid configuration\n"
+                                          "2026-12-08T09:41:02.100Z ##[error]502 Bad Gateway\n")
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]Process completed with exit code 1.\n"
+                                          + shared_end)
+    assert not infra_red([row], lambda _: "2026-12-08T09:40:00.800Z ##[error]502 Bad Gateway\n" + shared_end)
+    # ANSI-coloured shared-start ##[error] is stripped by fetch_log before classification.
+    coloured = "2026-12-08T09:40:00.800Z \x1b[31m##[error]Invalid configuration\x1b[0m\n" + shared_end
+    monkeypatch.setattr(failure_report.subprocess, "run",
+                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, coloured, ""))
+    assert not infra_red([row], lambda job_id: failure_report.fetch_log("example/project", job_id, sleep=lambda _: None))
+    # Strictly earlier (second < start) ##[error] belongs to the preceding step, not this one.
+    unshared_prev = bounded_row(prev_end="2026-12-08T09:39:59Z")
+    assert infra_red([unshared_prev], lambda _: "2026-12-08T09:39:59.900Z ##[error]Invalid configuration\n" + shared_end)
+    # A non-error warning in the shared start second leaves later network evidence intact.
+    start_warn = "2026-12-08T09:40:00.050Z Warning: 502 Bad Gateway while restoring cache\n"
+    assert infra_red([row], lambda _: start_warn + "2026-12-08T09:41:01Z TimeoutError: Operation timed out\n")
+    assert infra_red([row], lambda _: start_warn + shared_end)
+    # A failed step sharing the same single second with both neighbours stays conservative.
+    same_second = bounded_row(end="2026-12-08T09:40:00Z", next_start="2026-12-08T09:40:00Z")
+    assert not infra_red([same_second], lambda _: "2026-12-08T09:40:00.100Z ##[error]502 Bad Gateway\n")
+    # A multi-second step with no earlier lines still stops at a following step's Run header.
+    assert not infra_red([row], lambda _: "2026-12-08T09:41:02.010Z ##[group]Run actions/cache@v4\n" + shared_end)
+    # A sub-second step starting after the previous step skips only its own opening Run header.
+    fast_row = bounded_row(prev_end="2026-12-08T09:39:59Z", end="2026-12-08T09:40:00Z",
+                           next_start="2026-12-08T09:40:00Z")
+    fast_head = ("2026-12-08T09:40:00.010Z ##[group]Run python scripts/stage.py\n"
+                 "2026-12-08T09:40:00.011Z shell: /usr/bin/bash -e {0}\n"
+                 "2026-12-08T09:40:00.012Z ##[endgroup]\n")
+    fast_fail = ("2026-12-08T09:40:00.100Z TimeoutError: Operation timed out\n"
+                 "2026-12-08T09:40:00.150Z ##[error]Process completed with exit code 1.\n")
+    assert infra_red([fast_row], lambda _: fast_head + fast_fail + "2026-12-08T09:40:00.200Z Post job cleanup.\n")
+    assert not infra_red([fast_row], lambda _: fast_head + "2026-12-08T09:40:00.050Z ##[group]Run ./next.sh\n"
+                                               + fast_fail)
+    assert not infra_red([fast_row], lambda _: "2026-12-08T09:40:00.005Z error TS2304\n"
+                                               "2026-12-08T09:40:00.050Z ##[group]Run ./next.sh\n" + fast_fail)
+    assert not infra_red([fast_row], lambda _: "2026-12-08T09:40:00.010Z Post job cleanup.\n" + fast_fail)
+    # Echoed script source inside the opening Run group is ignored until ##[endgroup].
+    echo_head = ("2026-12-08T09:40:00.010Z ##[group]Run if true; then\n"
+                 "2026-12-08T09:40:00.011Z   echo \"::error::Operation timed out: waiting\"\n"
+                 "2026-12-08T09:40:00.012Z ##[endgroup]\n")
+    fast_exit = "2026-12-08T09:40:00.150Z ##[error]Process completed with exit code 1.\n"
+    assert not infra_red([fast_row], lambda _: echo_head + fast_exit)
+    assert infra_red([fast_row], lambda _: echo_head + fast_fail)
+    # Unclosed opening Run group stops immediately at cleanup or a second Run header.
+    unclosed = "2026-12-08T09:40:00.010Z ##[group]Run python scripts/stage.py\n"
+    assert not infra_red([fast_row], lambda _: unclosed + fast_fail)
+    assert not infra_red([fast_row], lambda _: unclosed + "2026-12-08T09:40:00.020Z Post job cleanup.\n"
+                                               "2026-12-08T09:40:00.021Z ##[endgroup]\n" + fast_fail)
+    assert not infra_red([fast_row], lambda _: unclosed + "2026-12-08T09:40:00.020Z ##[group]Run ./next.sh\n"
+                                               "2026-12-08T09:40:00.021Z ##[endgroup]\n" + fast_fail)
+    # A literal ##[error] inside the echoed Run group neither triggers nor suppresses a real timeout after it.
+    err_head = ("2026-12-08T09:40:00.010Z ##[group]Run cat <<'EOF'\n"
+                "2026-12-08T09:40:00.011Z ##[error]Operation timed out\n"
+                "2026-12-08T09:40:00.012Z ##[endgroup]\n")
+    assert not infra_red([fast_row], lambda _: err_head + fast_exit)
+    assert infra_red([fast_row], lambda _: err_head + fast_fail)
+
+
+def test_passing_check_output_that_spans_the_setup_boundary_is_not_infra():
+    row = _row(BUILD, "Build and package")
+    log = ("2026-12-08T09:40:00.500Z ##[group]PASS tests-js :: check (1.0s)\n"
+           "2026-12-08T09:40:01Z stderr | simulated ECONNRESET\n"
+           "2026-12-08T09:40:02Z ##[endgroup]\n"
+           "2026-12-08T09:41:01Z ##[error]Invalid configuration\n")
+    failure, = failure_report.collect([row], {BUILD: BLOCK}, read_log=lambda _: log)
+    assert not failure.infra
+    assert "Invalid configuration" in failure.excerpt
+    assert failure_report.infra(row, log + "2026-12-08T09:41:02Z fatal: Connection reset by peer\n")
+
+
 def test_only_a_blocking_infra_red_reruns_and_auto_waived_legs_never_do():
     reads = []
 
     def read(job_id):
         reads.append(job_id)
-        return {2: "error TS2304", 3: "Failed to connect to releases.astral.sh"}.get(job_id, "")
+        return {2: "error TS2304", 3: "2026-12-08T09:41:00Z Failed to connect to releases.astral.sh"}.get(job_id, "")
 
     gate = {"name": "Stable release is green", "conclusion": "failure", "id": 9, "steps": []}
     # Only a red test leg: nothing blocks, nothing reruns, and its log is not read for this.
@@ -79,7 +196,7 @@ def test_only_a_blocking_infra_red_reruns_and_auto_waived_legs_never_do():
 def test_relabelling_a_verdict_changes_only_the_report_text(monkeypatch):
     """The rerun decision and the blocked banner read the policy verdict, never its label."""
     rows = [_row(BUILD, "Stage packages", 3), _row(LEG, job_id=1)]
-    read = {3: "Failed to connect to releases.astral.sh"}.get
+    read = {3: "2026-12-08T09:41:00Z Failed to connect to releases.astral.sh"}.get
     monkeypatch.setattr(failure_report, "LABELS", {**failure_report.LABELS, waiver.Verdict.BLOCKING: "Hard stop",
                                                    waiver.Verdict.AUTO_LEG: "BLOCKING-looking leg"})
     assert infra_red(rows, lambda job_id: read(job_id, ""))
@@ -100,6 +217,22 @@ def test_a_blocked_run_never_reads_green_and_lost_coverage_is_reported():
     assert "COVERAGE LOST** in install-e2e: no leg passed for windows" in text
     assert failure_report.document(failures, run_id=1, run_attempt=1, claim_tag="c", auto=[LEG], blocking={},
                                    lost={"install-e2e": ["windows"]})["coverageLost"] == {"install-e2e": ["windows"]}
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_coloured_job_log_reaches_the_classifier_as_plain_text(monkeypatch, legacy):
+    def gh(argv, **kwargs):
+        if legacy and "--allow-escape-sequences" in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "unknown flag: --allow-escape-sequences")
+        if not legacy and "--allow-escape-sequences" not in argv:
+            return subprocess.CompletedProcess(argv, 1, "", "the response contains terminal escape sequences")
+        coloured = "2026-12-08T09:41:01Z \x1b[31mTimeoutError: Operation timed out\x1b[0m\n"
+        return subprocess.CompletedProcess(argv, 0, coloured, "")
+
+    monkeypatch.setattr(failure_report.subprocess, "run", gh)
+    log = failure_report.fetch_log("example/project", 7, sleep=lambda _: None)
+    assert failure_report.infra(_row(BUILD, "Stage packages"), log)
+    assert failure_report.excerpt(log) == "TimeoutError: Operation timed out"
 
 
 def test_a_slow_log_service_leaves_an_empty_excerpt_instead_of_holding_the_gate(monkeypatch):

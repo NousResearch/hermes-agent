@@ -3,14 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { buttonVariants } from 'fumadocs-ui/components/ui/button';
-import config from '../../public/search-config.json';
-import {
-  algoliaSearch,
-  resultBreadcrumb,
-  resultTitle,
-  transformResultUrl,
-  type SearchHit,
-} from '@/lib/search';
+import { fumadocsSearch } from '@/lib/search-client';
 import { splitLocalePath, type Locale } from '@/lib/urls';
 
 interface SearchCopy {
@@ -69,7 +62,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
   const [inputValue, setInputValue] = useState(qParam);
   const [status, setStatus] = useState<Status>(qParam ? 'loading' : 'idle');
-  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [hits, setHits] = useState<Awaited<ReturnType<typeof fumadocsSearch.page>>['hits']>([]);
   const [nbHits, setNbHits] = useState(0);
   const [page, setPage] = useState(0);
   const [nbPages, setNbPages] = useState(1);
@@ -116,7 +109,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
     }
     const controller = new AbortController();
     setStatus('loading');
-    algoliaSearch(config, query, locale, { signal: controller.signal })
+    fumadocsSearch.page(query, locale, 0)
       .then((result) => {
         if (controller.signal.aborted) return;
         setHits(result.hits);
@@ -145,7 +138,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
     setAppending(true);
     setAppendError(false);
     try {
-      const result = await algoliaSearch(config, query, locale, { page: nextPage, signal: controller.signal });
+      const result = await fumadocsSearch.page(query, locale, nextPage);
       if (controller.signal.aborted) return;
       setHits((current) => [...current, ...result.hits]);
       setPage(result.page);
@@ -171,7 +164,7 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
   return (
     <div className="mt-6">
-      <form onSubmit={submit} role="search">
+      <form onSubmit={submit} role="search" data-search-provider="fumadocs">
         <div className="flex flex-col gap-2 sm:flex-row">
           <label htmlFor="docs-search-input" className="sr-only">
             {copy.label}
@@ -216,31 +209,15 @@ export function SearchPage({ locale }: { locale: Locale }) {
 
       {hits.length > 0 && (
         <ul className={`mt-4 space-y-2 ${status === 'loading' ? 'opacity-60' : ''}`}>
-          {hits.map((hit) => {
-            const href = transformResultUrl(hit.url);
-            if (href === null) return null;
-            const title = resultTitle(hit);
-            const breadcrumb = resultBreadcrumb(hit);
+          {hits.map(({ id, href, title, breadcrumb }) => {
             return (
-              <li key={hit.objectID ?? hit.url}>
+              <li key={id}>
                 <a
                   href={href}
                   className="block rounded-lg border border-fd-border p-4 transition-colors hover:bg-fd-accent hover:transition-none"
                 >
-                  {breadcrumb.length > 0 && (
-                    <span className="block text-xs text-fd-muted-foreground">{breadcrumb.join(' › ')}</span>
-                  )}
-                  <span className="block font-medium text-fd-foreground">
-                    {title.map((segment, index) =>
-                      segment.marked ? (
-                        <mark key={index} className="bg-transparent font-semibold text-fd-primary">
-                          {segment.text}
-                        </mark>
-                      ) : (
-                        <span key={index}>{segment.text}</span>
-                      ),
-                    )}
-                  </span>
+                  {breadcrumb && <span className="block text-xs text-fd-muted-foreground">{breadcrumb}</span>}
+                  <span className="block font-medium text-fd-foreground">{title}</span>
                   <span className="mt-1 block truncate text-sm text-fd-muted-foreground">{resultPath(href)}</span>
                 </a>
               </li>

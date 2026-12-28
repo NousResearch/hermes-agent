@@ -13,12 +13,15 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
+from hermes_cli._subprocess_compat import agent_job_prefix
 import pm
+from pm.user_facing import copies as terminal_tool_dirs
 from terminal_backends.environment import env_uses_host_filesystem
 from terminal_backends.local import (
     _IS_WINDOWS,
@@ -27,6 +30,7 @@ from terminal_backends.local import (
     _msys_to_windows_path,
 )
 from tools import context as tool_interrupt
+from agent.redaction.cut import CONTEXT_CHARS, Hide, seal
 from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
 
 if TYPE_CHECKING:
@@ -143,9 +147,16 @@ def _bundled_rg() -> Optional[str]:
     """Hermes's pinned ripgrep, forward-slashed for the shell transports, or None."""
     try:
         installed = pm.installed_package("ripgrep")
+        binary = installed.binary if installed is not None else None
+        if binary is not None:
+            # An absolute path bypasses the terminal PATH. Apply the same MSIX
+            # directory swap so the external bash can launch our pinned rg.
+            dirs = terminal_tool_dirs([str(binary.parent)])
+            if not dirs:
+                return None
+            binary = Path(dirs[0]) / binary.name
     except (OSError, RuntimeError, ValueError):
         return None
-    binary = installed.binary if installed is not None else None
     return str(binary).replace("\\", "/") if binary is not None and binary.is_file() else None
 
 
@@ -411,6 +422,21 @@ def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
 
 
 _REGEX_NEWLINE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\n")
+# Patterns rg refused under --crlf: they name the CR themselves (``bar\\r$``, ``\\x{0D}``, ``[\\r]``,
+# the old workaround for CRLF files), which rg forbids in that mode. Bounded: cleared when full.
+_CRLF_REFUSED_PATTERNS: set[str] = set()
+
+
+def _rg_crlf_flag(pattern: str) -> str:
+    """``--crlf`` so ``$`` also matches before ``\\r\\n``: without it a Windows-line-ending file
+    misses every end-anchored match (``foo$``, ``^$``). A pattern rg refused under it keeps the
+    default flags (see ``_is_crlf_refusal``)."""
+    return "" if pattern in _CRLF_REFUSED_PATTERNS else "--crlf"
+
+
+def _is_crlf_refusal(error: Optional[str]) -> bool:
+    """rg's refusal of a pattern that matches a CR while ``--crlf`` is on."""
+    return bool(error) and 'literal "\\r" is not allowed' in error
 
 
 def _pattern_has_regex_newline(pattern: str) -> bool:
@@ -453,11 +479,28 @@ _PREVIEW_CHARS = 500
 _MATCH_WINDOW_ROWS = 20
 
 
-def _match_window(segment: str, half: int, span: int) -> Optional[str]:
+@dataclass
+class PreviewMatch(SearchMatch):
+    """A match whose *content* is part of its line, with the line's text next to the cuts."""
+    before: str = field(default="", repr=False, compare=False)
+    after: str = field(default="", repr=False, compare=False)
+    dots: tuple[str, str] = field(default=("", ""), repr=False, compare=False)  # what marks the cuts in *content*
+
+    def seal(self, hide: Hide) -> None:
+        """Leave out the part of a secret a cut of *content* went through."""
+        if self.before or self.after:
+            lead, end = self.dots
+            shown = self.content[len(lead):len(self.content) - len(end)]
+            # Hidden before the dots go back on: "...", put right after a value, reads as already shortened.
+            self.content = lead + hide(seal(self.before, shown, self.after, hide)) + end
+
+
+def _match_window(segment: str, half: int, span: int) -> Optional[tuple[str, tuple[str, str], str, str]]:
     """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
     window's bytes in base64, starting ``span`` bytes before the match unless the file starts
     sooner): the matched line only, ``half`` characters either side of the match start, partial
-    UTF-8 characters at the cut edges dropped. None for an incomplete reply, a line short enough
+    UTF-8 characters at the cut edges dropped; with the marks of its cuts and the window's text
+    before and after it. None for an incomplete reply, a line short enough
     that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
     rel, _, b64 = segment.strip().partition("\n")
     try:
@@ -471,10 +514,12 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
     before = pre[line_start:].decode("utf-8", "ignore")
     after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
     whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
-    if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
+    near = 4 * half  # room for `half` characters of 4-byte UTF-8
+    if b"\0" in pre[line_start:][-near:] + (post if line_end < 0 else post[:line_end])[:near] or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
         return None
     lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
-    return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
+    kept = 2 * half - min(len(before), half)
+    return lead + before[-half:] + after[:kept] + "...", (lead, "..."), before[:-half], after[kept:]
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
@@ -539,21 +584,23 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             counts=dict(list(counts.items())[offset:]), total_count=sum(counts.values()),
             truncated=len(lines) > offset + limit or bool(limit_reason), limit_reason=limit_reason,
             warning=warning, **skip)
-    matches = []
+    matches: list[SearchMatch] = []
     for line in lines:
         if line == "--":
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
-            matches.append(SearchMatch(
+            matches.append(PreviewMatch(
                 path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
+                after=m.group(4)[_PREVIEW_CHARS:_PREVIEW_CHARS + CONTEXT_CHARS],
             ))
             continue
         # Context lines only when requested, to avoid false positives on dashy paths.
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS]))
+                matches.append(PreviewMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS],
+                                           after=parsed[2][_PREVIEW_CHARS:_PREVIEW_CHARS + CONTEXT_CHARS]))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -685,7 +732,7 @@ class Searcher:
             return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
         try:
             proc = subprocess.Popen(
-                args, cwd=cwd, env=_make_run_env(self.shell.env.env), stdin=subprocess.DEVNULL,
+                [*agent_job_prefix(program=args[0]), *args], cwd=cwd, env=_make_run_env(self.shell.env.env), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE if merge_stderr else subprocess.DEVNULL,
                 # detached-spawn: ok — awaited rg under a deadline; the group is killed on timeout or interrupt
                 start_new_session=True)
@@ -769,10 +816,14 @@ class Searcher:
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
  lane cannot express (the multi-root ``cd`` prefix); ``shell_prefix`` is shell-only."""
         if native_ok and self.shell.native_read_enabled():
-            return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
-        stderr = "" if merge_stderr else " 2>/dev/null"
-        return self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
-                          timeout=timeout)
+            result = self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
+        else:
+            stderr = "" if merge_stderr else " 2>/dev/null"
+            result = self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+                                    timeout=timeout)
+        if "--crlf" in words and result.stdout:  # --crlf also ends rg's own rows (paths, counts, "--") in \r\n
+            result.stdout = result.stdout.replace("\r\n", "\n")
+        return result
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -998,7 +1049,7 @@ class Searcher:
                 glob_expr_probe = f"{glob_expr} {self._search_prune_glob_args()}"
             else:
                 glob_expr_probe = glob_expr
-            probe_words = [rg, flags, "--count-matches", glob_expr_probe,
+            probe_words = [rg, flags, _rg_crlf_flag(pattern), "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
             probe = self._run_rg_bounded(probe_words, 50, timeout=30)
             total, per_file = 0, []
@@ -1024,6 +1075,7 @@ class Searcher:
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
+                 _rg_crlf_flag(pattern),
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
         bound = 1000
@@ -1474,6 +1526,8 @@ class Searcher:
         multiline = _pattern_has_regex_newline(pattern)
         if multiline:
             cmd_parts.append("--multiline")
+        if crlf := _rg_crlf_flag(pattern):
+            cmd_parts.append(crlf)
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
         cmd_parts.extend(self._rg_exclusion_globs(path))
@@ -1490,6 +1544,12 @@ class Searcher:
             "so the regex can match across line boundaries."
         ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        if "--crlf" in cmd_parts and _is_crlf_refusal(result.error):
+            if len(_CRLF_REFUSED_PATTERNS) >= 256:
+                _CRLF_REFUSED_PATTERNS.clear()
+            _CRLF_REFUSED_PATTERNS.add(pattern)  # the probes below then build the same command
+            cmd_parts.remove("--crlf")
+            result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
             self._window_long_matches(result, pattern, rg_executable)
         return result
@@ -1507,20 +1567,20 @@ class Searcher:
         if not long_rows:
             return
         half = (_PREVIEW_CHARS - 6) // 2
-        span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
+        span = CONTEXT_CHARS  # bytes on each side: what is not shown tells whether a cut goes through a secret
         rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
         reads = []
         for m in long_rows:
             path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
             reads.append(
-                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({rg} -n -o -b -E none --max-columns 64 {_rg_crlf_flag(pattern)} -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self.shell.fenced_read(*reads)
         for m, out in zip(long_rows, segments or ()):
             window = _match_window(out, half, span)
-            if window:
-                m.content = window
+            if window and isinstance(m, PreviewMatch):
+                m.content, m.dots, m.before, m.after = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

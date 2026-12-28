@@ -268,8 +268,8 @@ services.hermes-agent.settings = {
       compression = {
         enabled = true;
         threshold = 0.85;
-        summary_model = "google/gemini-3-flash-preview";
       };
+      auxiliary.compression.model = "google/gemini-3-flash-preview";
       memory = { memory_enabled = true; user_profile_enabled = true; };
       display = { compact = false; personality = "kawaii"; };
       agent = { max_turns = 60; verbose = false; };

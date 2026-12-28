@@ -28,6 +28,7 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
     from hermes_constants import get_hermes_home, set_hermes_home_override
     import cron.scheduler as sched
     import gateway.outbound.send as smt
+    from gateway.session_context import get_session_env, scoped_current_session_id
 
     default_home = tmp_path / "default"
     sec_home = tmp_path / "profiles" / "ops"
@@ -41,6 +42,7 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
     seen = {}
 
     async def fake_send(platform, pconfig, chat_id, message, **kwargs):
+        seen["session"] = get_session_env("HERMES_SESSION_ID")
         seen["home"] = str(get_hermes_home())
         seen["token"] = get_secret("TELEGRAM_BOT_TOKEN", None)
         return {"success": True, "message_id": "1"}
@@ -51,7 +53,8 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
         # Emulate the multiplex ticker's per-profile scope on the caller.
         set_hermes_home_override(str(sec_home))
         set_secret_scope({"TELEGRAM_BOT_TOKEN": "OPS-TOKEN"})
-        return sched._deliver_result(job, "hello", adapters={}, loop=None)
+        with scoped_current_session_id("asking"):
+            return sched._deliver_result(job, "hello", adapters={}, loop=None)
 
     try:
         with patch.object(smt, "_send_to_platform", fake_send):
@@ -60,6 +63,7 @@ def test_standalone_fallback_pool_keeps_profile_scope(tmp_path, monkeypatch):
         set_multiplex_active(False)
 
     assert err is None, err
+    assert seen["session"] == ""
     assert seen["home"] == str(sec_home.resolve())
     assert seen["token"] == "OPS-TOKEN"
 

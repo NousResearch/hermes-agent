@@ -1,0 +1,45 @@
+name: canvas-lms
+title: Canvas LMS
+repo: https://github.com/LilKurisuu/hermes-canvas-lms
+sha: "a44cc7de368236c7fbf527883c5ca481429a2185"
+description: "Student tools for Canvas LMS: deadlines, submissions, grades, announcements, courses and inbox, with six inline cards. Disclosure — Uses your personal access token to read grades, inbox and course data from the Canvas site you configure. Saves course names and card snapshots locally. The agent can send Canvas messages as you using a draft code it receives itself; the code does not verify your consent. Unattended runs cannot send. Enable Read-only to disable sending."
+maintainer: LilKurisuu
+tier: community
+category: tools
+requires_hermes: ">=1.0.4"
+version: "1.2.1"
+docs_url: https://github.com/LilKurisuu/hermes-canvas-lms#readme
+screenshots:
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-due-light.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-grades-dark.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-past_grades-light.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-inbox-dark.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-announcements-light.png
+  - https://raw.githubusercontent.com/LilKurisuu/hermes-canvas-lms/a44cc7de368236c7fbf527883c5ca481429a2185/docs/card-course-dark.png
+capabilities:
+  provides_tools:
+    - canvas_profile
+    - canvas_courses
+    - canvas_assignments
+    - canvas_due_soon
+    - canvas_planner
+    - canvas_calendar
+    - canvas_todo
+    - canvas_grades
+    - canvas_recent_grades
+    - canvas_past_grades
+    - canvas_announcements
+    - canvas_modules
+    - canvas_pages
+    - canvas_files
+    - canvas_inbox
+    - canvas_conversation
+    - canvas_unread_count
+    - canvas_activity
+    - canvas_search_recipients
+    - canvas_card
+    - canvas_send_message
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CANVAS_API_TOKEN

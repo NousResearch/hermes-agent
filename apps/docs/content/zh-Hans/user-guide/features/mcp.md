@@ -492,7 +492,10 @@ mcp_servers:
       max_tool_rounds: 5       # sampling 循环中的最大工具调用轮数（默认：5）
       allowed_models: []       # 服务器可请求的模型名称白名单（空 = 不限）
       log_level: "info"        # 审计日志级别：debug、info 或 warning（默认：info）
+      expose_client_tools: false  # 是否允许在 sampling 请求中使用工具（默认：false）
 ```
+
+sampling 与 sampling 中的工具调用是两个独立开关。`enabled: true` 时，Hermes 会响应纯文本的 sampling 请求。只有设置 `expose_client_tools: true` 后，Hermes 才会告知服务器可以在 sampling 请求中附带工具定义（MCP 的 `sampling.tools` 能力）。开启后，模型可以用工具调用来回应 sampling 请求，调用的是服务器提供的工具，由服务器而不是 Hermes 执行；`max_tool_rounds` 限制循环的轮数。
 
 sampling 处理器包含滑动窗口速率限制器、按请求超时和工具循环深度限制，防止失控使用。每个服务器实例会跟踪指标（请求数、错误数、已用 token 数）。
 

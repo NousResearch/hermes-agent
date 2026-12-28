@@ -1,6 +1,6 @@
 name: proof-finder
 repo: https://github.com/NousResearch/proof-finder
-sha: fed1efe2537010f8a50c6b71565f850816c7f023
+sha: 9af4e538baa56ed38b1f233ebc0c1c6be8415817
 title: Proof Finder
 description: >-
   Autonomous Lean 4 theorem proving, counterexample disproof, and multi-kernel
@@ -11,7 +11,7 @@ maintainer: NousResearch
 tier: official
 category: tools
 requires_hermes: ">=1.0.0"
-version: "0.1.0"
+version: "0.1.1"
 docs_url: https://github.com/NousResearch/proof-finder/blob/main/docs/README.md
 image: https://raw.githubusercontent.com/NousResearch/proof-finder/fed1efe2537010f8a50c6b71565f850816c7f023/docs/screenshot.png
 screenshots:

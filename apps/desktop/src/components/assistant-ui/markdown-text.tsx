@@ -1,6 +1,6 @@
 'use client'
 
-import { TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
+import { type TextMessagePartProps, TextMessagePartProvider, useMessagePartText } from '@assistant-ui/react'
 import {
   type StreamdownTextComponents,
   StreamdownTextPrimitive,
@@ -18,7 +18,7 @@ import {
   useDeferredValue,
   useMemo
 } from 'react'
-import { defaultRemarkPlugins } from 'streamdown'
+import { defaultRemarkPlugins, useIsCodeFenceIncomplete } from 'streamdown'
 
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
@@ -29,13 +29,16 @@ import {
 } from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
+import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
@@ -51,6 +54,7 @@ import {
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
+import { isWebKitEngine } from '@/lib/platform'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
@@ -61,6 +65,7 @@ import { cn } from '@/lib/utils'
 import { useForcedTextDirection } from '@/store/text-direction'
 
 import { ArtifactCard } from './artifact-card'
+import { CachedPluginBlock } from './cached-plugin-block'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
@@ -100,7 +105,15 @@ const REMARK_PLUGINS = [
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdown(text))
+    const markdown = preprocessMarkdown(text)
+
+    // A single line without repairable syntax needs no completion. Remend
+    // also trims a trailing space, even on an otherwise plain line.
+    if (!markdown.endsWith(' ') && !/[\r\n\\`*_~[\]<>$]/.test(markdown)) {
+      return markdown
+    }
+
+    return tailBoundedRemend(markdown)
   } catch {
     return text
   }
@@ -150,8 +163,14 @@ function flattenChildrenToText(node: unknown): string {
 
 function isPrivateIPv4([a, b]: number[]): boolean {
   // 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16.
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168)
+  )
 }
 
 /** Loopback, unspecified, link-local and RFC 1918 hosts, read from the PARSED hostname, so decimal,
@@ -181,12 +200,21 @@ function PreviewOnlyMarkdownLink({ children, className, href }: ComponentProps<'
     target = null
   }
 
-  if (!target || !['http:', 'https:'].includes(target.protocol) || target.username || target.password ||
-    isPrivateNetworkHost(target.hostname)) {
+  if (
+    !target ||
+    !['http:', 'https:'].includes(target.protocol) ||
+    target.username ||
+    target.password ||
+    isPrivateNetworkHost(target.hostname)
+  ) {
     return <span>{children}</span>
   }
 
-  return <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>{children}</ExternalLink>
+  return (
+    <ExternalLink className={cn('wrap-anywhere', className)} href={target.href}>
+      {children}
+    </ExternalLink>
+  )
 }
 
 interface TrackedLinkInput {
@@ -300,13 +328,29 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
       )
     }
 
+    const externalNonHttp = Boolean(href && !href.startsWith('#'))
+
     return (
       <a
         className={cn('ref wrap-anywhere', className)}
         href={href}
-        rel="noopener noreferrer"
-        target="_blank"
+        rel={externalNonHttp ? 'noopener noreferrer' : undefined}
+        target={externalNonHttp ? '_blank' : undefined}
         {...props}
+        onAuxClick={event => {
+          props.onAuxClick?.(event)
+
+          if (externalNonHttp) {
+            handleExternalAnchorAuxClick(event, href)
+          }
+        }}
+        onClick={event => {
+          props.onClick?.(event)
+
+          if (externalNonHttp) {
+            handleExternalAnchorClick(event, href)
+          }
+        }}
       >
         {children}
       </a>
@@ -409,7 +453,8 @@ function MarkdownImageContent({
         Couldn&apos;t load {name}.{' '}
         <button className="ref font-medium text-foreground" onClick={open} type="button">
           Open image
-        </button>
+        </button>{' '}
+        <ShowInFolder className="inline-grid align-middle" path={rawSrc} />
         {openFailed && <OpenMediaFailedNote name={name} />}
       </span>
     )
@@ -443,6 +488,7 @@ function MarkdownImageContent({
               ? 'absolute left-0 top-0 block h-full w-fit'
               : 'block w-fit max-w-[min(100%,var(--image-preview-max-width))]'
           }
+          filePath={rawSrc}
           onError={event => {
             image.onError()
             onError?.(event)
@@ -528,7 +574,11 @@ function HugeTextFallback({ containerClassName, text }: { containerClassName?: s
       <ExpandableBlock className="p-2">
         {chunks.map((chunk, index) => (
           <div
-            className="whitespace-pre-wrap wrap-anywhere [content-visibility:auto]"
+            className={cn(
+              'whitespace-pre-wrap wrap-anywhere',
+              // Wrapped lines make the height estimate wrong; see TurnRow (thread/list.tsx) for WebKit.
+              !isWebKitEngine() && '[content-visibility:auto]'
+            )}
             key={index}
             style={{ containIntrinsicSize: `auto ${chunk.lines * 16}px` }}
           >
@@ -577,15 +627,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }
@@ -634,6 +690,11 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // which stays plain while streaming and highlights once the stream ends.
 function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
+  // Scope the pulsing glow/mask to a fence that is still open at the stream tail
+  // so closed fences drop their animated compositor layer while the rest of the
+  // reply streams; `defer` stays message-scoped so Shiki waits until settlement.
+  const fenceIncomplete = useIsCodeFenceIncomplete()
+  const fenceStreaming = streaming && fenceIncomplete
   const artifact = artifacts ? detectArtifact(props.language, props.code) : null
 
   if (artifact) {
@@ -642,13 +703,13 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 
   // Foreign text never draws: a ```svg or ```mermaid fence shows its source.
   if (previewOnly) {
-    return <SyntaxHighlighter {...props} defer={streaming} />
+    return <SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />
   }
 
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />}
       language={props.language}
       streaming={streaming}
     />
@@ -799,11 +860,10 @@ function MarkdownTextSurface({
     // block structure), so pathological content can still throw
     // `RangeError: Maximum call stack size exceeded` from inside Streamdown's
     // render. `clampHtmlNestingDepth` removes the reachable cause we found;
-    // this catches whatever we haven't. Without it the throw unwinds past
-    // MessageRenderBoundary — which deliberately re-throws anything that isn't
-    // the transient assistant-ui lookup race — and blanks the entire workspace
-    // behind "workspace failed to render", on every reload, because the
-    // offending message is replayed from the session each time.
+    // this catches whatever we haven't. Without it the throw reaches
+    // MessageRenderBoundary, which replaces the whole turn with an error card
+    // on every reload, because the offending message is replayed from the
+    // session each time.
     //
     // Degrading to HugeTextFallback keeps the text readable and the rest of
     // the transcript alive. The error stays latched for this surface: content
@@ -816,6 +876,7 @@ function MarkdownTextSurface({
       <MarkdownStreamingContext value={isStreaming}>
         <TextMessagePartProvider isRunning={isStreaming} text={text}>
           <StreamdownTextPrimitive
+            BlockComponent={CachedPluginBlock}
             components={components}
             containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
             containerProps={surfaceContainerProps}
@@ -889,10 +950,12 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
   )
 }
 
-const MarkdownTextImpl = () => {
+const MarkdownTextImpl = ({
+  containerProps
+}: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

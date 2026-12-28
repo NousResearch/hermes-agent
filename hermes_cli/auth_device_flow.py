@@ -192,7 +192,11 @@ class LoopbackHTTPServer(ThreadingMixIn, HTTPServer):
             open_requests, self._open_requests = self._open_requests, set()
         for request in open_requests:
             try:
-                request.shutdown(socket.SHUT_RD)
+                if isinstance(request, ssl.SSLSocket):
+                    # Its own shutdown() drops the TLS state, and the rest of the page would go out in plain text.
+                    socket.socket.shutdown(request, socket.SHUT_RD)
+                else:
+                    request.shutdown(socket.SHUT_RD)
             except OSError:
                 pass
 

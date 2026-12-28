@@ -43,13 +43,17 @@ export function replySentences(text: string, { final, sealed }: ReplyState): str
   })
 }
 
-/** The unfinished sentence a streaming reply stops on ([] when it stops on a sentence end). A steer
- *  cuts the answer there, and the redirected one follows after a paragraph break, so this fragment
- *  would otherwise read as a whole paragraph. */
-export function unfinishedTail(text: string): string[] {
-  const whole = replySentences(text, { final: true, sealed: true })
+/** The sentences to hand over now. A completed answer (`completed`: the turn stopped writing) whose
+ *  last sentence has no end mark waits, whole, for the turn to settle: one hand-off, not its
+ *  sentences now and its tail later. */
+export function replyHandOff(text: string, state: ReplyState, completed: boolean): string[] {
+  const sentences = replySentences(text, state)
 
-  return whole.slice(replySentences(text, { final: true, sealed: false }).length)
+  if (completed && !state.sealed && replySentences(text, { final: true, sealed: true }).length > sentences.length) {
+    return []
+  }
+
+  return sentences
 }
 
 const UNHEARD_MAX_CHARS = 1_500
@@ -91,6 +95,19 @@ export class SpokenLedger {
   mark(sentences: readonly string[]): void {
     for (const sentence of sentences) {
       this.counts.set(sentence, (this.counts.get(sentence) ?? 0) + 1)
+    }
+  }
+
+  /** Handed over but never voiced: these count as unsaid again. */
+  unmark(sentences: readonly string[]): void {
+    for (const sentence of sentences) {
+      const count = (this.counts.get(sentence) ?? 0) - 1
+
+      if (count > 0) {
+        this.counts.set(sentence, count)
+      } else {
+        this.counts.delete(sentence)
+      }
     }
   }
 

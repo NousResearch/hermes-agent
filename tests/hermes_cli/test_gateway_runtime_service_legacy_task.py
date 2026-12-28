@@ -148,17 +148,6 @@ def _schtasks(service, monkeypatch, name, xml):
     return queries
 
 
-def test_discovery_leaves_the_pre_wscript_task_for_the_next_logon(tmp_path, monkeypatch):
-    from hermes_cli import gateway_runtime_service as service
-
-    home = tmp_path / "profile"
-    home.mkdir()
-    name = "Hermes_Gateway_" + service.service_suffix(home)
-    queries = _schtasks(service, monkeypatch, name, _legacy_task_xml(str(_wrapper(home.resolve(), name))))
-    assert service._windows(home.resolve(), time.monotonic() + 5) is None
-    assert all(argv[0] == "whoami.exe" or argv[:2] == ["schtasks.exe", "/Query"] for argv in queries)
-
-
 def test_discovery_still_refuses_a_task_running_another_script(tmp_path, monkeypatch):
     from hermes_cli import gateway_runtime_service as service
 

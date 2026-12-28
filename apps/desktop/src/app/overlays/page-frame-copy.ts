@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesign's page descriptions for routed pages whose heading had none (or only a raw count),
@@ -83,8 +84,10 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
   }
 }
 
+export const pageFrameCopy = redesignCopy('pageFrame', COPY)
+
 export function usePageFrameCopy(): PageFrameCopy {
   const { locale } = useI18n()
 
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return pageFrameCopy(locale)
 }

@@ -17,7 +17,7 @@ from typing import Any
 
 from persistence.gateway.hosted_rooms import (
     AuthorityHistoryError, HostedRoomError, ReplicaError, ReplicaGapError, RoomMembershipIdentityError,
-    RoomMembershipLeadError, RoomMembershipPeerError,
+    RoomLinkRecord, RoomMembershipLeadError, RoomMembershipPeerError, RoomNotFoundError,
 )
 
 
@@ -215,6 +215,21 @@ def _legacy_members_match(existing_json: str, proposed: list[dict[str, Any]]) ->
 def _kept_seat_gains_local_target(old: Mapping[str, Any], member: Mapping[str, Any]) -> bool:
     """An older seat stored without a target may only gain its own local target, never a peer's."""
     return old.get("target") in (None, {}) and {**old, "target": {"kind": "local", "profile": old["profile"]}} == member
+
+
+def repin_peer_member(members: list[dict[str, Any]], link: RoomLinkRecord) -> list[dict[str, Any]] | None:
+    """``members`` with the link's peer member pinned to the link catalog's digest; None when it already is.
+    The seat keeps its machine and profile: a link to another one refuses ``RoomNotFoundError``."""
+    catalog = json.loads(link.catalog_json)
+    for index, member in enumerate(members):
+        target = member.get("target") or {}
+        if (member.get("member_id"), target.get("kind"), target.get("installation_id"), target.get("profile")) == (
+                link.member_id, "peer", catalog["installation_id"], link.target_profile):
+            if target.get("capability_digest") == catalog["catalog_digest"]:
+                return None
+            pinned = {**member, "target": {**target, "capability_digest": catalog["catalog_digest"]}}
+            return [*members[:index], pinned, *members[index + 1:]]
+    raise RoomNotFoundError("the room has no such peer member")
 
 
 def check_member_edit(members: list[dict[str, Any]], previous: list[dict[str, Any]],

@@ -52,6 +52,7 @@ class SilentAudioContext {
   close = vi.fn(async () => undefined)
   resume = vi.fn(async () => undefined)
   decodeAudioData = vi.fn(async () => ({ duration: 30 }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
   createBufferSource = vi.fn(() => ({ buffer: null, connect: vi.fn(), start: vi.fn() }))
 }
 

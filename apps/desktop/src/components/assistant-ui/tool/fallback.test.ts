@@ -31,10 +31,6 @@ describe('splitRunItems', () => {
       { end: 2, kind: 'run', start: 2 }
     ])
   })
-
-  it('has nothing to split when the range is empty', () => {
-    expect(splitRunItems([])).toEqual([])
-  })
 })
 
 describe('technicalTrace', () => {

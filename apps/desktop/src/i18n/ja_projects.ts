@@ -27,6 +27,7 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   menuRename: '名前を変更…',
   menuAppearance: '外観',
   noColor: '色なし',
+  defaultIcon: 'デフォルトのアイコン',
   menuAddFolder: 'フォルダを追加',
   menuSetActive: 'アクティブに設定',
   menuClearActive: 'アクティブを解除',
@@ -53,6 +54,14 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   startWorkFailed: 'ワークツリーを作成できませんでした',
   worktreeStaleBackend:
     'このリモート接続でワークツリーを作成するには Hermes バックエンドを更新してください — git ワークツリー API 以前のバージョンです。',
+  lowDiskTitle: '新しいワークツリーに必要なディスク容量が足りません',
+  lowDiskBody: (free, need) =>
+    `新しいワークツリーにはこのディスクに ${need} の空きが必要ですが、残りは ${free} です。\`hermes worktree prune --emergency\` で空きを作るか、config.yaml に \`worktree_min_free_gb: 0\` を設定してこのチェックを無効にしてください。`,
+  lowDiskFree: '空き',
+  lowDiskNeeded: '必要',
+  lowDiskRepo: 'リポジトリ',
+  lowDiskCreateAnyway: 'それでも作成',
+  lowDiskCreating: '作成中…',
   worktreeProjectLabel: 'プロジェクト',
   worktreeProjectPlaceholder: 'プロジェクトを検索…',
   worktreeProjectNone: 'フォルダのあるプロジェクトがありません',
@@ -74,5 +83,18 @@ export const jaProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   removeWorktreeDirty:
     'このワークツリーにはコミットされていない変更があります。強制削除（変更を破棄）するか、レーンを隠してディスク上に残します。',
   forceRemove: '強制削除',
-  enter: label => `${label} を開く`
+  enter: label => `${label} を開く`,
+  shareAgents: 'エージェントと共有…',
+  shareAgentsTitle: name => `「${name}」を共有`,
+  shareAgentsHint: 'このマシンのどのエージェントがこのプロジェクトを表示できるか選択してください。',
+  shareAgentsRequired: '少なくとも1つのエージェントを接続したままにしてください。',
+  shareAgentsSave: '保存',
+  sharedWith: agents => `${agents} と共有中`,
+  deleteSharedTitle: name => `「${name}」を削除しますか？`,
+  deleteSharedBody:
+    'このプロジェクトは複数のエージェントと共有されています。このエージェントからのみ外すか、すべてのエージェントから削除してください。',
+  removeFromAgent: agent => `${agent} から外す`,
+  deleteForAllAgents: 'すべてのエージェントから削除',
+  createShareAgents: 'エージェントと共有',
+  createShareHint: '任意 — チェックしたエージェントもこのプロジェクトを表示します。'
 }

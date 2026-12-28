@@ -63,28 +63,31 @@ export async function recoverCronAuth(): Promise<boolean> {
 
 export async function mutateAndRefreshCronJobs<T>(
   profile: string,
-  mutate: () => Promise<T>
+  mutate: (isCurrent: () => boolean) => Promise<T>,
+  ownsAction: () => boolean = () => true
 ): Promise<CronMutationRefreshResult<T>> {
   const scopeToken = beginCronJobsAction(cronRequestScope(profile))
+  // Multi-step writes must check the same generation before dispatch, not just after completion.
+  const isCurrent = () => isCronJobsScopeCurrent(scopeToken) && ownsAction()
   let value: T
 
   try {
-    value = await mutate()
+    value = await mutate(isCurrent)
   } catch (mutationError) {
-    if (!isCronJobsScopeCurrent(scopeToken)) {
+    if (!isCurrent()) {
       return { jobs: null, refreshError: null, stale: true, value: null }
     }
 
     throw mutationError
   }
 
-  if (!isCronJobsScopeCurrent(scopeToken)) {
+  if (!isCurrent()) {
     return { jobs: null, refreshError: null, stale: true, value: null }
   }
 
   const refreshed = await refreshCronJobs(profile)
 
-  if (!isCronJobsScopeCurrent(scopeToken)) {
+  if (!isCurrent()) {
     return { jobs: null, refreshError: null, stale: true, value: null }
   }
 

@@ -799,6 +799,12 @@ export const ru: Translations = {
     logTruncated: "(показаны последние 100 KB — полный журнал в ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `Прежний вход в ${name} всё ещё используется.`,
+    keep: "Оставить",
+    signOut: "Выйти",
+    signedOut: (name: string) => `Выполнен выход из ${name}.`,
+  },
   channelsCatalog: {
     title: "Доступно для установки",
     hint: "Платформы обмена сообщениями из каталога плагинов Hermes. Установка добавляет и включает плагин, затем открывает его настройку.",

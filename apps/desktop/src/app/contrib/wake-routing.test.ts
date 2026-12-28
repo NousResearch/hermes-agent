@@ -65,7 +65,7 @@ describe('routeWakeDetection', () => {
     // agent's draft replaces it, so the user hears the chime and nothing listens.
     const before = $voiceConversationStartRequest.get()
 
-    routeWakeDetection({ profile: 'work' }, vi.fn())
+    routeWakeDetection({ profile: 'work' })
     await flush()
 
     expect($voiceConversationStartRequest.get()).toBe(before)
@@ -76,13 +76,15 @@ describe('routeWakeDetection', () => {
     expect($voiceConversationStartRequest.get()).toBe(before + 1)
   })
 
-  it("starts voice at once for the agent that is already on screen", () => {
-    const startFreshSessionDraft = vi.fn()
+  it('calls in the chat already open for the agent on screen, like its call button', () => {
+    // A fresh draft first raced the composer's start and produced a glitchy new chat; the wake
+    // word now takes the call button's path, start_new_session or not.
     const before = $voiceConversationStartRequest.get()
 
-    routeWakeDetection({ profile: 'default' }, startFreshSessionDraft)
+    routeWakeDetection({ profile: 'default', start_new_session: true })
 
-    expect(startFreshSessionDraft).toHaveBeenCalledTimes(1)
+    expect(newSessionInProfile).not.toHaveBeenCalled()
+    expect(newSessionInAgent).not.toHaveBeenCalled()
     expect($voiceConversationStartRequest.get()).toBe(before + 1)
   })
 
@@ -90,14 +92,12 @@ describe('routeWakeDetection', () => {
     // A second connection is on screen and also has a "default". The listener that heard
     // "hey hermes" belongs to the first backend: its Hermes opens, not the on-screen one.
     route.connectionId = 'conn-b'
-    const startFreshSessionDraft = vi.fn()
     const before = $voiceConversationStartRequest.get()
 
-    routeWakeDetection({ profile: 'default' }, startFreshSessionDraft, 'local')
+    routeWakeDetection({ profile: 'default' }, 'local')
     await flush()
 
     expect(newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' })
-    expect(startFreshSessionDraft).not.toHaveBeenCalled()
     expect(newSessionInProfile).not.toHaveBeenCalled()
     expect($voiceConversationStartRequest.get()).toBe(before)
 
@@ -109,12 +109,12 @@ describe('routeWakeDetection', () => {
 
   it('treats a local listener with no connection id as the local connection', () => {
     route.connectionId = null
-    const startFreshSessionDraft = vi.fn()
+    const before = $voiceConversationStartRequest.get()
 
-    routeWakeDetection({ profile: 'default' }, startFreshSessionDraft, 'local')
+    routeWakeDetection({ profile: 'default' }, 'local')
 
     expect(newSessionInAgent).not.toHaveBeenCalled()
-    expect(startFreshSessionDraft).toHaveBeenCalledTimes(1)
+    expect($voiceConversationStartRequest.get()).toBe(before + 1)
   })
 })
 

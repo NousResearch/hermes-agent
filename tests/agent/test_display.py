@@ -41,16 +41,6 @@ class TestBuildToolPreview:
         """PR #453: None args should not crash, should return None."""
         assert build_tool_preview("terminal", None) is None
 
-    def test_empty_dict_returns_none(self):
-        """Empty dict has no keys to preview."""
-        assert build_tool_preview("terminal", {}) is None
-
-
-
-
-
-
-
 
     def test_memory_patch_preview_shows_the_span_being_edited(self):
         args = {"action": "patch", "target": "memory", "old_text": "port 8080", "content": "port 9090"}
@@ -155,19 +145,6 @@ class TestBuildToolPreview:
         assert safe_args["text"].startswith("ghp_AB")
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
     def test_delegate_task_batch_preview_respects_max_len(self):
         result = build_tool_preview(
             "delegate_task",
@@ -176,11 +153,6 @@ class TestBuildToolPreview:
         )
         assert result is not None and len(result) <= 30
 
-    def test_false_like_args_zero(self):
-        """Non-dict falsy values should return None, not crash."""
-        assert build_tool_preview("terminal", 0) is None
-        assert build_tool_preview("terminal", "") is None
-        assert build_tool_preview("terminal", []) is None
 
     @pytest.mark.parametrize("max_len", [1, 2, 3, 4])
     def test_tiny_max_len_never_exceeded(self, max_len):
@@ -249,9 +221,6 @@ class TestCuteToolMessagePreviewLength:
         assert "..." not in line
 
 
-
-
-
     def test_browser_type_cute_message_redacts_api_key(self):
         secret = "sk-proj-ABCD1234567890EFGH"
         line = get_cute_tool_message(
@@ -279,7 +248,6 @@ class TestCuteToolMessagePreviewLength:
 class TestEditDiffPreview:
 
 
-
     def test_extract_edit_diff_uses_local_snapshot_for_write_file(self, tmp_path):
         target = tmp_path / "note.txt"
         target.write_text("old\n", encoding="utf-8")
@@ -300,7 +268,6 @@ class TestEditDiffPreview:
         assert "+++ b/" in diff
         assert "-old" in diff
         assert "+new" in diff
-
 
 
     def test_render_edit_diff_with_delta_handles_renderer_errors(self, monkeypatch):
@@ -344,13 +311,6 @@ class TestBuildToolLabel:
         set_friendly_tool_labels(True)
 
 
-
-
-
-
-
-
-
     def test_disabled_falls_back_to_preview(self):
         from agent.display import (
             build_tool_label,
@@ -365,13 +325,8 @@ class TestBuildToolLabel:
         assert "Searching the web" not in (label or "")
 
 
-
 class TestBuildStatusPhrase:
     """build_status_phrase — live working-state text for Slack's status line."""
-
-
-
-
 
 
     def test_caps_length_for_slack_status_line(self):

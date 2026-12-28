@@ -310,7 +310,13 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
             {!ready && free?.enabled === false && (
               <p className="text-sm text-muted-foreground">{copy.freeUnavailable}</p>
             )}
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button className="me-auto" disabled={busy || checking} onClick={() => void check()} variant="ghost">
+                {copy.check}
+              </Button>
+              <Button disabled={busy} onClick={() => startManualOnboarding(null, scope)} variant="outline">
+                {copy.providers}
+              </Button>
               {!ready && free?.enabled && (
                 <Button
                   disabled={busy || checking || (failure !== null && !failure.retryable)}
@@ -319,12 +325,6 @@ export function SetupGuide({ ctx }: { ctx: OnboardingContext }) {
                   {copy.freeModel}
                 </Button>
               )}
-              <Button disabled={busy} onClick={() => startManualOnboarding(null, scope)} variant="outline">
-                {copy.providers}
-              </Button>
-              <Button disabled={busy || checking} onClick={() => void check()} variant="ghost">
-                {copy.check}
-              </Button>
             </div>
             <StartupPreferenceSection autostart={autostart} className="mt-1" disabled={busy} hidden={sawPreferences} />
           </div>

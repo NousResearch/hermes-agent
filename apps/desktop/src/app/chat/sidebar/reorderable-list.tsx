@@ -160,6 +160,14 @@ export function ReorderableList({
     releaseEscapeRef.current = null
   }
 
+  // dnd-kit rebuilds its sortable context, re-rendering every item, whenever `items` is a new
+  // array: callers build `ids` per render, so hand it the same one until the order changes.
+  const items = useRef(ids)
+
+  if (ids.length !== items.current.length || ids.some((id, index) => id !== items.current[index])) {
+    items.current = ids
+  }
+
   const mark = (target: HTMLElement | null) => {
     if (target !== over.current) {
       over.current?.removeAttribute(PROJECT_ROW_DROP_ATTR)
@@ -260,7 +268,7 @@ export function ReorderableList({
       onDragStart={handleDragStart}
       sensors={sensors}
     >
-      <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+      <SortableContext items={items.current} strategy={verticalListSortingStrategy}>
         {children}
       </SortableContext>
     </DndContext>

@@ -56,6 +56,21 @@ def install_state_dir(project_root: Path) -> Path:
     return named_install_state_dir() or installs_root() / install_key(project_root)
 
 
+# Present while a dependency generation is being built. A build a kill interrupts (SIGKILL, a
+# container stop) keeps it, and the collector reclaims that generation on its next run instead
+# of after the one-day grace a finished one gets (hermes_cli.runtime_state.collect_generations).
+INCOMPLETE_GENERATION_MARKER = ".build-incomplete"
+
+
+def mark_generation(generation: Path, *, complete: bool) -> None:
+    """Stamp a dependency generation lease-managed, as being built or as finished."""
+    (generation / ".lease-managed").touch()
+    if complete:
+        (generation / INCOMPLETE_GENERATION_MARKER).unlink(missing_ok=True)
+    else:
+        (generation / INCOMPLETE_GENERATION_MARKER).touch()
+
+
 def refuse_dependency_change() -> None:
     """Refuse to build a dependency environment from a process whose launcher named its state folder.
 
@@ -686,12 +701,15 @@ def _publication_may_expose_plugin_code(project_root: Path) -> bool:
         return True
 
 
-def activate_dependencies(project_root: Path) -> None:
+def activate_dependencies(project_root: Path, *, borrowed: bool = False) -> None:
     """Select the committed tree at process boot, before third-party imports.
 
     A process with no extension selection keeps its original launch contract.
     Already-running processes are never switched after a dependency install.
+    ``borrowed``: the install belongs to another account. Read its selection and take a lease, but
+    no install lock and no journal replay: files root creates for those lock the owner out.
     """
+    from contextlib import nullcontext
     import sys
 
     state = install_state_dir(project_root)
@@ -701,7 +719,7 @@ def activate_dependencies(project_root: Path) -> None:
         # The lock's holder may be another profile's backend running a full dependency rebuild;
         # this process only reads the committed selection, so it proceeds without waiting rather
         # than leaving the backend unbound (see runtime_lock).
-        with runtime_lock(project_root) as held:
+        with nullcontext(False) if borrowed else runtime_lock(project_root) as held:
             if held:
                 try:
                     recover_publication(project_root)

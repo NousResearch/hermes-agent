@@ -31,6 +31,10 @@ export interface DirectSpeechHost {
   track: (stop: () => void) => () => void
   /** The session's first audio is sounding now. */
   onFirstAudio: () => void
+  /** Where the session's audio goes in `context` (its destination, through the talk-over mute). */
+  output: (context: AudioContext) => AudioNode
+  /** Speech in `context` sounds until `until` (its clock, seconds): what the mic's echo evidence reads. */
+  sounding: (context: AudioContext, until: number) => void
   /** A synthesis request failed; the reply (or its rest) is not spoken. */
   onFailure: (error: unknown) => void
 }
@@ -220,10 +224,11 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     const ctx = audio()
     const source = ctx.createBufferSource()
     source.buffer = buffer
-    source.connect(ctx.destination)
+    source.connect(host.output(ctx))
     const startAt = Math.max(ctx.currentTime + 0.05, nextStartAt)
     source.start(startAt)
     nextStartAt = startAt + buffer.duration
+    host.sounding(ctx, nextStartAt)
 
     return [startAt, nextStartAt]
   }

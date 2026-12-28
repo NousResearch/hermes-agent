@@ -259,4 +259,5 @@ def test_publish_refuses_dangling_symlink_without_writing_journal_or_target(tmp_
 
     assert link.is_symlink()
     assert not target.exists()
+    assert not list(outside.iterdir())  # not even a sibling lock at the dangling target
     assert not (install_state_dir(repo) / "publication.json").exists()

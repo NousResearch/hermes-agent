@@ -1,7 +1,7 @@
 import type { OwnerScope } from '@/api/client'
 
 import { GeminiLiveSession } from './gemini-live'
-import { GrokLiveSession } from './grok-live'
+import { RealtimeSocketLiveSession } from './realtime-socket-live'
 import {
   type LiveEngineMode,
   type LiveHistoryMessage,
@@ -27,6 +27,10 @@ interface LiveEngine {
 }
 
 export const LIVE_ENGINES: Record<LiveEngineMode, LiveEngine> = {
+  'elevenlabs-live': {
+    create: (handlers, owner) => new RealtimeSocketLiveSession('elevenlabs-live', handlers, owner),
+    prewarm: (owner, history) => prewarmLiveGrant('elevenlabs-live', owner, history)
+  },
   'gemini-live': {
     create: (handlers, owner) => new GeminiLiveSession(handlers, owner),
     prewarm: (owner, history) => prewarmLiveGrant('gemini-live', owner, history)
@@ -34,7 +38,7 @@ export const LIVE_ENGINES: Record<LiveEngineMode, LiveEngine> = {
   // Its session is created from the call's own WebRTC offer, and creating it starts billing.
   'gpt-live': { create: (handlers, owner) => new VoiceLiveSession(handlers, owner) },
   'grok-live': {
-    create: (handlers, owner) => new GrokLiveSession(handlers, owner),
+    create: (handlers, owner) => new RealtimeSocketLiveSession('grok-live', handlers, owner),
     prewarm: (owner, history) => prewarmLiveGrant('grok-live', owner, history)
   }
 }

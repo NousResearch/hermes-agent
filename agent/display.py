@@ -19,7 +19,7 @@ from utils import safe_json_loads
 from agent.i18n import t
 from agent.redact import redact_sensitive_text, sanitize_command_for_display
 from tools.results import (
-    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal)
+    shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_user_decline)
 
 logger = logging.getLogger(__name__)
 
@@ -502,9 +502,15 @@ def build_tool_preview(tool_name: str, args: dict, max_len: int | None = None) -
         return None
     args = redact_tool_args_for_display(tool_name, args) or args
     builder = _PREVIEW_BUILDERS.get(tool_name)
-    if builder is not None:
-        return builder(args, max_len)
-    return _primary_arg_preview(tool_name, args, max_len)
+    preview = builder(args, max_len) if builder is not None else _primary_arg_preview(tool_name, args, max_len)
+    if not preview:
+        return None
+    from tools.user_device.descriptor import remote_device_name  # health: allow PLC0415 -- leaf descriptor helper
+    if dev := remote_device_name(args):
+        preview = f"[{dev}] {preview}"
+        if max_len > 0 and len(preview) > max_len:
+            preview = _tail_trunc(preview, max_len)
+    return preview
 
 
 def _primary_arg_preview(tool_name: str, args: dict, max_len: int) -> str | None:
@@ -1076,7 +1082,8 @@ def _detect_tool_failure(tool_name: str, result: Any) -> tuple[bool, str]:
     # A harness REFUSAL of a redundant call (repeated identical read/search) is not a
     # failed call. This is the ``failed`` the executor hands the loop guardrail, so
     # counting it would escalate refusals into ``repeated_exact_failure_steer``.
-    if is_guardrail_refusal(data):
+    # A user's Deny on an approval card is an answer, not a failed call (``is_user_decline``).
+    if is_guardrail_refusal(data) or is_user_decline(data):
         return False, ""
 
     # A denied/timed-out approval carries one human sentence; show it instead of the model-facing

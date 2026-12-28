@@ -47,13 +47,15 @@ import {
   setBackendUpdateWaitOwner
 } from '@/store/backend-update-wait'
 import { cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
-import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
+import { $connectionsRegistry } from '@/store/connections'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { recordIaAction } from '@/store/ia-metrics'
+import { refreshMachineVersions, startMachineVersionWatch, stopMachineVersionWatch } from '@/store/machine-versions'
 import { $notifications, dismissNotification, notify } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { createUpdateCheckLane, mapBackendCheck } from '@/store/updates-backend-check'
 import type { SourceUpdateChannel } from '@/store/updates-channel'
+import { runEverythingFanOut } from '@/store/updates-everything-fanout'
 import type { BackendUpdateCheckResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 /** Keyed per retired-channel revision: a new retirement (or a revision bump on
@@ -1298,6 +1300,14 @@ async function fetchBackendPoll(ctx: BackendFollowContext): Promise<BackendPollS
   }
 }
 
+/** What the updater printed last: it changing is proof the update is still running, whatever the
+ *  backend (which may have restarted and lost track of the process) says about it. */
+const updateProgress = (polled: BackendPollStatus): string => [polled.lines.length, ...polled.lines.slice(-20)].join('\n')
+
+/** A running update that may print nothing new for a while. The marker is reported held only while the
+ *  updater still gets somewhere: electron/ssh-machine-updating.ts ends a stalled one. */
+const isLiveWait = (polled: BackendPollStatus): boolean => Boolean(polled.waiting_for_idle || polled.update_marker_held)
+
 const isReplacedAction = (ctx: BackendFollowContext, polled: BackendPollStatus): boolean =>
   Boolean(ctx.actionId && polled.action_id && polled.action_id !== ctx.actionId)
 
@@ -1309,6 +1319,7 @@ async function followBackendUpdate(
   let actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS
   let deadline = actionDeadline
   let reconnecting = false
+  let progress = ''
   let observedCancel = isBackendCancelPendingExit(ctx.actionId)
 
   while (Date.now() < deadline) {
@@ -1334,17 +1345,21 @@ async function followBackendUpdate(
     }
 
     last = polled
+    if (updateProgress(last) !== progress) { actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
+    progress = updateProgress(last)
+    // It answers again, so the wait for its return is over, even when the restarted backend no
+    // longer tracks the running updater and reports neither "running" nor a result.
+    deadline = actionDeadline
+    if (reconnecting) {
+      reconnecting = false
+      setBackendApplyStage('pull', 'updates.applyStatus.pulling')
+    }
     if (last.cancelling) { observedCancel = true }
     ingestBackendActionStatus(last)
     ingestBackendWaitStatus(last)
 
     if (last.running || last.cancelling) {
-      if (last.waiting_for_idle) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
-      if (reconnecting) {
-        reconnecting = false
-        deadline = actionDeadline
-        setBackendApplyStage('pull', 'updates.applyStatus.pulling')
-      }
+      if (isLiveWait(last)) { deadline = actionDeadline = Date.now() + BACKEND_ACTION_MAX_MS }
       continue
     }
 
@@ -1362,7 +1377,10 @@ async function followBackendUpdate(
   if (hasObservedBackendCancel(observedCancel, ctx.actionId)) { return finishObservedBackendCancel() }
 
   return failBackendApply(
-    { shown: translateNow('updates.applyStatus.failed'), result: 'Backend update failed.' },
+    {
+      shown: translateNow(reconnecting ? 'updates.applyStatus.noReturn' : 'updates.applyStatus.failed'),
+      result: 'Backend update failed.'
+    },
     last,
     ctx.actionId
   )
@@ -1779,42 +1797,10 @@ async function runEverythingUpdate(options?: ApplyEverythingOptions): Promise<vo
       return
     }
 
-    // 2. Fan out to every OTHER eligible registered connection. Exclude the backend leg's pinned
-    //    connection (not whatever foreground connection the user later focused) plus local.
-    const bridge = window.hermesDesktop?.connections
-    const registry = $connectionsRegistry.get() ?? (await refreshConnectionsRegistry().catch(() => null))
-    const excludeIds = buildEverythingExcludeIds(pinned.backendConnectionId, pinned.ownerMode ?? null)
-
-    const remaining = (registry?.connections ?? []).filter(connection => !excludeIds.includes(connection.id))
-
-    if (bridge?.updateAll && remaining.length > 0) {
-      try {
-        const { results } = await bridge.updateAll({ excludeIds })
-
-        for (const row of results) {
-          if (row.ok) {
-            notify({ title: row.label, message: row.detail || translateNow('updates.everythingDispatched') })
-          } else if (row.skipped) {
-            notify({
-              title: row.label,
-              message: row.detail || row.reason || translateNow('updates.everythingSkipped')
-            })
-          } else {
-            notify({
-              kind: 'warning',
-              title: row.label,
-              message: row.error || row.detail || translateNow('updates.everythingRowFailed')
-            })
-          }
-        }
-      } catch (error) {
-        notify({
-          kind: 'warning',
-          title: translateNow('updates.everythingFanoutFailedTitle'),
-          message: error instanceof Error ? error.message : String(error)
-        })
-      }
-    }
+    // 2. Fan out to every OTHER registered connection that is behind (Update all's rule). Exclude
+    //    the backend leg's pinned connection (not whatever foreground connection the user later
+    //    focused) plus local.
+    await runEverythingFanOut(buildEverythingExcludeIds(pinned.backendConnectionId, pinned.ownerMode ?? null))
 
     // 3. The client last — its apply relaunches or hands off the app, so it
     //    must come after every dispatch above. Skipped when already current.
@@ -1896,6 +1882,7 @@ function runPassiveChecks(): void {
   persistString(FOCUS_RECHECK_KEY, String(Date.now()))
   void checkUpdates()
   void checkBackendUpdates()
+  void refreshMachineVersions()
 }
 
 /** Wire up background polling + progress streaming. Idempotent. */
@@ -1911,6 +1898,7 @@ export function startUpdatePoller(): void {
   }
 
   pollerStarted = true
+  startMachineVersionWatch({ backendStatus: $backendUpdateStatus, clientStatus: $updateStatus })
   runPassiveChecks()
   lastVersionScopeKey = versionScopeKey()
   void refreshDesktopVersion()
@@ -1973,6 +1961,7 @@ export function stopUpdatePoller(): void {
   connectionUnsub = null
   versionScopeUnsub?.()
   versionScopeUnsub = null
+  stopMachineVersionWatch()
   lastConnectionKey = undefined
   lastVersionScopeKey = undefined
   versionRequestSeq++

@@ -4,19 +4,9 @@
 # - Every session_events (SessionEvents.lock) section has been fixed: this list has ZERO
 #   session_events entries. Do not add one; read storage outside the lock instead
 #   (SessionEvents.read_then_lock).
-# - The session_store (SessionStore._lock) entries below are remaining burn-down debt.
-#   Delete each line in the PR that moves its I/O outside SessionStore._lock; never add new ones.
-
-# Production critical sections (SessionStore._lock)
-session_store gateway/run_startup.py:GatewayStartupMixin._ledger_crash_left_replies
-session_store gateway/session_bot.py:release_superseded_bot_chat
-session_store gateway/session_lifecycle.py:SessionLifecycleMixin._update_all_entries_locked
-session_store gateway/session_lifecycle.py:SessionLifecycleMixin.prune_old_entries
-session_store gateway/session_local_recovery.py:publish_local_session
-session_store gateway/session_local_startup.py:_prepare
-session_store gateway/session_recovery.py:SessionRecoveryMixin._adopt_legacy_slack_entry
-session_store gateway/session_transcript.py:SessionTranscriptMixin._publish_transcript_reroute
-session_store gateway/session_transcript.py:SessionTranscriptMixin.advance_compression_session
+# - Every production session_store (SessionStore._lock) section has been fixed too: no entry
+#   outside tests/ may name one. Load the index with _ensure_loaded() and persist a snapshot taken
+#   under the lock (_routing_save_locked) after releasing it instead.
 
 # Test helpers that take SessionStore._lock directly around store writes/loads
 session_store tests/gateway/test_active_turn_recovery.py:_entry_for

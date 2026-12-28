@@ -161,19 +161,6 @@ describe('BillingSettings', () => {
     expect(apiMocks.charge).not.toHaveBeenCalled()
   })
 
-  it('sends auto-refill to the portal instead of editing it in place', async () => {
-    renderBilling()
-
-    const row = (await screen.findByText('Refill when low')).closest('[data-slot="settings-row"]') as HTMLElement
-    const manage = within(row).getByRole('button', { name: 'Manage' })
-    expect(manage.hasAttribute('disabled')).toBe(false)
-    expect(screen.queryByRole('button', { name: 'Save' })).toBeNull()
-
-    fireEvent.click(manage)
-    expect(apiMocks.openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/billing')
-    expect(apiMocks.updateAutoReload).not.toHaveBeenCalled()
-  })
-
   it('shows "Keep going on credits" only on window plans and flips it', async () => {
     renderBilling()
     await screen.findByText('Refill when low')

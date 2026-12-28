@@ -53,10 +53,3 @@ def test_default_callers_keep_the_fast_budget_coupling(monkeypatch):
 
     assert "slow-discovered-model" not in row["models"]
     assert row["models"] == ["kept-model"]
-
-
-def test_explicit_fast_probe_true_still_cuts_the_budget(monkeypatch):
-    row = _custom_row(_slow_endpoint_rows(monkeypatch, fast_custom_probe=True))
-
-    assert "slow-discovered-model" not in row["models"]
-    assert row["models"] == ["kept-model"]

@@ -45,7 +45,10 @@ async function openFrom(connectionId: string) {
     fireEvent.click(screen.getByRole('button', { name: /^(Open preview|Preview unavailable)$/ }))
   })
 
-  return { opened: $previewTabs.get().map(tab => tab.target.path), readFrom: api.mock.calls.map(([r]) => r.connectionId) }
+  return {
+    opened: $previewTabs.get().map(tab => tab.target.path),
+    readFrom: api.mock.calls.map(([r]) => r.connectionId)
+  }
 }
 
 it("opens another machine's file through that machine from a local window (#170532)", async () => {

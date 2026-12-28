@@ -26,7 +26,10 @@ afterEach(() => {
 })
 
 it('the window says its own machine is updating until it is connected again, whatever the user opens meanwhile', async () => {
-  $connectionsRegistry.set({ connections: [{ id: 'studio', kind: 'ssh', label: 'studio' }], primary: 'studio' } as never)
+  $connectionsRegistry.set({
+    connections: [{ id: 'studio', kind: 'ssh', label: 'studio' }],
+    primary: 'studio'
+  } as never)
   gatewayState().activeKey = 'studio-scope'
   setGatewayState('closed')
 

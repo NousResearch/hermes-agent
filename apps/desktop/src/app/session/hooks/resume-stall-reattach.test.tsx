@@ -296,7 +296,12 @@ describe('a chat whose resume stalls on a healthy connection', () => {
       expect(resumeSession).toHaveBeenLastCalledWith('session-1', true, owner)
 
       // Back while offline, then Settings opened and closed (a REPLACE, not a POP) before the chat binds.
-      const settings = { currentView: 'settings', locationPathname: '/settings', locationSearch: '', routedSessionId: null }
+      const settings = {
+        currentView: 'settings',
+        locationPathname: '/settings',
+        locationSearch: '',
+        routedSessionId: null
+      }
       rerender(<Harness {...props} {...other} historyTraversal />)
       rerender(<Harness {...props} gatewayState="closed" historyTraversal />)
       rerender(<Harness {...props} {...settings} gatewayState="closed" />)
@@ -322,7 +327,9 @@ describe('a chat whose resume stalls on a healthy connection', () => {
       oauthLoginConnectionConfig: () => new Promise(resolve => (finishSignIn = resolve))
     } as never
     $connectionsRegistry.set({
-      connections: [{ authMode: 'oauth', id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example' }],
+      connections: [
+        { authMode: 'oauth', id: 'studio', kind: 'remote', label: 'Studio', url: 'https://studio.example' }
+      ],
       primary: 'studio',
       version: 2
     } as never)

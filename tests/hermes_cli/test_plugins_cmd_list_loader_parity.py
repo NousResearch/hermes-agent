@@ -270,6 +270,77 @@ def test_project_plugin_never_switches_an_installed_plugin(project_plugins, fold
     assert plugins_cmd._get_enabled_set() == {"other"}
 
 
+@pytest.mark.parametrize("name", ["other", "shared"])
+def test_switching_a_project_plugin_keeps_an_installed_plugins_manifest_name(project_plugins, name):
+    """Config lists the installed plugin by its manifest name, which the project plugin's folder or manifest repeats."""
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", "tools/one", "name: shared\n")
+    _write_plugin(root, "team/shared", f"name: {name}\n")
+    config = home / "config.yaml"
+    config.write_text("plugins:\n  enabled: [shared, team/shared]\n", encoding="utf-8")
+    plugins_cmd.cmd_disable("team/shared")
+    assert plugins_cmd._get_enabled_set() == {"shared"}
+    loaded = _loaded_by_runtime()
+    assert loaded["tools/one"]["enabled"] and not loaded["team/shared"]["enabled"]
+
+
+def test_enabling_a_project_plugin_keeps_an_installed_plugins_disable(project_plugins):
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", "tools/one", "name: shared\n")
+    _write_plugin(root, "team/shared", "name: other\n")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [shared]\n  disabled: [shared]\n", encoding="utf-8")
+    plugins_cmd.cmd_enable("team/shared")
+    loaded = _loaded_by_runtime()
+    assert loaded["team/shared"]["enabled"] and not loaded["tools/one"]["enabled"]
+
+
+@pytest.mark.parametrize("enabled", ["[]", "[team/mine]"])
+def test_enable_refuses_while_a_shared_disable_entry_still_blocks_the_project_plugin(project_plugins, capsys, enabled):
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", "tools/one", "name: shared\n")
+    _write_plugin(root, "team/mine", "name: shared\n")
+    config = home / "config.yaml"
+    before = f"plugins:\n  enabled: {enabled}\n  disabled: [shared]\n"
+    config.write_text(before, encoding="utf-8")
+    with pytest.raises(SystemExit):
+        plugins_cmd.cmd_enable("team/mine")
+    assert "replace 'shared' with 'tools/one'" in " ".join(capsys.readouterr().out.split())
+    assert config.read_text(encoding="utf-8") == before
+    config.write_text(before.replace("[shared]", "[tools/one]"), encoding="utf-8")
+    plugins_cmd.cmd_enable("team/mine")
+    assert _loaded_by_runtime()["team/mine"]["enabled"]
+
+
+def test_disabling_a_project_plugin_keeps_another_project_plugins_key(project_plugins):
+    _home, root, enable = project_plugins
+    _write_plugin(root, "foo", "name: foo\n")
+    _write_plugin(root, "team/bar", "name: foo\n")
+    enable("foo", "team/bar")
+    plugins_cmd.cmd_disable("team/bar")
+    loaded = _loaded_by_runtime()
+    assert loaded["foo"]["enabled"] and not loaded["team/bar"]["enabled"]
+
+
+@pytest.mark.parametrize("installed_key, installed_name, key", [
+    ("team/x", "a", "team/x"), ("team/other", "p/q", "p/q"), ("langfuse", "langfuse", "observability/langfuse")])
+@pytest.mark.parametrize("verb", ["enable", "disable"])
+def test_project_plugin_whose_key_names_an_installed_plugin_is_not_switched(
+        project_plugins, capsys, verb, installed_key, installed_name, key):
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", installed_key, f"name: {installed_name}\n")
+    _write_plugin(root, key, "name: mine\n")
+    config = home / "config.yaml"
+    before = f"plugins:\n  enabled: [{key if verb == 'disable' else ''}]\n"
+    config.write_text(before, encoding="utf-8")
+    with pytest.raises(SystemExit):
+        getattr(plugins_cmd, f"cmd_{verb}")("mine")
+    shown = " ".join(capsys.readouterr().out.split())
+    assert f"its key also names the installed plugin {installed_key}" in shown and "by their full key" not in shown
+    assert config.read_text(encoding="utf-8") == before
+    plugins_cmd.cmd_show("mine")
+    assert "Source: project" in capsys.readouterr().out
+
+
 @pytest.mark.platforms("linux", "macos")
 @pytest.mark.parametrize("case", ["deleted folder", "unreadable .hermes", "looping link"])
 def test_unreachable_project_folder_does_not_hide_installed_plugins(project_plugins, capsys, case):

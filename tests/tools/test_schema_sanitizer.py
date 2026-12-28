@@ -266,6 +266,32 @@ def test_strip_responses_mixed_formats():
     assert result[1]["parameters"]["type"] == "object"
 
 
+def test_strip_keeps_properties_named_like_keywords():
+    """A ``properties`` map is property names, not keywords: a tool with params named ``type``,
+    ``format`` and ``pattern`` keeps all three (only the keywords inside each schema go)."""
+    params = {
+        "type": "object",
+        "properties": {
+            "type": {"type": "string", "enum": ["png", "jpg"]},
+            "format": {"type": "string", "pattern": "^[a-z]+$"},
+            "pattern": {"type": "object", "properties": {"type": {"type": "string"},
+                                                         "format": {"type": "string",
+                                                                    "format": "uri"}}},
+        },
+        "required": ["type", "format", "pattern"],
+    }
+    tools = [{"type": "function", "function": {"name": "export", "parameters": params}}]
+
+    result, stripped = strip_pattern_and_format(tools)
+
+    props = result[0]["function"]["parameters"]["properties"]
+    assert set(props) == {"type", "format", "pattern"}
+    assert set(props["pattern"]["properties"]) == {"type", "format"}
+    assert props["format"] == {"type": "string"}
+    assert props["pattern"]["properties"]["format"] == {"type": "string"}
+    assert stripped == 2
+
+
 # ─────────────────────────────────────────────────────────────────────────
 # strip_slash_enum — reactive recovery when xAI's /v1/responses (and
 # /v1/chat/completions) grammar-compiler rejects enum values containing

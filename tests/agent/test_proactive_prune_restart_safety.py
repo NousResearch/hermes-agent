@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import _estimate_msg_budget_tokens
+from agent.compaction.context_compressor import _estimate_msg_budget_tokens
 from agent.compaction.persistence.store import held_message
 from persistence.conversation.messages import (
     ConversationRequest,
@@ -667,7 +667,7 @@ def test_a_user_edit_landing_after_the_precheck_stays_active_in_the_commit(store
 def _held_prune_session(store, session_id: str):
     """A lease-less compressor bound to *store* plus the history a resume of *session_id* restores
     (row ids and persisted markers included)."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     seed_session(store, session_id, "cli")
     store.messages.append_batch(session_id, [NewMessage.from_live(m) for m in _history()])
@@ -701,7 +701,7 @@ def test_a_turn_another_surface_appended_after_load_is_kept_exactly_once(store) 
 def test_a_failed_watermark_read_leaves_history_unchanged(store) -> None:
     """A failed watermark read must take the stale-generation no-op path, never a None watermark (which
     archives every active row): the input list comes back and the store keeps exactly the held rows."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 
     session_id = "PRUNE_WATERMARK_FAILS"
     cc, held = _held_prune_session(store, session_id)

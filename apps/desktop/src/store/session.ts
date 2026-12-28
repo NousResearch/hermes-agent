@@ -7,11 +7,7 @@ import type { ContextSuggestion } from '@/app/types'
 import type { HermesConnection } from '@/global'
 import { browserFolderBasePath, readBrowserDefaultProjectDir } from '@/lib/browser-settings'
 import type { ChatMessage } from '@/lib/chat-messages'
-import {
-  activeConnectionScopeSuffix,
-  connectionScopeSuffix,
-  rescopeConnectionScopedStores
-} from '@/lib/connection-scoped'
+import { activeConnectionScopeSuffix, rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
 import { carrySessionBranchMeta, touchBranchSessionPreview } from '@/lib/session-branch-tree'
 import { isMessagingSource } from '@/lib/session-source'
@@ -39,12 +35,12 @@ import {
   savedComposerSelection,
   settleLegacyLocalPick
 } from './composer-scope'
+import { rememberedWorkspaceCwd, rememberWorkspaceCwd } from './remembered-workspace'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 import { readOpenedChat } from './session-unread-remote'
 
 type Updater<T> = T | ((current: T) => T)
-const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
 
 const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
 const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
@@ -329,21 +325,7 @@ function shownConnection(): HermesConnection | null {
   return connection?.profile && shownProfile ? { ...connection, profile: shownProfile } : connection
 }
 
-function workspaceCwdKey(connection: HermesConnection | null = shownConnection()): string {
-  const profile = connection?.profile?.trim() || 'default'
-
-  if (connection?.mode !== 'remote') {
-    // One desktop runs several local profiles, and one shared key let the last
-    // profile's project leak into every other profile's new chats (#96834).
-    // The default profile keeps the bare key — byte-identical for
-    // single-profile users, the connection-scoped.ts contract.
-    return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
-  }
-
-  return `${WORKSPACE_CWD_KEY}${connectionScopeSuffix(connection)}`
-}
-
-export const getRememberedWorkspaceCwd = (): string => storedString(workspaceCwdKey())?.trim() || ''
+export const getRememberedWorkspaceCwd = (): string => rememberedWorkspaceCwd(shownConnection())
 export type NewChatWorkspaceTarget = null | string | undefined
 
 export const getConfiguredDefaultProjectDir = (): string => configuredDefaultProjectDir
@@ -1873,7 +1855,7 @@ export const setYoloActive = (next: Updater<boolean>) => updateAtom($yoloActive,
  */
 export const setCurrentCwd = (next: Updater<string>) => {
   updateAtom($currentCwd, next)
-  persistString(workspaceCwdKey(), $currentCwd.get().trim() || null)
+  rememberWorkspaceCwd(shownConnection(), $currentCwd.get())
 }
 
 export const setTerminalBackend = (next: Updater<string>) => updateAtom($terminalBackend, next)
@@ -1945,6 +1927,11 @@ export const $currentCwdExplicit = atom(false)
 
 export const setCurrentCwdExplicit = (next: Updater<boolean>) => updateAtom($currentCwdExplicit, next)
 
+/** `cwd` as `session.create` carries it, with that provenance. An unsent chat's file suggestions
+ *  send the same fields, so both land in one folder. */
+export const createFolderParams = (cwd: string): { cwd?: string; cwd_explicit?: boolean } =>
+  cwd ? { cwd, cwd_explicit: $currentCwdExplicit.get() } : {}
+
 export const workspaceCwdForNewSession = (profile?: string): string => {
   // A bare new chat starts DETACHED — no inherited cwd, so the composer's coding
   // rail (which keys off $currentCwd) shows no branch and the first message runs
@@ -1954,7 +1941,7 @@ export const workspaceCwdForNewSession = (profile?: string): string => {
   // "remember where I was when I'm in a project" case is unaffected.
   //
   // This must behave identically in local and remote mode: the remembered CWD
-  // under the remote-keyed workspaceCwdKey() can be from a *different* project
+  // under the remote-keyed memory (remembered-workspace.ts) can be from a *different* project
   // than the one the user is currently scoped into, and bare-new-session in
   // the wrong workspace was the #57911 symptom. Resume/restore still reads
   // the remembered cwd via ensureDefaultWorkspaceCwd (where it remains

@@ -144,7 +144,7 @@ export function implicitSlashAcceptIndex(
   activeIndex: number,
   activeExplicit: boolean
 ): number | null {
-  // A deliberately arrowed highlight ALWAYS wins — "Enter means I want this
+  // A deliberately arrowed or pointed-at highlight ALWAYS wins — "Enter means I want this
   // one", even on a bare `/` query where no command name has been typed yet.
   // This must be checked before the `!typed` early-return so an explicit pick
   // is never suppressed on a bare `/` (#98535).
@@ -192,7 +192,7 @@ function triggerItemIdentity(item: Unstable_TriggerItem | undefined): null | str
  * slower source finishing, a background refresh). Kept by index, Enter or Tab
  * in the "/" menu ran a command the user had not chosen.
  *
- * A row the user arrowed to is followed to its new position by identity; if
+ * A row the user arrowed or pointed to is followed to its new position by identity; if
  * the new list no longer offers it, the pick is dropped back to a suggestion
  * on row 0, never silently moved to whatever neighbour now holds its index.
  * The default highlight is only a suggestion, so it just stays in range.
@@ -214,7 +214,7 @@ export function followTriggerPick(
 }
 
 export interface TriggerAcceptInput {
-  /** The user moved the highlight themselves (arrow keys) rather than
+  /** The user moved the highlight themselves (arrow keys or the pointer) rather than
    *  inheriting the list's default first row. */
   activeExplicit: boolean
   /** The trigger is a slash command whose argument is arbitrary prose. */

@@ -726,7 +726,7 @@ class BotChatHead:
 
 @dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), the tip's stamps and message count, and for the Bot Chat every other id it was stored under, oldest first."""
 
     id: SessionId
     resolved_id: SessionId
@@ -736,6 +736,7 @@ class RosterSession:
     started_at: float
     last_active: float
     message_count: int
+    earlier_ids: tuple[SessionId, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

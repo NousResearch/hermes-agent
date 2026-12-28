@@ -30,7 +30,7 @@ import { sessionCompacting } from '@/store/compaction'
 import { $hudMode } from '@/store/hud'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput, sessionComputerUseApprovalPending } from '@/store/prompts'
-import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
+import { parseModelLoadWait, sessionModelThinking, sessionProviderWait } from '@/store/provider-wait'
 import { $showReasoning } from '@/store/reasoning-disclosure'
 import { $currentModel, $currentProvider } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -204,6 +204,7 @@ function useThreadSessionStatus() {
   const compacting = useStore(useMemo(() => sessionCompacting(sessionId), [sessionId]))
   const drafting = useStore(useMemo(() => sessionDraftingTool(sessionId), [sessionId]))
   const providerWait = useStore(useMemo(() => sessionProviderWait(sessionId), [sessionId]))
+  const modelThinking = useStore(useMemo(() => sessionModelThinking(sessionId), [sessionId]))
   // A pending clarify / approval / sudo / secret means the turn is paused on the
   // user, not working — so don't resurrect the "thinking" timer while they
   // decide (matches the pet's awaitingInput pose taking priority over busy).
@@ -214,6 +215,7 @@ function useThreadSessionStatus() {
     busy,
     compacting,
     drafting,
+    modelThinking,
     providerWait,
     // Epoch ms this surface's turn began, or undefined between turns. The
     // origin for anything measuring the WHOLE turn rather than one phase of
@@ -326,11 +328,12 @@ export const PendingReplyIndicator: FC = () => {
   return tools === 'running' ? null : <ResponseLoadingIndicator toolsEndedAt={tools} />
 }
 
-const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking }) => {
+const ResponseLoadingRow: FC<{ since: number | undefined; thinking: boolean }> = ({ since, thinking: hiddenText }) => {
   const { t } = useI18n()
   const portal = usePortalShell()
   const modelName = useSessionModelName()
-  const { compacting, drafting, providerWait } = useThreadSessionStatus()
+  const { compacting, drafting, modelThinking, providerWait } = useThreadSessionStatus()
+  const thinking = hiddenText || modelThinking
   const elapsed = useElapsedSeconds(true, undefined, since)
   // Track when hidden reasoning started separately from the wait's start so a long
   // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
@@ -473,6 +476,9 @@ const TurnActivityRow: FC<TurnActivityRowProps> = ({ active, elapsed, hint, loca
   )
 }
 
+const gapKind = (modelThinking: boolean, afterTool: boolean): WaitPhaseKind =>
+  modelThinking ? 'hidden-thinking' : afterTool ? 'after-tool' : 'gap'
+
 // Tail activity row. The pre-first-token spinner goes away once content flows,
 // but a turn keeps working through gaps it produces nothing during — between
 // one tool result landing and the next call arriving, while the provider
@@ -499,7 +505,9 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // timer read "quiet for 12s" rather than the age of this component, which is
   // the whole turn so far.
   const [quietSince, setQuietSince] = useState<number | undefined>(undefined)
-  const { awaitingInput, busy, compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
+  const { awaitingInput, busy, compacting, drafting, modelThinking, providerWait, turnStartedAt } =
+    useThreadSessionStatus()
+
   const hint = useStatusHint(compacting, drafting, providerWait)
 
   // A tool run at the tail already narrates the wait — its summary counts the
@@ -581,7 +589,7 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
       hint={hint}
       localLoad={localLoad}
       modelName={modelName}
-      waitKind={afterTool ? 'after-tool' : 'gap'}
+      waitKind={gapKind(modelThinking, afterTool)}
     />
   )
 }

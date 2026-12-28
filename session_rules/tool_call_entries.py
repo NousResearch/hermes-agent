@@ -16,6 +16,9 @@ LEGACY_TOOL_ALIASES: dict[str, str] = {
     "todo": "todo_list", "cronjob": "cronjob_manage", "process": "process_manage",
     "tour": "gui_tour", "tip": "show_tip",
 }
+# Fields of the call wrapper itself, in the spellings models use. Beside an empty ``arguments`` they are not
+# clearly the tool's parameters, so such a call is read as sent.
+_WRAPPER_FIELDS = frozenset({"calls", "id", "type", "index", "function", "parameters", "args", "input"})
 
 
 def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
@@ -25,13 +28,15 @@ def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
     Accepts both the current ``{"calls": [...]}`` shape and the legacy
     ``{"name": ..., "arguments": ...}`` shape (a single call is a batch of one).
     Each entry's ``arguments`` is coerced to a dict (JSON strings parsed,
-    ``None`` → ``{}``). Returns ``(entries, None)`` or ``([], error_message)``.
+    ``None`` → ``{}``). An empty or missing ``arguments`` takes the parameters the model put beside
+    it instead; a filled one is never merged with them. Returns ``(entries, None)`` or
+    ``([], error_message)``.
     """
     raw_calls = args.get("calls")
     if raw_calls is None:
         if not str(args.get("name") or "").strip():
             return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+        raw_calls = [{k: v for k, v in args.items() if k != "calls"}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
         # mirror the per-entry `arguments` handling below (#114484). strict=False at
@@ -66,6 +71,12 @@ def normalize_tool_call_entries(args: dict) -> tuple[list[dict], str | None]:
                 raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+        if raw_args == {}:
+            # Some local models emit an empty (or missing) wrapper while flattening the real parameters to the
+            # top level beside ``name``; those must reach the tool instead of ``{}`` (openclaw/openclaw#143729).
+            beside = {k: v for k, v in raw.items() if k not in ("name", "arguments")}
+            if _WRAPPER_FIELDS.isdisjoint(beside):
+                raw_args = beside
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

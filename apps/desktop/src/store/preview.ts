@@ -3,6 +3,7 @@ import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
+  $hiddenTreePanes,
   $layoutTree,
   $narrowViewport,
   dismissTreePane,
@@ -36,6 +37,7 @@ import {
   $rotatedSessionIds,
   $selectionIsListed,
   bucketTabsFor,
+  createMountedPreviewTabs,
   currentSessionId,
   drawerShowsTab,
   ownerIdentity,
@@ -479,27 +481,17 @@ export function previewTabIdsVisibleTo(owner: PreviewOwner): string[] {
   return buckets.flatMap(([key, tabs]) => bucketTabsFor(tabs, who, key, viewKey)).map(tab => tab.id)
 }
 
-/** Tabs the FOCUSED session sees. The layout-tree mirror renders only these,
- *  so a session switch swaps the drawer; hidden tabs stay in `$previewTabs`.
- *  The primary also shows the tabs its runtime opened before its stored id
- *  arrived: the selection can name that id a beat before the runtime binds it,
- *  and a Browser hidden in that gap would lose its page. Never under a listed
- *  session: a resume selects it a beat before it unbinds the runtime. */
+/** The FOCUSED session's own tabs, pins and its pending runtime tabs. */
 export const $visiblePreviewTabs = computed(
-  [
-    $previewTabs,
-    $focusedStoredSessionId,
-    $rotatedSessionIds,
-    $pendingRuntimeByTab,
-    $activeSessionId,
-    $focusedSessionIsTile,
-    $selectionIsListed
-  ],
+  [$previewTabs, $focusedStoredSessionId, $rotatedSessionIds, $pendingRuntimeByTab, $activeSessionId, $focusedSessionIsTile, $selectionIsListed],
   (tabs, sessionId, rotated, pending, activeRuntime, focusedIsTile, selectionIsListed) =>
     tabs.filter(tab =>
       drawerShowsTab(tab, { activeRuntime, focusedIsTile, pending, rotated, selectionIsListed, sessionId })
     )
 )
+
+/** Every chat on screen's shown tabs, kept mounted across split focus changes. */
+export const $mountedPreviewTabs = createMountedPreviewTabs($previewTabs, $visiblePreviewTabs)
 
 // The tab each session last had in front, so switching back to a session
 // fronts what it was showing instead of its first tab. Memory-only.
@@ -640,29 +632,32 @@ export function previewTabOwnerProfile(tabId: string | null | undefined): string
 }
 
 $rightRailActiveTabId.listen(tabId => {
-  const sessionId = $focusedStoredSessionId.get()
+  const tab = tabId ? $mountedPreviewTabs.get().find(item => item.id === tabId) : undefined
 
-  if (tabId && $visiblePreviewTabs.get().some(tab => tab.id === tabId)) {
-    rememberActiveTab(sessionId, tabId)
+  if (tab) {
+    rememberActiveTab((!tab.pinned && tab.sessionId) || $focusedStoredSessionId.get(), tab.id)
   }
 })
 
-/** The tab the focused session's drawer should front: the current selection
- *  when it is visible, else the one this session last had in front, else its
- *  first tab. */
+/** What the focused drawer fronts; a tab `reveal()` cannot show is skipped. */
 export function preferredVisibleTabId(): RightRailTabId | null {
-  const visible = $visiblePreviewTabs.get()
-  const isVisible = (id: null | RightRailTabId | undefined) => Boolean(id && visible.some(tab => tab.id === id))
+  const frontable = $visiblePreviewTabs.get().filter(
+    tab => !$poppedBrowserTabIds.get().has(tab.id) && !$hiddenTreePanes.get().has(`${PREVIEW_TILE_PREFIX}:${tab.id}`)
+  )
   const active = $rightRailActiveTabId.get()
 
-  if (isVisible(active)) {
+  if (active && frontable.some(tab => tab.id === active)) {
     return active
   }
 
   const key = currentSessionId($focusedStoredSessionId.get())
   const remembered = key ? activeTabBySession.get(key) : undefined
 
-  return isVisible(remembered) ? remembered! : (visible[0]?.id ?? null)
+  if (remembered && frontable.some(tab => tab.id === remembered)) {
+    return remembered
+  }
+
+  return frontable[0]?.id ?? null
 }
 
 /** A fresh draft has no session yet, so tabs opened there are ownerless (the
@@ -756,8 +751,11 @@ selectRightRailTab(resolveActiveTab($previewTabs.get(), $rightRailActiveTabId.ge
 
 /** The target the rail is currently showing, or null when it has no tabs. */
 export const $previewTarget = computed(
-  [$visiblePreviewTabs, $rightRailActiveTabId],
-  (tabs, activeTabId) => resolveActiveTab(tabs, activeTabId)?.target ?? null
+  [$mountedPreviewTabs, $visiblePreviewTabs, $rightRailActiveTabId],
+  (mounted, visible, activeTabId) =>
+    (activeTabId ? mounted.find(tab => tab.id === activeTabId)?.target : undefined) ??
+    resolveActiveTab(visible, activeTabId)?.target ??
+    null
 )
 
 /** Raw `source` strings of every tab the active session sees, for the composer
@@ -914,10 +912,8 @@ export function markBrowserTabPopped(tabId: string, popped: boolean) {
   $poppedBrowserTabIds.set(next)
 }
 
-/** The FOCUSED session's tabs that still belong in the docked layout tree —
- *  the layout-tree mirror renders only these (#73890): switching sessions
- *  swaps the drawer, and a popped-out Browser pane stays out. */
-export const $dockedVisiblePreviewTabs = computed([$visiblePreviewTabs, $poppedBrowserTabIds], (tabs, popped) =>
+/** Mounted tabs that stay in the docked tree (a popped-out Browser leaves it). */
+export const $dockedVisiblePreviewTabs = computed([$mountedPreviewTabs, $poppedBrowserTabIds], (tabs, popped) =>
   popped.size === 0 ? tabs : tabs.filter(tab => !popped.has(tab.id))
 )
 
@@ -1640,11 +1636,11 @@ export function markPreviewTabMissing(tabIdOrUrl: string) {
  *  browser open it lands on `about:blank`, where the pane's empty state
  *  invites an address. */
 export function openBrowserTab() {
-  const tabs = $visiblePreviewTabs.get()
-  const current = tabs.find(tab => tab.id === browserTabId(tabs))
+  const current = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())
 
   recordFeatureUse('browser_pane')
-  openPreview(current?.target ?? blankPage())
+  // A pending runtime's Browser reopens as the draft's own, never a duplicate.
+  openPreview(current?.target ?? blankPage(), current && current.sessionId == null && $pendingRuntimeByTab.get().has(current.id) ? null : undefined)
 }
 
 /** ⌘⇧L is a TOGGLE: show the Browser when it's away, fold it away when it's
@@ -1654,7 +1650,7 @@ export function openBrowserTab() {
  *  preview-tile pane the layout tree keeps is actually visible, i.e. not
  *  dismissed/hidden/minimized AND holding its zone's active slot. */
 export function toggleBrowserTab() {
-  const id = browserTabId($visiblePreviewTabs.get())
+  const id = browserTabFor($visiblePreviewTabs.get(), $rightRailActiveTabId.get())?.id ?? mintBrowserTabId()
 
   if (isPaneVisible(`${PREVIEW_TILE_PREFIX}:${id}`)) {
     dismissTreePane(`${PREVIEW_TILE_PREFIX}:${id}`)

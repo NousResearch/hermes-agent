@@ -1048,6 +1048,10 @@ class PhotonAdapter(BasePlatformAdapter):
         def _event(text: str, mtype: MessageType = MessageType.TEXT, **kwargs: Any) -> MessageEvent:
             source = self.build_source(chat_id=space_id, chat_name=space_id, chat_type=chat_type,
                                        user_id=sender_id, user_name=sender_id or None, message_id=message_id)
+            # ``;+;`` in an iMessage chat GUID marks a group (``;-;`` a 1:1 chat). A space the sidecar
+            # did not type "group" keys one "dm" session per chat, which several members then share:
+            # say so, so session-scoped state (turning the /yolo bypass on) fails closed there.
+            source.shared_session = chat_type == "dm" and ";+;" in space_id
             for key, value in reply_ctx.items():
                 kwargs.setdefault(key, value)
             return MessageEvent(text=text, message_type=mtype, source=source, message_id=message_id,

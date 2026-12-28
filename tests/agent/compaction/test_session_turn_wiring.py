@@ -26,7 +26,7 @@ from agent.compaction.session import (
     EngineResult,
 )
 from agent.compaction.turn.runtime_bridge import agent_compaction_session, engine_policy
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine.contract import ContextEngine
 from agent.model_metadata import parse_context_limit_from_error
 
@@ -280,6 +280,11 @@ class PluginSessionMachine(RuleBasedStateMachine):
         stated = max(1024, int(self.window * frac))
         policy, _ = session.on_overflow(template.format(n=stated), stated + 1, now_monotonic=self.now, now_wall=self.now)
         assert policy.context_length == min(before, stated)
+        engine = self.host.context_compressor
+        if policy.context_length < engine.context_length:  # the host adopts it, as turn_overflow does
+            engine.update_model(model="tail", context_length=policy.context_length)
+        # The engine owns the window: the next read lands on it (#176904).
+        assert agent_compaction_session(self.host).policy.context_length == engine.context_length
         self.window = min(self.window, policy.context_length)
 
     @rule(mode=st.sampled_from(("compacted", "fallback", "aborted", "nothing")), trigger=st.sampled_from(
@@ -350,7 +355,7 @@ def test_package_import_and_session_never_load_heavy_engines():
         "import sys; import agent.compaction as c; "
         "c.CompactionSession; c.CompactionPolicy; c.Trigger; c.stated_window; "
         "import agent.compaction.session; "
-        "assert 'agent.context_compressor' not in sys.modules, 'context_compressor loaded'; "
+        "assert 'agent.compaction.context_compressor' not in sys.modules, 'context_compressor loaded'; "
         "assert 'agent.compaction.conversation_compression' not in sys.modules, 'conversation_compression loaded'; "
         "assert 'agent.compaction.turn.runtime_bridge' not in sys.modules, 'session_host loaded'"
     )

@@ -37,7 +37,7 @@ def context_engine_session_db(agent, session_db):
     """The ``session_db`` the agent's context engine binds. The built-in compressor takes the agent's store; a plugin
     engine is outside code written against ``SessionDB``, so over a storage interface handle it takes the deprecated
     ``hermes_state.SessionDB`` on the same profile's store, one per agent (``close_context_engine_session_db``)."""
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     from persistence_assembly import Persistence
 
     if type(agent.context_compressor) is ContextCompressor or not isinstance(session_db, Persistence):

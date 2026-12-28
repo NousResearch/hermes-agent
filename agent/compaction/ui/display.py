@@ -22,15 +22,17 @@ import logging
 import re
 import sys
 import threading
+import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol, Sequence, runtime_checkable
 
 if TYPE_CHECKING:
     from agent import relay_runtime
     from agent.codex_responses_adapter import NativeReplayRoute
     from agent.compaction.facts import CompactionEvent, CompactionOutcome, ContextSnapshot, OutcomeKind
+    from agent.compaction.route_plan import RouteCompactionPlan
 
 
 # Old paths a process that started before the update may have loaded each folded stateful module under.
@@ -417,30 +419,44 @@ def _publish(
 
 def _publishes_for(agent: Any) -> bool:
     """A persistence-detached fork (background review) rewrites only its own throwaway transcript."""
-    return not getattr(agent, "_persist_disabled", False)
+    from agent.compaction.host_views import compaction_config_of
+
+    return not compaction_config_of(agent).persist_disabled
 
 
 def _turn_session_id(agent: Any) -> str | None:
     """The session the agent's current turn started in; a rotating commit moves ``agent.session_id`` off it
     mid-turn. ``None`` outside a turn."""
-    value = getattr(agent, "_inflight_turn_session_id", None)
-    return value if isinstance(value, str) and value else None
+    from agent.compaction.host_views import inflight_turn_session_id
+
+    return inflight_turn_session_id(agent)
+
+
+def _engine_compression_count(agent: Any) -> int | None:
+    """The live engine's committed-compaction count; ``None`` without a ``ContextEngine``."""
+    from agent.compaction.host_views import agent_engine
+    from agent.context_engine.contract import ContextEngine
+
+    engine = agent_engine(agent)
+    return _int(engine.compression_count) if isinstance(engine, ContextEngine) else None
 
 
 def publish_attempt(agent: Any, record: dict[str, Any]) -> None:
     """Publish one ``compress_context`` attempt record (the attempt telemetry seam calls this)."""
+    from agent.compaction.host_views import agent_session_id
+
     if _publishes_for(agent):
-        _publish(lambda: attempt_payload(
-            record, compression_count=getattr(getattr(agent, "context_compressor", None), "compression_count", None),
-        ), turn_session_id=_turn_session_id(agent), live_session_id=getattr(agent, "session_id", None))
+        _publish(lambda: attempt_payload(record, compression_count=_engine_compression_count(agent)),
+                 turn_session_id=_turn_session_id(agent), live_session_id=agent_session_id(agent))
 
 
 def publish_prune(agent: Any, messages: list, pruned: list, tool_results_pruned: int) -> None:
     """Publish one committed proactive tool-result prune, measured like the attempt record (rough estimate of
     the message list the model sees next)."""
+    from agent.compaction.host_views import agent_session_id
     from agent.model_metadata import estimate_messages_tokens_rough
 
-    session_id = getattr(agent, "session_id", None) or ""
+    session_id = agent_session_id(agent) or ""
     turn_session_id = _turn_session_id(agent)
     if _publishes_for(agent):
         _publish(lambda: prune_payload(
@@ -452,11 +468,12 @@ def publish_prune(agent: Any, messages: list, pruned: list, tool_results_pruned:
 
 def publish_provider_native(agent: Any) -> None:
     """Publish one provider-native compaction Hermes observed but did not run."""
+    from agent.compaction.host_views import agent_session_id
+
     if _publishes_for(agent):
         _publish(
-            provider_native_payload, session_id=getattr(agent, "session_id", None) or "",
-            compression_count=getattr(getattr(agent, "context_compressor", None), "compression_count", None),
-            turn_session_id=_turn_session_id(agent),
+            provider_native_payload, session_id=agent_session_id(agent) or "",
+            compression_count=_engine_compression_count(agent), turn_session_id=_turn_session_id(agent),
         )
 
 
@@ -622,12 +639,15 @@ def _split_tools(tools: Sequence[dict]) -> tuple[list[dict], list[dict], list[di
 
 
 def _memory_blocks(agent: Any) -> tuple[str, str]:
+    from agent.compaction.host_views import compaction_config_of, memory_store
+
     memory_block = user_block = ""
-    store = getattr(agent, "_memory_store", None)
+    store = memory_store(agent)
+    config = compaction_config_of(agent)
     try:
-        if store is not None and getattr(agent, "_memory_enabled", True):
+        if store is not None and config.memory_enabled:
             memory_block = store.format_for_system_prompt("memory") or ""
-        if store is not None and getattr(agent, "_user_profile_enabled", True):
+        if store is not None and config.user_profile_enabled:
             user_block = store.format_for_system_prompt("user") or ""
     except Exception:
         pass
@@ -655,29 +675,27 @@ def context_display_source(compressor: Any) -> str:
     Engines without the built-in real-usage ledger own their occupancy figure.
     A seed never updates that ledger, even if its number later matches real usage.
     """
-    real = getattr(compressor, "last_real_prompt_tokens", None)
-    shown = getattr(compressor, "last_prompt_tokens", 0) or 0
-    return "local_estimate" if isinstance(real, (int, float)) and shown > 0 and shown != real else "provider_usage"
+    from agent.compaction.host_views import last_real_prompt_tokens
+    from agent.context_engine.contract import ContextEngine
+
+    real = last_real_prompt_tokens(compressor)
+    shown = (_int(compressor.last_prompt_tokens) or 0) if isinstance(compressor, ContextEngine) else 0
+    return "local_estimate" if real is not None and shown > 0 and shown != real else "provider_usage"
 
 
 def display_prompt_tokens(compressor: Any) -> int:
     """A checkpoint-producing response priced the old prompt. Keep that ledger out of current occupancy."""
-    if getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+    from agent.context_engine.contract import ContextEngine
+
+    if not isinstance(compressor, ContextEngine) or compressor.awaiting_real_usage_after_compression is True:
         return 0
-    return max(0, int(getattr(compressor, "last_prompt_tokens", 0) or 0))
+    return max(0, _int(compressor.last_prompt_tokens) or 0)
 
 
 def context_usage_fields(compressor: Any) -> dict[str, Any]:
     """Current occupancy only; lifetime throughput is never a context fallback."""
-    used = display_prompt_tokens(compressor)
-    maximum = getattr(compressor, "context_length", 0) or 0
-    if not used or not maximum:
-        return {}
-    used = min(used, maximum)
-    source = context_display_source(compressor)
-    return {"context_used": used, "context_max": maximum,
-            "context_percent": max(0, min(100, round(used / maximum * 100))),
-            "context_source": source, "context_estimated": source != "provider_usage"}
+    snapshot = engine_snapshot(compressor)
+    return snapshot.usage_fields() if snapshot is not None else {}
 
 
 def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages: list[dict],
@@ -739,7 +757,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     from agent.prompt_cache_clock import cache_window_payload
     from agent.prompt_cache_lifecycle.miss import miss_payload
     from agent.compaction.context_accounting import anchored_reading
-    from agent.compaction.route_plan import route_plan_for_agent
+    from agent.compaction.facts import ContextSnapshot
     from agent.system_prompt import build_system_prompt_parts
 
     parts = build_system_prompt_parts(agent)
@@ -749,39 +767,48 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     system_prompt_text = _join(
         _strip_blocks(stable, skills_index), _strip_blocks(parts.get("volatile", "") or "", memory_block, user_block)
     )
-    breakdown = _categories(system_prompt_text, skills_index, list(getattr(agent, "tools", None) or []), messages,
+    from agent.compaction import host_views
+
+    breakdown = _categories(system_prompt_text, skills_index, host_views.agent_tools(agent), messages,
                             replay=replay, rules=parts.get("context", "") or "",
                             memory=_join(memory_block, user_block))
     estimated_total = breakdown["estimated_total"]
 
-    comp = getattr(agent, "context_compressor", None)
-    context_max = route_plan_for_agent(agent, compressor=comp).context_window if comp else 0
+    comp = host_views.agent_engine(agent)
+    snapshot = context_snapshot(agent, compressor=comp) if comp is not None else None
+    context_max = snapshot.context_window if snapshot is not None else 0
     # Usage-anchored figure (provider-exact tokens of a response + delta of what was
     # appended since) beats last_prompt_tokens (lags) and the heuristic. Prefer the
     # turn-base anchor: on reasoning models later same-turn responses inflate
     # prompt_tokens with replayed thinking that evaporates at the turn boundary, so
     # anchoring on the LAST response makes the meter sawtooth. Fall back to the
     # last-response anchor, then measured, then estimated.
-    reading = (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
-               or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
+    reading = (anchored_reading(messages, host_views.turn_base_usage_anchor(agent), charge_stale_thinking=False)
+               or anchored_reading(messages, host_views.usage_anchor(agent)))
     if reading is None:
-        measured_used = display_prompt_tokens(comp)
+        measured_used = snapshot.prompt_tokens if snapshot is not None else 0
         context_used = measured_used if measured_used > 0 else estimated_total
-        source = context_display_source(comp) if measured_used > 0 else "local_estimate"
+        source = snapshot.source if snapshot is not None and measured_used > 0 else "local_estimate"
     else:
         context_used, source = reading
-    # A single prompt can never exceed the model window; any excess is estimate drift.
-    if context_max:
-        context_used = min(context_used, context_max)
+    # A single prompt can never exceed the model window; any excess is estimate drift (the snapshot clamps).
+    meter = ContextSnapshot(
+        prompt_tokens=max(0, context_used), context_window=context_max,
+        threshold_tokens=snapshot.threshold_tokens if snapshot is not None else 0,
+        usage_ratio=context_used / context_max if context_max else 0.0,
+        compression_count=snapshot.compression_count if snapshot is not None else 0,
+        strategy=snapshot.strategy if snapshot is not None else "", source=source,
+    )
+    context_used = meter.used_tokens
 
     return {
         **breakdown,
         "context_max": context_max,
-        "context_percent": max(0, min(100, round(context_used / context_max * 100))) if context_max else 0,
+        "context_percent": meter.percent,
         "context_used": context_used,
         "context_source": source,
         "context_estimated": source != "provider_usage",
-        "model": getattr(agent, "model", "") or "",
+        "model": host_views.agent_model(agent),
         "prompt_cache": cache_window_payload(agent),
         "prompt_cache_miss": miss_payload(agent),
     }
@@ -796,8 +823,10 @@ def compute_context_details(agent: Any) -> dict[str, Any]:
     from hermes_cli.prompt_size import _compute_skills_breakdown, _compute_toolsets_breakdown
     from agent.system_prompt import build_system_prompt_parts
 
+    from agent.compaction.host_views import agent_tools
+
     skills_block = _skills_block(build_system_prompt_parts(agent).get("stable", "") or "")
-    tools = list(getattr(agent, "tools", None) or [])
+    tools = agent_tools(agent)
     return {
         "skills": [
             {
@@ -961,11 +990,9 @@ class CompressionOutcome:
     @classmethod
     def committed(cls, compressor: Any) -> CompressionOutcome:
         """The report of *compressor*'s candidate, read before the commit resets it. A feasibility skip chose
-        the fallback on purpose, so it is not reported as a failed summary."""
-        return cls("committed", getattr(compressor, "_last_summary_fallback_used", False) is True
-                   and getattr(compressor, "_last_feasibility_skip", False) is not True,
-                   getattr(compressor, "_last_summary_dropped_count", None),
-                   getattr(compressor, "_last_summary_error", None))
+        the fallback on purpose, so it is not reported as a failed summary (``engine_outcome``)."""
+        facts = engine_outcome(compressor, committed=True)
+        return cls("committed", facts.fallback_used, facts.dropped_count, facts.failure_text)
 
 
 # A process that outlived the update may still hold outcomes built from its earlier class (v1.1.0 onward):
@@ -1025,8 +1052,14 @@ def summarize_manual_compression(
     outcome: Any = None,
 ) -> dict[str, Any]:
     """Consistent user-facing feedback (headline, token line, optional note) for manual compression.
-    ``outcome`` is the agent's ``_last_compression_outcome``; without one the message lists decide."""
+    ``outcome`` is the agent's ``_last_compression_outcome``; without one the message lists decide.
+    ``compression_state`` is the attempt's ``CompactionOutcome`` (``engine_outcome``); an engine passed by
+    an older caller is read through the same builder."""
+    from agent.compaction.facts import CompactionOutcome
     from agent.redact import redact_sensitive_text
+
+    facts = (compression_state if isinstance(compression_state, CompactionOutcome)
+             else engine_outcome(compression_state))
 
     if not isinstance(outcome, CompressionOutcome):  # none recorded, or a MagicMock agent's attribute
         outcome = None
@@ -1039,14 +1072,11 @@ def summarize_manual_compression(
     after_count = len(after_messages)
     noop = not saved_only and list(after_messages) == list(before_messages)
 
-    def flag(name: str) -> bool:
-        return getattr(compression_state, name, False) is True
-
-    aborted = commit_failed or flag("_last_compress_aborted")
-    refused_would_grow = flag("_last_compress_refused_would_grow")
-    fallback_used = flag("_last_summary_fallback_used")
-    dropped_count = getattr(compression_state, "_last_summary_dropped_count", None)
-    failure_reason = getattr(compression_state, "_last_summary_error", None)
+    aborted = commit_failed or facts.aborted
+    refused_would_grow = facts.refused_would_grow
+    fallback_used = facts.fallback_used
+    dropped_count: Any = facts.dropped_count
+    failure_reason: Any = facts.failure_text
     if outcome is not None and outcome.status == "unchanged":  # a discarded candidate's fallback was never used
         fallback_used, dropped_count = False, None
     elif commit_failed:  # nothing the summary did was kept, and the store's error is in the log
@@ -1191,21 +1221,132 @@ def compaction_event(outcome: CompactionOutcome, *, mode: str, timestamp: float)
                            timestamp)
 
 
-def context_snapshot(compressor: Any) -> ContextSnapshot | None:
-    """The typed occupancy reading of ``compressor`` (the figures ``context_usage_fields`` shows, plus the
-    trigger threshold, compression count and engine name); ``None`` without a reading or a window."""
-    from agent.compaction.facts import ContextSnapshot
+@runtime_checkable
+class SnapshotSource(Protocol):
+    """An engine stand-in that already knows its occupancy (the remote viewer's mirror of the gateway's
+    usage frames) publishes the snapshot instead of the ledger fields a ``ContextEngine`` keeps."""
 
-    used = display_prompt_tokens(compressor)
-    window = _int(getattr(compressor, "context_length", 0)) or 0
-    if not used or window <= 0:
-        return None
-    return ContextSnapshot(
-        prompt_tokens=used, context_window=window,
-        threshold_tokens=_int(getattr(compressor, "threshold_tokens", 0)) or 0, usage_ratio=used / window,
-        compression_count=_int(getattr(compressor, "compression_count", 0)) or 0,
-        strategy=str(getattr(compressor, "name", "") or ""),
+    def context_snapshot(self) -> ContextSnapshot: ...
+
+
+def engine_outcome(engine: Any, *, committed: bool = False,
+                   tokens: tuple[int, int] | None = None) -> CompactionOutcome:
+    """The ``CompactionOutcome`` the engine's last attempt left: the built-in compressor's per-attempt record
+    (abort, refusal, fallback, dropped rows, summary error, auxiliary-summariser failure), read before a
+    commit resets it. A plugin engine keeps no such record, so only its count is known. ``committed`` is the
+    caller's verdict that this attempt was adopted; an abort or a refusal is never committed. ``tokens``
+    (before, after) is recorded on a committed outcome only: an uncommitted attempt moved nothing.
+
+    A feasibility skip chose the static fallback on purpose, so it is not reported as a failed summary."""
+    from agent.compaction.context_compressor import ContextCompressor
+    from agent.compaction.facts import CompactionOutcome
+    from agent.context_engine.contract import ContextEngine
+
+    count = _int(engine.compression_count) if isinstance(engine, ContextEngine) else None
+    before, after = tokens if committed and tokens is not None else (None, None)
+    if not isinstance(engine, ContextCompressor):
+        return CompactionOutcome.of("committed" if committed else "skipped", compression_count=count,
+                                    before_tokens=before, after_tokens=after)
+    aborted = engine._last_compress_aborted is True
+    refused = engine._last_compress_refused_would_grow is True
+    error = engine._last_summary_error
+    aux_model, aux_error = engine._last_aux_model_failure_model, engine._last_aux_model_failure_error
+    kind: OutcomeKind = "committed" if committed and not (aborted or refused) else "skipped"
+    before, after = (before, after) if kind == "committed" else (None, None)
+    return CompactionOutcome.of(
+        kind, reason="refused_would_grow" if refused else "aborted" if aborted else "",
+        compression_count=count, before_tokens=before, after_tokens=after,
+        fallback_used=engine._last_summary_fallback_used is True and engine._last_feasibility_skip is not True,
+        dropped_count=_int(engine._last_summary_dropped_count), aborted=aborted, refused_would_grow=refused,
+        aux_fallback_model=aux_model if isinstance(aux_model, str) else None,
+        aux_fallback_error=aux_error if isinstance(aux_error, str) else None,
+        failure_text=error if isinstance(error, str) and error.strip() else None,
     )
+
+
+def engine_snapshot(engine: Any, *, plan: RouteCompactionPlan | None = None) -> ContextSnapshot | None:
+    """The occupancy reading of *engine* against *plan* (resolved from the engine alone when omitted);
+    ``None`` for an object that is neither a ``ContextEngine`` nor a ``SnapshotSource``.
+
+    While the engine awaits the first real reading after a compaction the snapshot carries no prompt
+    tokens: the last provider figure priced the pre-compaction prompt."""
+    from agent.compaction.facts import ContextSnapshot
+    from agent.compaction.host_views import last_savings_pct
+    from agent.compaction.route_plan import route_plan_for_agent
+    from agent.context_engine.contract import ContextEngine
+
+    if isinstance(engine, SnapshotSource):
+        return engine.context_snapshot()
+    if not isinstance(engine, ContextEngine):
+        return None
+    if plan is None:
+        plan = route_plan_for_agent(None, compressor=engine)
+    used = display_prompt_tokens(engine)
+    window = max(0, plan.context_window)
+    count = _int(engine.compression_count) or 0
+    return ContextSnapshot(
+        prompt_tokens=used, context_window=window, threshold_tokens=plan.threshold_tokens,
+        usage_ratio=used / window if window else 0.0, compression_count=count, strategy=plan.strategy,
+        source=context_display_source(engine) if used else "provider_usage",
+        awaiting_real_usage=engine.awaiting_real_usage_after_compression is True,
+        threshold_percent=plan.threshold_percent, last_savings_pct=last_savings_pct(engine) if count else None,
+    )
+
+
+def context_snapshot(agent: Any, *, compressor: Any = None) -> ContextSnapshot | None:
+    """The single meter builder: *agent*'s live engine (or *compressor*) read against the route plan the
+    turn runtime compacts by, so every surface shows the same window, trigger and occupancy, and none shows
+    a pre-compaction figure after a compaction. ``None`` without an engine."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.route_plan import route_plan_for_agent
+    from agent.context_engine.contract import ContextEngine
+
+    engine = compressor if compressor is not None else agent_engine(agent)
+    if isinstance(engine, SnapshotSource) or not isinstance(engine, ContextEngine):
+        return engine_snapshot(engine)
+    return engine_snapshot(engine, plan=route_plan_for_agent(agent, compressor=engine))
+
+
+def manual_compacting_status(message_count: int, *, timestamp: float) -> dict[str, str]:
+    """The ``status.update`` a manual ``/compress`` sends while it runs: the lifecycle's ``compacting``
+    edge, so viewers clear it on the same ``compacted`` edge automatic compaction closes with."""
+    from agent.compaction.facts import CompactionEvent
+
+    event = CompactionEvent("compacting", "manual", "", None, None, timestamp)
+    return event.status_update(f"⠋ compressing {message_count} messages…")
+
+
+def manual_compaction_done_status(outcome: CompactionOutcome, *, timestamp: float) -> dict[str, str]:
+    """The terminal ``status.update`` for a manual ``/compress``: the outcome's edge and its notice."""
+    return compaction_event(outcome, mode="manual", timestamp=timestamp).status_update(
+        compaction_outcome_notice(outcome))
+
+
+class ManualCompactionEdges:
+    """The manual ``/compress`` status edges around a run: ``compacting`` on entry (runs of 4+ messages),
+    then exactly one terminal edge for ``outcome`` on exit — success, no-op or raise. The caller sets
+    ``outcome`` as it learns it; an unset one closes as a transient failure."""
+
+    def __init__(self, emit: Callable[[str, str], Any], message_count: int) -> None:
+        from agent.compaction.facts import CompactionOutcome
+
+        self.emit, self.count, self.pinned = emit, message_count, message_count >= 4
+        self.outcome = CompactionOutcome.of("failed_transient")
+
+    def skip(self) -> None:
+        """Nothing ran here (another holder is compacting this session)."""
+        self.outcome = self.outcome.of("skipped")
+
+    def __enter__(self) -> ManualCompactionEdges:
+        if self.pinned:
+            status = manual_compacting_status(self.count, timestamp=time.time())
+            self.emit(status["kind"], status["text"])
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.pinned:
+            status = manual_compaction_done_status(self.outcome, timestamp=time.time())
+            self.emit(status["kind"], status["text"])
 
 
 # --- agent_init_compression_notice --------------------------------------------------------------------
@@ -1216,12 +1357,15 @@ def offer_codex_native_compaction(agent: Any) -> None:
     from agent.oneshot_footprint import agent_is_oneshot
     from hermes_constants import get_hermes_home
 
+    from agent.compaction.host_views import agent_platform, compaction_config_of
+
+    config = compaction_config_of(agent)
     if (
-        getattr(agent, "codex_responses_native_compaction", None) is not False
+        config.codex_responses_native_compaction is not False
         or not is_codex_compaction_route(agent)
-        or not getattr(agent, "compression_enabled", False)
-        or getattr(agent, "compression_checkpoint_required", False)
-        or getattr(agent, "platform", None) not in ("cli", "tui", "desktop")
+        or not config.compression_enabled
+        or config.compression_checkpoint_required
+        or agent_platform(agent) not in ("cli", "tui", "desktop")
         or agent_is_oneshot(agent)
     ):
         return
@@ -1312,11 +1456,9 @@ def compaction_banner(agent: Any, *, configured_ratio: float = 0.5) -> str:
     if plan.strategy == "disabled":
         return f"📊 Context limit: {plan.context_window:,} tokens (auto-compression disabled)"
     # The active engine's own ratio: a plugin's differs from the configured one.
-    pct = getattr(cc, "threshold_percent", configured_ratio)
-    cap = getattr(cc, "threshold_tokens_cap", None)
+    pct = plan.threshold_percent or configured_ratio
     # Name the cap only when it is what set the trigger; on small windows the ratio already sits below it.
-    eff_cap = getattr(cc, "_effective_threshold_cap", lambda _ctx: None)(plan.context_window)
-    cap_note = f" (capped at {cap:,} tokens)" if eff_cap is not None and plan.threshold_tokens == eff_cap else ""
+    cap_note = f" (capped at {plan.threshold_cap:,} tokens)" if plan.threshold_cap is not None else ""
     return (f"📊 Context limit: {plan.context_window:,} tokens "
             f"(compress at {int(pct * 100)}% = {plan.threshold_tokens:,}{cap_note})")
 
@@ -1335,8 +1477,10 @@ def _emit_compression_summary(agent, cs):
         and cs.autoraise_notice_enabled
         and not _codex_gpt55_autoraise_notice_seen(_autoraise)
     ):
+        from agent.compaction.route_plan import route_plan_for_agent
+
         _autoraise_notice = _build_codex_gpt5_autoraise_notice(
-            _autoraise, context_length=getattr(agent.context_compressor, "context_length", None)
+            _autoraise, context_length=route_plan_for_agent(agent).context_window or None
         )
 
     if not agent.quiet_mode:

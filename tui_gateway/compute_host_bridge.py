@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 from typing import Any
 
 from tui_gateway import user_device_sidecar
@@ -417,14 +418,38 @@ def _adopt_late_compute_host_compress_ack(sid: str, session: dict, ack: dict, *,
     with _sessions_lock:
         if _sessions.get(sid) is not session:
             return
+    from agent.compaction.facts import CompactionOutcome
+    from agent.compaction.ui.display import manual_compaction_done_status
     if not isinstance(ack, dict) or ack.get("type") in {"control.error", "error"}:
         message = str((ack or {}).get("message") or f"compute-host {route_name} failed")
         _emit("error", sid, {"message": f"compression failed: {message}"})
-        _status_update(sid, "ready")
-        return
-    _apply_compute_host_metadata_mirror(session, ack)
-    _emit("session.info", sid, _compute_host_session_info(session))
-    _status_update(sid, "compacted", "✓ Context compression complete")
+        outcome = CompactionOutcome.of("failed_transient")
+    else:
+        _apply_compute_host_metadata_mirror(session, ack)
+        _emit("session.info", sid, _compute_host_session_info(session))
+        outcome = _host_compress_outcome(ack.get("result"))
+    status = manual_compaction_done_status(outcome, timestamp=time.time())
+    _status_update(sid, status["kind"], status["text"])
+
+
+def _host_compress_outcome(result: Any):
+    """The ``CompactionOutcome`` a host's ``session.compress`` result reports: committed unless the host
+    aborted or changed nothing. A result without those fields (an older host) reads as committed, uncounted."""
+    from agent.compaction.facts import CompactionOutcome
+
+    if not isinstance(result, dict):
+        result = {}
+    summary = result.get("summary")
+    if not isinstance(summary, dict):
+        summary = {}
+    if result.get("status") == "aborted" or summary.get("aborted") is True:
+        return CompactionOutcome.of("skipped", reason="aborted", aborted=True)
+    if summary.get("noop") is True:
+        return CompactionOutcome.of("skipped")
+    before, after = result.get("before_tokens"), result.get("after_tokens")
+    counted = all(isinstance(v, int) and not isinstance(v, bool) for v in (before, after))
+    return CompactionOutcome.of("committed", before_tokens=before if counted else None,
+                                after_tokens=after if counted else None)
 
 
 def _send_claimed_compute_host_control(sid: str, session: dict, *, route_name: str, command: str, compress: bool):

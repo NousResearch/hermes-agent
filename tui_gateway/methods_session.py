@@ -1920,9 +1920,9 @@ def _save_via_compute_host(rid, params: dict) -> dict:
 
 
 def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
-    """In-process ``session.compress``: status pinned "compressing", then the before/after summary + messages."""
+    """In-process ``session.compress``: status pinned "compacting", then the before/after summary + messages."""
     from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
-    from agent.compaction.ui.display import summarize_manual_compression
+    from agent.compaction.ui.display import ManualCompactionEdges, engine_outcome, summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     with session["history_lock"]:
         before_messages = list(session.get("history", []))
@@ -1938,21 +1938,25 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
         tools = getattr(_agent, "tools", None) or _tools
         return estimate_request_tokens_rough(msgs, system_prompt=sys_prompt, tools=tools) if msgs else 0
     before_tokens = _tokens(before_messages)
-    if before_count >= 4:
-        focus_suffix = f', focus: "{focus_topic}"' if focus_topic else ""
-        _status_update(sid, "compressing",
-                       f"⠋ compressing {before_count} messages (~{before_tokens:,} tok){focus_suffix}…")
-    try:
-        removed, usage = _compress_session_history(session, focus_topic, approx_tokens=before_tokens,
-                                                  before_messages=before_messages, history_version=history_version)
+    # ``compacting``, then one terminal ``compacted`` with the outcome's notice, as automatic compaction does.
+    with ManualCompactionEdges(lambda kind, text: _status_update(sid, kind, text), before_count) as edges:
+        try:
+            removed, usage = _compress_session_history(session, focus_topic, approx_tokens=before_tokens,
+                                                      before_messages=before_messages, history_version=history_version)
+        except CompressionLockHeld:  # ty: ignore[unresolved-reference]  # bound by server.py; nothing ran here
+            edges.skip()
+            raise
         with session["history_lock"]:
             messages = list(session.get("history", []))
         after_tokens = _tokens(messages)
         agent = session["agent"]
         _sync_session_key_after_compress(sid, session)
+        engine = agent.context_compressor  # its attempt record is read before finalize resets it
         summary = summarize_manual_compression(before_messages, messages, before_tokens, after_tokens,
-                                               compression_state=getattr(agent, "context_compressor", None),
+                                               compression_state=engine_outcome(engine),
                                                outcome=getattr(agent, "_last_compression_outcome", None))
+        changed = not (summary["aborted"] or summary.get("noop"))
+        edges.outcome = engine_outcome(engine, committed=changed, tokens=(before_tokens, after_tokens))
         info = _session_info(agent, session)
         _emit("session.info", sid, info)
         finalize_context_engine_compression_notification(agent, committed=True)
@@ -1961,9 +1965,6 @@ def _compress_live(rid, sid: str, session: dict, focus_topic: str) -> dict:
             "before_messages": before_count, "after_messages": len(messages),
             "before_tokens": before_tokens, "after_tokens": after_tokens, "summary": summary,
             "usage": usage, "info": info, "messages": _history_to_messages(messages, profile_home=session.get("profile_home"))})
-    finally:
-        # Always clear the pinned compressing status (success, no-op, or raise).
-        _status_update(sid, "ready")
 
 
 @method("session.compress")
@@ -1985,8 +1986,7 @@ def _(rid, params: dict) -> dict:
         return _err(rid, 4009, str(e))
     except SessionNotOwned as e:  # refused before the summarizer ran: nothing to finalize
         return _session_not_owned_err(rid, e)
-    except CompressionLockHeld as e:
-        _status_update(sid, "ready")
+    except CompressionLockHeld as e:  # _compress_live already closed its compacting edge
         from agent.compaction.ui.display import describe_compression_lock_skip
         return _ok(rid, {"compressed": False, "lock_held": True, "message": describe_compression_lock_skip(e.holder)})
     except Exception as e:

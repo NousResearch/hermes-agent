@@ -802,13 +802,14 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     prompt = text
     if isinstance(prompt, str) and "@" in prompt:
         from agent.context_references import preprocess_context_references
+        from agent.compaction.host_views import compaction_config_of
         from agent.model_metadata import get_model_context_length
         ctx_len = get_model_context_length(
             getattr(agent, "model", "") or _resolve_model(),
             base_url=getattr(agent, "base_url", "") or "",
             api_key=getattr(agent, "api_key", "") or "",
             provider=getattr(agent, "provider", "") or "",
-            config_context_length=getattr(agent, "_config_context_length", None))
+            config_context_length=compaction_config_of(agent).config_context_length)
         ctx = preprocess_context_references(
             prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len)
         if ctx.blocked:
@@ -860,7 +861,7 @@ def _invoke_agent(
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
-    st.compression_count = getattr(getattr(agent, "context_compressor", None), "compression_count", None)
+    st.compression_count = _compression_count(agent)
     # Bot Chat mirrors gateway.stream_consumer: deltas are withheld while the reply could still
     # be a bare silence marker ("NO"->"NO_REPLY") or its last line a closing one
     # ("Paris.\n\nNO"), so a marker is never shown or spoken (the client keeps streamed text
@@ -1087,11 +1088,18 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     return persisted_turn_receipt(
         messages, getattr(st.agent, "_persist_user_message_idx", None), st.history,
         raw, status,
-        compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
-            getattr(st.agent, "context_compressor", None), "compression_count", None),
+        compression_unchanged=(type(st.compression_count) is int
+                               and st.compression_count == _compression_count(st.agent)),
         prefix_row_matches=lambda before, after: (
             committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
         turn_uids=getattr(st.agent, "_current_turn_uids", ()))
+
+
+def _compression_count(agent) -> int | None:
+    """The agent engine's compaction count, or ``None`` when it has no ``ContextEngine`` to ask."""
+    from agent.compaction.host_views import agent_engine
+    from agent.compaction.ui.display import engine_outcome
+    return engine_outcome(agent_engine(agent)).compression_count
 
 
 def _retain_refused_turn(agent, result: dict) -> None:

@@ -1,9 +1,7 @@
 # Hermes Agent - Development Guide
 
-For AI coding assistants and developers working on hermes-agent. This root file is a hub: what
-applies everywhere, then a routing table. Each area's `AGENTS.md` loads automatically when you work
-in that directory; read it before editing there. `python scripts/check` caps this file at 12k chars
-and every root-to-area chain at 30k, so it loads whole on 128k+ models: long form goes in the guide.
+Read auto-loaded area `AGENTS.md` files before editing. `python scripts/check` caps the root
+at 12k characters and chains at 30k. Put long guidance in the guide.
 
 **Never give up on the right solution.**
 
@@ -167,3 +165,8 @@ Every former god file is a **facade** (public entry points + the names other pac
 
 Long-form background: `website/docs/developer-guide/`. Workflow rules (PR/issue/review/salvage
 process) live in the `hermes-agent-dev` skill, not here.
+
+## Agent coordination
+
+If authorized, run `python3 -I .github/agent-coord.py read` before edits. Start and finish one public task.
+After checks, auto-commit scoped changes and push to `origin/main` (fast-forward only, no PRs).

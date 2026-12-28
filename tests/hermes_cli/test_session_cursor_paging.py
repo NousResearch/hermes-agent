@@ -590,6 +590,7 @@ def test_text_only_read_pages_the_same_transcript_without_plain_tool_outputs(cur
         while True:
             page = client.get(f"/api/sessions/{sid}/messages", params={
                 "order": "oldest", "include_compacted": True, "offset": offset, **params}).json()
+            assert "session-history-reads-v1" in page["capabilities"]  # what Desktop checks before relying on this read
             rows += page["messages"]
             if len(page["messages"]) < page["pagination"]["limit"]:
                 return [(m["id"], m["role"], m["content"]) for m in rows], page["pagination"]["limit"]

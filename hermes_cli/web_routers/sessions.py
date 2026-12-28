@@ -1104,6 +1104,12 @@ def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
     return sid, sid
 
 
+# Read contracts this route honours, named in its own reply: the process serving REST may be older than the
+# gateway a client's socket reaches. ``session-history-reads-v1``: the default (active) view keeps the live
+# ``model_only`` rows of a rotated chat, and ``omit_tool_outputs`` works.
+_MESSAGE_READ_CAPABILITIES = ["session-history-reads-v1"]
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
@@ -1172,6 +1178,7 @@ async def get_session_messages(
         "profile": _serving_profile(profile),
         "messages": projected_messages,
         "pagination": pagination,
+        "capabilities": _MESSAGE_READ_CAPABILITIES,
     }
     return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 

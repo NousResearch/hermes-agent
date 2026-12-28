@@ -20,13 +20,15 @@ import { truncateRewoundMessages } from './slash-session-commands'
 // behaviour on the same gateway), never as `slash.exec`, which the shared gateway refuses.
 
 // The paginated REST transcript the /undo and /retry target derivation reads (never a bare session.resume).
-const rest = vi.hoisted(() => ({ rows: [] as unknown[] }))
+// `capabilities`: what the serving backend names in its reply (absent on an older one).
+const READS = vi.hoisted(() => ['session-history-reads-v1'])
+const rest = vi.hoisted(() => ({ capabilities: undefined as string[] | undefined, rows: [] as unknown[] }))
 
 vi.mock('@/hermes', () => ({
   getAllSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
   getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
-  getSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
+  getSessionMessages: vi.fn(async () => ({ capabilities: rest.capabilities, messages: rest.rows, session_id: 'session' })),
   LATEST_SESSION_MESSAGES_LIMIT: 120,
   TOOL_OUTPUT_PREVIEW_CHARS: 2048,
   getProfiles: vi.fn(async () => ({ profiles: [] })),
@@ -120,6 +122,7 @@ const COMPRESSING = new JsonRpcGatewayError('session_busy', {
 
 beforeEach(() => {
   rest.rows = []
+  rest.capabilities = READS
   clearSingleFlightSessionResumeState()
   window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   $queuedPromptsBySession.set({})
@@ -396,16 +399,18 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
       }
     })
 
-    // The newest page: a user turn plus a hidden role=user notice (not a turn); has_more omitted (legacy).
+    // The newest page: a user turn plus a hidden role=user notice (not a turn).
     vi.mocked(getSessionMessages).mockResolvedValueOnce({
+      capabilities: READS,
       messages: [
         { role: 'user', content: 'second question', id: 14, session_id: 's' },
         { role: 'user', content: '[System: notice]', id: 15, display_kind: 'hidden', session_id: 's' }
       ],
-      pagination: { limit: 2, offset: 0, order: 'latest', returned: 2 },
+      pagination: { has_more: true, limit: 2, next_cursor: 'older', offset: 0, order: 'latest', returned: 2 },
       session_id: 'session'
     } as never)
     vi.mocked(getSessionMessages).mockResolvedValueOnce({
+      capabilities: READS,
       messages: [{ role: 'user', content: 'first question', id: 11, session_id: 's' }],
       pagination: { has_more: false, limit: 2, offset: 2, order: 'latest', returned: 1 },
       session_id: 'session'
@@ -414,7 +419,7 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     const handle = await mount(requestGateway)
     await handle.submitText('/undo 2')
 
-    expect(vi.mocked(getSessionMessages).mock.calls.at(-1)?.[2]).toMatchObject({ offset: 2, includeCompacted: false })
+    expect(vi.mocked(getSessionMessages).mock.calls.at(-1)?.[2]).toMatchObject({ beforeCursor: 'older', includeCompacted: false })
     expect(callsOf(requestGateway, 'session.rewind')).toEqual([
       { session_id: RUNTIME_SESSION_ID, target_message_id: 11, derived_target: true, expected_revision: 4, expected_generation: 2 }
     ])
@@ -437,6 +442,7 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     vi.mocked(getSessionMessages).mockImplementation(
       async () =>
         ({
+          capabilities: READS,
           messages: [{ role: 'tool', content: 'x', id: 1, session_id: 's' }],
           pagination: { has_more: true, limit: 1, next_cursor: 'c', offset: 0, order: 'latest', returned: 1 },
           session_id: 'session'
@@ -445,7 +451,9 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
 
     await handle.submitText('/undo')
     expect(renderedText(handle)).toContain('Searched the most recent stored history')
-    vi.mocked(getSessionMessages).mockImplementation((async () => ({ messages: rest.rows, session_id: 'session' })) as never)
+    vi.mocked(getSessionMessages).mockImplementation(
+      (async () => ({ capabilities: rest.capabilities, messages: rest.rows, session_id: 'session' })) as never
+    )
   })
 
   it('/undo derives a live model_only merged row the display view would hide', async () => {
@@ -469,6 +477,47 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     await handle.submitText('/undo 2')
 
     expect(callsOf(requestGateway, 'session.rewind')).toMatchObject([{ target_message_id: 14 }])
+  })
+
+  it('on an older backend, /undo and /retry target the prompt the owner still holds, not the one before it', async () => {
+    // An older backend's REST view leaves out the live merged prompt (row 24) of a rotated chat.
+    const OLD_REST = [
+      { role: 'user', content: 'prompt 4', id: 20, session_id: 'child', active: 1, compacted: 0 },
+      { role: 'assistant', content: 'merged reply', id: 25, session_id: 'child', active: 1, compacted: 0 }
+    ]
+
+    const owned = [
+      { role: 'user', content: 'prompt 4', row_id: 20 },
+      { role: 'assistant', content: 'answer 4', row_id: 23 },
+      { role: 'user', content: 'Q1\n\nQ2', row_id: 24 },
+      { role: 'assistant', content: 'merged reply', row_id: 25 }
+    ]
+
+    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'session.resume') {
+        return { execution_generation: 2, messages: params?.omit_messages ? [] : owned, revision: 4 } as never
+      }
+
+      if (method === 'session.rewind') {
+        return (params?.replay_only
+          ? { status: 'nothing', rewound_count: 0 }
+          : { rewound_count: 2, target_message: { content: 'Q1\n\nQ2' } }) as never
+      }
+
+      return {} as never
+    })
+
+    rest.capabilities = undefined
+    rest.rows = OLD_REST
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo')
+    await handle.submitText('/retry')
+
+    expect(callsOf(requestGateway, 'session.rewind')).toMatchObject([
+      { target_message_id: 24 },
+      { target_message_id: 24 }
+    ])
+    expect(callsOf(requestGateway, 'prompt.submit')).toMatchObject([{ text: 'Q1\n\nQ2' }])
   })
 
   it('keeps the CAS revision/generation from the omit_messages resume for the rewind mutation', async () => {
@@ -540,7 +589,7 @@ describe('#173070: /undo and /retry never inline the transcript', () => {
     vi.mocked(getSessionMessages).mockImplementationOnce((async () => {
       protocol.event({ type: 'session.info', session_id: RUNTIME_SESSION_ID, payload: { revision: 8, execution_generation: 4 } } as never)
 
-      return { messages: SNAPSHOT.messages, session_id: 'session' }
+      return { capabilities: READS, messages: SNAPSHOT.messages, session_id: 'session' }
     }) as never)
 
     const handle = await mount(requestGateway as never)

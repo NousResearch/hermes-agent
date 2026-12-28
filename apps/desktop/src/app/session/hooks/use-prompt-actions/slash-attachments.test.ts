@@ -23,7 +23,11 @@ const rest = vi.hoisted(() => ({ rows: [] as unknown[] }))
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getLatestSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' })),
-  getSessionMessages: vi.fn(async () => ({ messages: rest.rows, session_id: 'session' }))
+  getSessionMessages: vi.fn(async () => ({
+    capabilities: ['session-history-reads-v1'],
+    messages: rest.rows,
+    session_id: 'session'
+  }))
 }))
 
 vi.mock('./slash-message', () => ({

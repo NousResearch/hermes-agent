@@ -35,6 +35,7 @@ import {
   sessionMutationOwnerPin,
   sessionReadOwnerPin
 } from './client'
+import { requireHistoryReads } from './history-reads'
 
 const SESSION_LIST_REQUEST_TIMEOUT_MS = 60_000
 
@@ -1108,8 +1109,8 @@ export class TranscriptTooLargeError extends Error {
   }
 }
 
-/** `omitToolOutputs`: a text-only read. The gateway leaves plain tool results out and serves larger pages; an
- *  older one ignores both, so their bodies are cut to nothing too. */
+/** `omitToolOutputs`: a text-only read. The backend leaves plain tool results out and serves larger pages; one
+ *  that cannot is refused on the first page (`HistoryReadsUnsupportedError`). */
 export async function getAllSessionMessages(
   id: string,
   profile?: ProfileScope,
@@ -1135,6 +1136,10 @@ export async function getAllSessionMessages(
       },
       { passive: options.passive }
     )
+
+    if (options.omitToolOutputs) {
+      requireHistoryReads(page)
+    }
 
     resolvedSessionId = page.session_id
     jsonChars += (JSON.stringify(page.messages) ?? '').length

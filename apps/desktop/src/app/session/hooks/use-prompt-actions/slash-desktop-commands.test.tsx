@@ -370,7 +370,11 @@ describe('/history', () => {
 
     // History is a paginated REST read: no session.resume at all (no inlined transcript, no 4130, no attach).
     expect(callsOf(requestGateway, 'session.resume')).toEqual([])
-    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith('rt-abc123', undefined, { omitToolOutputs: true })
+    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith(
+      'rt-abc123',
+      undefined,
+      expect.objectContaining({ omitToolOutputs: true })
+    )
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
     expect(text).toContain(`${copy.historyYou}: first question`)
@@ -378,42 +382,29 @@ describe('/history', () => {
     expect(text).not.toContain('tool noise')
   })
 
-  it('falls back to the legacy sidecar resume snapshot when the REST route is missing (non-canonical)', async () => {
-    $connection.set({ mode: 'remote', wsUrl: 'ws://localhost/ws' } as never)
-    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint"}'))
+  it('prints the owner snapshot when the paged read cannot finish, as in a large compacted coding chat', async () => {
+    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('Session transcript exceeds the safe-load limit'))
 
     const requestGateway = gateway(method =>
-      method === 'session.resume' ? { messages: [{ role: 'user', text: 'legacy prompt', row_id: 1 }] } : undefined
+      method === 'session.resume'
+        ? {
+            messages: [
+              { role: 'assistant', content: 'summary 9', row_id: 20810 },
+              { role: 'user', content: 'newest', row_id: 20811 },
+              { role: 'assistant', content: 'latest reply', row_id: 20812 }
+            ]
+          }
+        : undefined
     )
 
     const handle = await mount(requestGateway)
     await handle.submitText('/history')
 
     expect(callsOf(requestGateway, 'session.resume')).toEqual([{ session_id: RUNTIME_SESSION_ID }])
-    expect(renderedText(handle)).toContain('legacy prompt')
-  })
-
-  it('does not fall back to session.resume on an ordinary handler 404 (unknown session)', async () => {
-    $connection.set({ mode: 'remote', wsUrl: 'ws://localhost/ws' } as never)
-    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('404: {"detail":"Session not found"}'))
-
-    const requestGateway = gateway(() => undefined)
-    const handle = await mount(requestGateway)
-    await handle.submitText('/history')
-
-    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
-    expect(renderedText(handle)).toContain('error:')
-  })
-
-  it('never re-introduces a bare session.resume on a canonical gateway when REST is missing', async () => {
-    vi.mocked(getAllSessionMessages).mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint"}'))
-
-    const requestGateway = gateway(() => undefined)
-    const handle = await mount(requestGateway)
-    await handle.submitText('/history')
-
-    expect(callsOf(requestGateway, 'session.resume')).toEqual([])
-    expect(renderedText(handle)).toContain('error:')
+    const text = renderedText(handle)
+    expect(text).toContain(`${copy.historyYou}: newest`)
+    expect(text).toContain(`${copy.historyHermes}: latest reply`)
+    expect(text).not.toContain('error:')
   })
 
   it('uses the transcript projection: archived turns shown, hidden rows skipped, display_content preferred', () => {

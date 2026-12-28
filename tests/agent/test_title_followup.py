@@ -224,6 +224,17 @@ def test_a_flagged_opener_is_renamed_even_when_its_own_title_is_rejected(chat, f
     assert chat.stored() == ("Gateway restart", TitleSource.LLM)
 
 
+def test_a_name_another_chat_holds_keeps_its_number_when_the_answer_repeats_it(chat, fake_llm):
+    seed_session(chat.db, "other", "cli")
+    chat.db.sessions.set_title("other", "Gateway restart")
+    fake_llm.push_aux(reply("Discord thread link", True), reply("Gateway restart"), reply("Gateway restart"))
+    chat.user(OPENER)
+    chat.progress(PROGRESS)
+    assert chat.stored() == ("Gateway restart #2", TitleSource.DERIVED)
+    chat.answer(ANSWER)
+    assert chat.stored() == ("Gateway restart #2", TitleSource.LLM)
+
+
 def test_a_turn_that_failed_over_to_another_model_still_names_the_chat(chat, fake_llm):
     fake_llm.push_aux(reply("Discord thread link", True), reply("Gateway restart"))
     chat.user(OPENER)
@@ -435,3 +446,25 @@ def test_a_codex_app_server_turn_starts_the_title_request_it_held_back(tmp_path,
             wait_for_title_upgrades()
             assert store.sessions.get_title("codex") == "Gateway restart"
             assert store.sessions.get_title_source("codex") is TitleSource.LLM
+
+
+def test_a_turn_without_a_reply_does_not_name_the_chat_after_the_notice(tmp_path, monkeypatch):
+    from persistence_assembly import open_persistence, profile_scope
+    from run_agent import AIAgent
+
+    def titler(request):
+        found = "What the assistant found" in request["body"]["messages"][-1]["content"]
+        return reply("Model returned no reply") if found else reply("Discord thread link", True)
+
+    with FakeLLMServer(lambda _request: Text(""), aux=titler) as server:
+        write_hermes_home(tmp_path, server.base_url)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        with open_persistence(profile_scope(home=tmp_path)) as store:
+            agent = AIAgent(
+                base_url=server.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model", quiet_mode=True,
+                skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"], session_id="empty",
+                persistence=store)
+            assert agent.run_conversation(OPENER)["turn_exit_reason"] == "empty_response_exhausted"
+            wait_for_title_upgrades()
+            assert store.sessions.get_title("empty") == "Discord thread link"
+            assert store.sessions.get_title_source("empty") is TitleSource.DERIVED

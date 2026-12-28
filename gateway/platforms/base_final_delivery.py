@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import unquote
 
 from gateway.platforms.base_delivery_ledger import ledger_bracket
+from gateway.platforms.helpers import hash_for_log
 from hermes_cli.observability.shared_metrics_gateway import stop_reply_clock
 
 logger = logging.getLogger(__name__)
@@ -41,21 +42,25 @@ def combined_attachment_paths(extracted: Any) -> Optional[list[str]]:
 
 async def _send_combined(adapter: Any, event: Any, session_key: str, text_content: str,
                          metadata: dict[str, Any], *, reply_to: Optional[str],
-                         attachments: list[str], record_delivery: Callable) -> bool:
+                         attachments: list[str], record_delivery: Callable
+                         ) -> tuple[bool, bool]:
     """Ledger bracket around one adapter call carrying the final text and all attachments.
 
-    A failed combined send (one oversized file, a dropped connection) sends the text on its
-    own and returns False: the caller still owes the attachments. A timeout may already have
-    been accepted, so it is not sent again.
+    Returns ``(complete, timed_out)``. A failed combined send (one oversized file, a dropped
+    connection) sends the text on its own and returns ``complete=False``: the caller still
+    owes the attachments. A timeout may already have been accepted; the reply is not sent
+    again (the ledger can only replay the text, so recovery would duplicate the body and
+    still lose the files) and the recipient is told the attachments were not confirmed.
     """
     attachments_owed = False
+    timed_out = False
 
     async def _send(delivery_adapter: Any, obligation_id: Optional[str],
                     send_metadata: dict[str, Any]) -> Any:
-        nonlocal attachments_owed
+        nonlocal attachments_owed, timed_out
         logger.info("[%s] Sending response (%d chars) with %d attachment(s) to %s",
                     delivery_adapter.name, len(text_content), len(attachments),
-                    event.source.chat_id)
+                    hash_for_log(event.source.chat_id))
         if obligation_id is not None:
             await adapter._release_turn_marker(event)  # the ledger now owns the crash recovery
         result = await delivery_adapter.send_text_with_attachments(
@@ -63,7 +68,13 @@ async def _send_combined(adapter: Any, event: Any, session_key: str, text_conten
             reply_to=reply_to, metadata=send_metadata)
         if not result.success:
             logger.warning("[%s] Combined final delivery failed: %s", adapter.name, result.error)
-            if not adapter._is_timeout_error(result.error or ""):
+            if adapter._is_timeout_error(result.error or ""):
+                timed_out = True
+                # The server may have accepted the mail. Do not resend the original reply;
+                # the recipient still has to hear that the files could not be confirmed.
+                await delivery_adapter._notify_media_delivery_failure(
+                    event.source.chat_id, "", metadata=send_metadata)
+            else:
                 attachments_owed = True
                 result = await delivery_adapter._send_with_retry(
                     chat_id=event.source.chat_id, content=text_content, reply_to=reply_to,
@@ -75,7 +86,7 @@ async def _send_combined(adapter: Any, event: Any, session_key: str, text_conten
         adapter, event, session_key, text_content, _send, metadata=metadata,
         is_ephemeral_response=False)
     record_delivery(result)
-    return not attachments_owed
+    return not attachments_owed, timed_out
 
 
 async def deliver_final_response(
@@ -99,9 +110,16 @@ async def deliver_final_response(
     if attachments:
         logger.info("[%s] Sending final response with %d attachment(s) in one message",
                     adapter.name, len(attachments))
-        if await _send_combined(
-                adapter, event, session_key, text_content, metadata, reply_to=reply_to,
-                attachments=attachments, record_delivery=record_delivery):
+        complete, timed_out = await _send_combined(
+            adapter, event, session_key, text_content, metadata, reply_to=reply_to,
+            attachments=attachments, record_delivery=record_delivery)
+        if complete:
+            # A dropped staging copy means a surviving file went out without its sibling;
+            # the normal path announces that, the combined return has to do it itself.
+            if getattr(extracted, "staging_failed", False) and not timed_out:
+                live = adapter._final_delivery_adapter(event.source)
+                await live._notify_media_delivery_failure(
+                    event.source.chat_id, "", metadata=metadata)
             return
         delivery_attempted = True
     elif text_content and not tts_caption_delivered and not voice_only:

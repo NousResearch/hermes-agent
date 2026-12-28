@@ -292,8 +292,8 @@ export function mergePerConnectionSessionWindow(rows: unknown[], limit: number):
 }
 
 /** Set by the reads that fill the sidebar, which groups chats by machine: a chat two saved connections
- *  both reach is then a row of each. Flat lists (palette, /resume, Library) leave it out and get
- *  every chat once. Only Electron's merge reads it. */
+ *  both reach is then a row of each when they are known to be one machine. Flat lists (palette,
+ *  /resume, Library) leave it out and get every chat once. Only Electron's merge reads it. */
 const ROWS_PER_CONNECTION_PARAM = 'per_connection'
 
 export const wantsRowsPerConnection = (searchParams: URLSearchParams): boolean =>

@@ -130,6 +130,7 @@ import {
 } from '@/store/session'
 import { $sessionDotStateById, sessionStatusBucket } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import { distinctChatCount } from '@/store/session-messaging-pages'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $workingSessionIds } from '@/store/session-states'
@@ -1239,7 +1240,7 @@ export function ChatSidebar({
     // Rows this platform owns that the Pinned section is showing instead. The
     // backend's per-platform total counts them, so discount it or "load more"
     // promises rows that will never appear.
-    const pinnedBySource = new Map<string, number>()
+    const pinnedBySource = new Map<string, SessionInfo[]>()
 
     for (const session of visibleMessagingSessions) {
       const sourceId = normalizeSessionSource(session.source)
@@ -1249,7 +1250,7 @@ export function ChatSidebar({
       }
 
       if (isPinnedSession(session)) {
-        pinnedBySource.set(sourceId, (pinnedBySource.get(sourceId) ?? 0) + 1)
+        pinnedBySource.set(sourceId, [...(pinnedBySource.get(sourceId) ?? []), session])
 
         continue
       }
@@ -1263,14 +1264,14 @@ export function ChatSidebar({
       .map(([sourceId, list]) => {
         const ordered = [...list].sort((a, b) => sessionTime(b) - sessionTime(a))
         const known = messagingPlatformTotals[messagingTotalsKey(messagingProfile, sourceId)]
-        const unpinnedKnown = known == null ? null : Math.max(0, known - (pinnedBySource.get(sourceId) ?? 0))
+        const unpinnedKnown = known == null ? null : Math.max(0, known - distinctChatCount(pinnedBySource.get(sourceId) ?? []))
         const total = Math.max(ordered.length, unpinnedKnown ?? 0)
 
         return {
           // Known exact total → more exist iff total exceeds loaded; otherwise
           // the seed fetch was capped, so assume more until a per-platform load
           // resolves the count.
-          hasMore: unpinnedKnown != null ? unpinnedKnown > ordered.length : messagingTruncated,
+          hasMore: unpinnedKnown != null ? unpinnedKnown > distinctChatCount(ordered) : messagingTruncated,
           label: sessionSourceLabel(sourceId) ?? sourceId,
           sessions: ordered,
           sourceId,

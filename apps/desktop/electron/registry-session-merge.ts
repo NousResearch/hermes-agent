@@ -28,43 +28,70 @@ export async function primaryRowsPerConnection(
     : undefined
 }
 
-/** Splice registry-gateway rows into an already-merged unified list: dedupe by
- *  profile + session id (a v1 remote-override splice may already carry a row). Given `primary`,
- *  dedupe within each connection instead, so a second connection to one machine keeps its rows
- *  (#166267); a merged row whose connection is unknown still covers every connection. Keep the
- *  recency sort, and extend the per-profile totals so truncation flags stay
- *  honest. Mutates and returns `merged`/`profileTotals` the way the v1 splice
- *  does. */
-export function spliceRegistrySessionRows(
+interface ListedChat {
+  /** The backend its rows come from; empty when unknown. */
+  backend: string
+  connections: Set<string>
+}
+
+/** The chats `merged` already lists, by profile + session id. */
+function listedChats(
   merged: unknown[],
-  registryRows: unknown[],
-  profileTotals: Record<string, number>,
-  primary?: PrimaryAggregateRows
-): { added: number } {
-  const ownerOf = (row: unknown) => connectionIdOf(row) || (primary?.rows.has(row) ? primary.connectionId : '') || ''
-  const keyOf = (id: string, connection: string) => (primary ? `${connection}\0${id}` : id)
-  const seen = new Set<string>()
-  let added = 0
+  primary: PrimaryAggregateRows | undefined,
+  identity: RegistryBackendIdentity
+): Map<string, ListedChat> {
+  const listed = new Map<string, ListedChat>()
 
   for (const row of merged) {
     const id = profileSessionId(row)
 
-    if (id) {
-      seen.add(keyOf(id, ownerOf(row)))
+    if (id && !listed.has(id)) {
+      const fromPrimary = primary?.rows.has(row)
+      const connection = connectionIdOf(row) || (fromPrimary ? primary?.connectionId : '') || ''
+      const backend = (fromPrimary ? identity.primaryBackendId : identity.backendIds?.get(connection)) || ''
+      listed.set(id, { backend: connection && backend, connections: new Set([connection]) })
     }
   }
+
+  return listed
+}
+
+/** Splice registry-gateway rows into an already-merged unified list: dedupe by
+ *  profile + session id (a v1 remote-override splice may already carry a row), keep the
+ *  recency sort, and extend the per-profile totals so truncation flags stay
+ *  honest. Mutates and returns `merged`/`profileTotals` the way the v1 splice
+ *  does.
+ *
+ *  Given `primary`, a listed chat gets a row per connection when `identity` says both connections
+ *  reach the same backend (#166267). Copies on different or unknown backends (a chat transferred to
+ *  another machine) stay one row: the sidebar can't act on one id with two owners. */
+export function spliceRegistrySessionRows(
+  merged: unknown[],
+  registryRows: unknown[],
+  profileTotals: Record<string, number>,
+  primary?: PrimaryAggregateRows,
+  identity: RegistryBackendIdentity = {}
+): { added: number } {
+  const listed = listedChats(merged, primary, identity)
+  let added = 0
 
   for (const row of registryRows) {
     const id = profileSessionId(row)
 
     if (id) {
-      const key = keyOf(id, connectionIdOf(row))
+      const connection = connectionIdOf(row)
+      const backend = identity.backendIds?.get(connection) || ''
+      const chat = listed.get(id)
 
-      if (seen.has(key) || seen.has(keyOf(id, ''))) {
+      if (chat && (!primary || !backend || chat.backend !== backend || chat.connections.has(connection))) {
         continue
       }
 
-      seen.add(key)
+      if (chat) {
+        chat.connections.add(connection)
+      } else {
+        listed.set(id, { backend, connections: new Set([connection]) })
+      }
     }
 
     merged.push(row)
@@ -214,7 +241,7 @@ export type RegistrySessionTotals = Map<string, Record<string, number>>
 /** Fetch and merge one registry scan, retaining its backend totals for deep pages. Each source's
  *  `backendId` and `identity.primaryBackendId` decide which totals are the same backend.
  *  `connectionTotals` receives every connection's reported per-profile totals. `primary` asks for
- *  one row per connection (see `spliceRegistrySessionRows`). */
+ *  one row per connection to the same backend (see `spliceRegistrySessionRows`). */
 export async function mergeRegistrySessionRows(
   sources: RegistrySessionSource[],
   searchParams: URLSearchParams,
@@ -237,9 +264,6 @@ export async function mergeRegistrySessionRows(
     }
   }
 
-  const before = merged.length
-  spliceRegistrySessionRows(merged, registryRows, profileTotals, primary)
-
   const backendIds = new Map<string, string>()
 
   for (const source of sources) {
@@ -250,8 +274,16 @@ export async function mergeRegistrySessionRows(
     }
   }
 
-  return applyRegistrySessionTotals(registryRows, merged.slice(before), reportedTotals, profileTotals, merged.slice(0, before), {
-    ...identity,
-    backendIds
-  })
+  const backends = { ...identity, backendIds }
+  const before = merged.length
+  spliceRegistrySessionRows(merged, registryRows, profileTotals, primary, backends)
+
+  return applyRegistrySessionTotals(
+    registryRows,
+    merged.slice(before),
+    reportedTotals,
+    profileTotals,
+    merged.slice(0, before),
+    backends
+  )
 }

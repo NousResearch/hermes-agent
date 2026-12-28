@@ -43,7 +43,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | WhatsApp Cloud API | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | — |
-| SMS | — | — | — | — | — | — | — |
+| SMS (Labs plugin) | — | — | — | — | — | — | — |
 | Email | — | ✅ | ✅ | ✅ | — | — | — |
 | Home Assistant (plugin) | — | — | — | — | — | — | — |
 | Mattermost | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
@@ -84,7 +84,7 @@ flowchart TB
             sl[Slack]
             gc[Google Chat]
             sig[Signal]
-            sms[SMS]
+            sms["SMS (plugin)"]
             em[Email]
             ha[Home Assistant]
             mm[Mattermost]
@@ -923,7 +923,7 @@ Each platform has its own toolset:
 | Slack | `hermes-slack` | Full tools including terminal |
 | Google Chat | `hermes-google_chat` | Full tools including terminal |
 | Signal | `hermes-signal` | Full tools including terminal |
-| SMS | `hermes-sms` | Full tools including terminal |
+| SMS (Labs plugin) | `hermes-sms` | Full tools including terminal, from the `sms` Hermes Labs plugin |
 | Email | `hermes-email` | Full tools including terminal |
 | Home Assistant (plugin) | `hermes-homeassistant` | Full tools + HA device control (ha_list_entities, ha_get_state, ha_call_service, ha_list_services) from the `homeassistant` catalog plugin |
 | Mattermost | `hermes-mattermost` | Full tools including terminal |
@@ -1187,7 +1187,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [WhatsApp Setup](whatsapp.md)
 - [WhatsApp Business Cloud API Setup](whatsapp-cloud.md)
 - [Signal Setup](signal.md)
-- [SMS Setup (Twilio)](sms.md)
+- [SMS (Twilio)](sms.md) (Hermes Labs plugin)
 - [Email Setup](email.md)
 - [Home Assistant Integration](homeassistant.md) (plugin catalog)
 - [Mattermost Setup](mattermost.md)

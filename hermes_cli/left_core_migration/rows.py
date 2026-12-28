@@ -333,6 +333,17 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "QQ_MARKDOWN_SUPPORT", "QQ_SANDBOX", "QQ_PORTAL_HOST", "QQ_STT_BASE_URL", "QQ_STT_MODEL"),
         platform="qqbot", enable_env=("QQ_APP_ID", "QQ_CLIENT_SECRET"), notice=_qqbot_notice,
     ),
+    # SMS: core's sender worked on these three. The webhook adapter also needs SMS_WEBHOOK_URL, but a home that only
+    # sends (cron ``deliver=sms``, ``hermes send``) used it too. TWILIO_* is shared with the telephony skill: a
+    # profile clone strips it with the channel only when the source runs the adapter. The strip set is core's.
+    _labs_platform(
+        "sms", "SMS (Twilio)",
+        cred_sets=((("", "TWILIO_ACCOUNT_SID"), ("api_key", "TWILIO_AUTH_TOKEN"), ("", "TWILIO_PHONE_NUMBER")),),
+        unchanged="TWILIO_* and SMS_* settings, platforms.sms and SMS_HOME_CHANNEL are unchanged",
+        secret_env=("TWILIO_AUTH_TOKEN",),
+        private_env=("TWILIO_ACCOUNT_SID", "TWILIO_PHONE_NUMBER", "SMS_ALLOWED_USERS", "SMS_HOME_CHANNEL"),
+        enable_env=("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN"), channel_env_prefixes=("TWILIO_",),
+    ),
     LeftCoreFeature(
         # FEISHU_ENCRYPT_KEY / FEISHU_VERIFICATION_TOKEN stay on local_env_policy's own short list, as core had them.
         plugin="feishu", label="Feishu / Lark", in_use=feishu_in_use, plugin_key="platforms/feishu",

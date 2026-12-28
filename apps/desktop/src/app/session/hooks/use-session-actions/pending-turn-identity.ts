@@ -132,7 +132,9 @@ function placeMissingReplies(stored: ChatMessage[], kept: ChatMessage[]) {
 
   for (const row of kept) {
     const finalRowId = row.durableComplete === true ? finalReplyRowId(row) : undefined
-    const before = page.findLastIndex(({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId)
+    const before = page.findLastIndex(
+      ({ rowId }) => rowId !== undefined && finalRowId !== undefined && rowId < finalRowId
+    )
 
     if (before >= 0 && page.slice(before + 1).some(({ rowId }) => rowId !== undefined)) {
       page.splice(before + 1, 0, row)

@@ -1832,6 +1832,7 @@ def run_conversation(
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+    from agent.review_signals import save_skill_review_count
     from agent import turn_tool_tally
     from agent.interrupt_control import begin_turn_steering
     from agent.voice_turn_route import end_voice_turn_route
@@ -1872,6 +1873,7 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            save_skill_review_count(agent)
             agent._image_replay_files = None
         observation.result = result
     fence_result_reply(result)

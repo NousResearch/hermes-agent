@@ -244,21 +244,17 @@ function EngineRow({ authFor, changed, children, engine, mode, picked, suggested
   return (
     <div data-engine={mode}>
       <SettingsDisclosure
+        count={<span className="shrink-0 text-foreground group-open:hidden">{state}</span>}
         description={engineTerms(kinds, mode, typeof held?.nous === 'boolean')}
         onOpenChange={setOpen}
         open={open}
         title={
-          <span className="flex items-baseline justify-between gap-3">
-            <span>
-              {engineShortName(t.composer, mode)}
-              {suggested && (
-                <span className="text-primary ms-2 text-(length:--portal-type-meta-size)">
-                  {t.messaging.recommended}
-                </span>
-              )}
-            </span>
-            {state && <span className="shrink-0 group-open:hidden">{state}</span>}
-          </span>
+          <>
+            {engineShortName(t.composer, mode)}
+            {suggested && (
+              <span className="text-primary ms-2 text-(length:--portal-type-meta-size)">{t.messaging.recommended}</span>
+            )}
+          </>
         }
       >
         <div className="grid gap-1" id={authKey && `setting-field-${authKey}`}>

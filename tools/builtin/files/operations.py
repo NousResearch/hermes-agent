@@ -38,6 +38,7 @@ from tools.builtin.files.models import (
     page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
+from tools.builtin.files.utf16 import read_page_snippet
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
 
@@ -996,51 +997,8 @@ class ShellFileOperations(FileOperations):
         10 MiB. ``path`` must already be expanded."""
         if has_binary_extension(path) or file_size > self._UTF16_MAX_BYTES:
             return None
-        snippet = (
-            "import sys, json, os\n"
-            f"p = {json.dumps(path)}\n"
-            f"offset = {int(offset)}\n"
-            f"limit = {int(limit)}\n"
-            f"MAX = {self._UTF16_MAX_BYTES}\n"
-            f"SAMPLE = {self._UTF16_SAMPLE_BYTES}\n"
-            "try:\n"
-            "    size = os.path.getsize(p)\n"
-            "    if size > MAX:\n"
-            "        print('HERMES_UTF16:NO'); sys.exit(0)\n"
-            "    with open(p, 'rb') as f:\n"
-            "        data = f.read()\n"
-            "    sample = data[:SAMPLE]\n"
-            "    enc = None\n"
-            "    if sample[:2] == b'\\xfe\\xff':\n"
-            "        enc = 'utf-16-be'\n"
-            "    elif sample[:2] == b'\\xff\\xfe':\n"
-            "        enc = 'utf-16-le'\n"
-            "    else:\n"
-            "        odd = sum(1 for i in range(1, len(sample), 2) if sample[i] == 0)\n"
-            "        even = sum(1 for i in range(0, len(sample), 2) if sample[i] == 0)\n"
-            "        if even == 0 and odd >= 2:\n"
-            "            enc = 'utf-16-le'\n"
-            "        elif odd == 0 and even >= 2:\n"
-            "            enc = 'utf-16-be'\n"
-            "    if enc is None:\n"
-            "        print('HERMES_UTF16:NO'); sys.exit(0)\n"
-            "    text = data.decode(enc, 'replace')\n"
-            "    bom = text[:1] == '\\ufeff'\n"
-            "    if bom:\n"
-            "        text = text[1:]\n"
-            "    text = text.replace('\\r\\n', '\\n')\n"
-            "    lines = text.split('\\n')\n"
-            "    if len(lines) > 1 and lines[-1] == '':\n"
-            "        lines.pop()  # a final newline terminates the last line, it is not one\n"
-            "    total = len(lines)\n"
-            "    sel = lines[offset - 1: offset - 1 + limit]\n"
-            "    out = {'total_lines': total, 'encoding': enc, 'bom': bom, 'lines': sel}\n"
-            "    print('HERMES_UTF16:OK')\n"
-            "    print(json.dumps(out, ensure_ascii=True))\n"
-            "except Exception:\n"
-            "    print('HERMES_UTF16:NO'); sys.exit(0)\n"
-        )
-
+        snippet = read_page_snippet(
+            path, offset, limit, max_bytes=self._UTF16_MAX_BYTES, sample_bytes=self._UTF16_SAMPLE_BYTES)
         result = self._exec_python_snippet(snippet)
         if result.exit_code != 0 and "python3" in (result.stdout or ""):
             result = self._exec_python_snippet(snippet, py="python")

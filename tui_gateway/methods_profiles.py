@@ -147,6 +147,26 @@ def _display_count_field(persistence, session_id) -> dict:
         return {}
 
 
+def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=None, persistence=None) -> dict:
+    """Compact session.list row; ``tip_row``/``resolved_id`` come from the compression tip.
+    ``persistence`` adds ``live_message_count`` (see ``_display_count_field``)."""
+    tip_row = tip_row or row
+    return {"id": row["id"], **({} if resolved_id is None else {"resolved_id": resolved_id}),
+            "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
+            "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
+            "source": row.get("source") or "",
+            # Durable lineage root for compressed conversations — the same field REST
+            # projects (api_server._session_response); RPC consumers (desktop pinning /
+            # lineage dedup) group on it. #66663.
+            "_lineage_root_id": row.get("_lineage_root_id"),
+            # Shared read state with REST /api/sessions (#171466): the durable
+            # last_read_at watermark (lineage-stamped) and the derived unread flag.
+            "unread": bool(tip_row.get("unread", row.get("unread", False))),
+            "last_read_at": row.get("last_read_at"),
+            **({} if persistence is None
+               else _display_count_field(persistence, row["id"] if resolved_id is None else resolved_id))}
+
+
 def _canonical_session_row(persistence, profile_path):
     """Summary of the profile's canonical "Bot Chat" row (identity is the NAME), or None.
     Follow the local receipt across resets and otherwise only compression edges;

@@ -65,6 +65,9 @@ export function markDesktopBootSessionsLoaded() {
   }
 }
 
+/** This launch is still bringing Hermes up. Nothing was connected yet, so nothing is reconnecting. */
+export const $hermesStarting = computed($desktopBoot, boot => boot.running && !boot.error)
+
 /** A Webapp tab whose sign-in ended: the sign-in view covers it until it signs in again. */
 export const $webappSignedOut = computed($desktopBoot, boot => Boolean(boot.error?.includes(WEBAPP_LAUNCH_REQUIRED)))
 

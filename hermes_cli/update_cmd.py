@@ -688,9 +688,33 @@ def _tip_shas(git_cmd, target_ref: str, base: str = "HEAD") -> tuple[str, str]:
     return tuple(_git_run(git_cmd, ["rev-parse", ref]).stdout.strip() for ref in (base, target_ref))
 
 
+def _snapshot_posix_runtime(token: dict | None, root: Path) -> None:
+    if isinstance(token, dict) and token.get("platform") == "posix":
+        token.setdefault("target_root", str(Path(root)))
+        _posix_pause._snapshot_pre_update_runtime(token, Path(root))
+
+
+def _mark_posix_swap_committed(token: dict | None, root: Path) -> None:
+    if isinstance(token, dict) and token.get("platform") == "posix":
+        token["target_root"] = str(Path(root))
+        token["swap_committed"] = True
+
+
+def _is_listener_only_pull(
+    git_cmd, root: Path, pre_pull_sha: str | None, target_sha: str, *,
+    sync_upstream: bool, in_place_update: bool, auto_stash_ref, pre_sync_sha, rollback_branch,
+) -> bool:
+    if (sync_upstream or in_place_update or auto_stash_ref is not None
+            or pre_sync_sha is not None or rollback_branch is not None or not pre_pull_sha):
+        return False
+    from hermes_cli.update_listener_switch import is_listener_only_commit_move
+    return is_listener_only_commit_move(git_cmd, root, pre_pull_sha, target_sha, require_ancestor=True)
+
+
 def _source_completion_request(opts, plan, snapshot_id, windows_resume, desktop, gateway_mode) -> dict:
     """Freeze data before mutation; no pre-swap module objects cross the seam."""
     from copy import deepcopy
+    _snapshot_posix_runtime(windows_resume, _m().PROJECT_ROOT)
     current = _completion_receipt._current.get()
     if current is None:
         _completion_receipt.begin_update_receipt()
@@ -1111,8 +1135,16 @@ def _pull_updates(
         if merge_ref == f"origin/{branch}":
             _refuse_incompatible_in_place_merge(git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha, branch)
         # The commit point: the tail, the fleet restart and the marker are durable BEFORE git writes.
-        refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, pre=pre_pull_sha,
-                                           target=target_sha, stash=auto_stash_ref)
+        if _is_listener_only_pull(
+            git_cmd, _m().PROJECT_ROOT, pre_pull_sha, target_sha,
+            sync_upstream=sync_upstream, in_place_update=in_place_update,
+            auto_stash_ref=auto_stash_ref, pre_sync_sha=pre_sync_sha, rollback_branch=rollback_branch,
+        ):
+            refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, listener_only=True,
+                                               pre=pre_pull_sha, target=target_sha, stash=auto_stash_ref)
+        else:
+            refused = _commit.arm_commit_point(git_cmd, _m().PROJECT_ROOT, target_sha, pre=pre_pull_sha,
+                                               target=target_sha, stash=auto_stash_ref)
         if refused:
             print(f"✗ {refused}.")
             _record_stop("commit_point_refused")
@@ -1728,6 +1760,10 @@ def _finish_already_up_to_date(
         _record_stop("commit_point_refused")
         _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
         sys.exit(1)
+    if _plan.parked_branch_switched:
+        _mark_posix_swap_committed(_windows_gateway_resume, _m().PROJECT_ROOT)
+        if completion_request is not None:
+            _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
     _complete_source_update(completion_request)
 
 
@@ -1749,6 +1785,9 @@ def _apply_pulled_update(
             _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
             sys.exit(1)
         completion_request["expected_sha"] = pinned or observed
+    _mark_posix_swap_committed(_windows_gateway_resume, _m().PROJECT_ROOT)
+    if completion_request is not None:
+        _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
     _complete_source_update(completion_request)
 
 

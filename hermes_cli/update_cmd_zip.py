@@ -649,7 +649,7 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
 
     A supplied commit keeps the archive on the target selected before Git failed.
     """
-    from hermes_cli.update_cmd import _m, _complete_source_update
+    from hermes_cli.update_cmd import _m, _complete_source_update, _mark_posix_swap_committed
     # The static archive would silently ignore --branch — the exact silent-divergence bug it exists to
     # prevent. Refuse rather than lie.
     branch = _m()._resolve_update_branch(args)
@@ -676,6 +676,7 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
             or any(part in (".", "..") for part in repository.split("/"))):
         raise ValueError("ZIP update requires a GitHub owner/repository")
     installed = _download_and_swap_zip(branch, f"https://github.com/{repository}/archive/{ref}.zip", target_sha)
+    _mark_posix_swap_committed(completion_request.get("windows_resume"), _m().PROJECT_ROOT)
     completion_request["expected_sha"] = installed or target_sha
     completion_request["apply_mode"] = "zip"
     _complete_source_update(completion_request)

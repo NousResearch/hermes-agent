@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 from agent.codex_responses_adapter import _chat_messages_to_responses_input, _normalize_codex_response
+from agent.media_input import remember_video_frames
 from agent.transports.codex import ResponsesApiTransport
 
 _IMG = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/AAAA"}}
@@ -11,6 +12,7 @@ _SOUND = {"type": "input_audio", "input_audio": {"data": "UklGRg==", "format": "
 
 
 def _turn(clip: str) -> list[dict]:
+    remember_video_frames(clip, [_IMG, _IMG])
     return [{"role": "user", "content": [
         {"type": "text", "text": f"what happens?\n\n[Video attached at: {clip} | 4.0s]"},
         {"type": "text", "text": f"[Video frames from {clip} | 2 frames in order, one every 2s from t=0s to t=2.0s; soundtrack attached as audio]"},

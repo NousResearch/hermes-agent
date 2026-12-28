@@ -8,6 +8,7 @@ import { getStatus } from '@/hermes'
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $selectedStoredSessionId, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
 import {
   $backendCustomCSS,
   $backendProfileSkins,
@@ -173,6 +174,31 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect($pendingSkinApply.get()).toBeNull()
     // Default's built-in customCSS must not clobber the active secondary profile's CSS store.
     expect($backendCustomCSS.get().ares).toBeUndefined()
+  })
+
+  it('keeps live skin changes and built-in CSS with the focused chat, not the socket home', () => {
+    const chat = 'saved-theme-chat'
+    const home = { profile: synthwave.profile, name: 'slate', customCSS: '.home {}' }
+    const other = { profile: 'default', name: 'slate', customCSS: '.other {}' }
+    const source = { eventProfile: home.profile }
+    setSessionOwnerHint(chat, { connectionId: 'local', profile: other.profile, targetProfile: 'default' })
+
+    try {
+      $selectedStoredSessionId.set(chat)
+      handleLifecycleEvent(skinEventCtx('skin.changed', home, source))
+      expect($pendingSkinApply.get()).toBeNull()
+      handleLifecycleEvent(skinEventCtx('skin.changed', other, source))
+      expect($pendingSkinApply.get()).toBe('slate')
+      expect($backendCustomCSS.get().slate).toBe(other.customCSS)
+
+      $selectedStoredSessionId.set(null)
+      expect($backendCustomCSS.get().slate).toBe(home.customCSS)
+      $selectedStoredSessionId.set(chat)
+      expect($backendCustomCSS.get().slate).toBe(other.customCSS)
+    } finally {
+      $selectedStoredSessionId.set(null)
+      forgetSessionOwnerHintsForSession(chat)
+    }
   })
 
   it('applies skin.changed for the active secondary profile on the shared primary socket', () => {

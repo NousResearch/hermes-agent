@@ -7,7 +7,7 @@
  * Beside a workspace page the chat sidebar is collapsed for the route, not unmounted
  * (pane-shell/tree/store-route-collapse.ts). Background sessions keep streaming into their stores.
  */
-import { memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { memo, type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type Location, Routes, useLocation } from 'react-router'
 
 import { PaneVisibleContext, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -17,6 +17,85 @@ import { usePortalShell } from '@/store/shell-variant'
 import { appViewForPath, isOverlayView } from '../routes'
 
 import { AtLocation, type RouterLocation, useRouterLocation } from './frozen-location'
+
+/** Long enough for the page that covers the region to have painted. */
+const TAKE_SELECTION_MS = 300
+
+interface KeptSelection {
+  /** Selected from its end to its start: Shift and an arrow key move the start then. A `Range` has no direction. */
+  backward: boolean
+  range: Range
+}
+
+/** Moves a caret or selection inside `region` out of the document and into `kept`. */
+function takeSelection(region: HTMLElement | null, kept: RefObject<KeptSelection | null>) {
+  const selection = window.document.getSelection()
+
+  if (selection?.rangeCount && region?.contains(selection.anchorNode)) {
+    const range = selection.getRangeAt(0).cloneRange()
+    const { anchorNode, anchorOffset } = selection
+
+    kept.current = { backward: anchorNode !== range.startContainer || anchorOffset !== range.startOffset, range }
+    selection.removeAllRanges()
+  }
+}
+
+/**
+ * Takes the text caret, or the selected text, out of a covered region and puts it back when the region is
+ * uncovered. Chromium leaves it in the hidden chat and then looks for a visible place to draw it on every
+ * frame: past every element after it, so through the whole page on top. With 2,000 Kanban cards that made
+ * each scroll frame take 70 ms for a caret and twice that for selected text.
+ *
+ * It is back before anything can focus the region, so all other code finds what it would have found had it
+ * never been away. A `Range` follows edits made to the draft meanwhile exactly as a selection does.
+ */
+function useSelectionReturn(covered: boolean, ref: RefObject<HTMLElement | null>) {
+  const kept = useRef<KeptSelection | null>(null)
+
+  useEffect(() => {
+    if (!covered) {
+      return
+    }
+
+    // Not in the commit: touching the selection there would lay out the new page twice.
+    const timer = setTimeout(() => takeSelection(ref.current, kept), TAKE_SELECTION_MS)
+
+    return () => clearTimeout(timer)
+  }, [covered, ref])
+
+  useLayoutEffect(() => {
+    const region = ref.current
+
+    if (!covered || !region) {
+      return
+    }
+
+    // A cleanup, because React runs it before the layout effects of everything inside the region.
+    return () => {
+      const taken = kept.current
+      const selection = window.document.getSelection()
+
+      kept.current = null
+
+      // The user or the page has made another selection since: then this one would be gone anyway.
+      if (!taken || !selection || selection.rangeCount || !region.isConnected) {
+        return
+      }
+
+      // Chromium focuses an editable box when a selection is set in it, which would take focus from the
+      // button just clicked and raise a phone's keyboard. Not one that is inert.
+      region.setAttribute('inert', '')
+      selection.addRange(taken.range)
+
+      if (taken.backward) {
+        const { endContainer, endOffset, startContainer, startOffset } = taken.range
+        selection.setBaseAndExtent(endContainer, endOffset, startContainer, startOffset)
+      }
+
+      region.removeAttribute('inert')
+    }
+  }, [covered, ref])
+}
 
 /** Remembers the last focused element inside a covered region and gives focus back to it when the
  *  region is uncovered, unless the user has since put focus somewhere else. `inert` blurs it. */
@@ -71,6 +150,7 @@ interface CoveredRegionProps {
  *  inert and hidden from assistive tech. */
 function CoveredRegion({ children, className, covered, slot }: CoveredRegionProps) {
   const ref = useFocusReturn(covered)
+  useSelectionReturn(covered, ref)
   const visible = usePaneVisible() && !covered
 
   useRootAttribute('data-route-covered', covered)

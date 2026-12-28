@@ -43,6 +43,21 @@ def _mk_compressor(**overrides):
     return c
 
 
+@pytest.mark.parametrize("previous", [None, "Earlier summary"])
+@pytest.mark.parametrize("lean", [True, False])
+@pytest.mark.parametrize("size", [500, 60_000])
+def test_session_log_shares_the_summary_target(previous, lean, size):
+    c = _mk_compressor(tail_mode="lean" if lean else "legacy")
+    c._previous_summary = previous
+    turns = [{"role": "user", "content": "Keep issue #12345. " * size}]
+    budget = c._compute_summary_budget(turns)
+    prompt = c._build_summary_prompt("turns", budget, None, "", True)[0]["content"]
+    assert f"Target ~{budget} tokens" in prompt
+    assert (_LEAN_SESSION_LOG_HEADING in prompt) is lean
+    if lean:
+        assert f"up to ~{budget // 3} tokens" in prompt
+
+
 def _llm_response(text):
     resp = MagicMock()
     resp.choices = [MagicMock()]
@@ -76,6 +91,20 @@ SUMMARY_BODY = (
     "## Completed Actions\n1. EDIT agent/foo.py — done [tool: patch]\n\n"
     f"{_LEAN_SESSION_LOG_HEADING}\n- Edited agent/foo.py; PR #12345; ran pytest.\n"
 )
+
+
+def test_branch_and_error_scanners_match_their_patterns():
+    """The ``str.find`` scanners yield exactly ``finditer``'s matches: boundaries, overlaps, cut tails."""
+    import random
+
+    from agent.compaction.anchors import _BRANCH, _ERROR, _branch_matches, _error_matches
+    parts = ["fix/", "feat/", "ent/", "agent/", "docs", "/", "abc", "x" * 59, "Error", "ValueError", "aError",
+             "Exception", "TracebackError", "ENOSPC", "SIGKILL", "_", "9", "é", "ß", " — ", " ", "\n", ":", "y" * 88]
+    rnd = random.Random(11)
+    for _ in range(4000):
+        text = "".join(rnd.choice(parts) for _ in range(rnd.randint(0, 14)))
+        for pattern, scan in ((_BRANCH, _branch_matches), (_ERROR, _error_matches)):
+            assert [m.span() for m in scan(text)] == [m.span() for m in pattern.finditer(text)], repr(text)
 
 
 def test_file_anchors_skip_long_nonmatches_without_losing_paths():

@@ -34,3 +34,25 @@ def test_follow_up_frame_and_next_input_stay_on_the_input_window(monkeypatch, re
     assert out["window_title"] == "Draft"
     assert [w for name, w in sent if name == "type_text"] == [11, 11]
     assert backend.input_target() == {"app": "Notes", "pid": 100, "window_id": 11}
+
+
+def test_failed_window_listing_keeps_the_frame_on_the_bound_window(monkeypatch):
+    monkeypatch.setattr(tool, "_capture_after_mode", lambda: "ax")
+    backend, captured = CuaDriverBackend(), []
+    backend._session = MagicMock()
+
+    def call_tool(name, args, timeout=30.0):
+        if name == "list_windows" and captured:
+            return {"data": "listing failed", "images": [], "isError": True}
+        if name == "get_window_state":
+            captured.append(args["window_id"])
+        return {"data": "", "images": [], "isError": False, "structuredContent": {
+            "windows": [BANK, NOTES], "elements": [{"element_index": 1, "role": "AXButton", "label": "x"}]}}
+
+    backend._session.call_tool = call_tool
+    backend.capture(mode="ax", pid=100, window_id=11, app="Notes")
+    out = json.loads(tool._dispatch(backend, "wait", {"seconds": 0, "capture_after": True}))
+
+    assert out["ok"] and "observation_error" not in out
+    assert captured == [11, 11]
+    assert backend.input_target() == {"app": "Notes", "pid": 100, "window_id": 11}

@@ -18,9 +18,9 @@ from typing import Any, Dict, List, Optional
 from agent import empty_response_guard as _empty_guard
 from agent.message_metadata import append_message
 from agent.message_sanitization import _sanitize_surrogates
-from agent.turn_context_compaction import _refund_api_call
+from agent.compaction.turn.preflight_flow import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
-from agent.usage_anchor import release_discarded_reply
+from agent.compaction.context_accounting import release_discarded_reply
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -261,6 +261,7 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     # gateway keeps treating it as silence and the wire keeps alternating.
     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
     assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
+    assistant_msg["display_kind"] = "hidden"
     append_message(messages, assistant_msg)
     return True
 

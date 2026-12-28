@@ -207,6 +207,13 @@ def _reasoning(agent, policy, cfg, connection=None, ref=None):
     elif not isinstance(value, dict):
         value = resolve_reasoning_config(cfg, '')
     effort = 'none' if value and value.get('enabled') is False else (value or {}).get('effort', 'medium')
+    if effort == 'persistent' and connection is not None and ref is not None and ref.session_id:
+        # A selection the current model does not offer: say what is sent, as the CLI's /reasoning does (#172185).
+        from agent.reasoning_effort import persistent_status_label
+        from gateway.session_local import _resolve_session_effort_fields
+        authority = connection.authority
+        fields = _resolve_session_effort_fields(authority, authority.sessions[ref.session_id], agent, policy)
+        effort = persistent_status_label(fields.get('reasoning_effort_wire', effort))
     from gateway.display_config import local_display_config
     shown = local_display_config(cfg.get('display')).get('show_reasoning', True)
     return {'value': effort, 'display': 'show' if shown else 'hide'}

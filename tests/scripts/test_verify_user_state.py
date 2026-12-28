@@ -521,6 +521,29 @@ def test_a_sidecar_vanishing_mid_walk_is_not_a_scan_crash(tmp_path, monkeypatch)
         vus.snapshot_home(str(home))
 
 
+@pytest.mark.parametrize(("name", "tolerated"), [("executions.db-journal", True), ("jobs.json", False)])
+def test_a_file_vanishing_before_the_walk_stats_it(tmp_path, monkeypatch, name, tolerated):
+    """The gateway closes its connection between the walk's listdir and its first lstat."""
+    home = _home(tmp_path)
+    gone = home / "cron" / name
+    gone.parent.mkdir(exist_ok=True)
+    gone.write_text("x")
+    real = os.listdir
+
+    def listdir(path):
+        names = real(path)
+        if Path(path) == gone.parent:
+            gone.unlink(missing_ok=True)
+        return names
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    if tolerated:
+        assert f"cron/{name}" not in _snapshot(home)["entries"]
+    else:
+        with pytest.raises(FileNotFoundError):
+            _snapshot(home)
+
+
 def test_a_held_lock_file_is_recorded_without_reading_it(tmp_path, monkeypatch):
     """Windows: a gateway's msvcrt-held gateway.lock raises Errno 13 on read (live on the leg)."""
     home = tmp_path / "home"

@@ -26,6 +26,7 @@ def _inbound(adapter, platform, chat_id):
     return event
 
 
+@pytest.mark.usefixtures("reply_clock")
 def test_multiplatform_relay_replies_are_labelled_by_the_inbound_platform(rows):
     relay = _relay()
     discord = _inbound(relay, Platform.DISCORD, "c1")
@@ -43,6 +44,7 @@ def test_multiplatform_relay_replies_are_labelled_by_the_inbound_platform(rows):
     assert rows("hermes.platform.delivery") == [{"failure_class": "none", "outcome": "sent", "platform": "slack"}]
 
 
+@pytest.mark.usefixtures("reply_clock")
 def test_single_platform_relay_inbound_is_labelled_by_the_connector_platform(rows):
     """An inbound that only says 'relay' resolves to the platform the connector fronts."""
     relay = _relay("discord")

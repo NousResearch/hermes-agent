@@ -859,7 +859,7 @@ def own_running_process(proc) -> bool:
 
     from hermes_cli.update_lock import new_kill_on_close_job
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # ty: ignore[missing-attribute]
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -867,14 +867,14 @@ def own_running_process(proc) -> bool:
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     handle = kernel32.OpenProcess(0x0101, False, proc.pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
     if not handle:
-        logger.debug("process %s not bound to a job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))
+        logger.debug("process %s not bound to a job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))  # ty: ignore[missing-attribute]
         return False
     try:
         job = new_kill_on_close_job(0x0800)  # JOB_OBJECT_LIMIT_BREAKAWAY_OK
         # The open handle keeps the pid from being reused between this identity check and the assign.
         if proc.is_running() and kernel32.AssignProcessToJobObject(job, handle):
             return True  # job stays open until this process dies: closing it kills whatever is still in it
-        logger.debug("process %s not bound to a job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))
+        logger.debug("process %s not bound to a job: %s", proc.pid, ctypes.WinError(ctypes.get_last_error()))  # ty: ignore[missing-attribute]
         kernel32.CloseHandle(job)
     except OSError as exc:
         logger.debug("no job for process %s: %s", proc.pid, exc)

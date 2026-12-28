@@ -49,8 +49,11 @@ const projectValue = (id: string) => `project:${id}`
 interface PortalProjectTabProps {
   busy: boolean
   disabled: boolean
+  /** The setup chat has no project to choose. */
+  guidedChat: boolean
   /** The chat is still being read, so "no messages" is not known yet. */
-  loading: boolean
+  loading?: boolean
+  portal: boolean
 }
 
 /**
@@ -71,7 +74,7 @@ export function PortalProjectTab(props: PortalProjectTabProps) {
     Boolean(storedId) &&
     sessions.some(row => sessionMatchesStoredId(row, storedId!) && (row.message_count ?? 0) > 0)
 
-  if (!advanced || !messagesEmpty || sent || botChat || props.loading) {
+  if (!props.portal || props.guidedChat || !advanced || !messagesEmpty || sent || botChat || props.loading) {
     return null
   }
 

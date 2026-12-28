@@ -242,25 +242,6 @@ export function clearPendingPortalProjectNewChat(id?: number): void {
   }
 }
 
-/** The unsent chat was pointed at `folder` outside the project controls: a folder another project owns
- *  ends the armed filing, so the chat is never filed in one project while working in another's folder. */
-export function releasePendingPortalProjectForFolder(owner: AgentSidebarOwner, folder: string): void {
-  const pending = $pendingPortalProjectForNewChat.get()
-
-  if (!pending || agentSidebarKey(pending.owner) !== agentSidebarKey(owner)) {
-    return
-  }
-
-  const match = matchActiveFolderPortalProject(
-    agentPortalProjectsFor($portalAgentProjects.get(), owner).projects,
-    [folder]
-  )
-
-  if (match && match !== pending.projectId) {
-    $pendingPortalProjectForNewChat.set(null)
-  }
-}
-
 export function claimPendingPortalProjectSession(owner: AgentSidebarOwner, sessionId: string): boolean {
   const pending = $pendingPortalProjectForNewChat.get()
 

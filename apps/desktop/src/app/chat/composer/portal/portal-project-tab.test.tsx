@@ -9,6 +9,7 @@ import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-
 import { I18nProvider } from '@/i18n'
 import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { releasePendingPortalProjectForFolder } from '@/store/portal-project-draft'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -17,8 +18,7 @@ import {
   clearPendingPortalProjectNewChat,
   deletePortalProject,
   type PortalProject,
-  recordPortalBackendProjectSupport,
-  releasePendingPortalProjectForFolder
+  recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 import { patchLoadedSessionProjectId } from '@/store/portal-projects-sync'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -62,7 +62,7 @@ const tab = () => screen.queryByRole('button', { name: /^Project for this chat/ 
 const mount = () =>
   render(
     <I18nProvider configClient={null} initialLocale="en">
-      <PortalProjectTab busy={false} disabled={false} loading={false} />
+      <PortalProjectTab busy={false} disabled={false} guidedChat={false} loading={false} portal />
     </I18nProvider>
   )
 
@@ -231,7 +231,7 @@ const mountTab = (storedId: string) =>
         value={{ $cwd: atom('/home/me'), $messagesEmpty: atom(true), $runtimeId: atom('rt'), $storedId: atom(storedId) } as never}
       >
         <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, profile: 'default', target: `tile:${storedId}` }}>
-          <PortalProjectTab busy={false} disabled={false} loading={false} />
+          <PortalProjectTab busy={false} disabled={false} guidedChat={false} loading={false} portal />
         </ComposerScopeProvider>
       </SessionViewProvider>
     </I18nProvider>

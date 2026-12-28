@@ -5,7 +5,8 @@ import { translateNow, useI18n } from '@/i18n'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { draftTabFolder, noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { notify, notifyError } from '@/store/notifications'
-import { openPortalProjectForFolderMove, releasePendingPortalProjectForFolder } from '@/store/portal-projects'
+import { releasePendingPortalProjectForFolder } from '@/store/portal-project-draft'
+import { openPortalProjectForFolderMove } from '@/store/portal-projects'
 import {
   $currentCwd,
   $newChatWorkspaceTargetGeneration,

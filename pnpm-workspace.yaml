@@ -57,7 +57,7 @@ overrides:
   undici@^6: 6.29.1
   undici@^7: 7.30.1
   postcss: 8.5.29
-  postcss-selector-parser: 7.1.6
+  postcss-selector-parser: 7.1.8
   tar: 7.5.24
   source-map-js: 1.2.2
   yaml: 2.9.1

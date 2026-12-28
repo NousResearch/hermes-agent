@@ -298,7 +298,10 @@ export function AgentsPanel({ busy, cloud, copy, onCancel, onChange, onCopy, row
           {rows.map(row => (
             <li className="grid gap-1.5" key={row.local}>
               <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
-                <Checkbox checked={row.chosen} onCheckedChange={value => onChange(row.local, { chosen: value === true })} />
+                <Checkbox
+                  checked={row.chosen}
+                  onCheckedChange={value => onChange(row.local, { chosen: value === true })}
+                />
                 {row.label}
               </label>
               {row.chosen && (row.renamed || row.problem) && (
@@ -310,7 +313,9 @@ export function AgentsPanel({ busy, cloud, copy, onCancel, onChange, onCopy, row
                     onChange={event => onChange(row.local, { name: event.target.value })}
                     value={row.name}
                   />
-                  <p className={cn('text-xs', row.problem ? 'text-destructive' : 'text-muted-foreground')}>{hint(row)}</p>
+                  <p className={cn('text-xs', row.problem ? 'text-destructive' : 'text-muted-foreground')}>
+                    {hint(row)}
+                  </p>
                 </div>
               )}
             </li>

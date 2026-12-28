@@ -15,22 +15,44 @@ test('a sibling profile route survives canonical request translation', async () 
   server.on('connection', (socket: any) => {
     socket.on('message', (bytes: Buffer) => {
       const frame = JSON.parse(bytes.toString())
-      if (frame.method === 'client.capabilities') { socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { server_requests: [] } })); return }
+      if (frame.method === 'client.capabilities') {
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: { server_requests: [] } }))
+        return
+      }
       sent.push(frame)
 
-      const snapshot = { session_id: 's', stored_session_id: 's', revision: 2, execution_generation: 5, messages: [],
-        prompts: [{ kind: 'approval', prompt_id: 'p1', execution_generation: 5, command: 'rm -rf build', choices: ['once', 'deny'] }] }
+      const snapshot = {
+        session_id: 's',
+        stored_session_id: 's',
+        revision: 2,
+        execution_generation: 5,
+        messages: [],
+        prompts: [
+          {
+            kind: 'approval',
+            prompt_id: 'p1',
+            execution_generation: 5,
+            command: 'rm -rf build',
+            choices: ['once', 'deny']
+          }
+        ]
+      }
 
-      const result = frame.method === 'session.resume' ? snapshot
-        : frame.method === 'session.mutate' ? { session_id: 's', revision: 3, operation: frame.params.operation, title: 'Renamed', message_count: 1 }
-          : { status: 'resolved' }
+      const result =
+        frame.method === 'session.resume'
+          ? snapshot
+          : frame.method === 'session.mutate'
+            ? { session_id: 's', revision: 3, operation: frame.params.operation, title: 'Renamed', message_count: 1 }
+            : { status: 'resolved' }
 
       socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result }))
     })
   })
   const client = new HermesGateway()
   const delivered: any[] = []
-  client.onRequest(request => { delivered.push(request) })
+  client.onRequest(request => {
+    delivered.push(request)
+  })
 
   try {
     const address = server.address() as { port: number }
@@ -51,7 +73,9 @@ test('a sibling profile route survives canonical request translation', async () 
   } finally {
     client.close()
 
-    for (const socket of server.clients) { socket.terminate() }
+    for (const socket of server.clients) {
+      socket.terminate()
+    }
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 })
@@ -68,8 +92,19 @@ test('a shared remote socket names its dialed profile on unpinned session reques
   server.on('connection', (socket: any) => {
     socket.on('message', (bytes: Buffer) => {
       const frame = JSON.parse(bytes.toString())
-      if (frame.method !== 'client.capabilities') { sent.push(frame) }
-      socket.send(JSON.stringify({ jsonrpc: '2.0', id: frame.id, result: frame.method === 'session.resume' ? { session_id: frame.params.session_id, messages: [] } : { server_requests: [] } }))
+      if (frame.method !== 'client.capabilities') {
+        sent.push(frame)
+      }
+      socket.send(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: frame.id,
+          result:
+            frame.method === 'session.resume'
+              ? { session_id: frame.params.session_id, messages: [] }
+              : { server_requests: [] }
+        })
+      )
     })
   })
   const target: GatewayDialTarget = { connectionId: 'c', mode: 'remote', profile: 'work', sharedRemote: true }
@@ -86,12 +121,17 @@ test('a shared remote socket names its dialed profile on unpinned session reques
     await client.request('session.resume', { session_id: 'a' })
 
     expect(sent.map(frame => [frame.params.session_id, frame.params.profile])).toEqual([
-      ['a', 'work'], ['b', 'default'], ['b', undefined], ['a', 'work']
+      ['a', 'work'],
+      ['b', 'default'],
+      ['b', undefined],
+      ['a', 'work']
     ])
   } finally {
     client.close()
 
-    for (const socket of server.clients) { socket.terminate() }
+    for (const socket of server.clients) {
+      socket.terminate()
+    }
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 })
@@ -108,10 +148,21 @@ async function withLocalChat(
   server.on('connection', (socket: any) => {
     socket.on('message', (bytes: Buffer) => {
       const { id, method, params } = JSON.parse(bytes.toString())
-      if (method !== 'client.capabilities') { sent.push([method, params.profile]) }
-      const result = method === 'client.capabilities' ? { server_requests: [] }
-        : method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'queued', ref: { session_id: 's' } }
-          : { session_id: 's', info: { profile_name: params.profile ?? launch }, revision: 1, execution_generation: 1, messages: [] }
+      if (method !== 'client.capabilities') {
+        sent.push([method, params.profile])
+      }
+      const result =
+        method === 'client.capabilities'
+          ? { server_requests: [] }
+          : method === 'prompt.submit'
+            ? { admission_id: params.submission_id, status: 'queued', ref: { session_id: 's' } }
+            : {
+                session_id: 's',
+                info: { profile_name: params.profile ?? launch },
+                revision: 1,
+                execution_generation: 1,
+                messages: []
+              }
       socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
     })
   })
@@ -126,7 +177,9 @@ async function withLocalChat(
     })
   } finally {
     client.close()
-    for (const socket of server.clients) { socket.terminate() }
+    for (const socket of server.clients) {
+      socket.terminate()
+    }
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 }
@@ -138,8 +191,10 @@ test.each(['default', 'work'])('a %s chat keeps its owner on first send and afte
     await redial()
     await client.request('prompt.submit', { session_id: 's', text: 'second' })
     expect(sent).toEqual([
-      ['session.create', owner], ['prompt.submit', owner],
-      ['session.resume', owner], ['prompt.submit', owner]
+      ['session.create', owner],
+      ['prompt.submit', owner],
+      ['session.resume', owner],
+      ['prompt.submit', owner]
     ])
   })
 })
@@ -152,8 +207,11 @@ test('an implicit resume does not pin the launch profile across a local redial',
     await redial()
     await client.request('prompt.submit', { session_id: 's', text: 'second' })
     expect(sent).toEqual([
-      ['session.create', undefined], ['prompt.submit', 'work'], ['session.resume', 'work'],
-      ['session.resume', undefined], ['prompt.submit', undefined]
+      ['session.create', undefined],
+      ['prompt.submit', 'work'],
+      ['session.resume', 'work'],
+      ['session.resume', undefined],
+      ['prompt.submit', undefined]
     ])
   })
 })
@@ -168,14 +226,25 @@ test('a resolved segment keeps its confirmed owner across redial and a failed at
   server.on('connection', (socket: any) => {
     socket.on('message', (bytes: Buffer) => {
       const { id, method, params } = JSON.parse(bytes.toString())
-      if (method !== 'client.capabilities') { sent.push([method, params.profile, params.session_id]) }
+      if (method !== 'client.capabilities') {
+        sent.push([method, params.profile, params.session_id])
+      }
       if (method === 'session.resume' && params.profile === 'default') {
         socket.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: 'not_found' } }))
         return
       }
-      const result = method === 'client.capabilities' ? { server_requests: [] }
-        : method === 'prompt.submit' ? { admission_id: params.submission_id, status: 'queued', ref: { session_id: params.session_id } }
-          : { session_id: params.profile === owner ? 's' : 'other', info: { profile_name: params.profile ?? 'default' }, revision: 1, execution_generation: 1, messages: [] }
+      const result =
+        method === 'client.capabilities'
+          ? { server_requests: [] }
+          : method === 'prompt.submit'
+            ? { admission_id: params.submission_id, status: 'queued', ref: { session_id: params.session_id } }
+            : {
+                session_id: params.profile === owner ? 's' : 'other',
+                info: { profile_name: params.profile ?? 'default' },
+                revision: 1,
+                execution_generation: 1,
+                messages: []
+              }
       socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
     })
   })
@@ -194,14 +263,20 @@ test('a resolved segment keeps its confirmed owner across redial and a failed at
     await client.connect(url)
     await client.request('session.workspace.move', { session_key: 's', cwd: '/work' })
     expect(sent).toEqual([
-      ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'],
+      ['session.resume', owner, 'segment'],
+      ['prompt.submit', owner, 's'],
       ['session.resume', 'default', 's'],
-      ['session.resume', owner, 'segment'], ['prompt.submit', owner, 's'], ['prompt.submit', owner, 's'],
-      ['session.resume', owner, 's'], ['session.mutate', owner, 's']
+      ['session.resume', owner, 'segment'],
+      ['prompt.submit', owner, 's'],
+      ['prompt.submit', owner, 's'],
+      ['session.resume', owner, 's'],
+      ['session.mutate', owner, 's']
     ])
   } finally {
     client.close()
-    for (const socket of server.clients) { socket.terminate() }
+    for (const socket of server.clients) {
+      socket.terminate()
+    }
     await new Promise<void>(resolve => server.close(() => resolve()))
   }
 })

@@ -118,6 +118,15 @@ class ProcessingOutcome(Enum):
     CANCELLED = "cancelled"
 
 
+@dataclass(frozen=True, slots=True)
+class MessageOrigin:
+    """One inbound platform message revision a turn was built from: identities only, never content."""
+    chat_id: str
+    message_id: str
+    update_id: int
+    edit_date: Optional[int] = None  # Unix seconds; None for a message that was never edited
+
+
 @dataclass
 class MessageEvent:
     """Incoming message from a platform — the normalized shape all adapters produce."""
@@ -187,6 +196,9 @@ class MessageEvent:
     _goal_round: Optional[str] = field(default=None, kw_only=True, repr=False, compare=False)
     # None for direct adapter events; admitted batches carry only the human part (empty for automation).
     _goal_reply: tuple[tuple[int, str], ...] | None = field(default=None, init=False, repr=False, compare=False)
+    # Platform messages in arrival order. Complete only when the adapter identified every part.
+    source_origins: tuple[MessageOrigin, ...] = field(default=(), kw_only=True)
+    source_origins_complete: bool = field(default=False, kw_only=True)
     # Identity of one edit of a message (Telegram: its ``update_id``). An edit re-sends its message's own
     # ``message_id`` with new text, so native admission keys it apart from the original send.
     # Appended for positional compat (see the field-order rule above).
@@ -343,6 +355,12 @@ class MessageEvent:
         if self.reply_expected is not True and other.reply_expected is not False:
             self.reply_expected = other.reply_expected
 
+    def absorb_origins(self, other: "MessageEvent", *, prepend: bool = False) -> None:
+        """Keep arrival order even when a photo takes a previously queued caption."""
+        self.source_origins = (other.source_origins + self.source_origins if prepend
+                               else self.source_origins + other.source_origins)
+        self.source_origins_complete = self.source_origins_complete and other.source_origins_complete
+
     def _burst_sender(self) -> Optional[tuple[str, ...]]:
         source = self.source  # duck-typed sources (relay, tests) may omit fields: getattr throughout
         if source is None:
@@ -389,6 +407,7 @@ class MessageEvent:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         self.absorb_reply_expected(other)
+        self.absorb_origins(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
@@ -399,6 +418,7 @@ class MessageEvent:
         instead of to the first sender while it carries the second sender's text. Literal text from
         either input (``allow_gateway_control`` off) keeps the merged turn literal."""
         self.absorb_reply_expected(other)
+        self.absorb_origins(other)
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""

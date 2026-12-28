@@ -7,13 +7,13 @@ Relay snapshots bind the authenticated connector and exact source; replay rechec
 import asyncio
 import contextlib
 from copy import copy, deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime
 import json
 import logging
 import os
 
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageOrigin, MessageType
 from gateway.session import SessionSource
 from gateway.session_ingress_media import capture_native_media, restore_native_media
 from gateway.session_private_reply import mark_private
@@ -303,6 +303,9 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         if event._goal_round:
             envelope['event']['_goal_round'] = event._goal_round
     envelope['event'].update({name: True for name in _VOICE_FIELDS if getattr(event, name) is True})
+    if event.source_origins:
+        envelope['event'].update(source_origins=[asdict(origin) for origin in event.source_origins],
+                                 source_origins_complete=event.source_origins_complete)
     if metadata := _native_metadata(event):
         envelope['event']['metadata'] = metadata
     # COMMAND that passed admission is path text (``/Users/x is broken``): replay it as text.
@@ -325,11 +328,17 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
         authority = active_authority(runner)
         entry = runner.session_store.lookup_by_session_key(envelope['route'])
         if entry is not None and event.message_id is not None:
-            legacy = deepcopy(payload)
-            legacy['native_text_v1'].pop('provenance')
+            from gateway.session_ingress_media import _committed_event, _ORIGIN_FIELDS
             for row in authority_persistence(authority).admissions.match(
                     session_id=entry.session_id, request_id=event.message_id):
-                if row.request_id == event.message_id and row.payload == legacy:
+                prior = row.payload.get('native_text_v1')
+                if row.request_id != event.message_id or not prior or 'provenance' in prior:
+                    continue
+                # A pre-provenance row can also predate origins. Still compare all provider fields.
+                candidate = {**envelope, 'event': _committed_event(envelope, prior, _ORIGIN_FIELDS)}
+                candidate.pop('provenance')
+                legacy = {**payload, 'native_text_v1': candidate}
+                if row.payload == legacy:
                     return legacy
     return payload
 
@@ -359,10 +368,13 @@ def restore_native(payload, runner=None):
         # Epoch 0 pins the retry fingerprint of producers with no provider time (relay, webhook,
         # automation); the turn records local time, as main's arrival-stamped event did.
         timestamp = datetime.now()
+    fields = deepcopy(envelope['event'])
+    if 'source_origins' in fields:
+        fields['source_origins'] = tuple(MessageOrigin(**origin) for origin in fields['source_origins'])
     event = MessageEvent(text=payload['text'], source=source, timestamp=timestamp,
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),
-                        **deepcopy(envelope['event']))
+                        **fields)
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
     if 'webhook_delivery' in envelope:

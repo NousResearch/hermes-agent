@@ -328,8 +328,7 @@ def _seed_cron_session(
 
 def _seed_cron_thread_session(
     job: dict, adapter, platform_name: str, chat_id: str, thread_id: str, mirror_text: str,
-    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None,
-    user_id: str = "system:cron",
+    chat_name: Optional[str] = None, is_dm: bool = False, scope_id: Optional[str] = None, user_id: str = "system:cron",
 ) -> bool:
     """Seed the freshly-opened cron thread's session with the brief (never raises), else the
     user's in-thread reply resolves to a transcript without it. Threads are participant-shared
@@ -363,29 +362,6 @@ def _seed_cron_thread_session(
             "Job '%s': seeding cron thread session failed for %s:%s:%s: %s",
             job.get("id", "?"), platform_name, chat_id, thread_id, e)
         return False
-
-
-def _seed_named_thread(t: _TargetDelivery, seed_kwargs: dict) -> bool:
-    """Seed an explicitly named thread/topic target with the key its reply builds; True = seeded,
-    False = leave it to the plain mirror. Per-user threads (``thread_sessions_per_user``) key on
-    the replier, so the seed carries the scheduling user, and without one the mirror (which
-    resolves that user's existing row) keeps the job. Slack keys carry the workspace id, so an
-    origin-less job resolves it from the target chat (as the handoff path does)."""
-    kwargs = dict(seed_kwargs)
-    user_id = "system:cron"
-    extra = getattr(t.pconfig, "extra", None) or {}
-    if not t.is_dm_target and extra.get("thread_sessions_per_user", False):
-        if not t.origin_user_id:
-            return False
-        user_id = str(t.origin_user_id)
-    if not kwargs.get("scope_id"):
-        resolver = getattr(t.runtime_adapter, "scope_id_for_chat", None)
-        with contextlib.suppress(Exception):
-            scope = resolver(str(t.chat_id)) if callable(resolver) else None
-            kwargs["scope_id"] = scope if isinstance(scope, str) and scope else None
-    return _seed_cron_thread_session(
-        t.job, t.runtime_adapter, t.platform_name, t.chat_id, str(t.thread_id), t.mirror_text,
-        user_id=user_id, **kwargs)
 
 
 def _seed_cron_channel_session(
@@ -1536,8 +1512,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
     if t.opened_thread_id:
         _seed_cron_thread_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, t.opened_thread_id, t.mirror_text,
-            **seed_kwargs,
-        )
+            **seed_kwargs)
         thread_seeded = True
     # in_channel: CREATE + seed the flat session (the mirror only APPENDS to an existing one). Same
     # `inchannel_continuable` gate as the flatten in _deliver_result (must not drift). Origin
@@ -1556,13 +1531,12 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
         if delivered_message_id:
             _seed_cron_thread_session(
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
-                t.mirror_text,
-                **seed_kwargs)
+                t.mirror_text, **seed_kwargs)
     elif t.mirror_this_target and t.thread_id and not t.in_channel_surface and not thread_seeded:
-        # Explicit thread/topic target (``telegram:<chat>:<topic>``): the plain mirror only APPENDS,
-        # so a topic with no session yet (its first automatic message) would drop the brief and
-        # the reply would start blank (#157965). Create-or-reuse the row the reply keys to.
-        thread_seeded = _seed_named_thread(t, seed_kwargs)
+        # Named topic: the mirror only APPENDS, so one with no session yet would lose the brief (#157965).
+        named = _origin.named_thread_seed_kwargs(t, seed_kwargs)
+        thread_seeded = named is not None and _seed_cron_thread_session(
+            job, t.runtime_adapter, t.platform_name, t.chat_id, str(t.thread_id), t.mirror_text, **named)
     elif t.in_channel_surface and not t.inchannel_continuable:
         logger.warning(
             "Job '%s': in_channel delivery to %s:%s is not a "

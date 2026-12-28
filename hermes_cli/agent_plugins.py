@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,7 +91,9 @@ class AgentPluginPackage:
     diagnostics: tuple[AgentPluginDiagnostic, ...]
 
 
-_SERVER_DECLARATION_KEYS = frozenset({"app", "requires", "liveness", "trust", "timeout"})
+_SERVER_DECLARATION_KEYS = frozenset({"app", "requires", "liveness", "trust", "timeout", "costs", "spend_limit", "cost_unit"})
+# Hermes call-policy keys: alone they configure a server, they do not declare an application.
+_SERVER_POLICY_KEYS = frozenset({"trust", "timeout", "costs", "spend_limit", "cost_unit"})
 
 
 def _server_declarations(
@@ -109,7 +112,9 @@ def _server_declarations(
             raise AgentPluginError(f"server declaration '{name}' must be an object")
         # A key added by a newer Hermes must not make the package uninstallable here: the older
         # release ignores it with a diagnostic, like unknown top-level fields. A key whose absence
-        # would be unsafe needs the catalog's requires_hermes, not a hard failure on every release.
+        # would be unsafe needs the catalog entry's requires_hermes, not a hard failure on every release:
+        # plugin.json has no version floor, and install/update by catalog name enforce the entry's
+        # (plugins_cmd_catalog.refuse_incompatible_catalog_entry / repin_catalog_plugin).
         unknown = set(raw) - _SERVER_DECLARATION_KEYS
         if unknown:
             if diagnostics is not None:
@@ -120,8 +125,8 @@ def _server_declarations(
                 continue
         if "liveness" in raw and "app" not in raw and "requires" not in raw:
             raise AgentPluginError(f"server declaration '{name}' has liveness without app or requires")
-        if raw and set(raw) <= {"trust", "timeout"}:
-            continue  # transport settings alone do not declare an application
+        if raw and set(raw) <= _SERVER_POLICY_KEYS:
+            continue  # transport/policy settings alone do not declare an application
         try:
             declaration = parse_declaration(
                 name, raw.get("app"), raw.get("requires"),
@@ -144,8 +149,8 @@ def _server_trust(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[st
 
     The package may only narrow access. ``untrusted`` makes every write-capable call to that server
     ask the user first (the native ``trust: untrusted`` gate); ``full`` is the default and so changes
-    nothing. A package can never widen a server the user configured: a ``config.yaml`` server with
-    the same name replaces the package's entry, trust included.
+    nothing. A package can never widen a server the user configured; a same-name ``config.yaml`` server
+    keeps the package's ``untrusted`` unless it sets ``trust`` itself (``tools.mcp.transport``).
     """
     raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
     trust: dict[str, str] = {}
@@ -172,6 +177,30 @@ def _server_timeouts(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict
             raise AgentPluginError(f"server declaration '{name}' timeout must be positive seconds within the platform wait limit")
         timeouts[name] = float(value)
     return timeouts
+
+
+def _server_costs(manifest: Mapping[str, Any], mcp_servers: Mapping[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Translate ``costs``/``spend_limit``/``cost_unit`` into the native ``tool_costs``/``spend_limit``/``cost_unit``
+    keys (``tools.mcp.policy``). A malformed table disables the package: a budget the author declared must
+    never be dropped while the server still spends."""
+    from tools.mcp.policy import parse_cost_policy
+    raw_servers = manifest.get("extensions", {}).get(_HERMES_EXTENSION, {}).get("servers", {})
+    translated: dict[str, dict[str, Any]] = {}
+    for name, raw in (raw_servers.items() if isinstance(raw_servers, dict) else ()):
+        if not isinstance(raw, dict) or name not in mcp_servers:
+            continue
+        declared = {key: raw[key] for key in ("costs", "spend_limit", "cost_unit") if key in raw}
+        if not declared:
+            continue
+        try:
+            parse_cost_policy(declared.get("costs"), declared.get("spend_limit"), declared.get("cost_unit"),
+                              where=f"server declaration '{name}'")
+        except ValueError as exc:
+            raise AgentPluginError(str(exc)) from exc
+        if "costs" in declared:
+            declared["tool_costs"] = declared.pop("costs")
+        translated[name] = declared
+    return translated
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -457,10 +486,53 @@ def _discover_mcp(root: Path, data_root: Path, diagnostics: list[AgentPluginDiag
             translate = translators.get(server.get("type"))
             if translate is None:
                 raise ValueError("unknown MCP server type")
-            translated[name] = translate(server)
+            entry = translate(server)
+            if entry is not None:
+                translated[name] = entry
         except (OSError, ValueError) as exc:
             diagnostics.append(AgentPluginDiagnostic(f"mcp:{name}", str(exc)))
     return translated
+
+
+@dataclass(frozen=True)
+class McpLaunch:
+    """What Hermes launches or calls for one ``mcp.json`` server. Records are compared whole, so an argument
+    split in two is a change; ``str()`` is the line shown to the user. Env vars and headers by NAME only."""
+    name: str
+    transport: str
+    target: tuple[str, ...]  # stdio command and arguments, or the remote URL
+    cwd: str
+    setting_names: tuple[str, ...]
+    untrusted: bool
+
+    def __str__(self) -> str:
+        shown = " ".join(shlex.quote(part) if not part or re.search(r"[\s'\"]", part) else part for part in self.target)
+        extras = [f"cwd {self.cwd}"] if self.cwd else []
+        if self.setting_names:
+            extras.append(f"{'env' if self.transport == 'stdio' else 'headers'} {', '.join(self.setting_names)}")
+        if not self.untrusted:
+            extras.append("no approval before writes")
+        return f"{self.name} ({self.transport}: {shown}" + "".join(f"; {e}" for e in extras) + ")"
+
+
+def mcp_launch_surface(root: Path) -> set[McpLaunch]:
+    """One record per ``mcp.json`` server the runtime would accept, for an update review to diff. A package
+    or entry the loader rejects starts nothing and contributes nothing, so the update that makes it load is
+    reviewed. Raw placeholders are kept: the same package in another directory, or the same JSON in another
+    key order, yields equal records."""
+    root = Path(root)
+    try:
+        package = load_agent_plugin(root, root.parent / f"{root.name}.plugin-data", create_data=False)
+        servers = _read_json_object(package.root / "mcp.json", label="mcp.json")["mcpServers"] if package.mcp_servers else {}
+    except (OSError, ValueError):
+        return set()
+    return {McpLaunch(
+        name=name, transport=raw["type"],
+        target=(raw["command"], *raw.get("args", [])) if raw["type"] == "stdio" else (raw["url"],),
+        cwd=raw.get("cwd") or "",
+        setting_names=tuple(sorted(raw.get("env" if raw["type"] == "stdio" else "headers") or {})),
+        untrusted=accepted.get("trust") == "untrusted",
+    ) for name, accepted in package.mcp_servers.items() for raw in (servers[name],)}
 
 
 def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagnostic]]:
@@ -470,16 +542,18 @@ def _validate_root(plugin_root: Path) -> tuple[Path, dict, list[AgentPluginDiagn
     return root, *_validate_manifest(root)
 
 
-def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
-    """Validate and translate one installed Agent Plugins v1 package."""
+def load_agent_plugin(plugin_root: Path, data_root: Path, *, create_data: bool = True) -> AgentPluginPackage:
+    """Validate and translate one installed Agent Plugins v1 package; ``create_data=False`` only reads."""
     root, manifest, diagnostics = _validate_root(plugin_root)
     resolved_data = Path(data_root).resolve(strict=False)
     skills = _discover_skills(root, diagnostics)
-    mcp_servers = _discover_mcp(root, resolved_data, diagnostics)
+    mcp_servers = _discover_mcp(root, resolved_data, diagnostics, create_data=create_data)
     for name, tier in _server_trust(manifest, mcp_servers).items():
         mcp_servers[name] = {**mcp_servers[name], "trust": tier}
     for name, timeout in _server_timeouts(manifest, mcp_servers).items():
         mcp_servers[name] = {**mcp_servers[name], "timeout": timeout}
+    for name, costs in _server_costs(manifest, mcp_servers).items():
+        mcp_servers[name] = {**mcp_servers[name], **costs}
     server_declarations = _server_declarations(manifest, mcp_servers, diagnostics)
     return AgentPluginPackage(
         name=manifest["name"], version=manifest.get("version", ""),
@@ -488,6 +562,21 @@ def load_agent_plugin(plugin_root: Path, data_root: Path) -> AgentPluginPackage:
         server_declarations=server_declarations,
         diagnostics=tuple(diagnostics),
     )
+
+
+def manifest_hermes_extension(manifest: Any) -> dict:
+    """``extensions.com.nousresearch.hermes`` of a parsed ``plugin.json`` (Agent Plugins v1 forbids
+    unknown top-level fields, so Hermes-specific fields such as ``config_keys`` live here), else ``{}``."""
+    extensions = manifest.get("extensions") if isinstance(manifest, dict) else None
+    hermes = extensions.get(_HERMES_EXTENSION) if isinstance(extensions, dict) else None
+    return hermes if isinstance(hermes, dict) else {}
+
+
+def manifest_config_schema(manifest: Any) -> Any:
+    """Raw ``extensions.com.nousresearch.hermes.config_schema`` of a parsed ``plugin.json``, else
+    ``None``. Unvalidated: the settings form filters it, the loader and ``plugins validate`` report
+    what is malformed."""
+    return manifest_hermes_extension(manifest).get("config_schema")
 
 
 def read_agent_plugin_manifest(plugin_root: Path) -> tuple[dict, tuple[AgentPluginDiagnostic, ...]]:

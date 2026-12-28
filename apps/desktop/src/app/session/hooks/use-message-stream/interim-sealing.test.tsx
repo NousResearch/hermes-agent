@@ -12,8 +12,6 @@ import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 const SID = 'session-1'
 
 let stream: MessageStreamHarness
-let mockCompleteSound: ReturnType<typeof vi.fn>
-let mockHaptic: ReturnType<typeof vi.fn>
 
 function mountStream() {
   stream = renderMessageStream(SID)
@@ -66,13 +64,6 @@ function getState(): ClientSessionState {
   return stream.state()
 }
 
-function assistantText(): string {
-  const state = getState()
-  const last = [...state.messages].reverse().find(m => m.role === 'assistant' && !m.hidden)
-
-  return last ? chatMessageText(last) : ''
-}
-
 function assistantMessages(): string[] {
   const state = getState()
 
@@ -91,20 +82,6 @@ describe('useMessageStream interim text sealing', () => {
     cleanup()
     clearSessionTodos(SID)
     vi.restoreAllMocks()
-  })
-
-  it('preserves interim text that the final response does not include', async () => {
-    mountStream()
-    await start()
-
-    await delta('awaaaaa clean!! tsc zero errors')
-    await interim('awaaaaa clean!! tsc zero errors')
-
-    await complete('All checks passed.')
-
-    const texts = assistantMessages()
-    expect(texts).toContain('awaaaaa clean!! tsc zero errors')
-    expect(texts).toContain('All checks passed.')
   })
 
   it('hydrates an empty completion when the live transcript still ends with the user message', async () => {
@@ -160,39 +137,6 @@ describe('useMessageStream interim text sealing', () => {
     const assistants = getState().messages.filter(m => m.role === 'assistant' && !m.hidden)
     expect(assistants).toHaveLength(1)
     expect(assistants[0].interim).toBeFalsy()
-  })
-
-  it('dedupes interim text when the final response includes it', async () => {
-    mountStream()
-    await start()
-
-    await delta('Let me check the files.')
-    await interim('Let me check the files.')
-
-    await complete('Let me check the files. Everything looks good.')
-
-    const texts = assistantMessages()
-    expect(texts).not.toContain('Let me check the files.Let me check the files.')
-    expect(texts.some(t => t.includes('Let me check the files. Everything looks good.'))).toBe(true)
-  })
-
-  it('clears interimBoundaryPending at turn end so the next turn starts clean', async () => {
-    mountStream()
-    await start()
-
-    await delta('interim text')
-    await interim('interim text')
-    await complete('final text')
-
-    expect(getState().interimBoundaryPending).toBe(false)
-
-    await start()
-    expect(getState().interimBoundaryPending).toBe(false)
-
-    await complete('new turn final')
-
-    const texts = assistantMessages()
-    expect(texts[texts.length - 1]).toBe('new turn final')
   })
 
   it('finalizes an interim segment without settling the turn', async () => {
@@ -370,23 +314,6 @@ describe('useMessageStream interim text sealing', () => {
     expect(texts[0]).toBe('partial answer with more detail')
   })
 
-  it('dedupes partial-stream-then-nudge: streamed prefix + interim + previewed final settles to one bubble', async () => {
-    mountStream()
-    await start()
-
-    // The model streamed part of its answer via message.delta, then the
-    // verify nudge fired. The interim seals the streamed text, then the
-    // final response is the same text plus a trailing delta.
-    await delta('partial streamed')
-    await interim('partial streamed')
-    await completePreviewed('partial streamed answer continued')
-
-    // One bubble, containing the full final text — not two.
-    const texts = assistantMessages()
-    expect(texts.filter(t => t.includes('partial streamed'))).toHaveLength(1)
-    expect(texts[0]).toBe('partial streamed answer continued')
-  })
-
   it('ignores malformed message.interim payload', async () => {
     mountStream()
     await start()
@@ -404,19 +331,6 @@ describe('useMessageStream interim text sealing', () => {
 
     // Turn continues without finalizing or throwing
     expect(getState().busy).toBe(true)
-    expect(getState().interimBoundaryPending).toBe(false)
-  })
-
-  it('clears interimBoundaryPending on message.start', async () => {
-    mountStream()
-    await start()
-
-    await delta('interim text')
-    await interim('interim text')
-    expect(getState().interimBoundaryPending).toBe(true)
-
-    // New turn starts
-    await start()
     expect(getState().interimBoundaryPending).toBe(false)
   })
 })

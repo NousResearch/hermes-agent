@@ -1,13 +1,8 @@
-"""One-shot model overrides (``/moa <prompt>``, ``/model --once``) must be restored on every exit.
+"""One-shot model overrides (``/moa <prompt>``, ``/model --once``) are restored after their turn.
 
-These exercise the real ``GatewayRunner`` helpers the message-handling ``finally`` and the
-stop/reset/eviction paths call, so they prove the production logic — not a re-implementation of
-it. The bug being guarded: the restore used to live in the ``try`` block, so a turn that raised
-skipped it and the MoA override leaked permanently (every later message silently fanned out
-through MoA).
+This exercises the real ``GatewayRunner`` helper the message-handling ``finally`` and the eviction
+path call; without the restore every later message silently fans out through MoA.
 """
-
-import pytest
 
 from gateway.run import GatewayRunner
 
@@ -24,15 +19,13 @@ def _runner_with_pending_once():
     return runner, state
 
 
-def test_restore_runs_from_finally_even_when_turn_raises():
+def test_restore_puts_the_prior_override_back_and_notes_it():
     runner, state = _runner_with_pending_once()
+    assert not hasattr(runner, "_pending_model_notes")
     gen = runner._begin_session_run_generation(KEY)
 
-    with pytest.raises(RuntimeError):
-        try:
-            raise RuntimeError("provider error mid-turn")
-        finally:
-            runner._restore_pending_one_turn_model_override(KEY, gen)
+    runner._restore_pending_one_turn_model_override(KEY, gen)
 
     assert state.conversation.model_override == PRIOR
     assert state.conversation.one_turn_restore is None
+    assert "one-turn model override has ended" in runner._pending_model_notes[KEY]

@@ -216,6 +216,21 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
         guard.check(PROJECT_ROOT.parent / "config.yaml")
 
 
+@pytest.mark.parametrize("kind", ["environments", "test-environment"])
+def test_pm_generation_dir_around_the_running_venv_is_the_interpreter(tmp_path, kind):
+    """scripts/run_tests.sh runs ``<home>/installs/<key>/<kind>/<gen>/venv`` with HOME pointed at the
+    run's fake home, so that venv sits under the guarded root. `hermes update` probes
+    ``<venv>/../hermes_cli/main.py`` (update_owning_install) and must not trip the guard."""
+    from tests.home_io_guard import _pm_generation_dirs
+
+    generation = tmp_path / ".hermes" / "installs" / "0123456789abcdef" / kind / "gen-1"
+    venv = generation / "venv"
+    venv.mkdir(parents=True)
+    assert _pm_generation_dirs([venv]) == {generation.resolve()}
+    # Only a generation venv: a checkout's .venv or a venv elsewhere adds nothing new.
+    assert _pm_generation_dirs([tmp_path / "checkout" / ".venv", tmp_path / "other" / "venv"]) == set()
+
+
 def test_hermes_exported_scratch_tmp_is_not_the_test_temp_root(tmp_path):
     """A Hermes-launched shell hands pytest TMPDIR=<home>/cache/scratch (tagged by
     HERMES_SCRATCH_DIR). With that home guarded, honoring it would put the session
@@ -245,3 +260,62 @@ def test_hermes_exported_scratch_tmp_is_not_the_test_temp_root(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+def test_a_hermes_rooted_pythonpath_entry_is_hermes_owned(tmp_path):
+    """Ownership is by provenance: an entry under a guarded Hermes root is Hermes', one outside it is the
+    developer's, and this checkout is never Hermes' even when the default install put it under the home."""
+    from tests.conftest import PROJECT_ROOT, _hermes_exported_pythonpath
+
+    home = tmp_path / "home"
+    install = home / "installs" / "0123456789abcdef" / "hermes-agent"
+    install.mkdir(parents=True)
+    developer = tmp_path / "developer" / "lib"
+    developer.mkdir(parents=True)
+    entries = [str(install), str(developer), str(PROJECT_ROOT)]
+    assert _hermes_exported_pythonpath(entries, [home]) == [str(install)]
+    assert _hermes_exported_pythonpath(entries, []) == []
+
+
+def test_the_guarded_root_itself_stays_on_pythonpath(tmp_path):
+    """``scripts/run_tests.sh`` exports ``PYTHONPATH=~/.hermes`` with ``PYTEST_PLUGINS=pytest_live_guard``
+    when the developer has that guard; a child pytest of any test inherits both and must still import it."""
+    from tests.conftest import _hermes_exported_pythonpath
+
+    home = tmp_path / "home"
+    home.mkdir()
+    assert _hermes_exported_pythonpath([str(home)], [home]) == []
+
+
+def test_hermes_exported_pythonpath_is_not_the_test_search_path(tmp_path):
+    """A Hermes-hosted shell exports its own install on PYTHONPATH so its interpreter can import the
+    installed copy. Handed to pytest, those entries shadow the checkout for every child of a test and put
+    reads of the guarded home on the import path, where the tripwire's ``TEST BUG: file I/O against the REAL
+    hermes home`` reads as a product bug. The conftest drops Hermes' entries and keeps the developer's."""
+    home = tmp_path / "home"
+    install = home / "installs" / "0123456789abcdef" / "hermes-agent"
+    install.mkdir(parents=True)
+    developer = tmp_path / "developer" / "lib"
+    developer.mkdir(parents=True)
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(textwrap.dedent(f"""
+        import os
+        import sys
+
+        def test_only_the_developer_entry_survives():
+            assert {str(install)!r} not in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+            assert {str(developer)!r} in os.environ.get("PYTHONPATH", "").split(os.pathsep)
+            assert {str(install)!r} not in sys.path
+        """), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    # Append, don't replace: the runner may export ``~/.hermes`` for the PYTEST_PLUGINS env keeps.
+    inherited = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
+    env.update(HERMES_HOME=str(home), PYTHONPATH=os.pathsep.join([str(install), str(developer), *inherited]))
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider", "-q", str(probe)],
+        cwd=PROJECT_ROOT, env=env, capture_output=True, text=True, timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 passed" in result.stdout
+    assert "dropped Hermes-owned PYTHONPATH entries" in result.stdout

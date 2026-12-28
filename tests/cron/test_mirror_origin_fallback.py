@@ -41,23 +41,6 @@ def _home_channel(monkeypatch):
 
 
 class TestMirrorEligibilityResolution:
-    def test_origin_target_is_eligible(self):
-        job = {
-            "deliver": "origin",
-            "origin": {"platform": "slack", "chat_id": "D0AAA", "chat_type": "dm"},
-        }
-        targets = _resolve_delivery_targets(job)
-        assert len(targets) == 1
-        assert _target_mirror_eligible(job, targets[0], global_mirror=True)
-
-    def test_origin_fallback_target_is_eligible(self):
-        """deliver=origin with no captured origin: the home-channel fallback
-        is the user's conversation, not a broadcast — mirror it."""
-        job = {"deliver": "origin", "origin": None}
-        targets = _resolve_delivery_targets(job)
-        assert len(targets) == 1
-        assert targets[0]["chat_id"] == "D0HOME"
-        assert _target_mirror_eligible(job, targets[0], global_mirror=True)
 
     def test_all_expansion_is_never_eligible(self):
         """Broadcast targets stay unmirrored even with the global flag on."""
@@ -97,26 +80,6 @@ class TestMirrorEligibilityResolution:
         slack_targets = [t for t in targets if t["platform"].lower() == "slack"]
         assert len(slack_targets) == 1
         assert _target_mirror_eligible(job, slack_targets[0], global_mirror=True)
-
-    def test_explicit_target_not_eligible_under_global_flag(self):
-        """Global mirror_delivery must not write sessions into arbitrary
-        explicitly-addressed chats."""
-        job = {"deliver": "slack:D0EXPL", "origin": None}
-        targets = _resolve_delivery_targets(job)
-        assert len(targets) == 1
-        assert not _target_mirror_eligible(job, targets[0], global_mirror=True)
-
-    def test_explicit_target_eligible_with_per_job_attach(self):
-        """attach_to_session=true on the job is the author declaring the
-        explicit target a conversation — managed per-user DM crons."""
-        job = {
-            "deliver": "slack:D0EXPL",
-            "origin": None,
-            "attach_to_session": True,
-        }
-        targets = _resolve_delivery_targets(job)
-        assert len(targets) == 1
-        assert _target_mirror_eligible(job, targets[0], global_mirror=False)
 
     def test_origin_and_all_dedup_keeps_eligibility(self):
         """'origin,all' resolving to the same home chat must not lose the

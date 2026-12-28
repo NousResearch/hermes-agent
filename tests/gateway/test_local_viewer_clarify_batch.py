@@ -42,7 +42,7 @@ QUESTIONS = [{'qid': 'q0', 'question': 'colour?', 'choices': ['red', 'blue'], 'm
 
 def test_batch_is_one_request_and_the_panels_answers_return(monkeypatch):
     from gateway.session_clarify_batch import ask_clarify_batch
-    from gateway.session_sudo_prompt import resolve
+    from gateway.session_server_requests import resolve
     turn, peer = _turn()
     out = {}
     worker = threading.Thread(target=lambda: out.update(ask_clarify_batch(turn, QUESTIONS)))
@@ -63,9 +63,9 @@ def test_batch_is_one_request_and_the_panels_answers_return(monkeypatch):
 
 
 def test_runner_routes_a_classic_cli_turn_to_the_batch(monkeypatch):
-    from gateway import run_turn_runner, session_cli_turn
+    from gateway import run_turn_progress, run_turn_runner, session_cli_turn
     import gateway.session_clarify_batch as batch
-    monkeypatch.setattr(session_cli_turn, 'classic_cli_turn', lambda turn: True)
+    monkeypatch.setattr(run_turn_progress, 'local_viewer_turn', lambda turn: True)
     monkeypatch.setattr(run_turn_runner, '_finite_viewer_turn', lambda: False)
     monkeypatch.setattr(batch, 'ask_clarify_batch', lambda turn, qs: {'answers': {'q0': 'blue'}, 'outcome': 'submitted'})
     runner = run_turn_runner.TurnRunner.__new__(run_turn_runner.TurnRunner)
@@ -79,9 +79,10 @@ def test_a_cli_source_turn_the_classic_cli_did_not_submit_keeps_one_card_per_que
     """A ``cli``-source session is also driven by editors (ACP) and raw WebSocket viewers that answer
     ``clarify.request`` cards, never the batch ``clarify`` server request: only a turn the classic
     CLI submitted with ``clarify_batch`` goes to main's batch panel."""
-    from gateway import run_turn_runner, session_cli_turn
+    from gateway import run_turn_progress, run_turn_runner
+    from gateway import session_cli_turn
     import gateway.session_clarify_batch as batch
-    monkeypatch.setattr(session_cli_turn, 'classic_cli_turn', lambda turn: True)
+    monkeypatch.setattr(run_turn_progress, 'local_viewer_turn', lambda turn: True)
     monkeypatch.setattr(run_turn_runner, '_finite_viewer_turn', lambda: False)
     monkeypatch.setattr(batch, 'ask_clarify_batch', lambda *a: (_ for _ in ()).throw(AssertionError('batch path used')))
     runner = run_turn_runner.TurnRunner.__new__(run_turn_runner.TurnRunner)

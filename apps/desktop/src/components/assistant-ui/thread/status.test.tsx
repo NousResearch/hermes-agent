@@ -3,10 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { I18nProvider } from '@/i18n'
+import { $hudMode } from '@/store/hud'
+import { type ApprovalRequest, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
-import { $activeSessionId, $turnStartedAt } from '@/store/session'
+import { $activeSessionId, $currentModel, $turnStartedAt } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ResponseLoadingIndicator } from './status'
+
+const COMPUTER_USE = {
+  command: "computer_use: click named control 'Budget' in window 1",
+  description: 'Allow computer_use to perform `click`?'
+}
 
 function renderIndicator() {
   return render(
@@ -32,6 +40,9 @@ describe('ResponseLoadingIndicator timer', () => {
     $activeSessionId.set(null)
     $turnStartedAt.set(null)
     $providerWaitSessions.set({})
+    clearAllPrompts()
+    $hudMode.set(false)
+    $currentModel.set('')
     __resetElapsedTimerRegistryForTests()
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -83,5 +94,88 @@ describe('ResponseLoadingIndicator timer', () => {
 
     expect(status.getAttribute('aria-live')).toBe('polite')
     expect(timer).toBeDefined()
+  })
+
+  it('surfaces dynamic truthful TTFT phases with model name and Portal spinner', () => {
+    $shellChoice.set(true)
+    $activeSessionId.set('session-a')
+    $currentModel.set('anthropic/claude-opus-4.6')
+    $turnStartedAt.set(Date.now())
+
+    const { container } = renderIndicator()
+    expect(screen.getByText('Waiting for Opus 4.6')).toBeTruthy()
+    expect(container.querySelector('[data-slot="aui_wait-glyph"]')).not.toBeNull()
+    expect(container.querySelector('.dither')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(10_000))
+    expect(screen.getByText('Waiting for Opus 4.6 · first token')).toBeTruthy()
+
+    void act(() => vi.advanceTimersByTime(35_000))
+    expect(screen.getByText('Waiting for Opus 4.6 · taking longer than usual')).toBeTruthy()
+    expect(container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('data-prolonged')).toBe('true')
+    $currentModel.set('')
+    $shellChoice.set(null)
+  })
+
+  it('leaves an open computer-use card in the HUD alone, then times the real wait from the answer', () => {
+    $hudMode.set(true)
+    $activeSessionId.set('session-a')
+    $currentModel.set('anthropic/claude-opus-4.6')
+    $turnStartedAt.set(Date.now())
+    renderIndicator()
+
+    void act(() => setApprovalRequest({ ...COMPUTER_USE, sessionId: 'session-a' }))
+    void act(() => vi.advanceTimersByTime(12_000))
+    expect(screen.queryByRole('status')).toBeNull()
+
+    act(() => clearAllPrompts('session-a'))
+    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6' }).textContent).toContain('0s')
+
+    void act(() => vi.advanceTimersByTime(10_000))
+    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6 · first token' })).toBeTruthy()
+  })
+
+  it.each([
+    ['a computer-use card in ordinary chat', false, COMPUTER_USE],
+    ['a terminal card in the HUD', true, { command: 'rm -rf build', description: 'recursive delete' }],
+    ['a site card in the HUD', true, { command: '', description: '', kind: 'network', target: { host: 'example.com' } }],
+    ['a folder card in the HUD', true, { command: '', description: '', kind: 'access', target: { path: '/tmp' } }]
+  ])('keeps the wait and its clock under %s', (_, hud, card) => {
+    $hudMode.set(hud)
+    $activeSessionId.set('session-a')
+    $currentModel.set('anthropic/claude-opus-4.6')
+    $turnStartedAt.set(Date.now())
+    renderIndicator()
+
+    void act(() => setApprovalRequest({ ...card, sessionId: 'session-a' } as ApprovalRequest))
+    void act(() => vi.advanceTimersByTime(12_000))
+    act(() => clearAllPrompts('session-a'))
+    expect(screen.getByRole('status', { name: 'Waiting for Opus 4.6 · first token' }).textContent).toContain('12s')
+  })
+
+  it('starts hidden-thinking copy from when thinking began, not earlier TTFT wait', () => {
+    $activeSessionId.set('session-a')
+    $turnStartedAt.set(Date.now())
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ResponseLoadingIndicator />
+      </I18nProvider>
+    )
+
+    // Wait 30s before reasoning arrives; switching to thinking must start at
+    // "Thinking" rather than immediately jumping to "Still thinking".
+    void act(() => vi.advanceTimersByTime(30_000))
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ResponseLoadingIndicator thinking />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('status', { name: 'Thinking' })).toBeTruthy()
+    expect(screen.getAllByText((_, node) => node?.textContent === '30s').length).toBeGreaterThan(0)
+
+    void act(() => vi.advanceTimersByTime(25_000))
+    expect(screen.getByRole('status', { name: 'Still thinking' })).toBeTruthy()
   })
 })

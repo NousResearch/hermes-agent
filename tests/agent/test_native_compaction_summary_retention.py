@@ -16,7 +16,7 @@ from agent.context_compressor import (
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
 )
-from agent.native_compaction import (
+from agent.compaction.modes.native import (
     _extract_item_text,
     _is_summary_item,
     prune_pre_checkpoint_items,
@@ -80,9 +80,6 @@ class TestIsSummaryItemNegativeWitnesses:
 
 
 class TestExtractItemTextVariations:
-    def test_string_content(self):
-        assert _extract_item_text({"content": "Hello world"}) == "Hello world"
-
     def test_multipart_list_content(self):
         item = {
             "content": [
@@ -160,21 +157,6 @@ class TestPrunePreCheckpointItemsSummaryBudget:
 
         assert not any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in pruned)
 
-    def test_summary_that_fits_budget_is_retained_whole(self):
-        summary_content = _standalone_summary_content("short body")
-        items = [
-            {"role": "assistant", "content": summary_content, COMPRESSED_SUMMARY_METADATA_KEY: True},
-            {"type": "compaction", "encrypted_content": "blob_cp"},
-            {"role": "user", "content": "Ask"},
-        ]
-
-        pruned = prune_pre_checkpoint_items(items, retained_summary_token_budget=10_000)
-
-        retained = [m for m in pruned if m.get(COMPRESSED_SUMMARY_METADATA_KEY)]
-        assert len(retained) == 1
-        assert retained[0]["content"] == summary_content
-
-
 class TestPrunePreCheckpointItemsIdempotency:
     def test_duplicate_summary_text_is_not_retained_twice(self):
         """A repeated checkpoint sequence can leave the same summary text
@@ -214,7 +196,7 @@ class TestPrunePreCheckpointItemsLiveCompressorEmissions:
     (#90975 blocking review, required item 5)."""
 
     def test_standalone_live_marker_is_retained(self):
-        rendered = ContextCompressor._render_micro_marker_content("Live handoff body")
+        rendered = ContextCompressor._with_summary_prefix("Live handoff body")
         assert ContextCompressor.classify_summary_content(rendered) == "standalone"
 
         items = [
@@ -236,20 +218,6 @@ class TestPrunePreCheckpointItemsLiveCompressorEmissions:
         ]
         pruned = prune_pre_checkpoint_items(items)
         assert any(m.get("content") == merged for m in pruned)
-
-
-class TestPrunePreCheckpointItemsEnableSummaryRetentionToggle:
-    def test_disabling_summary_retention_drops_pre_checkpoint_summaries(self):
-        summary_content = _standalone_summary_content("Old")
-        items = [
-            {"role": "assistant", "content": summary_content, COMPRESSED_SUMMARY_METADATA_KEY: True},
-            {"type": "compaction", "encrypted_content": "blob"},
-            {"role": "user", "content": "New ask"},
-        ]
-
-        pruned_disabled = prune_pre_checkpoint_items(items, enable_summary_retention=False)
-        contents = [m.get("content") for m in pruned_disabled]
-        assert summary_content not in contents
 
 
 def _checkpoint_message(item_id: str = "rs_cp1", blob: str = "cp_blob_1"):

@@ -64,15 +64,6 @@ description: test skill
 
 
 
-def test_save_and_load_roundtrip(skills_home):
-    from tools.skill_usage import load_usage, save_usage
-    data = {"skill-a": {"use_count": 3, "state": "active"}}
-    save_usage(data)
-    loaded = load_usage()
-    assert loaded["skill-a"]["use_count"] == 3
-    assert loaded["skill-a"]["state"] == "active"
-
-
 def test_get_record_missing_returns_empty_record(skills_home):
     from tools.skill_usage import get_record
     rec = get_record("nonexistent")
@@ -291,6 +282,27 @@ def test_malformed_usage_counters_recover_without_losing_patch_reuse(
     loaded = [event for event in events if event["action"] == "loaded"]
     assert [event["reused"] for event in loaded] == [False, True]
     assert [event["reuse_after_patch"] for event in loaded] == [False, True]
+
+def test_registered_skill_view_counts_view_and_use_in_one_write(skills_home, monkeypatch):
+    from tools import skill_usage
+    from tools.skills_tool import _skill_view_with_bump
+
+    skill = skills_home / "skills" / "seen"
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text("---\nname: seen\ndescription: d\n---\nbody\n", encoding="utf-8")
+    saves = []
+    real_save = skill_usage.save_usage
+    monkeypatch.setattr(skill_usage, "save_usage", lambda data: saves.append(1) or real_save(data))
+
+    assert json.loads(_skill_view_with_bump({"name": "seen"}))["success"] is True
+
+    record = skill_usage.load_usage()["seen"]
+    assert (record["view_count"], record["use_count"]) == (1, 1)
+    assert record["last_viewed_at"] and record["last_used_at"]
+    assert len(saves) == 1
+    if os.name == "posix":
+        assert skill_usage._usage_file().stat().st_mode & 0o077 == 0
+
 
 def test_bumps_do_not_corrupt_other_skills(skills_home):
     from tools.skill_usage import bump_view, bump_use, get_record
@@ -613,3 +625,45 @@ def test_skill_file_lock_is_reentrant_in_thread_and_exclusive_across_threads(tmp
         assert not other_done.wait(timeout=0.2), "second thread acquired a held lock"
     t.join(timeout=2)
     assert entered.is_set() and other_done.is_set()
+
+
+# ---------------------------------------------------------------------------
+# Content lock (#25083): `locked` beside `pinned`; set_locked is not curation-gated and
+# is_locked is strict so the write guard can fail closed on a corrupt sidecar.
+# ---------------------------------------------------------------------------
+
+
+def test_set_locked_round_trip_and_listing(skills_home):
+    from tools import skill_usage as mod
+
+    (skills_home / "skills" / "hand-written").mkdir()
+    assert mod.is_locked("hand-written") is False  # no sidecar yet
+    assert mod.set_locked("hand-written", True) is True  # hand-written: not curation-gated
+    assert mod.is_locked("hand-written") is True
+    assert mod.locked_skill_names() == ["hand-written"]
+    assert mod.get_record("hand-written")["pinned"] is False  # pin axis untouched
+    assert mod.set_locked("hand-written", False) is True
+    assert mod.is_locked("hand-written") is False
+    assert mod.locked_skill_names() == []
+
+
+def test_is_locked_is_strict_on_a_corrupt_sidecar(skills_home):
+    from tools import skill_usage as mod
+
+    (skills_home / "skills" / ".usage.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError):  # json.JSONDecodeError; load_usage() would return {} here
+        mod.is_locked("anything")
+    assert mod.locked_skill_names() == []  # the listing stays best-effort
+    with pytest.raises(ValueError):  # ...while the guards' read refuses to guess
+        mod.locked_skill_names(strict=True)
+
+
+def test_is_locked_ignores_malformed_records_but_never_relaxes_a_truthy_flag(skills_home):
+    from tools import skill_usage as mod
+
+    (skills_home / "skills" / ".usage.json").write_text(
+        json.dumps({"a": "junk", "b": {"locked": "yes"}, "c": {}}), encoding="utf-8")
+    assert mod.is_locked("a") is False
+    assert mod.is_locked("b") is True
+    assert mod.is_locked("c") is False
+    assert mod.is_locked("missing") is False

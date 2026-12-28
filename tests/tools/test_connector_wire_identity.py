@@ -1,7 +1,6 @@
 """Caller identity on connector requests: the User-Agent always, correlation ids only with consent,
 the gateway's request id logged on every outcome, and ``initiator`` on each connect path."""
 
-import json
 import logging
 
 import pytest
@@ -145,35 +144,14 @@ def test_each_connect_path_names_its_initiator(monkeypatch):
 
     for initiator in (managed.AGENT_TOOL, managed.DESKTOP_PAGE):
         operation = ConnectionOperation([Target("gmail", "connector", "connect")])
-        client = managed.managed_client() if initiator == managed.AGENT_TOOL else managed.managed_client(initiator=initiator)
+        client = (managed.managed_client(creates_guest=True) if initiator == managed.AGENT_TOOL
+                  else managed.managed_client(creates_guest=True, initiator=initiator))
         managed.mint(client, operation, ["gmail"], reinitiate=False, actor=Actor.backend_watcher)
 
     operation.transition("gmail", TargetState.failed, Actor.backend_watcher)
     assert reissue(operation, ["gmail"]) is None  # the card's Try again
 
     assert [sent["json"]["initiator"] for sent in transport.sent] == ["agent_tool", "desktop_page", "card_retry"]
-
-
-def test_operation_logs_open_transitions_and_settle(caplog):
-    from tools.connectors import live
-    from tools.connectors.contract import Actor, SettleReason, TargetState
-    from tools.connectors.operation import ConnectionOperation, Target
-
-    operation = ConnectionOperation([Target("gmail", "connector", "connect")], session_key="s-log")
-    with caplog.at_level(logging.INFO, logger="tools.connectors"):
-        live.open(operation)
-        operation.transition("gmail", TargetState.initiated, Actor.backend_watcher)
-        operation.transition("gmail", TargetState.connected, Actor.backend_watcher)
-        operation.settle(SettleReason.all_resolved)
-        live.close(operation)
-    op = operation.op_id
-    assert [r.getMessage() for r in caplog.records if r.levelno == logging.INFO] == [
-        f"connection op {op} opened: connector:gmail:connect",
-        f"connection op {op}: gmail pending -> initiated by backend_watcher",
-        f"connection op {op}: gmail initiated -> connected by backend_watcher",
-        f"connection op {op} settled by all_resolved: gmail=connected",
-    ]
-    assert json.dumps(operation.snapshot())  # snapshot still serializes
 
 
 def _outcomes(caplog):

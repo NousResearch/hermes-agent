@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Teardown contract for voice-playback (#91991): a barge-in (stopVoicePlayback)
 // must drain EVERY live playback — streaming sessions (WebSocket + AudioContext)
 // and data-URL audio elements — and a settled session must never resume or
@@ -8,7 +9,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlayback } from '@/store/voice-playback'
 
-import { playSpeechText, startSpeechStream, stopVoicePlayback } from './voice-playback'
+import { audibleSpeechBetween } from './voice-audible-speech'
+import {
+  isVoicePlaybackSilenced,
+  isVoicePlaybackSounding,
+  isVoiceReplyAudible,
+  playSpeechText,
+  silenceVoicePlayback,
+  startSpeechStream,
+  stopVoicePlayback
+} from './voice-playback'
+import { cutMicFrames, type TalkFrame } from './voice-talk-over'
 
 const gateway = vi.hoisted(() => {
   let nextUrl: string | null = 'ws://gateway.test/api/ws'
@@ -107,6 +118,7 @@ class FakeAudioContext {
     duration: length / rate,
     getChannelData: () => new Float32Array(length)
   }))
+  createGain = vi.fn(() => ({ connect: vi.fn(), gain: { value: 1 } }))
   createBufferSource = vi.fn(() => ({
     buffer: null as unknown,
     connect: vi.fn(),
@@ -263,6 +275,47 @@ describe('voice-playback teardown (#91991)', () => {
     await expect(playback).resolves.toBe(false)
   })
 
+  it('talk-over mutes a live reply in place until the monitor lifts it', async () => {
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+
+    ws.serverOpen()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    ws.serverPcm(64)
+    const output = FakeAudioContext.instances[0].createGain.mock.results[0]?.value as { gain: { value: number } }
+
+    silenceVoicePlayback(true)
+
+    expect(output.gain.value).toBe(0)
+    expect(ws.close).not.toHaveBeenCalled()
+    expect($voicePlayback.get().status).toBe('speaking')
+
+    // A cough: the reply is heard again.
+    silenceVoicePlayback(false)
+    expect(output.gain.value).toBe(1)
+    stopVoicePlayback()
+    await expect(session.done).resolves.toBe('done')
+  })
+
+  it('a sentence that starts while a talk-over is pending starts muted', async () => {
+    gateway.setNextUrl(null)
+    void playSpeechText('First sentence.', { messageId: 'm1', source: 'voice-conversation' })
+    await vi.advanceTimersByTimeAsync(0)
+    silenceVoicePlayback(true)
+    expect(FakeAudio.instances[0]).toMatchObject({ muted: true, paused: false })
+
+    // The sentence fallback stops the previous clip before the next one plays.
+    const next = playSpeechText('Second sentence.', { messageId: 'm1', source: 'voice-conversation' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(isVoicePlaybackSilenced()).toBe(true)
+    expect(FakeAudio.instances[1]).toMatchObject({ muted: true })
+
+    silenceVoicePlayback(false)
+    expect(FakeAudio.instances[1]).toMatchObject({ muted: false })
+    stopVoicePlayback()
+    await expect(next).resolves.toBe(false)
+  })
+
   it('one stop drains BOTH of two overlapping streaming sessions (#91991)', async () => {
     // The reported overlap: session A is live with an open AudioContext;
     // session B starts (its stopVoicePlayback drains A under the Set
@@ -298,5 +351,138 @@ describe('voice-playback teardown (#91991)', () => {
     expect(secondWs.close).toHaveBeenCalled()
     expect(FakeAudioContext.instances[1]?.closed).toBe(true)
     expect($voicePlayback.get().status).toBe('idle')
+  })
+
+  // HADESK-565: the voice echo guard drops a transcript that matches audible
+  // reply text, so text only counts as audible once play() really started. A
+  // rejected output device played nothing: no `speaking`, nothing to echo.
+  it.each<[string, boolean]>([
+    ['resolves', true],
+    ['rejects', false]
+  ])('a data-url play() that %s reports speaking and audible text: %s', async (_label, plays) => {
+    gateway.setNextUrl(null)
+    const text = `deploy to the staging server ${plays}`
+    const statuses: string[] = []
+    const unsubscribe = $voicePlayback.subscribe(state => statuses.push(state.status))
+
+    vi.stubGlobal(
+      'Audio',
+      class extends FakeAudio {
+        play = vi.fn(() => (plays ? Promise.resolve() : Promise.reject(new Error('NotAllowedError'))))
+      }
+    )
+
+    const playback = playSpeechText(text, { messageId: 'm2', source: 'voice-conversation' })
+    playback.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    unsubscribe()
+
+    expect(statuses.includes('speaking')).toBe(plays)
+    expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(plays)
+    stopVoicePlayback()
+  })
+
+  // HADESK-565: relay PCM carries no text, so a streamed reply's text becomes
+  // audible (echo-guard evidence) only when the server ended it and it
+  // drained. A barge mid-stream leaves which sentences played unknown.
+  it.each<[string, boolean]>([
+    ['ends and drains', true],
+    ['is cut mid-stream', false]
+  ])('a relay reply that %s marks its text audible: %s', async (_label, completes) => {
+    const text = `Should I use the staging server ${completes}?`
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+
+    ws.serverOpen()
+    session.append(text)
+    session.finish()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    ws.serverPcm(64)
+
+    if (completes) {
+      ws.serverFrame({ type: 'end' })
+      await vi.advanceTimersByTimeAsync(1_000)
+    } else {
+      stopVoicePlayback()
+    }
+
+    await expect(session.done).resolves.toBe('done')
+    expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(completes)
+  })
+
+  // Speakers: the reply's echo reaches the uncancelled mic copy only while audio comes out. A tool
+  // run mid-reply keeps the session (and its 'speaking' status) open in silence; read as the reply
+  // being audible, that silence teaches the echo route there is no echo path, and the answer's own
+  // echo then reads as the user talking over it.
+  it('a silent tool gap inside a live reply does not teach the mic that the speakers have no echo', async () => {
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+    const RATE = 16_000
+    const pcmSeconds = (seconds: number) => ws.serverPcm(24_000 * 2 * seconds)
+    const processor: { connect: () => void; onaudioprocess: null | ((event: unknown) => void) } = {
+      connect: () => undefined,
+      onaudioprocess: null
+    }
+
+    const micContext = {
+      createChannelMerger: () => ({ connect: () => undefined }),
+      createGain: () => ({ connect: () => undefined, gain: { value: 1 } }),
+      createMediaStreamSource: () => ({ connect: () => undefined }),
+      createScriptProcessor: () => processor,
+      destination: {},
+      sampleRate: RATE
+    } as unknown as AudioContext
+
+    const talks: TalkFrame[] = []
+    cutMicFrames(
+      micContext,
+      RATE,
+      [{} as MediaStream, {} as MediaStream],
+      { onFrame: (_frame, talk) => talks.push(talk), voicePlaying: isVoiceReplyAudible },
+      () => false
+    )
+
+    ws.serverOpen()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    const playback = FakeAudioContext.instances[0]
+    let echoUntil = 0
+
+    // One ~100 ms mic frame: the canceller removes the echo; the uncancelled copy carries it.
+    const frame = () => {
+      const echo = playback.currentTime < echoUntil
+      const level = (rms: number) => new Float32Array(1_600).fill(rms / 32_768)
+      const channels = [level(echo ? 20 : 5), level(echo ? 2_000 : 5)]
+      processor.onaudioprocess?.({ inputBuffer: { getChannelData: (channel: number) => channels[channel] } })
+      playback.currentTime += 0.1
+    }
+
+    const speak = (seconds: number) => {
+      pcmSeconds(seconds)
+      echoUntil = playback.currentTime + 0.05 + seconds
+    }
+
+    speak(3) // "Let me check that."
+    for (let i = 0; i < 30; i += 1) {
+      frame()
+    }
+    expect(isVoicePlaybackSounding()).toBe(true)
+
+    // A tool runs for 7 s; the speech session stays open.
+    for (let i = 0; i < 70; i += 1) {
+      frame()
+    }
+
+    expect($voicePlayback.get().status).toBe('speaking')
+    expect(isVoiceReplyAudible()).toBe(false)
+
+    speak(10) // the answer
+    for (let i = 0; i < 100; i += 1) {
+      frame()
+    }
+
+    expect(talks.filter(talk => talk.uncancelled)).toEqual([])
+    expect(talks.filter(talk => talk.talkOver)).toEqual([])
+    stopVoicePlayback()
+    await expect(session.done).resolves.toBe('done')
   })
 })

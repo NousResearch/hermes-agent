@@ -33,6 +33,14 @@ OAUTH_URL = (
     "&access_token=opaque-token-456&state=keep"
 )
 
+ARRAY_OAUTH_URLS = (
+    ("https://localhost/callback?access_token[]=array-token-123", "array-token-123"),
+    (
+        "https://localhost/callback?access_token%5B%5D=encoded-array-token-456",
+        "encoded-array-token-456",
+    ),
+)
+
 
 @pytest.fixture(autouse=True)
 def _redaction_globally_disabled(monkeypatch):
@@ -70,6 +78,15 @@ def test_helper_is_strict_even_when_redaction_disabled():
     _assert_clean(result)
     # None-safety: helper is used on optional fields.
     assert _redact_compaction_text(None) == ""
+
+
+@pytest.mark.parametrize(("url", "secret"), ARRAY_OAUTH_URLS)
+def test_helper_redacts_array_style_url_credentials(url, secret):
+    result = _redact_compaction_text(url)
+
+    assert secret not in result
+    assert "access_token" in result
+    assert "=***" in result
 
 
 def test_serializer_input_redacts_content_and_tool_args():
@@ -143,7 +160,7 @@ def test_manual_focus_topic_redacted_before_summary_prompt():
         )
 
     assert result is not None
-    prompt = mock_call.call_args.kwargs["messages"][0]["content"]
+    prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
     _assert_clean(prompt)
 
 
@@ -178,7 +195,7 @@ def test_previous_summary_redacted_before_iterative_prompt_reentry():
         )
 
     assert result is not None
-    prompt = mock_call.call_args.kwargs["messages"][0]["content"]
+    prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
     assert "PREVIOUS SUMMARY:" in prompt
     _assert_clean(prompt)
     # After generation, _previous_summary holds the new (clean) LLM output —
@@ -218,6 +235,6 @@ def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     ) as mock_call:
         c.compress(messages)
 
-    prompt = mock_call.call_args.kwargs["messages"][0]["content"]
+    prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
     assert "PREVIOUS SUMMARY:" in prompt
     _assert_clean(prompt)

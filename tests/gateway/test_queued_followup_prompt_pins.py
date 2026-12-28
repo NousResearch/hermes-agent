@@ -39,8 +39,7 @@ def prompt_turn(tmp_path, monkeypatch):
 
     yield SimpleNamespace(make_runner=make_runner, privacy=privacy, config=config)
     for store in stores:
-        if store._db is not None:
-            store._db.close()
+        store.close_all_db_handles()
 
 
 async def _seed_turn(runner, source):
@@ -50,23 +49,32 @@ async def _seed_turn(runner, source):
         build_session_context(source, runner.config, entry), False, key)
     runner._pinned_channel_inputs(key, "Channel A", source, internal=False)
     await runner._persist_prompt_pins(key, entry.session_id)
+    generation = runner._begin_session_run_generation(key)
     return TurnContext(source=source, context_prompt=prompt, channel_prompt="Channel A",
-                       session_key=key, session_id=entry.session_id, run_generation=1, history=[])
+                       session_key=key, session_id=entry.session_id, run_generation=generation, history=[],
+                       _run_still_current=runner._run_still_current_fn(key, generation))
 
 
-async def _followup(runner, turn, event, *, session_id=None, projected=False):
-    result = {"final_response": "done", "messages": [], "session_id": None if projected else session_id}
-    response = {"session_id": session_id} if projected else "done"
+async def _followup(runner, turn, event, *, raw_session_id=None, projected_session_id=None):
+    result = {"final_response": "done", "messages": []}
+    if raw_session_id is not None:
+        result["session_id"] = raw_session_id
+    response = {"session_id": projected_session_id} if projected_session_id is not None else "done"
     await runner._run_agent_queued_followup(turn, None, "queued", event, response, result, None)
+    runner._run_agent.assert_awaited_once()
     return runner._run_agent.await_args.kwargs
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["chat_topic", "chat_name", "user_name", "privacy"])
-@pytest.mark.parametrize("compressed", [False, "raw", "projected"],
-                         ids=["same-session", "raw-child", "projected-child"])
+@pytest.mark.parametrize("raw_id, project_child", [
+    pytest.param(None, False, id="same-session"),
+    pytest.param("child", False, id="raw-child"),
+    pytest.param(None, True, id="projected-child"),
+    pytest.param("parent", True, id="projected-child-with-stale-raw-parent"),
+])
 async def test_queued_human_executes_and_restores_the_same_new_prompt_pair(
-    prompt_turn, change, compressed, monkeypatch,
+    prompt_turn, change, raw_id, project_child, monkeypatch,
 ):
     source = SessionSource(platform=Platform.TELEGRAM if change == "privacy" else Platform.SLACK,
                            chat_id="chat-123", user_id="user-456",
@@ -76,9 +84,8 @@ async def test_queued_human_executes_and_restores_the_same_new_prompt_pair(
     runner = prompt_turn.make_runner()
     turn = await _seed_turn(runner, source)
     live_session_id = turn.session_id
-    if compressed:
+    if raw_id == "child" or project_child:
         runner._session_db = None
-        turn._run_still_current = lambda: True
         turn.agent_holder[0] = SimpleNamespace(session_id=turn.session_id + "-compressed")
         # Compression publishes a child route while TurnContext keeps the launch id.
         _, live_session_id, _ = TurnRunner(runner, turn)._sync_session_after_run([])
@@ -86,20 +93,27 @@ async def test_queued_human_executes_and_restores_the_same_new_prompt_pair(
         assert live_session_id != turn.session_id
     next_source = source if change == "privacy" else replace(source, **{change: "Updated B"})
     prompt_turn.privacy["redact_pii"] = change == "privacy"
-    context = build_session_context(next_source, prompt_turn.config)
+    event = MessageEvent(text="queued", source=next_source, message_id="next", channel_prompt="Channel B")
+    context = build_session_context(next_source, prompt_turn.config, event=event)
     expected = build_session_context_prompt(context, redact_pii=change == "privacy")
     assert expected != turn.context_prompt
-    event = MessageEvent(text="queued", source=next_source, message_id="next", channel_prompt="Channel B")
 
-    seen = await _followup(runner, turn, event, session_id=live_session_id, projected=compressed == "projected")
+    seen = await _followup(
+        runner, turn, event,
+        raw_session_id={"parent": turn.session_id, "child": live_session_id}.get(raw_id),
+        projected_session_id=live_session_id if project_child else None,
+    )
+    assert seen["session_id"] == live_session_id
+    runner._refresh_agent_cache_message_count.assert_awaited_once_with(turn.session_key, live_session_id)
     durable = runner.session_store.get_prompt_pin(turn.session_key, expected_session_id=live_session_id)
+    assert durable is not None
     expected_key = runner._ephemeral_change_key(context, change == "privacy")
     assert (seen["context_prompt"], seen["channel_prompt"], durable["context_prompt"],
             durable["channel_prompt"], durable["context_key"], durable["redact_pii"]) == (
                 expected, "Channel B", expected, "Channel B", expected_key, change == "privacy")
-    assert seen["session_id"] == live_session_id
 
-    # A new process reads the real routing store, rather than an in-memory snapshot double.
+    # Reopen the real routing store without the original runner or its connection.
+    runner.session_store.close_all_db_handles()
     restored = prompt_turn.make_runner()
     await restored._rehydrate_prompt_pins(turn.session_key, live_session_id)
     state = restored._peek_session_state(turn.session_key).conversation

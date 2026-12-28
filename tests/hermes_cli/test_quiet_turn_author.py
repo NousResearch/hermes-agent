@@ -68,8 +68,8 @@ def test_quiet_one_shot_resumes_nested_notify_on_this_session_not_parent(monkeyp
     ``chat -Q`` used to inherit the dispatcher's HERMES_SESSION_KEY and exit after the
     dispatch ack, so C's reply was saved but B never resumed.
     """
-    from tools.approval_context import get_current_session_key
-    from tools.process_registry import process_registry
+    from approval.context import get_current_session_key
+    from terminal_backends.process_registry import process_registry
 
     monkeypatch.delenv("HERMES_KANBAN_GOAL_MODE", raising=False)
     monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
@@ -107,6 +107,37 @@ def test_quiet_one_shot_resumes_nested_notify_on_this_session_not_parent(monkeyp
             process_registry.completion_queue.get_nowait()
 
 
+def test_quiet_gateway_viewer_leaves_delegation_recovery_and_delivery_to_owner(monkeypatch, capsys):
+    from hermes_cli.gateway_session_store import GatewaySessionStore
+    from terminal_backends import process_registry as pr
+
+    registry = pr.ProcessRegistry()
+    monkeypatch.setattr(pr, "process_registry", registry)
+    monkeypatch.setattr(registry, "restore_completions", lambda: pytest.fail("viewer replayed the ledger"))
+    delegation = {"type": "async_delegation", "session_key": "s", "delegation_id": "old", "summary": "not a prompt"}
+    registry.completion_queue.put(delegation)
+    registry.completion_queue.put({"type": "completion", "session_id": "proc-c", "session_key": "s",
+                                   "command": "message_agent C", "exit_code": 0, "output": "local reply"})
+    prompts = []
+
+    def turn(user_message, **kwargs):
+        prompts.append(user_message)
+        return {"final_response": "received" if "local reply" in user_message else "waiting"}
+
+    store = GatewaySessionStore(connection=SimpleNamespace(final=False))
+    viewer = SimpleNamespace(agent=SimpleNamespace(run_conversation=turn, session_id="s"),
+                             session_id="s", conversation_history=[], _session_db=store)
+    with pytest.raises(SystemExit) as exit_status:
+        cli._run_quiet_single_query(viewer, "ask C")
+    assert exit_status.value.code == 0
+    assert len(prompts) == 2
+    assert "local reply" in prompts[1]
+    assert "not a prompt" not in prompts[1]
+    assert registry.completion_queue.get_nowait() is delegation
+    assert registry.completion_queue.empty()
+    assert capsys.readouterr().out.strip() == "received"
+
+
 def test_quiet_notify_loop_shares_one_linger_budget(monkeypatch):
     """Round 2 waits only the REMAINING budget, not a fresh one per round.
 
@@ -114,7 +145,7 @@ def test_quiet_notify_loop_shares_one_linger_budget(monkeypatch):
     round 2 as 600 again; the shared deadline yields 600 then the remainder.
     """
     from hermes_cli import quiet_single_query as qsq
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
 
     waits = []
 
@@ -146,7 +177,7 @@ def test_quiet_notify_loop_shares_one_linger_budget(monkeypatch):
 def test_quiet_notify_loop_stops_after_timeout_with_drained_texts(monkeypatch):
     """A timed-out process is waited on no further: drained texts still run, then the loop stops."""
     from hermes_cli import quiet_single_query as qsq
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
 
     waits = []
 
@@ -173,15 +204,13 @@ def test_quiet_notify_loop_stops_after_timeout_with_drained_texts(monkeypatch):
 
 def test_finalize_linger_skipped_after_quiet_notify_loop(monkeypatch):
     """_wait_for_oneshot_background_completions must not re-wait once the notify loop consumed the budget."""
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
 
     waited = []
     monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions",
                         lambda *a, **k: waited.append(1) or {"waited": [], "completed": [], "timed_out": []})
 
     cli = SimpleNamespace(_quiet_notify_linger_done=True)
-    cli._wait_for_oneshot_background_completions(cli) if hasattr(cli, "_wait_for_oneshot_background_completions") else None
-    # The real entrypoint is the module function; call it through the CLI module.
     import cli as cli_mod
 
     cli_mod._wait_for_oneshot_background_completions(cli)
@@ -196,7 +225,7 @@ def test_quiet_notify_loop_injects_owned_async_delegation_events(monkeypatch):
     follow-up turn exactly like a completion.
     """
     from hermes_cli import quiet_single_query as qsq
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
 
     monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions",
                         lambda *a, **k: {"waited": [], "completed": [], "timed_out": []})
@@ -217,7 +246,7 @@ def test_quiet_notify_loop_injects_owned_async_delegation_events(monkeypatch):
 
 
 def _quiet_drain(monkeypatch, events):
-    from tools import process_registry as pr
+    from terminal_backends import process_registry as pr
     monkeypatch.setattr(pr.process_registry, "wait_for_pending_completions",
                         lambda *a, **k: {"waited": [], "completed": [], "timed_out": []})
     queue = list(events)

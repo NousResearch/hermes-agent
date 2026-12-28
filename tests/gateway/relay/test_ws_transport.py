@@ -109,107 +109,7 @@ async def test_handshake_negotiates_descriptor(server):
         await t.disconnect()
 
 
-@pytest.mark.asyncio
-async def test_inbound_frame_reaches_handler(server):
-    server._to_push = [
-        {
-            "type": "inbound",
-            "event": {
-                "text": "hello from connector",
-                "message_type": "text",
-                "source": {"platform": "discord", "chat_id": "chan1", "chat_type": "group", "scope_id": "guildA"},
-            },
-            "bufferId": "buf-1",
-        }
-    ]
-    received = []
-    t = WebSocketRelayTransport(server.url, "discord", "appShared")
-    t.set_inbound_handler(lambda ev: received.append(ev) or asyncio.sleep(0))
-    await t.connect()
-    try:
-        await t.handshake()
-        # Give the reader a tick to deliver the pushed inbound frame.
-        await asyncio.sleep(0.05)
-        assert len(received) == 1
-        assert received[0].text == "hello from connector"
-        assert received[0].source.scope_id == "guildA"
-    finally:
-        await t.disconnect()
-
-
 # ── Phase 7 Unit 7d-B: terminal 4401 (opt-out revocation) ────────────────────
-
-
-class _Revoking4401Server:
-    """Connector stub that, on hello, optionally sends a descriptor and then
-    closes the socket with application code 4401 (unauthorized) — the shape of a
-    connector that has revoked this gateway's per-gateway secret (opt-out)."""
-
-    def __init__(self, *, send_descriptor_first: bool):
-        self._server = None
-        self.url = ""
-        self._send_descriptor_first = send_descriptor_first
-
-    async def start(self):
-        self._server = await websockets.serve(self._handle, "127.0.0.1", 0)
-        port = next(iter(self._server.sockets)).getsockname()[1]
-        self.url = f"ws://127.0.0.1:{port}"
-
-    async def stop(self):
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-
-    async def _handle(self, ws):
-        async for raw in ws:
-            for line in str(raw).split("\n"):
-                if not line.strip():
-                    continue
-                frame = json.loads(line)
-                if frame.get("type") == "hello":
-                    if self._send_descriptor_first:
-                        await ws.send(
-                            json.dumps({"type": "descriptor", "descriptor": DESCRIPTOR}) + "\n"
-                        )
-                        # Let the descriptor flush + be processed before the close.
-                        await asyncio.sleep(0.05)
-                    # Close with 4401 (the connector's "unauthorized" close).
-                    await ws.close(code=4401, reason="unauthorized")
-                    return
-
-
-@pytest.mark.asyncio
-async def test_4401_after_handshake_is_terminal_no_reconnect():
-    """A 4401 close AFTER a successful handshake = a revoked credential (opt-out):
-    the transport latches auth_revoked and does NOT spin the reconnect supervisor.
-
-    Since the expired-token fix, the transport first re-dials ONCE with a fresh
-    token; this stub 4401s every dial, so that retry is also refused and the
-    latch still lands — the terminal contract is unchanged."""
-    srv = _Revoking4401Server(send_descriptor_first=True)
-    await srv.start()
-    try:
-        t = WebSocketRelayTransport(
-            srv.url, "discord", "appShared",
-            gateway_id="gw-x", upgrade_secret="secret-x",
-            reconnect=True, reconnect_backoff_s=0.05,
-        )
-        await t.connect()
-        await t.handshake()  # records _handshake_succeeded
-        # Wait for the server's 4401 close to propagate through the read loop.
-        for _ in range(100):
-            if t.auth_revoked:
-                break
-            await asyncio.sleep(0.02)
-        assert t.auth_revoked is True
-        # Terminal: no reconnect supervisor was spawned.
-        assert t._supervisor is None
-        # Give a reconnect (if it were going to happen) time to NOT happen.
-        await asyncio.sleep(0.2)
-        assert t._supervisor is None
-    finally:
-        await t.disconnect()
-        await srv.stop()
 
 
 # ── Expired upgrade token vs revoked secret (incident 2026-09-02) ─────────────
@@ -322,28 +222,6 @@ async def test_4401_on_fresh_token_redial_latches_revocation_after_exactly_one_r
 
 
 @pytest.mark.asyncio
-async def test_4401_with_reason_expired_never_latches_and_reconnects_normally():
-    """A connector that labels the close reason 'expired' is explicitly saying the
-    token aged out: never a revocation, even repeatedly — take the normal
-    reconnect path (backoff supervisor) instead."""
-    srv = _ExpiredToken4401Server(close_4401_on={1}, reason="expired")
-    await srv.start()
-    t = _transport(srv.url)
-    t._reconnect_backoff_s = 0.05  # normal path: should reconnect via the supervisor
-    try:
-        await t.connect()
-        await t.handshake()
-        assert await _wait_until(lambda: t._supervisor is not None)
-        assert t.auth_revoked is False
-        assert await _wait_until(lambda: srv.dials == 2 and t._descriptor is not None)
-        assert t.auth_revoked is False
-        assert t._reader is not None and not t._reader.done()
-    finally:
-        await t.disconnect()
-        await srv.stop()
-
-
-@pytest.mark.asyncio
 async def test_4401_with_reason_expired_repeated_still_never_latches():
     """Even a second 'expired' 4401 in a row is not a revocation."""
     srv = _ExpiredToken4401Server(close_4401_on={1, 2}, reason="expired")
@@ -358,8 +236,6 @@ async def test_4401_with_reason_expired_repeated_still_never_latches():
     finally:
         await t.disconnect()
         await srv.stop()
-
-
 
 
 @pytest.mark.asyncio

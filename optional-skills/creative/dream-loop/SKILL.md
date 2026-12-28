@@ -38,12 +38,12 @@ non-visual quality — only the visual-fidelity loop.
 - **Concept art**: the `image_generate` tool. If unavailable, stop and ask the
   user for a concept image (or an image-generation API to connect to).
 - **Screenshots**: `browser_exec` — serve the build locally
-  (`python3 -m http.server` for static builds), then `new_tab(url)`,
+  (`python3 -m http.server --bind 127.0.0.1` for static builds), then `new_tab(url)`,
   `wait_for_load()`, `capture_screenshot()`.
 - **Judging**: `vision_analyze` (see Judge section for the one-image-per-call
   workaround).
-- **Optional**: Blender for asset modeling — see the `blender-3d-automation`
-  skill. `delegate_task` for parallel asset work and fresh-context judging.
+- **Optional**: Blender for asset modeling — see the `blender` plugin
+  in the plugin catalog. `delegate_task` for parallel asset work and fresh-context judging.
 
 If you don't have the tools needed for the full loop, flag that to the user
 early and stop.
@@ -124,7 +124,7 @@ don't settle for basic procedural elements and flat surfaces unless the art
 style calls for it. Write intermediate files/plans to `.dream-loop/`.
 
 - If Blender is installed and the concept involves 3D assets, prefer modeling
-  in Blender (see the `blender-3d-automation` skill). For complex assets,
+  in Blender (see the `blender` plugin in the plugin catalog). For complex assets,
   delegate to subagents via `delegate_task`.
 - If the user allows external assets, prefer them over modeling unless the
   asset is simple. If unspecified, assume NO external assets from the web.
@@ -136,8 +136,8 @@ style calls for it. Write intermediate files/plans to `.dream-loop/`.
 
 ### 5. Screenshot
 
-Serve the build (e.g. `python3 -m http.server` in the build dir), then via
-`browser_exec`: `new_tab('http://localhost:8000')`, `wait_for_load()`, allow
+Serve the build (e.g. `python3 -m http.server --bind 127.0.0.1` in the build dir), then via
+`browser_exec`: `new_tab('http://127.0.0.1:8000')`, `wait_for_load()`, allow
 the scene to settle, `capture_screenshot()`. Target the same resolution and
 aspect ratio as the concept art so the comparison is fair. Save as
 `.dream-loop/round-N.png`.

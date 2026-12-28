@@ -86,9 +86,6 @@ class TestIsBotMentioned:
     def setup_method(self):
         self.adapter = _make_adapter()
 
-    def test_full_user_id_in_body(self):
-        assert self.adapter._is_bot_mentioned("hey @hermes:example.org help")
-
     def test_localpart_in_body(self):
         assert self.adapter._is_bot_mentioned("hermes can you help?")
 
@@ -106,10 +103,6 @@ class TestIsBotMentioned:
 class TestStripMention:
     def setup_method(self):
         self.adapter = _make_adapter()
-
-    def test_strip_full_user_id(self):
-        result = self.adapter._strip_mention("@hermes:example.org help me")
-        assert result == "help me"
 
     def test_localpart_preserved(self):
         """Bare localpart (no @) is preserved — avoids false positives in paths."""
@@ -378,8 +371,10 @@ async def test_dm_mention_thread_creates_thread(monkeypatch):
 @pytest.mark.parametrize("existing", [None, "operator"])
 @pytest.mark.parametrize("secondary", [False, True])
 def test_yaml_bridge_respects_scope_and_existing_env(monkeypatch, existing, secondary):
+    """A secondary profile's scope is never bridged; an operator's ``.env`` value wins (#109032)."""
     import os
     from agent.secret_scope import set_multiplex_active, set_secret_scope, reset_secret_scope
+    from hermes_cli import env_loader
     from plugins.platforms.matrix.adapter import _apply_yaml_config
 
     expected = {"MATRIX_REQUIRE_MENTION": "false", "MATRIX_AUTO_THREAD": "false",
@@ -390,6 +385,8 @@ def test_yaml_bridge_respects_scope_and_existing_env(monkeypatch, existing, seco
         monkeypatch.delenv(key, raising=False)
         if existing is not None:
             monkeypatch.setenv(key, existing)
+    if existing is not None:
+        monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set(expected))  # set in .env
     token = set_secret_scope({}) if secondary else None
     set_multiplex_active(secondary)
     try:

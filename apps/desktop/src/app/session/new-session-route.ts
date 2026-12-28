@@ -1,5 +1,5 @@
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
-import { $defaultProfileRoute } from '@/store/default-profile'
+import { $defaultProfileRoute, clearProfilePick, profilePickedInWindow } from '@/store/default-profile'
 import { notifyError } from '@/store/notifications'
 import {
   $newChatProfile,
@@ -8,6 +8,7 @@ import {
   captureNewChatSource,
   ensureGatewayAgent,
   ensureGatewayProfile,
+  invalidateNewChatIntent,
   pinLegacyNewChatProfile
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -19,11 +20,19 @@ import {
 } from '@/store/windows'
 
 /** Only generic New Session actions consult this preference. Explicit profile,
- * agent, project and existing-session actions keep their captured owner. */
+ * agent, project and existing-session actions keep their captured owner, and
+ * once this window has picked an owner (switcher, an agent's New chat,
+ * `/profile`) generic New Session follows that pick instead. */
 export function defaultNewSessionTarget(): { profile: string; route: AgentProfileRoute | null } | null {
   const project = $projectScope.get()
 
   if (project !== ALL_PROJECTS && project !== NO_PROJECT_ID) {
+    return null
+  }
+
+  // The window's own pick outranks both the saved default and a profile
+  // window's launch profile: the user chose where this window works now.
+  if (profilePickedInWindow()) {
     return null
   }
 
@@ -46,12 +55,23 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
 }
 
 export function prepareDefaultNewSession(): void {
+  invalidateNewChatIntent()
   const target = defaultNewSessionTarget()
 
-  if (!target) {
-    return
+  if (target) {
+    // The default wins this new session: a pick still dialing no longer counts.
+    clearProfilePick()
+    prepareNewSessionFor(target)
   }
+}
 
+/** Pin the next new chat to `target` exactly (a null route is the legacy
+ *  profile-only door, never the active remote) and bring its backend forward;
+ *  `onOpened` runs once that backend opened. */
+export function prepareNewSessionFor(
+  target: { profile: string; route: AgentProfileRoute | null },
+  onOpened?: () => void
+): void {
   if (target.route) {
     $newChatProfile.set(target.profile)
     $newChatRoute.set(target.route)
@@ -64,7 +84,7 @@ export function prepareDefaultNewSession(): void {
     ? ensureGatewayAgent(target.route.connectionId, target.profile)
     : ensureGatewayProfile(target.profile, { forceLegacyRoute: true })
 
-  void activation.catch(error => {
+  void activation.then(onOpened).catch(error => {
     notifyError(error, `Failed to open profile "${target.profile}"`)
   })
 }

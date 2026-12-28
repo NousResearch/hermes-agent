@@ -17,11 +17,16 @@ const observed = vi.hoisted(() => ({ helpers: 0 }))
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof ChildProcessAPI>()
 
-  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
-    if (Array.isArray(args[1]) && args[1][0] === '-P') { observed.helpers++ }
+  return {
+    ...actual,
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
+      if (Array.isArray(args[1]) && args[1][0] === '-P') {
+        observed.helpers++
+      }
 
-    return actual.spawn(...args)
-  } }
+      return actual.spawn(...args)
+    }
+  }
 })
 
 const python = process.env.HERMES_TEST_PYTHON || 'python3'
@@ -39,14 +44,25 @@ let scratch: string[] = []
 /** A private profile home whose control socket answers with *ticket*. */
 async function serveProfile(ticket: string): Promise<Home> {
   const home = await shortSocketTmpDir('gw-reuse-')
-  const server = net.createServer(socket => socket.once('data', chunk => {
-    const request = JSON.parse(chunk.toString())
+  const server = net.createServer(socket =>
+    socket.once('data', chunk => {
+      const request = JSON.parse(chunk.toString())
 
-    socket.end(JSON.stringify({ protocol: 1, id: 1, ok: true, result: {
-      profile_id: request.params.profile_id, instance_id: request.params.instance_id,
-      runtime_protocol: 1, ticket
-    } }) + '\n')
-  }))
+      socket.end(
+        JSON.stringify({
+          protocol: 1,
+          id: 1,
+          ok: true,
+          result: {
+            profile_id: request.params.profile_id,
+            instance_id: request.params.instance_id,
+            runtime_protocol: 1,
+            ticket
+          }
+        }) + '\n'
+      )
+    })
+  )
 
   await new Promise<void>(resolve => server.listen(path.join(home, 'gateway.sock'), resolve))
   await fs.chmod(path.join(home, 'gateway.sock'), 0o600)
@@ -84,30 +100,37 @@ test.skipIf(process.platform === 'win32')('one helper serves every local profile
   expect(observed.helpers - before).toBe(1)
 })
 
-test.skipIf(process.platform === 'win32')('an idle gap longer than the old 30 s teardown keeps the helper warm', async () => {
-  const [a, b] = await Promise.all(['grant-a', 'grant-b'].map(serveProfile))
+test.skipIf(process.platform === 'win32')(
+  'an idle gap longer than the old 30 s teardown keeps the helper warm',
+  async () => {
+    const [a, b] = await Promise.all(['grant-a', 'grant-b'].map(serveProfile))
 
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const before = observed.helpers
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const before = observed.helpers
 
-  await expect(mint(a.home)).resolves.toBe('grant-a')
-  // The desktop refreshes gateway tickets every five minutes; the helper must survive the gap.
-  await vi.advanceTimersByTimeAsync(31_000)
-  await expect(mint(b.home)).resolves.toBe('grant-b')
+    await expect(mint(a.home)).resolves.toBe('grant-a')
+    // The desktop refreshes gateway tickets every five minutes; the helper must survive the gap.
+    await vi.advanceTimersByTimeAsync(31_000)
+    await expect(mint(b.home)).resolves.toBe('grant-b')
 
-  expect(observed.helpers - before).toBe(1)
-})
+    expect(observed.helpers - before).toBe(1)
+  }
+)
 
-test.skipIf(process.platform === 'win32')('a timed-out mint retires only its caller and keeps the shared helper', async () => {
-  // A stub helper that stalls one profile and answers the rest: this is the per-request shape a
-  // wedged owner would produce without the real script's own 5 s socket bound.
-  const dir = await shortSocketTmpDir('gw-wedge-')
+test.skipIf(process.platform === 'win32')(
+  'a timed-out mint retires only its caller and keeps the shared helper',
+  async () => {
+    // A stub helper that stalls one profile and answers the rest: this is the per-request shape a
+    // wedged owner would produce without the real script's own 5 s socket bound.
+    const dir = await shortSocketTmpDir('gw-wedge-')
 
-  scratch.push(dir)
-  const helper = path.join(dir, 'helper.py')
-  const wrapper = path.join(dir, 'python')
+    scratch.push(dir)
+    const helper = path.join(dir, 'helper.py')
+    const wrapper = path.join(dir, 'python')
 
-  await fs.writeFile(helper, `
+    await fs.writeFile(
+      helper,
+      `
 import json, sys
 stalled = None
 while True:
@@ -123,27 +146,32 @@ while True:
             print(json.dumps({'id': stalled, 'ticket': 'late-grant'}), flush=True)
     else:
         print(json.dumps({'id': request['id'], 'ticket': 'grant-' + name}), flush=True)
-`)
-  await fs.writeFile(wrapper, `#!/bin/sh\nexec "${python}" -u "${helper}"\n`, { mode: 0o755 })
+`
+    )
+    await fs.writeFile(wrapper, `#!/bin/sh\nexec "${python}" -u "${helper}"\n`, { mode: 0o755 })
 
-  const stub = { command: wrapper, env: { PYTHONPATH: root } }
-  const ask = (name: string) => mintGatewayTicketWithPython(stub, cwd, endpoint(path.join(dir, name)), 'native-http')
+    const stub = { command: wrapper, env: { PYTHONPATH: root } }
+    const ask = (name: string) => mintGatewayTicketWithPython(stub, cwd, endpoint(path.join(dir, name)), 'native-http')
 
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const before = observed.helpers
-  const stalled = ask('stalled')
-  const verdict = stalled.then(() => undefined, (error: Error) => error)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const before = observed.helpers
+    const stalled = ask('stalled')
+    const verdict = stalled.then(
+      () => undefined,
+      (error: Error) => error
+    )
 
-  await vi.advanceTimersByTimeAsync(10_001)
-  await expect(verdict).resolves.toMatchObject({ message: 'Gateway ticket request timed out' })
+    await vi.advanceTimersByTimeAsync(10_001)
+    await expect(verdict).resolves.toMatchObject({ message: 'Gateway ticket request timed out' })
 
-  // The survivor's mint must still answer through the same warm helper, and the late reply for
-  // the retired id must be dropped without desynchronizing the reader.
-  await expect(ask('alive')).resolves.toBe('grant-alive')
-  ask('release').catch(() => undefined)
-  await expect(ask('alive-two')).resolves.toBe('grant-alive-two')
-  expect(observed.helpers - before).toBe(1)
-})
+    // The survivor's mint must still answer through the same warm helper, and the late reply for
+    // the retired id must be dropped without desynchronizing the reader.
+    await expect(ask('alive')).resolves.toBe('grant-alive')
+    ask('release').catch(() => undefined)
+    await expect(ask('alive-two')).resolves.toBe('grant-alive-two')
+    expect(observed.helpers - before).toBe(1)
+  }
+)
 
 test.skipIf(process.platform === 'win32')('closeGatewayTicketBridges retires the shared helper', async () => {
   const [a] = await Promise.all([serveProfile('grant-a')])

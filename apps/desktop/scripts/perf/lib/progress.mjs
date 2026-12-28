@@ -2,8 +2,9 @@
 //
 //   ack_ms          first paint of the new turn: the user's own message, a "Waiting for …" row,
 //                   a timer. Proof the app heard the user, not proof of progress.
-//   evidence_ms     first paint containing text only this turn's work can produce (the tool row
-//                   naming the replayed command, or the answer). Placeholders never count.
+//   evidence_ms     first frame showing, in the transcript viewport, text only this turn's work can produce
+//                   (the tool row naming the replayed command, or the answer; a frame's `evidence`): mounted
+//                   off screen, clipped or covered is not shown. Placeholders never count.
 //   final_ms        first paint showing the complete answer in the transcript viewport (a frame's `final`): an
 //                   answer painted off screen while the reader looks elsewhere counts once it comes into view.
 //   settled_ms      first paint from final_ms on showing the complete answer (in view or not: `painted`, else

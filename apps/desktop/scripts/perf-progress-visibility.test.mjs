@@ -1,20 +1,22 @@
-// first-progress: the final answer counts only once the user can see it. answerInView (the answer's own line boxes in
-// the transcript viewport, unclipped, on top), attributeFinal/visibilityGap over recorded visibility, and the recorder
-// page code sampling a scroll that moves the answer into view without a DOM mutation. Split from perf-progress.test.mjs.
+// first-progress: useful progress counts only once the user can see it. textInView (the text's own line boxes in the
+// transcript viewport, unclipped, on top) is the one visibility decision for the final answer AND the evidence;
+// attributeFinal/visibilityGap over recorded visibility, classifyPair's evidence, and the recorder page code sampling a
+// scroll that moves the work into view without a DOM mutation. Split from perf-progress.test.mjs.
 import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it } from 'vitest'
 
 import { progressTimeline } from './perf/lib/progress.mjs'
-import { answerInView, attributeFinal, recorder, turnSegments, visibilityGap } from './perf/scenarios/first-progress.mjs'
+import { attributeFinal, classifyPair, qualifyingMarkers, recorder, textInView, turnSegments, visibilityGap } from './perf/scenarios/first-progress.mjs'
 
 describe('first-progress final answer: credited when it is in the transcript viewport, not when it is mounted (Astra R6 #1)', () => {
   const VIEWPORT = '[data-slot="aui_thread-viewport"]'
   const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
-  // A minimal laid-out DOM for answerInView: `box` is an element's client rect, text nodes carry `data`, the range
+  // A minimal laid-out DOM for textInView: `box` is an element's client rect, text nodes carry `data`, the range
   // over the answer returns `lines` (its line boxes), and the hit test returns `top(x, y)`.
   const rect = (top, bottom, left = 0, right = 900) => ({ top, bottom, left, right, width: right - left, height: bottom - top })
   // `stack`: elements a hit test meets above the answer (elementsFromPoint order) inside the `covered` band
+  // `lines` is the line boxes of every range, or a function of the range's start offset (one text, several occurrences)
   function world({ lines, viewport = rect(0, 800), clipAncestor = null, covered = null, stack = null, texts = ['Done: ', ANSWER], hidden = false, detached = false, invisible = false }) {
     const make = (box, parent, extra = {}) => ({ parentElement: parent, getBoundingClientRect: () => box, ...extra })
     const vp = make(viewport, null)
@@ -30,13 +32,13 @@ describe('first-progress final answer: credited when it is in the transcript vie
       visibilityState: hidden ? 'hidden' : 'visible',
       defaultView: { innerWidth: 1400, innerHeight: 1000, getComputedStyle: el => ({ overflowX: 'visible', overflowY: el.overflow ?? 'visible', ...el.style }) },
       createTreeWalker: () => { let i = -1; return { nextNode: () => nodes[++i] ?? null } },
-      createRange: () => ({ setStart() {}, setEnd() {}, getClientRects: () => lines }),
+      createRange: () => { let from = 0; return { setStart(node, offset) { from = nodes.indexOf(node) * 1e6 + offset }, setEnd() {}, getClientRects: () => (typeof lines === 'function' ? lines(from) : lines) } },
       elementFromPoint: (x, y) => (covered && y >= covered.top && y <= covered.bottom ? { parentElement: null } : inner),
       ...(stack ? { elementsFromPoint: (x, y) => (covered && y >= covered.top && y <= covered.bottom ? [...stack, inner] : [inner]) } : {})
     }
     return { part, doc }
   }
-  const inView = opts => { const { part, doc } = world(opts); return answerInView(part, ANSWER, VIEWPORT, doc) }
+  const inView = (opts, text = ANSWER) => { const { part, doc } = world(opts); return textInView(part, text, VIEWPORT, doc) }
 
   it('is true only when a line box of the answer itself is inside the viewport, unclipped and on top', () => {
     expect(inView({ lines: [rect(300, 320)] })).toBe(true)
@@ -117,6 +119,96 @@ describe('first-progress final answer: credited when it is in the transcript vie
     expect(attributeFinal(noteSeen, note.last, note.byMessage)[0]).toMatchObject({ painted: true, final: false })
   })
 
+  it('the evidence goes through the same decision: a tool row is seen only when its own text is in view (Astra R7 #1)', () => {
+    const row = { texts: ['terminal  ', 'sleep 2'] }
+    expect(inView({ ...row, lines: [rect(300, 320)] }, 'sleep 2')).toBe(true)
+    // mounted while the reader is scrolled away, clipped by a folded block, covered, hidden: not seen
+    expect(inView({ ...row, lines: [rect(1500, 1520)] }, 'sleep 2')).toBe(false)
+    expect(inView({ ...row, lines: [rect(300, 320)], clipAncestor: rect(0, 200) }, 'sleep 2')).toBe(false)
+    expect(inView({ ...row, lines: [rect(700, 720)], covered: rect(650, 800) }, 'sleep 2')).toBe(false)
+    expect(inView({ ...row, lines: [rect(300, 320)], invisible: true }, 'sleep 2')).toBe(false)
+    expect(inView({ ...row, lines: [rect(300, 320)], detached: true }, 'sleep 2')).toBeNull()
+    // the same text twice in one element: any occurrence in view is seen, wherever the first one is
+    const twice = { texts: ['sleep 2 then sleep 2'], lines: from => (from === 0 ? [rect(-400, -380)] : [rect(300, 320)]) }
+    expect(inView(twice, 'sleep 2')).toBe(true)
+    expect(inView({ ...twice, lines: () => [rect(-400, -380)] }, 'sleep 2')).toBe(false)
+  })
+
+  describe('classifyPair evidence with a visibility decision', () => {
+    const USER = '[data-slot="aui_user-message-root"]'
+    const ASSISTANT = '[data-slot="aui_assistant-message-root"]'
+    const REPLY = '[data-reply-content]'
+    const SLOT = { user: USER, assistant: ASSISTANT, reply: REPLY }
+    const el = (slot, innerText, children = []) => {
+      const node = {
+        slot, children,
+        get innerText() { return children.length ? children.map(c => c.innerText).join('\n') : innerText },
+        matches: sel => SLOT[slot] === sel,
+        getAttribute: a => (a === 'data-message-id' ? 'm1' : null),
+        querySelector: sel => node.querySelectorAll(sel)[0] ?? null,
+        querySelectorAll: sel => children.flatMap(c => [...(c.matches(sel) ? [c] : []), ...c.querySelectorAll(sel)])
+      }
+      return node
+    }
+    const echo = el('user', '[turn:fp-1] time a tool-first turn')
+    const opts = { evidence: ['sleep 2', 'REPLAY-ANSWER'], answer: ANSWER, userSelector: USER, assistantSelector: ASSISTANT, replySelector: REPLY }
+    const build = () => {
+      const cmd = el('cmd', 'sleep 2')
+      const row = el('row', '', [el('label', 'terminal'), cmd])
+      const reply = el('reply', ANSWER)
+      const block = el('block', '', [row])
+      return { cmd, row, reply, pair: el('pair', '', [echo, el('assistant', '', [block, reply])]) }
+    }
+
+    it('asks only about the deepest element holding a marker, never a container that merely intersects', () => {
+      const { cmd, reply, pair } = build()
+      const asked = []
+      const c = classifyPair(pair, { ...opts, inView: (e, text) => { asked.push([e, text]); return false } })
+      expect(asked.map(([e, t]) => [e === cmd || e === reply, t])).toEqual([[true, ANSWER], [true, 'sleep 2'], [true, 'REPLAY-ANSWER']])
+      // mounted, nothing in view: structural evidence, not seen
+      expect([c.evidence, c.evidenceSeen]).toEqual([true, false])
+    })
+
+    it('is seen when any marker is in view, unknown when one cannot be established and none is seen', () => {
+      const { cmd, reply, pair } = build()
+      expect(classifyPair(pair, { ...opts, inView: e => e === cmd }).evidenceSeen).toBe(true)
+      expect(classifyPair(pair, { ...opts, inView: e => (e === cmd ? null : false) }).evidenceSeen).toBeNull()
+      expect(classifyPair(pair, { ...opts, inView: e => (e === cmd ? null : e === reply) }).evidenceSeen).toBe(true)
+      // nothing of the work mounted yet: not seen, never unknown
+      expect(classifyPair(el('pair', '', [echo]), { ...opts, inView: () => null })).toMatchObject({ evidence: false, evidenceSeen: false })
+    })
+
+    it('the answer-only marker: evidence and final are the same text, seen by the same decision', () => {
+      const { reply, pair } = build()
+      const only = { ...opts, evidence: ['REPLAY-ANSWER'] }
+      const away = classifyPair(pair, { ...only, inView: () => false })
+      expect([away.evidenceSeen, away.replies[0].visible]).toEqual([false, [false]])
+      const back = classifyPair(pair, { ...only, inView: e => e === reply })
+      expect([back.evidenceSeen, back.replies[0].visible]).toEqual([true, [true]])
+    })
+
+    it('the answer always qualifies: a folded tool row never seen leaves the evidence at the first sight of the answer', () => {
+      expect(qualifyingMarkers(['sleep 2'], ANSWER)).toEqual(['sleep 2', ANSWER])
+      expect(qualifyingMarkers(['sleep 2', ANSWER], ANSWER)).toEqual(['sleep 2', ANSWER])
+      // settled and folded: the tool row is gone from the work, only the reply holds a marker
+      const reply = el('reply', ANSWER)
+      const folded = el('pair', '', [echo, el('assistant', '', [el('worked', 'Worked for 3s'), reply])])
+      const markers = qualifyingMarkers(['sleep 2'], ANSWER)
+      expect(classifyPair(folded, { ...opts, evidence: markers, inView: e => e === reply }).evidenceSeen).toBe(true)
+      expect(classifyPair(folded, { ...opts, evidence: markers, inView: () => false })).toMatchObject({ evidence: true, evidenceSeen: false })
+    })
+
+    it('an unverifiable evidence paint before the first seen one rejects the turn; after it, nothing changes', () => {
+      const fr = (at, o) => ({ at, working: true, replies: [], evidence: false, evidenceUnverified: false, ...o })
+      expect(visibilityGap([fr(300, { evidenceUnverified: true }), fr(500, { evidence: true })])).toMatch(/evidence .*could not be established/)
+      expect(visibilityGap([fr(300, { evidenceUnverified: true })])).toMatch(/evidence/)
+      expect(visibilityGap([fr(300, { evidence: true }), fr(500, { evidenceUnverified: true })])).toBeNull()
+      // credited at the return of a reader who was away when the tool row painted, first sight kept after that
+      const t = progressTimeline([fr(200, { shown: true }), fr(900, { shown: true }), fr(5200, { shown: true, evidence: true }), fr(5300, { shown: true })], { submitAt: 0 })
+      expect(t.evidence_ms).toBe(5200)
+    })
+  })
+
   // The recorder page code itself, in a scripted page: a scroll moves the answer into view WITHOUT any DOM mutation
   // and must still produce a sample; a callback queued before stop() never samples after it; stop() unsubscribes.
   it('samples a scroll that brings the answer into view without a DOM mutation, and nothing after stop', () => {
@@ -143,7 +235,9 @@ describe('first-progress final answer: credited when it is in the transcript vie
       return node
     }
     const user = el('[data-slot="aui_user-message-root"]', `${TAG} time a tool-first turn`)
-    const toolRow = el('tool', 'terminal  sleep 2')
+    const rowBox = () => rect(1400 - scroll, 1420 - scroll)
+    const toolRow = el('tool', 'terminal  sleep 2', [], { box: rowBox })
+    toolRow.textNode = { data: 'terminal  sleep 2', box: rowBox }
     const assistant = el('[data-slot="aui_assistant-message-root"]', '', [toolRow])
     assistant.attrs['data-message-id'] = 'm1'
     const pair = el('[data-slot="aui_turn-pair"]', '', [user, assistant])
@@ -152,7 +246,7 @@ describe('first-progress final answer: credited when it is in the transcript vie
     const body = el('body', '', [viewport])
     const answerBox = () => rect(1500 - scroll, 1520 - scroll)
     const reply = el('[data-reply-content]', ANSWER, [], { box: answerBox })
-    reply.textNode = { data: ANSWER }
+    reply.textNode = { data: ANSWER, box: answerBox }
     let mutate = null
     class MO { constructor(cb) { this.cb = cb; mutate = () => cb([]) } observe() {} disconnect() { mutate = () => {} } }
     class RO { observe() {} disconnect() {} }
@@ -162,8 +256,8 @@ describe('first-progress final answer: credited when it is in the transcript vie
       addEventListener: (type, fn) => listeners.doc.set(type, fn),
       removeEventListener: (type, fn) => { removed.push(['doc', type, fn === listeners.doc.get(type)]); listeners.doc.delete(type) },
       createTreeWalker: root => { const texts = root.textNode ? [root.textNode] : []; let i = -1; return { nextNode: () => texts[++i] ?? null } },
-      createRange: () => ({ setStart() {}, setEnd() {}, getClientRects: () => [answerBox()] }),
-      elementFromPoint: (x, y) => { const b = answerBox(); return y >= b.top && y <= b.bottom ? reply : viewport }
+      createRange: () => { let n = null; return { setStart(node) { n = node }, setEnd() {}, getClientRects: () => [n.box()] } },
+      elementFromPoint: (x, y) => [reply, toolRow].find(e => { const b = e.getBoundingClientRect(); return y >= b.top && y <= b.bottom }) ?? viewport
     }
     const win = {
       innerWidth: 1400, innerHeight: 1000,
@@ -183,19 +277,25 @@ describe('first-progress final answer: credited when it is in the transcript vie
     const state = win.__FIRST_PROGRESS__
     const flush = () => raf.splice(0).forEach(cb => cb())
     state.armed = true
+    // the tool row is mounted off screen below the reader (scrolled away before it painted): mounted, not seen
+    mutate(); flush()
+    expect(state.frames.at(-1)).toMatchObject({ evidenceMounted: true, evidence: false, evidenceUnverified: false })
     // the answer paints, off screen below the reader (a DOM mutation), and the turn settles there
     assistant.children.push(reply); reply.parentElement = assistant
     mutate(); flush()
     working = false
     mutate(); flush()
-    expect(state.attributed().some(x => x.final)).toBe(false)
+    expect(state.attributed().some(x => x.final || x.evidence)).toBe(false)
     expect(state.attributed().at(-1)).toMatchObject({ painted: true, final: false, working: false })
     // the reader scrolls it into view: no DOM mutation at all, only the scroll event
     scroll = 1000
     listeners.doc.get('scroll')(); flush()
     const frames = state.attributed()
-    expect(frames.at(-1)).toMatchObject({ painted: true, final: true })
+    expect(frames.at(-1)).toMatchObject({ painted: true, final: true, evidence: true })
     expect(frames.filter(x => x.final)).toHaveLength(1)
+    // evidence and final are both first credited at the return, and nothing was ever unverifiable
+    expect(frames.findIndex(x => x.evidence)).toBe(frames.length - 1)
+    expect(visibilityGap(frames)).toBeNull()
     // a callback queued just before stop() never adds a sample, and stop() unsubscribes every source it added
     scroll = 0
     listeners.doc.get('scroll')()

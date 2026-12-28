@@ -132,8 +132,9 @@ satisfies that in ~100 ms however long the real work takes. `first-progress` rep
 turn and reports, per fixture, durations only:
 
 - `ack` — the new turn first painted (the echo, a waiting row): the app heard the user;
-- `evidence` — first paint of text only this turn's work produces (the tool row naming the
-  replayed command, or the answer); placeholders never count;
+- `evidence` — first frame showing, in the transcript viewport, text only this turn's work produces (the
+  tool row naming the replayed command, or the answer); placeholders never count, and mounted is not seen
+  (below);
 - `final` — the complete answer painted where the user can see it (below); `paint_lag` — how long after the model finished
   (`--provider-log`, stamped when the answer's last text chunk was written), so a held delivery
   is never read as a slow model; `paint_lag_raw` is the same difference unfloored, so a negative
@@ -156,10 +157,17 @@ credited, even when it says the same thing as the final text. Painted is not see
 mounted off screen and holds a reader's scroll, so a frame counts as `final` only when the final segment's answer text
 itself is in the transcript viewport (its line boxes inside the viewport and every clipping ancestor, and a hit test
 landing on it, so a covering composer or sticky bubble does not count; a layer whose own box paints nothing there,
-like the wheel-scroll shield or the composer dock's transparent padding, is looked through). Scrolling and resizes are sampled as well as DOM
-changes, so an answer that comes into view without any DOM change is credited when it does; the probe never scrolls.
-A turn whose final answer was painted where its visibility could not be established (no viewport, the answer's text
-not found, a hidden document) before it was seen is rejected, as is one whose answer never came into view. A tag that
+like the wheel-scroll shield or the composer dock's transparent padding, is looked through). `evidence` goes through
+the same decision: a frame counts only when an evidence marker's own text (in the deepest element holding it, so a
+long reply or a folded block intersecting the viewport never stands in for it) is in the viewport; a tool row
+mounted while the reader is scrolled away, clipped by a folded block or covered is credited when it comes into
+view, and with the answer as the only marker both are credited at the same frame. The answer always qualifies as
+evidence, so a tool row folded into "Worked for" before the reader returned leaves the evidence at the first sight of
+the answer. Scrolling and resizes are sampled
+as well as DOM changes, so text that comes into view without any DOM change is credited when it does; the probe never
+scrolls. A turn whose evidence or final answer was painted where its visibility could not be established (no
+viewport, the text not found, a hidden document) before that text was seen is rejected, as is one whose answer never
+came into view. A tag that
 reached `prompt.submit` more than once or in more than one chat, or two pairs holding it, rejects the turn.
 
 Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's

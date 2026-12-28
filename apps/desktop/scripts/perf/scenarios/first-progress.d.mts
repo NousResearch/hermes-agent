@@ -14,11 +14,20 @@ export function classifyPair(
     userSelector: string
     assistantSelector: string
     replySelector: string
-    inView?: ((part: Element) => boolean | null) | null
+    inView?: ((el: Element, text: string) => boolean | null) | null
   }
-): { shown: boolean; evidence: boolean; replies: PaintedReply[] }
-/** Whether the answer text in this reply part is on screen in its transcript viewport (null: not established). */
-export function answerInView(part: Element, answer: string, viewportSelector: string, doc: Document): boolean | null
+): {
+  shown: boolean
+  /** some qualifying evidence text is mounted in the work */
+  evidence: boolean
+  /** with `inView`: some evidence marker's own text is on screen (true), none is (false), or not established (null) */
+  evidenceSeen?: boolean | null
+  replies: PaintedReply[]
+}
+/** The texts whose sight is evidence: the configured markers and always the answer itself. */
+export function qualifyingMarkers(evidence: string[], answer: string): string[]
+/** Whether this text inside `el` (the answer in a reply part, or an evidence marker) is on screen in its transcript viewport (null: not established). */
+export function textInView(el: Element, text: string, viewportSelector: string, doc: Document): boolean | null
 export interface TurnSegments {
   byMessage: Record<string, string[]>
   last: string | null

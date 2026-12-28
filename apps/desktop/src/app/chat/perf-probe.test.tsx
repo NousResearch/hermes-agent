@@ -131,12 +131,14 @@ describe('perf scenario page code against the bundled probe, with no module load
     const TAG = '[turn:fpr6-1]'
     const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
     const innerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')
-    // jsdom lays nothing out: a minimal layout for the recorder's visibility read. The transcript viewport spans
-    // y 0..800; the i-th reply text part (document order) sits at y 300 + 30i, or 1500 px lower while `layout.away`
-    // (the reader scrolled up, the answer kept mounted below); the hit test returns the part at that line.
+    // jsdom lays nothing out: a minimal layout for the recorder's visibility read (one decision for the evidence and
+    // the answer). The transcript viewport spans y 0..800; the i-th tool row or reply text part (document order) sits
+    // at y 300 + 30i, or 1500 px lower while `layout.away` (the reader scrolled up, the work kept mounted below); the
+    // hit test returns the element at that line.
     const layout = { away: false }
     const box = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 600, width: 600, height, x: 0, y: top, toJSON: () => ({}) })
-    const parts = () => [...globalThis.document.querySelectorAll('[data-reply-content]')]
+    const LAID = '[data-reply-content], [data-slot="tool-block"]'
+    const parts = () => [...globalThis.document.querySelectorAll(LAID)]
     const partTop = (el: Element) => 300 + 30 * parts().indexOf(el) + (layout.away ? 1500 : 0)
     const saved = { rect: Element.prototype.getBoundingClientRect, rangeRects: Range.prototype.getClientRects, hit: globalThis.document.elementFromPoint }
     beforeAll(() => {
@@ -146,7 +148,7 @@ describe('perf scenario page code against the bundled probe, with no module load
         return (this.matches('[data-slot="aui_thread-viewport"]') ? box(0, 800) : box(0, 0)) as DOMRect
       }
       Range.prototype.getClientRects = function () {
-        const part = (this.startContainer.parentElement as Element | null)?.closest('[data-reply-content]')
+        const part = (this.startContainer.parentElement as Element | null)?.closest(LAID)
         return (part ? [box(partTop(part), 20)] : []) as unknown as DOMRectList
       }
       globalThis.document.elementFromPoint = (_x: number, y: number) => parts().find(p => y >= partTop(p) && y <= partTop(p) + 20) ?? null
@@ -315,6 +317,9 @@ describe('perf scenario page code against the bundled probe, with no module load
       await settle()
       expect(window.__FIRST_PROGRESS__!.attributed().some(f => f.final)).toBe(false)
       expect(window.__FIRST_PROGRESS__!.attributed().at(-1)).toMatchObject({ painted: true, final: false, working: false })
+      // the tool row and the answer are mounted, not seen: no evidence either (Astra R7 #1), and nothing unverifiable
+      expect(window.__FIRST_PROGRESS__!.attributed().some(f => f.evidence || f.evidenceUnverified)).toBe(false)
+      expect(window.__FIRST_PROGRESS__!.attributed().at(-1)).toMatchObject({ evidenceMounted: true })
       // the reader scrolls back: only a scroll event, the DOM is untouched
       const n = window.__FIRST_PROGRESS__!.frames.length
       layout.away = false
@@ -322,8 +327,9 @@ describe('perf scenario page code against the bundled probe, with no module load
       await settle()
       const all = window.__FIRST_PROGRESS__!.attributed()
       expect(all.length).toBe(n + 1)
-      expect(all.at(-1)).toMatchObject({ painted: true, final: true })
+      expect(all.at(-1)).toMatchObject({ painted: true, final: true, evidence: true })
       expect(all.filter(f => f.final)).toHaveLength(1)
+      expect(all.findIndex(f => f.evidence)).toBe(all.length - 1)
       // and after stop() a scroll adds nothing
       window.__FIRST_PROGRESS__!.stop()
       layout.away = true

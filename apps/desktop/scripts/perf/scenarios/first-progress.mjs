@@ -3,7 +3,7 @@
 // `first-token` stops at the first growth of an assistant row, which a "Waiting for …" placeholder
 // satisfies in ~100 ms however long the real work takes. This scenario replays a tool-first turn
 // and times, from Enter, the acknowledgement, the first evidence (text only this turn's work can
-// produce), the complete answer, and how long the finished answer took to paint after the model
+// produce, once it is on screen), the complete answer, and how long the finished answer took to paint after the model
 // finished. Each frame is classified in the page (shown / evidence / final / working), so no
 // transcript text crosses CDP; output is durations only (lib/progress.mjs). Every turn carries a
 // unique `[turn:<id>]` tag, and the model's completion is matched by that id in the provider log,
@@ -23,7 +23,8 @@
 //   node scripts/perf/run.mjs first-progress --port <leg cdp> --dev-port <leg vite> \
 //     --provider-log <rig run>/requests.jsonl
 //
-// Against another backend pass `--prompt`, `--evidence 'a|b'` and `--answer` for its own replay.
+// Against another backend pass `--prompt`, `--evidence 'a|b'` and `--answer` for its own replay (the answer
+// always counts as evidence too: qualifyingMarkers).
 
 import { requireDriver, SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
 import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
@@ -56,13 +57,21 @@ const REPLAY = {
 // an assistant message), per message (its data-message-id) in paint order: `replies` is
 // [{ message, answers: [bool per reply text part] }]. A tool row, status line or reasoning holding the
 // answer text is evidence, never the answer. Which reply part is the turn's FINAL answer is decided only once
-// the turn has settled (turnSegments, attributeFinal). With `inView` each answer part also records whether that
-// answer is on screen (`visible`, answerInView): final is credited only where it was seen. Self-contained:
-// serialized into the page.
+// the turn has settled (turnSegments, attributeFinal).
+// With `inView(el, text)` (the recorder's textInView) every useful-progress text goes through ONE visibility decision:
+// each answer part records whether its answer is on screen (`visible`, so final is credited only where it was seen),
+// and `evidenceSeen` says whether any qualifying evidence text is on screen: true if one is, false if none is (only
+// mounted, scrolled away, clipped, collapsed or covered), null when that cannot be established. Each marker is looked
+// up in the deepest elements of the work whose text holds it, so a long container intersecting the viewport never
+// stands in for the text itself. `evidence` stays the structural fact (some qualifying text is mounted).
+// Self-contained: serialized into the page.
 export function classifyPair(pair, { evidence, answer, userSelector, assistantSelector, replySelector, inView = null }) {
   if (!pair) {
-    return { shown: false, evidence: false, replies: [] }
+    return inView ? { shown: false, evidence: false, evidenceSeen: false, replies: [] } : { shown: false, evidence: false, replies: [] }
   }
+
+  // the work: the pair's elements holding no user message (each with its painted text)
+  const units = []
 
   const visit = el => {
     if (el.matches(userSelector)) {
@@ -70,6 +79,8 @@ export function classifyPair(pair, { evidence, answer, userSelector, assistantSe
     }
 
     if (!el.querySelector(userSelector)) {
+      units.push(el)
+
       return el.innerText
     }
 
@@ -82,21 +93,57 @@ export function classifyPair(pair, { evidence, answer, userSelector, assistantSe
     const parts = [...a.querySelectorAll(replySelector)]
     const answers = parts.map(r => r.innerText.includes(answer))
 
-    // with `inView` (the recorder's answerInView): for each part holding the answer, whether that answer is in
-    // the transcript viewport (true / false), or null when that cannot be established; null for the other parts
+    // with `inView`: for each part holding the answer, whether that answer is in the transcript viewport (true /
+    // false), or null when that cannot be established; null for the other parts
     return inView
-      ? { message: a.getAttribute('data-message-id'), answers, visible: parts.map((r, i) => (answers[i] ? inView(r) : null)) }
+      ? { message: a.getAttribute('data-message-id'), answers, visible: parts.map((r, i) => (answers[i] ? inView(r, answer) : null)) }
       : { message: a.getAttribute('data-message-id'), answers }
   })
 
-  return { shown: pair.innerText.trim() !== '', evidence: evidence.some(e => work.includes(e)), replies }
+  const mounted = evidence.some(e => work.includes(e))
+  const result = { shown: pair.innerText.trim() !== '', evidence: mounted, replies }
+
+  if (!inView) {
+    return result
+  }
+
+  // the deepest elements of the work holding a marker in their painted text (no child element holds it whole)
+  const holders = (el, marker) => {
+    if (!el.innerText.includes(marker)) {
+      return []
+    }
+
+    const deeper = [...el.children].flatMap(c => holders(c, marker))
+
+    return deeper.length ? deeper : [el]
+  }
+
+  let seen = false
+
+  for (const marker of evidence) {
+    for (const el of units.flatMap(u => holders(u, marker))) {
+      const v = inView(el, marker)
+
+      if (v === true) {
+        return { ...result, evidenceSeen: true }
+      }
+
+      if (v === null) {
+        seen = null
+      }
+    }
+  }
+
+  return { ...result, evidenceSeen: mounted ? seen : false }
 }
 
-// Is the answer text inside this reply part on screen? true / false, or null when it cannot be established. The
-// renderer keeps recent turns mounted off screen and holds the reader's scroll (list.tsx, use-reader-hold.ts), so a
-// mounted part, or a long container intersecting the viewport, is not a seen answer. Read-only, never scrolls:
+// Is this text (the answer in a reply part, or an evidence marker in the element holding it) on screen? true / false,
+// or null when it cannot be established: the one visibility decision for all useful progress. The renderer keeps
+// recent turns mounted off screen and holds the reader's scroll (list.tsx, use-reader-hold.ts), so a mounted element,
+// or a long container intersecting the viewport, is not seen text. Every occurrence of the text in the element counts
+// (true if any is seen). Read-only, never scrolls:
 //   * its transcript viewport (the closest `viewportSelector` ancestor) and a visible document, else null;
-//   * the answer's own text range inside the part (its text nodes' concatenation), else null;
+//   * the text's own range inside the element (its text nodes' concatenation), else null;
 //   * each line box of that range clipped by the window, the viewport and every ancestor up to it that clips
 //     (overflow other than visible), and a hit test at points of each clipped box that lands inside the part
 //     (so the composer, a sticky bubble or another overlay covering it does not count): true if any lands, else
@@ -106,7 +153,7 @@ export function classifyPair(pair, { evidence, answer, userSelector, assistantSe
 //     wheel-scroll shield (use-wheel-scroll-hover-rest) and the composer dock's transparent padding take hit tests
 //     over a line the reader can see.
 // Self-contained: serialized into the page.
-export function answerInView(part, answer, viewportSelector, doc) {
+export function textInView(part, text, viewportSelector, doc) {
   const view = doc.defaultView
   const viewport = part.closest(viewportSelector)
 
@@ -116,16 +163,20 @@ export function answerInView(part, answer, viewportSelector, doc) {
 
   const walker = doc.createTreeWalker(part, 4) // NodeFilter.SHOW_TEXT
   const nodes = []
-  let text = ''
+  let painted = ''
 
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    nodes.push({ node, start: text.length })
-    text += node.data
+    nodes.push({ node, start: painted.length })
+    painted += node.data
   }
 
-  const from = text.indexOf(answer)
+  const starts = []
 
-  if (from < 0) {
+  for (let k = painted.indexOf(text); k >= 0; k = painted.indexOf(text, k + 1)) {
+    starts.push(k)
+  }
+
+  if (starts.length === 0) {
     return null
   }
 
@@ -134,10 +185,6 @@ export function answerInView(part, answer, viewportSelector, doc) {
 
     return [hit.node, Math.min(offset - hit.start, hit.node.data.length)]
   }
-
-  const range = doc.createRange()
-  range.setStart(...at(from))
-  range.setEnd(...at(from + answer.length))
 
   if (typeof part.checkVisibility === 'function' && !part.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
     return false
@@ -192,18 +239,24 @@ export function answerInView(part, answer, viewportSelector, doc) {
     return false
   }
 
-  for (const box of range.getClientRects()) {
-    const seen = meet(box, clip)
+  for (const from of starts) {
+    const range = doc.createRange()
+    range.setStart(...at(from))
+    range.setEnd(...at(from + text.length))
 
-    if (seen.right - seen.left < 1 || seen.bottom - seen.top < 1) {
-      continue
-    }
+    for (const box of range.getClientRects()) {
+      const seen = meet(box, clip)
 
-    const y = (seen.top + seen.bottom) / 2
-    const xs = [(seen.left + seen.right) / 2, seen.left + 1, seen.right - 1]
+      if (seen.right - seen.left < 1 || seen.bottom - seen.top < 1) {
+        continue
+      }
 
-    if (xs.some(x => sees(x, y))) {
-      return true
+      const y = (seen.top + seen.bottom) / 2
+      const xs = [(seen.left + seen.right) / 2, seen.left + 1, seen.right - 1]
+
+      if (xs.some(x => sees(x, y))) {
+        return true
+      }
     }
   }
 
@@ -307,9 +360,9 @@ export const recorder = (tag, { evidence, answer }) => `(async () => {
   const turnSegments = ${turnSegments.toString()}
   const answerSegments = ${answerSegments.toString()}
   const attributeFinal = ${attributeFinal.toString()}
-  const answerInView = ${answerInView.toString()}
+  const textInView = ${textInView.toString()}
   const viewportSelector = ${JSON.stringify(SELECTORS.threadViewport)}
-  opts.inView = part => answerInView(part, opts.answer, viewportSelector, document)
+  opts.inView = (el, text) => textInView(el, text, viewportSelector, document)
   const frames = []
   let queued = false
   // byMessage: the latest part structure seen for each of the turn's messages (the store can lag the paint)
@@ -342,10 +395,15 @@ export const recorder = (tag, { evidence, answer }) => `(async () => {
     // in front). replies: what this frame paints (which reply parts of which message hold the answer), the
     // observation only; which segment is final, and so which frame first painted it, is decided after the turn
     // settles, so a note painted now can never be credited as the final answer.
+    // evidence: qualifying text of the work ON SCREEN (the same textInView decision as final); evidenceMounted: only
+    // mounted (diagnostic); evidenceUnverified: mounted where its visibility cannot be established (refuses the turn
+    // if it comes before the first seen evidence, see visibilityGap)
     const f = { at: Date.now(), bound: own.bound, ambiguous: own.ambiguous, front: own.pair !== null, shown: seen.shown,
-      evidence: own.bound && seen.evidence, replies: own.pair && own.submission ? seen.replies : [], working }
+      evidence: own.bound && seen.evidenceSeen === true, evidenceMounted: own.bound && seen.evidence,
+      evidenceUnverified: own.bound && seen.evidence && seen.evidenceSeen === null,
+      replies: own.pair && own.submission ? seen.replies : [], working }
     const last = frames[frames.length - 1]
-    if (!last || ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'working'].some(k => last[k] !== f[k]) || JSON.stringify(last.replies) !== JSON.stringify(f.replies)) frames.push(f)
+    if (!last || ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'evidenceMounted', 'evidenceUnverified', 'working'].some(k => last[k] !== f[k]) || JSON.stringify(last.replies) !== JSON.stringify(f.replies)) frames.push(f)
   }
   const schedule = () => { if (!queued && state.live) { queued = true; requestAnimationFrame(sample) } }
   const observer = new MutationObserver(schedule)
@@ -553,7 +611,10 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
         const last = f[f.length - 1]
         const first = f.findIndex(x => x.final)
         const unknown = f.findIndex(x => x.unverified)
-        return { n: f.length, ambiguous: f.some(x => x.ambiguous), unverifiable: unknown >= 0 && (first < 0 || unknown < first),
+        const proof = f.findIndex(x => x.evidence)
+        const unproven = f.findIndex(x => x.evidenceUnverified)
+        return { n: f.length, ambiguous: f.some(x => x.ambiguous),
+          unverifiable: (unknown >= 0 && (first < 0 || unknown < first)) || (unproven >= 0 && (proof < 0 || unproven < proof)),
           done: !!last && last.bound && !last.ambiguous && last.front && last.painted && !last.working && first >= 0,
           unseen: !!last && last.bound && !last.ambiguous && last.front && last.painted && !last.working && first < 0 }
       })()`)
@@ -616,7 +677,7 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
 // of the answer in the final segment: never a note's paint, never the idle time. No final segment (still
 // working, ambiguous, not in front): no frame is final. Self-contained: serialized into the page.
 //   painted   : the frame paints the final segment's answer (anywhere in the mounted transcript);
-//   final     : and that answer is in the transcript viewport (answerInView): final_ms is the first such frame,
+//   final     : and that answer is in the transcript viewport (textInView): final_ms is the first such frame,
 //               so an answer kept mounted off screen while the reader looks elsewhere is credited when it comes
 //               into view, not when it was painted;
 //   unverified: it paints it but its visibility could not be established; such a frame before the first final one
@@ -631,12 +692,32 @@ export function attributeFinal(frames, finalSegment, byMessage) {
   })
 }
 
-/** Why the recorded frames cannot be measured for visibility, or null: an unverifiable paint before the first seen one. */
-export function visibilityGap(frames) {
-  const first = frames.findIndex(f => f.final)
-  const unknown = frames.findIndex(f => f.unverified)
+/**
+ * The texts whose sight is evidence: the configured markers and always the answer itself (evidence is the tool row
+ * naming the command OR the answer), so a turn whose tool row was never on screen (the reader away until it was folded
+ * into "Worked for") still has its evidence at the first frame showing the answer, never at a mounted, unseen row.
+ */
+export function qualifyingMarkers(evidence, answer) {
+  return evidence.includes(answer) ? evidence : [...evidence, answer]
+}
 
-  return unknown >= 0 && (first < 0 || unknown < first)
+/**
+ * Why the recorded frames cannot be measured for visibility, or null: an unverifiable paint of the final answer, or of
+ * the evidence, before the first frame where that text was seen (one rule for all useful progress).
+ */
+export function visibilityGap(frames) {
+  const before = (unknown, seen) => {
+    const u = frames.findIndex(unknown)
+    const s = frames.findIndex(seen)
+
+    return u >= 0 && (s < 0 || u < s)
+  }
+
+  if (before(f => f.evidenceUnverified, f => f.evidence)) {
+    return 'its first evidence was painted where its visibility in the transcript viewport could not be established'
+  }
+
+  return before(f => f.unverified, f => f.final)
     ? 'its final answer was painted where its visibility in the transcript viewport could not be established'
     : null
 }
@@ -677,7 +758,7 @@ export default {
     const evidence = String(opts.evidence ?? REPLAY.evidence).split('|')
     const prompt = opts.prompt ?? REPLAY.prompt
     const answer = opts.answer ?? REPLAY.answer
-    const turnOpts = { prompt, evidence, answer, providerLog: opts['provider-log'], timeoutMs: Number(opts.timeoutMs ?? 60000), readyTimeoutMs: Number(opts['ready-timeout-ms'] ?? 30000) }
+    const turnOpts = { prompt, evidence: qualifyingMarkers(evidence, answer), answer, providerLog: opts['provider-log'], timeoutMs: Number(opts.timeoutMs ?? 60000), readyTimeoutMs: Number(opts['ready-timeout-ms'] ?? 30000) }
     // after a failure: how long the turn may settle on its own, then how long its Stop may take
     const cleanupOpts = { graceMs: Number(opts['cleanup-ms'] ?? 90000), stopWaitMs: Number(opts['stop-wait-ms'] ?? 30000) }
 

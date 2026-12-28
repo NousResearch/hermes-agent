@@ -1,0 +1,19 @@
+name: risorgi
+repo: https://github.com/Risorgi/risorgi-plugin
+sha: c43b9c78452fabe4e7ef3d783b6f07b7f9699352
+title: Risorgi
+description: "One memory for all your AI apps. Hermes looks up what you saved in Risorgi, and saves new decisions, preferences and links there, so your other AI apps know them too. Disclosure: connects to one address, https://www.risorgi.com/mcp, over HTTPS, with a browser sign-in (OAuth) that Hermes keeps. What is sent: the words Hermes searches for, the ids it opens, and what it saves or changes, only when it calls one of Risorgi's tools. Prompts are not sent. Saving, organizing (which includes editing a note) and the Trash are three switches of the user's in Risorgi, on for a new account. No code, hooks, background processes, shell commands or telemetry in the plugin."
+maintainer: Risorgi
+tier: community
+category: memory
+requires_hermes: ">=1.0.1"
+version: "1.0.0"
+docs_url: https://www.risorgi.com/docs/ai-apps
+known_issues:
+  - "Sign in once after installing: hermes mcp login risorgi. It opens your browser. Until then Hermes shows Risorgi's connection as failed."
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

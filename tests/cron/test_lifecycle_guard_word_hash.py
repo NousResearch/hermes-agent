@@ -85,6 +85,27 @@ def test_hash_after_a_non_blank_space_character_is_not_a_comment(tmp_path):
     assert scan_gateway_lifecycle(f"echo a\u00a0#b; sh {script}", cwd=str(tmp_path))[0] is True
 
 
+@pytest.mark.parametrize("command", [
+    # The ANSI-C quote after the "#" does not balance in the POSIX quote model.
+    "sh {script} $# $'can\\'t'",
+    "sh {script}; echo ${{#x}} $'it\\'s'",
+    "echo 'a\nb'; sh {script}; echo x#y $'it\\'s'",
+])
+def test_misread_quote_after_a_word_internal_hash_does_not_hide_earlier_commands(tmp_path, command):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    script = tmp_path / "restart.sh"
+    script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
+
+    assert scan_gateway_lifecycle(command.format(script=script), cwd=str(tmp_path))[0] is True
+
+
+def test_misread_quote_after_a_word_internal_hash_keeps_the_heredoc_target():
+    from cron.lifecycle_guard import _heredoc_write_targets
+
+    assert list(_heredoc_write_targets("cat > r.sh <<'EOF' tag#1 `echo $'it\\'s'`")) == ["r.sh"]
+
+
 @pytest.mark.parametrize("command, blocked", [
     # The ")" closes a "(" inside the word, so the "#" is part of that word.
     ("echo $(date)#x; sh {script}", True),

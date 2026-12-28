@@ -717,9 +717,24 @@ def _shlex_tokens(line: str, punctuation_chars: str = ";&|()") -> list[str]:
     a ``#`` is an ordinary word character, so a line tokenizes exactly as it would with the ``#``
     left out: text after it that holds a quote this POSIX model cannot balance (``$'it\\'s'``)
     makes the line raise, as it does without the ``#``."""
-    lexer = shlex.shlex(_mask_shell_comments(line), posix=True, punctuation_chars=punctuation_chars)
+    return _split_words(_mask_shell_comments(line), punctuation_chars, commenters="")
+
+
+def _shlex_tokens_or_prefix(line: str, punctuation_chars: str = ";&|()") -> list[str]:
+    """``_shlex_tokens``, but text that does not tokenize is read again with every unquoted ``#``
+    ending its physical line: a misread quote after ``${#x}`` must not hide the commands in front of
+    it. Only for callers that look for commands or targets; one that rewrites the line would lose
+    what follows the ``#``."""
+    try:
+        return _shlex_tokens(line, punctuation_chars)
+    except ValueError:
+        return _split_words(line, punctuation_chars, commenters="#")
+
+
+def _split_words(line: str, punctuation_chars: str, *, commenters: str) -> list[str]:
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=punctuation_chars)
     lexer.whitespace_split = True
-    lexer.commenters = ""
+    lexer.commenters = commenters
     return list(lexer)
 
 
@@ -742,14 +757,14 @@ def _split_segments(tokens: list[str], *, keep_controls: bool = False) -> Iterat
 
 def _iter_command_segments(command: str) -> Iterator[list[str]]:
     """Yield shell-tokenized command segments per logical line; a line shlex rejects (unbalanced
-    quotes) falls back to per-physical-line tokenization."""
+    quotes) falls back to what precedes a ``#`` in it and to per-physical-line tokenization."""
     for line in _split_logical_lines(command.replace("\\\n", "")):
         try:
             tokens = _shlex_tokens(line)
         except ValueError:
-            for physical_line in line.splitlines():
+            for part in dict.fromkeys((line, *line.splitlines())):
                 try:
-                    yield from _split_segments(_shlex_tokens(physical_line))
+                    yield from _split_segments(_shlex_tokens_or_prefix(part))
                 except ValueError:
                     continue
             continue
@@ -1366,7 +1381,7 @@ def _heredoc_write_targets(unit: str) -> Iterator[str]:
     ``cat <<'EOF' | tee -a P``). Redirect operators tokenize apart from words, so attached
     spellings (``cat >P<<'EOF'``, ``cat <<'EOF'>P``) yield P too."""
     try:
-        tokens = _shlex_tokens(unit, ";&|()<>")
+        tokens = _shlex_tokens_or_prefix(unit, ";&|()<>")
     except ValueError:
         return
     for segment in _split_segments(tokens):

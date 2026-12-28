@@ -355,6 +355,9 @@ class MessageCompletePayload(Payload):
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
+    #: A background wake the agent chose not to answer: its stored rows are hidden, so a viewer drops the
+    #: thought it streamed.
+    silent: bool | None = None
     #: ``display.runtime_footer`` of this reply. ``text`` ends with it (blank line before it); the reply's
     #: stored row keeps it as ``display_metadata.runtime_footer``, so a viewer that draws it itself strips it.
     runtime_footer: str | None = None

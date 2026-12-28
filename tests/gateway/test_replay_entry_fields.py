@@ -162,3 +162,23 @@ def test_a_plain_replay_row_does_not_carry_a_tool_call_uid_map_without_its_calls
     replayed, _ = _build_gateway_agent_history(history)
     assert replayed[1]["message_uid"] == "2" * 32
     assert "_tool_call_uids" not in replayed[1] and "_tool_call_uid" not in replayed[1]
+
+
+def test_a_compaction_of_replayed_history_keeps_what_is_hidden_and_what_is_a_notice():
+    """The replayed view is what an in-place compaction writes back. Rows that lost ``display_kind`` there
+    came back as visible replies and as prompts the user never typed."""
+    from agent.message_metadata import without_persistence_fields
+    from gateway.run import _build_gateway_agent_history
+
+    stored = [
+        {"role": "user", "content": "run it"},
+        {"role": "assistant", "content": "Started."},
+        {"role": "user", "content": "[IMPORTANT: Background process done]", "display_kind": "process_complete",
+         "display_metadata": {"display_text": "Background process finished"}},
+        {"role": "assistant", "content": "[SILENT]", "reasoning": "Nothing new.", "display_kind": "hidden"},
+    ]
+    replayed, _ = _build_gateway_agent_history(stored)
+
+    assert [row.get("display_kind") for row in replayed] == [None, None, "process_complete", "hidden"]
+    assert replayed[2]["display_metadata"] == {"display_text": "Background process finished"}
+    assert not any("display_kind" in row or "display_metadata" in row for row in map(without_persistence_fields, replayed))

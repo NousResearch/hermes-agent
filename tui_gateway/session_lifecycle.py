@@ -606,7 +606,7 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
         with contextlib.suppress(Exception):
             from agent.background_review import cancel_background_review_for_live_turn
             cancel_background_review_for_live_turn(
-                agent, message=f"session ended ({end_reason})", tool_reason="session ended")
+                agent, message=f"session ended ({end_reason})", tool_reason="session ended", for_good=True)
     # Close the slash-worker in this single ``_finalized``-guarded chokepoint (a direct caller can't leak it); idempotent.
     with contextlib.suppress(Exception):
         if worker := session.get("slash_worker"):
@@ -933,7 +933,7 @@ def _interrupt_session_turn(
         with contextlib.suppress(Exception):
             from agent.background_review import cancel_background_review_for_live_turn
             cancel_background_review_for_live_turn(
-                agent_for_review, message="session interrupted", tool_reason="session interrupted")
+                agent_for_review, message="session interrupted", tool_reason="session interrupted", for_good=True)
     _clear_pending(sid)
     with contextlib.suppress(Exception):
         # Deny-resolve every pending approval so no agent thread blocks on the queue. The

@@ -76,8 +76,9 @@ class _BackgroundReviewRun:
         # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
         # that lands afterwards (a live turn during teardown) leaves nothing to redo.
         self.examined = False
-        # (memory, skills) of an automatic review, which a superseding turn owes again; None: never redone.
-        self.owed_scope: Optional[tuple[bool, bool]] = None
+        # (session id, memory, skills) of an automatic review, which that session's next turn owes again when
+        # it stops this one; None: never redone.
+        self.owed_scope: Optional[tuple[Any, bool, bool]] = None
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -205,6 +206,7 @@ def cancel_background_review_for_live_turn(
     *,
     message: str = "superseded by a new live turn",
     tool_reason: str = "background review superseded",
+    for_good: bool = False,
 ) -> Optional[_BackgroundReviewRun]:
     """Cancel the current review, return its run (None when there was none), and await its request-phase acknowledgement. Foreground priority:
     past the bounded deadline, warn and let the live turn proceed — self-improvement work must
@@ -218,7 +220,8 @@ def cancel_background_review_for_live_turn(
     session ending or being explicitly stopped while its background review is still running must
     cancel that review the same way a new live turn preempts one — the review fork is invisible to
     every other interrupt/teardown mechanism (not tracked on ``session["running"]``, not joined by
-    the run-thread wait), so this is the only thing that ever sets its ``_interrupt_requested``. Pass
+    the run-thread wait), so this is the only thing that ever sets its ``_interrupt_requested``. These
+    callers pass ``for_good``: no later turn owes the review, even one that has not let go yet. Pass
     a reason-appropriate ``message``/``tool_reason`` when the caller isn't the live-turn-preemption
     path so diagnostics describe the real cause.
 
@@ -236,6 +239,8 @@ def cancel_background_review_for_live_turn(
     with _optional_lock(agent, "_background_review_lock"):
         run = getattr(agent, "_background_review_run", None)
         legacy_agent = getattr(agent, "_background_review_agent", None)
+    if for_good and run is not None:
+        run.owed_scope = None
     review_agent = legacy_agent if run is None else run.cancel()
     # Attribute the review fork's usage to the PARENT session. Snapshot BEFORE unregister/close so counters
     # survive teardown. Placed in this finally so a fork that consumed tokens and THEN raised is still

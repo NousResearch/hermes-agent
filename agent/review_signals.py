@@ -82,11 +82,13 @@ def owe_superseded_review(agent: Any, run: Any) -> None:
     live-turn path calls this; Stop and session end cancel for good."""
     if run is None or run.owed_scope is None or run.examined:
         return
+    (session_id, memory, skills), run.owed_scope = run.owed_scope, None  # one stopped run is owed once
+    if session_id != getattr(agent, "session_id", None):
+        return  # /new, /resume: the review was about the chat the user left
     agent._superseded_reviews = getattr(agent, "_superseded_reviews", 0) + 1
     if agent._superseded_reviews > _MAX_SUPERSEDED_IN_A_ROW:
         agent._superseded_reviews = 0
         return
-    memory, skills = run.owed_scope
     if memory:
         agent._turns_since_memory = max(agent._turns_since_memory, agent._memory_nudge_interval)
     if skills:

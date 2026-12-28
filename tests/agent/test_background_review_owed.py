@@ -51,6 +51,22 @@ def test_a_review_the_next_message_stops_is_due_again_until_one_gets_through(age
     assert agent._superseded_reviews == 0 and _due(agent) == (False, False)
 
 
+def test_stop_and_a_switch_to_another_chat_end_the_debt(agent, monkeypatch):
+    """Even when the stopped review has not let go yet, so the next message still finds its run."""
+    monkeypatch.setattr("agent.background_review._BACKGROUND_REVIEW_CANCEL_TIMEOUT_SECONDS", 0.01)
+    agent.session_id = "first"
+    _spawn(agent, review_memory=True, review_skills=True).request_done.clear()
+    cancel_background_review_for_live_turn(agent, for_good=True)
+    owe_superseded_review(agent, cancel_background_review_for_live_turn(agent))
+    assert _due(agent) == (False, False)
+
+    agent._background_review_run = None
+    _spawn(agent, review_memory=True, review_skills=True)
+    agent.session_id = "second"  # /new
+    owe_superseded_review(agent, cancel_background_review_for_live_turn(agent))
+    assert _due(agent) == (False, False)
+
+
 @pytest.mark.parametrize("kwargs", [{"focus": "x"}, {"explicit": True}])
 def test_only_automatic_reviews_are_owed(agent, kwargs):
     _spawn(agent, review_memory=True, review_skills=True, **kwargs)

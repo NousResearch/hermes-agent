@@ -4574,8 +4574,14 @@ export const esOverrides = {
       revertAll: 'Revertir todo',
       revertConfirm:
         '¿Descartar los cambios en este archivo y restaurarlo al estado comprometido? Esto no se puede deshacer.',
+      revertFolderConfirm:
+        'Toda esta carpeta es nueva. ¿Eliminarla con todo su contenido? Esto no se puede deshacer.',
       revertAllConfirm:
         '¿Descartar todos los cambios y restaurar archivos al estado comprometido? Esto no se puede deshacer.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Cambios que se descartan: ${count}${newFolders > 0 ? `, incluidas carpetas nuevas con todo su contenido: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Se muestran ${shown} de ${total} cambios. «Preparar todo», «Revertir todo» y «Hacer commit» también alcanzan a los que no se muestran.`,
       staged: 'Preparados',
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',
@@ -5655,6 +5661,11 @@ export const esOverrides = {
       errorRetryScheduledCancel: 'Cancelar',
       errorStartNewSession: 'Iniciar sesión nueva',
       errorSwitchProvider: 'Cambiar proveedor',
+      errorProviderMissing: {
+        title: 'Aún no hay ningún proveedor de IA conectado',
+        body: 'Conecta uno y vuelve a enviar el mensaje.',
+        action: 'Conectar un proveedor'
+      },
       errorConnectProvider: 'Usar otro proveedor',
       errorChooseModel: 'Elegir un modelo',
       errorCompressConversation: 'Comprimir conversación',

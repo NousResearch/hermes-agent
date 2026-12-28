@@ -604,11 +604,11 @@ class _CompressionActivityHeartbeat:
                 if current in (ActivityProvenance.AGENT_COMPRESSION_TIMEOUT, ActivityProvenance.AGENT_COMPRESSION_COOLDOWN):
                     self._suppressed = True
                     return
-            touch = getattr(self._agent, "_touch_activity", None)
-            if callable(touch):
+            from agent.compaction.protocols import ActivitySink
+            if isinstance(agent := self._agent, ActivitySink):
                 if not allow_terminal_overwrite and self._should_suppress():
                     return
-                touch(
+                agent._touch_activity(
                     desc,
                     provenance=ActivityProvenance.AGENT_COMPRESSION,
                     force_persist=force_persist,
@@ -618,13 +618,13 @@ class _CompressionActivityHeartbeat:
     def _emit_progress_status(self) -> None:
         if not self._emit_client_status:
             return
-        emit = getattr(self._agent, "_emit_status", None)
-        if not callable(emit):
+        from agent.compaction.protocols import StatusSink
+        if not isinstance(agent := self._agent, StatusSink):
             return
         from agent.context_engine import CompactionProgressText
 
         try:
-            emit(CompactionProgressText(
+            agent._emit_status(CompactionProgressText(
                 f"🗜️ {COMPACTION_STATUS_MARKER} — still summarizing earlier conversation so I can continue..."
             ))
         except Exception:

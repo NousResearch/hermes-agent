@@ -63,6 +63,7 @@ import { singleFlightSessionResume } from '../../session/hooks/use-prompt-action
 import { markSessionRecentlyInterrupted, withSessionNotFoundResume } from '../../session/hooks/use-prompt-actions/utils'
 import type { useSessionActions } from '../../session/hooks/use-session-actions'
 import {
+  attachedTurnStartedAt,
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
@@ -909,11 +910,6 @@ export function useSessionTileDelegate({
               running,
               stateStreamId: state.streamId
             })
-            const resumedTurnStartedAt =
-              typeof resumed.turn_started_at === 'number' && resumed.turn_started_at > 0
-                ? resumed.turn_started_at * 1000
-                : null
-
             return {
               // The deferred build reports the session's own effort later (#79807).
               ...markReasoningEffortPending(state),
@@ -922,7 +918,7 @@ export function useSessionTileDelegate({
               awaitingResponse: running && !resumed.inflight?.assistant,
               busy: running,
               turnLive: running,
-              turnStartedAt: running ? (resumedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+              turnStartedAt: running ? attachedTurnStartedAt(resumed, state) : null,
               ...(running ? {} : { streamId: null }),
               messages: running ? rearmRunningToolTail(messages) : messages
             }

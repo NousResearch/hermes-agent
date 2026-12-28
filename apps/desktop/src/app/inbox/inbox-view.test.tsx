@@ -21,6 +21,7 @@ vi.mock('@/store/gateway', async importActual => ({
 
 afterEach(() => {
   cleanup()
+  window.localStorage.removeItem('hermes.desktop.global.inboxSort.v1')
   providePortalPresentation(atom(false))
   $shellChoice.set(null)
   $inboxItems.set([])
@@ -46,6 +47,36 @@ async function renderInbox(redesign: boolean) {
   )
   await act(async () => {})
 }
+
+it('groups unread oldest first, switches direction and restores the choice across shells', async () => {
+  // Radix scrolls the active option into view, which jsdom does not implement.
+  HTMLElement.prototype.scrollIntoView ??= vi.fn()
+  const items = [4, 3, 2, 1].map(n => ({
+    delivered_at: 1_800_000_000 + n,
+    job_id: String(n),
+    job_name: `Job ${n}`,
+    preview: '',
+    running: false,
+    session_id: `run-${n}`,
+    unread: n % 2 === 0
+  }))
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({ items, unread_count: 2 })
+  const order = () => screen.getAllByText(/^Job /).map(node => node.textContent)
+  const choose = async (name: string) => {
+    fireEvent.click(screen.getByRole('combobox', { name: 'Sort inbox' }))
+    fireEvent.click(await screen.findByRole('option', { name }))
+  }
+  await renderInbox(true)
+  expect(order()).toEqual(['Job 2', 'Job 4', 'Job 1', 'Job 3'])
+  await choose('Oldest first')
+  expect(order()).toEqual(['Job 1', 'Job 2', 'Job 3', 'Job 4'])
+  cleanup()
+  await renderInbox(false)
+  expect(order()).toEqual(['Job 1', 'Job 2', 'Job 3', 'Job 4'])
+  await choose('Newest first')
+  expect(order()).toEqual(['Job 4', 'Job 3', 'Job 2', 'Job 1'])
+  expect($inboxItems.get().map(item => item.session_id)).toEqual(items.map(item => item.session_id))
+})
 
 it('says which routine results land here and where to check the rest', async () => {
   await renderInbox(true)

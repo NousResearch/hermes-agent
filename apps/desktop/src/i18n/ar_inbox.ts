@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const arInbox: InboxCopy = {
   title: 'صندوق الوارد',
+  sortLabel: 'ترتيب الوارد',
+  unreadOldest: 'غير المقروءة أولاً · من الأقدم',
+  oldest: 'الأقدم أولاً',
+  newest: 'الأحدث أولاً',
   unreadCount: (count: number) => `${count} غير مقروءة`,
   loading: 'جارٍ تحميل صندوق الوارد…',
   loadFailed: 'تعذّر تحميل صندوق الوارد',

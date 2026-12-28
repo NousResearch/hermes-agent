@@ -74,3 +74,13 @@ def test_configure_judges_plugin_rows_by_what_the_editor_displayed(tmp_path, mon
     resolved = _ts._get_platform_tools(saved, "cli", include_default_mcp_servers=False)
     assert result["applied"]["toolsets"] is True
     assert ("homeassistant" in resolved) is (not displayed_plugin)
+
+    if not displayed_plugin:
+        # Reopened, the row reads as on, so the next unrelated edit does not record an opt-out.
+        rows = server._methods["profiles.describe"](1, {"name": "bot"})["result"]["toolsets"]
+        assert {r["name"]: r["enabled"] for r in rows}["homeassistant"] is True
+        server._methods["profiles.configure"](1, {
+            "name": "bot", "enabled_toolsets": [r["name"] for r in rows if r["enabled"]] + ["file"],
+            "offered_toolsets": [r["name"] for r in rows]})
+        saved = yaml.safe_load((profile / "config.yaml").read_text(encoding="utf-8"))
+        assert "homeassistant" in _ts._get_platform_tools(saved, "cli", include_default_mcp_servers=False)

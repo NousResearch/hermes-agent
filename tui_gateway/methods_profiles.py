@@ -517,7 +517,9 @@ def _describe_toolsets(cfg):
     default_off = _try(lambda: _lazy("hermes_cli.tools_config", "_DEFAULT_OFF_TOOLSETS"), set())
     toolsets_out = []
     for ts_name, ts_label, ts_desc in _get_effective_configurable_toolsets():
-        enabled = ts_name in (pinned_set if pinned_set is not None else platform_enabled)
+        # What the runtime runs, not only what the pin lists: a default-on plugin toolset the pin never
+        # offered is on, and showing it unticked would turn the next save into an opt-out.
+        enabled = ts_name in platform_enabled or ts_name in (pinned_set or ())
         # Default-off integrations are noise unless already enabled.
         if not _toolset_allowed_for_platform(ts_name, "cli") or (ts_name in default_off and not enabled):
             continue

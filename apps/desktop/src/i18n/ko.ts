@@ -7438,6 +7438,11 @@ export const koOverrides = {
         title: '무료 모델은 이 채팅을 읽을 수 없습니다',
         body: '이 채팅에는 연결된 앱의 결과가 들어 있고, 무료 모델은 데이터를 학습에 사용할 수 있습니다. 업그레이드해서 학습에 사용하지 않는 모델을 쓰거나, 해당 결과 없이 새 채팅을 시작하세요.'
       },
+      errorProviderMissing: {
+        title: '아직 연결된 AI 공급자가 없습니다',
+        body: '공급자를 연결한 뒤 메시지를 다시 보내세요.',
+        action: '공급자 연결'
+      },
       errorConnectProvider: '다른 공급자 사용',
       pinPrompts: '프롬프트 고정',
       unpinPrompts: '프롬프트 고정 해제',

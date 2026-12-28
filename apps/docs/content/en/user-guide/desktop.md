@@ -344,6 +344,8 @@ Changing any of these values invalidates only that agent's disk-discovery cache 
 
 With **Group by → Projects**, each project row previews its three most recent sessions. A project with more ends in a **Show all N sessions** row that expands the rest in place; the sidebar menu's **Show all sessions** toggle removes the preview cap for every project at once.
 
+In Advanced mode, a new chat's composer carries a **project tab** on its top-left edge. It shows the project and folder the chat will start in. Open it to search your projects, create one (name and folder), open a folder (which joins the project that already holds it, or makes a new one named after it), or choose **No project**. The list, and the folders you browse, are those of the machine and agent the chat is for. Choosing keeps the message you were writing. The tab leaves with the first message: it never moves a chat that has started. It sets where the agent starts working, not what it may reach. Use approvals or a sandboxed terminal backend for that.
+
 To reorder projects, drag a project row onto another, or use **Move up** / **Move down** in the project's menu. The order is saved per agent.
 
 #### Choosing a model

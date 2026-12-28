@@ -116,6 +116,7 @@ import { ClassicComposerBody } from './portal/classic-composer-body'
 import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
 import { PortalComposerHost } from './portal/portal-composer-host'
+import { PortalProjectTab } from './portal/portal-project-tab'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
@@ -1733,6 +1734,9 @@ export const ChatBar = memo(function ChatBar({
             />
           </SessionStatusDrawer>
           <ComposerReplyBar sessionKey={replySessionKey} />
+          {surfaceMode.portal && !guidedChat && (
+            <PortalProjectTab busy={busy} disabled={composerControlsDisabled} loading={Boolean(sessionLoading)} />
+          )}
           <ComposerPrimitive.Root
             className={cn(
               'group/composer relative w-full overflow-visible rounded-2xl',

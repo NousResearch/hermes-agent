@@ -42,6 +42,7 @@ def session(tmp_path, monkeypatch):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1", model="test/model",
                         quiet_mode=True, persistence=db, session_id="sid", skip_context_files=True, skip_memory=True)
     agent.client, agent.tool_delay, agent.save_trajectories = MagicMock(), 0, False
+    agent._skill_nudge_interval = 0  # only the main model is faked: a review would dial out and outlive the test
     assert agent.compression_in_place is True
     yield db, agent
     db.close()

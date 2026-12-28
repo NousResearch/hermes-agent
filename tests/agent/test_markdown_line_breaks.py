@@ -53,6 +53,11 @@ def test_chat_platform_tables_break_cells(render):
     assert lines.index("Fix bug") + 1 == lines.index("Ship")
 
 
+@pytest.mark.parametrize("render", [_discord, _slack, _signal])
+def test_chat_platform_table_headers_do_not_print_the_tag(render):
+    assert "Next step" in render("| Name | Next<br>step |\n|---|---|\n| Ann | Ship |")
+
+
 def test_table_too_wide_for_the_terminal_keeps_its_breaks():
     from agent.markdown_tables import mark_line_breaks, realign_markdown_tables
     shown = realign_markdown_tables(mark_line_breaks(TABLE), 20).splitlines()

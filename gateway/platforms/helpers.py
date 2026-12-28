@@ -642,7 +642,8 @@ def _render_table_block(table_block: list[str]) -> str:
     """Render a GFM table as bold-heading + bullet groups (same alignment logic as Telegram's
     renderer: without a row-label column the full row is data and the heading bullet is skipped)."""
     from agent.markdown_tables import split_cell_lines
-    headers = split_markdown_table_row(table_block[0]) if len(table_block) >= 3 else []
+    headers = ([" ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(table_block[0])]
+               if len(table_block) >= 3 else [])
     if len(headers) < 2:
         return "\n".join(table_block)
     has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1

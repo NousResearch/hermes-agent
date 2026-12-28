@@ -103,7 +103,9 @@ function inTargetPlace(tile: SessionTile, folder: string, target: DraftTabTarget
     return inNewChatProject(folder, ownerProfile)
   }
 
-  return folderKey(folder) === folderKey(target.cwd === undefined ? resolveNewSessionCwd(ownerProfile) : (target.cwd ?? ''))
+  return (
+    folderKey(folder) === folderKey(target.cwd === undefined ? resolveNewSessionCwd(ownerProfile) : (target.cwd ?? ''))
+  )
 }
 
 /**

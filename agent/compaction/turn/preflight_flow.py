@@ -211,7 +211,7 @@ class TurnCompactionGuard:
     def admits_skip(self, agent: Any, request_tokens: Any) -> bool:
         """Whether this request may be sent without the elective compaction it would otherwise get:
         only while paused AND the request plus its output reserve fits the model window."""
-        from agent.compaction.conversation_compression_deadline import request_fits_with_output_reserve
+        from agent.compaction.persistence.locks import request_fits_with_output_reserve
         return self.paused and request_fits_with_output_reserve(agent, request_tokens)
 
     def note_compaction(self, agent: Any, *, elective: bool, committed: bool = True) -> None:
@@ -947,7 +947,7 @@ def run_preflight_compression(
     closed while still over the window (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
     pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.compaction._feasibility import ensure_compression_feasibility_checked
-    from agent.compaction.conversation_compression_deadline import request_fits_with_output_reserve
+    from agent.compaction.persistence.locks import request_fits_with_output_reserve
     from agent.context_engine import automatic_compaction_status_message
     from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
     from agent.compaction.prepared_compaction import defer_for_running_prepared
@@ -1536,7 +1536,7 @@ def _proactive_tool_result_prune(
     from agent.compaction.summary import accepts_keyword_argument
     from agent.conversation_compression import _reset_read_dedup_caches
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.compaction.conversation_compression_checkpoint import (
+        from agent.compaction.persistence.store import (
             _prune_would_have_run, _record_checkpoint_gate_suppression,
         )
 

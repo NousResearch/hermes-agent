@@ -1475,6 +1475,9 @@ class Searcher:
         if permission_only and not all_files:
             return SearchResult(files=[], total_count=0,
                                 warning=f"{warning} {_PERMISSION_SEARCH_HINT}", **skip)
+        if not all_files and not warning and not limit_reason and name_filter.startswith("--type-add"):
+            # A bare zero reads as "no such file", and a file looked up by its exact name may be an ignored one.
+            warning = "No match among the files searched. A file excluded by .gitignore or another ignore rule may still exist."
         return SearchResult(
             files=all_files[offset:offset + limit], total_count=len(all_files),
             truncated=len(all_files) > offset + limit or bool(limit_reason),

@@ -495,6 +495,34 @@ def _looks_like_corrupt_image_rejection(error_body: str) -> bool:
     return any(phrase in body for phrase in _IMAGE_CORRUPT_PHRASES)
 
 
+# Servers whose chat API accepts images but ONLY on user-role messages (pennyroyal/sglang's Rust
+# server; vLLM's tool-message image gap). Distinct from _IMAGE_REJECTION_PHRASES: those models
+# can't see images anywhere and get the blunt per-model strip; these keep full vision — the send
+# path relocates surviving tool-result images into a synthetic user message instead
+# (agent.context_compressor.relocate_tool_images_for_role_strict_provider).
+_IMAGE_ROLE_PHRASES = (
+    "images are only supported in user messages",
+    "images are only allowed in user messages",
+    "image content is only supported in user messages",
+)
+
+_IMAGE_ROLE_STRICT: set[tuple[str, str]] = set()  # provider+model keys, per process lifetime
+
+
+def _looks_like_image_role_rejection(error_body: str) -> bool:
+    """True when the server accepts images but rejects them outside user messages."""
+    body = str(error_body or "").lower()
+    return any(phrase in body for phrase in _IMAGE_ROLE_PHRASES)
+
+
+def note_image_role_rejection(model_key: str) -> None:
+    _IMAGE_ROLE_STRICT.add(model_key)
+
+
+def image_role_strict(model_key: str) -> bool:
+    return model_key in _IMAGE_ROLE_STRICT
+
+
 # Internal tool-call markup emitted in the agent's raw output stream. A closed block is replaced
 # wherever it sits (never spanning another open tag, so an earlier inline mention keeps its prose);
 # a block left unclosed by truncation (stored reply previews are capped, so a block can be cut
@@ -542,6 +570,9 @@ __all__ = [
     "apply_reasoning_content_policy",
     "close_interrupted_tool_sequence",
     "coerce_tool_name",
+    "image_role_strict",
+    "note_image_role_rejection",
+    "_looks_like_image_role_rejection",
     "deterministic_call_id",
     "matches_reasoning_echo_family",
     "needs_reasoning_echo",

@@ -158,6 +158,9 @@ def build_request_payload(
         )
     )
     # A model that rejected image content gets text only; history keeps the images.
+    from agent.context_compressor import relocate_tool_images_for_role_strict_provider
+    from agent.vision_message_prep import _provider_model_key as _pmk
+    relocate_tool_images_for_role_strict_provider(api_messages, _pmk(agent))
     strip_images_for_rejecting_model(agent, api_messages)
     observe_request_tools(agent, tools_for_api)
     one_shot_cap = agent._ephemeral_max_output_tokens is not None  # the build consumes it

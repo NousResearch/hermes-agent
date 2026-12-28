@@ -153,6 +153,12 @@ def assemble_api_request(
     from agent.image_eviction_policy import outbound_retired_image_ids
 
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
+    # Role-strict servers (images legal only in user messages): lift surviving tool images
+    # into a following user message instead of blinding the model. No-op unless recorded.
+    from agent.context_compressor import relocate_tool_images_for_role_strict_provider
+    from agent.message_sanitization import _provider_model_key
+
+    relocate_tool_images_for_role_strict_provider(api_messages, _provider_model_key(agent))
 
     # One-time repeated-heal notice goes out via the status/warning callback, NEVER
     # appended to messages: the cached prompt prefix stays byte-identical.

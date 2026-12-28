@@ -513,6 +513,18 @@ def test_text_alias_cannot_overwrite_a_score(tmp_path, monkeypatch):
     assert score.read_bytes() == raw
 
 
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_bomless_mid_table_is_described_as_read_only(tmp_path, encoding):
+    table = tmp_path / "cities.mid"
+    raw = '"Paris",1\n'.encode(encoding)
+    table.write_bytes(raw)
+    page = json.loads(read_file_tool(str(table)))
+    assert "Paris" in page["content"]
+    assert "read-only" in page["hint"]
+    assert "error" in json.loads(write_file_tool(str(table), "replacement"))
+    assert table.read_bytes() == raw
+
+
 @pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])
 def test_attribute_table_preserves_encoding_on_patch(tmp_path, monkeypatch, encoding):
     monkeypatch.setenv("TERMINAL_ENV", "local")

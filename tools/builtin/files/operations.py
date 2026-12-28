@@ -1040,7 +1040,9 @@ class ShellFileOperations(FileOperations):
             return None
         end_line = offset + limit - 1
         truncated = total_lines > end_line
-        if not self._keeps_utf16:
+        if path.lower().endswith(".mid") and not (self._keeps_utf16 and has_bom):
+            edits = "This UTF-16 .mid file is read-only here. Use an encoding-aware editor to preserve its bytes."
+        elif not self._keeps_utf16:
             edits = "On this backend patch cannot edit it and write_file would re-encode it as UTF-8."
         elif has_bom:
             edits = "Text edits via patch/write_file keep the file UTF-16 with its byte-order mark."

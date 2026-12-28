@@ -301,6 +301,13 @@
     "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
   },
   {
+    "name": "a stopped attack leaves the spare release for a later track",
+    "format": 1,
+    "division": 480,
+    "tracks": [[{"hex": "00 90 3c 64 81 70 b0 78 00 8d 10 ff 2f 00"}], [{"hex": "83 60 90 3c 64 8b 20 ff 2f 00"}], [{"hex": "85 50 80 3c 40 89 30 ff 2f 00"}]],
+    "notes": [{"start": 0, "end": 0.25}, {"start": 0.5, "end": 0.75}]
+  },
+  {
     "name": "spare release before a third attack cannot shorten it",
     "format": 1,
     "division": 480,

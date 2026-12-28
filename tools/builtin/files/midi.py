@@ -435,11 +435,19 @@ class _ChannelReleases:
             if not note.unclosed:
                 continue
             releases = self.events.get((note.destination, note.pitch))
-            while releases and releases[-1] <= (note.start_tick, note.track):
+            onset = (note.start_tick, note.offset)
+            while releases and releases[-1] <= onset:
                 releases.pop()
-            if releases:
-                note.end_tick, _ = releases.pop()
-                note.unclosed = False
+            if not releases:
+                continue
+            # A channel stop frees the next note-off for an attack on another track.
+            stops = self.stops.get((0, note.destination), [])
+            index = bisect_right(stops, onset)
+            if index < len(stops) and stops[index] < releases[-1]:
+                note.end_tick, note.off_offset = stops[index]
+            else:
+                note.end_tick, note.off_offset = releases.pop()
+            note.unclosed = False
 
 
 @dataclass
@@ -591,7 +599,7 @@ class _TrackReader:
                     del self.active[key]
             elif self.midi.fmt == 1:
                 if self.releases.count < _MAX_NOTES_STORED:
-                    self.releases.events.setdefault(key, []).append((tick, self.summary.index))
+                    self.releases.events.setdefault(key, []).append((tick, offset))
                     self.releases.count += 1
                 else:
                     self.warn_once("cross-track note release limit reached")

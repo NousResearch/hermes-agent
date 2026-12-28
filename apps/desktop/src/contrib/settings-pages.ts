@@ -53,6 +53,8 @@ export interface PluginSettingsPage {
   icon?: string
   /** Ascending; ties sort alphabetically by title. */
   order?: number
+  /** Replace this package's generated Agent settings form with the landing page. */
+  hideAgentSettings?: boolean
   /** The page's landing content. */
   render: () => ReactNode
   /** Sub-pages listed beneath the entry when it is selected. */
@@ -84,6 +86,8 @@ export interface PluginSettingsEntry extends PluginSettingsNode {
   order: number
   /** Registering desktop plugin id, when contributed by one. */
   pluginId?: string
+  /** Keep agent deep links working when the desktop page supplies the form. */
+  replacesAgentKey?: string
   children: PluginSettingsNode[]
 }
 
@@ -138,7 +142,7 @@ export function pluginSettingsNavId(entry: PluginSettingsEntry, child?: PluginSe
 export function settingsPageContribution(page: PluginSettingsPage): Omit<Contribution, 'source'> {
   return {
     area: SETTINGS_PLUGINS_AREA,
-    data: { children: page.children ?? [], icon: page.icon },
+    data: { children: page.children ?? [], hideAgentSettings: page.hideAgentSettings === true, icon: page.icon },
     id: page.id,
     order: page.order,
     render: page.render,
@@ -196,6 +200,7 @@ export function pluginSettingsEntries({
   rows
 }: PluginSettingsEntriesInput): PluginSettingsEntry[] {
   const entries: PluginSettingsEntry[] = []
+  const customForms = new Set<PluginSettingsEntry>()
 
   for (const contribution of contributions) {
     if (!nonEmpty(contribution.title) || typeof contribution.render !== 'function') {
@@ -204,7 +209,7 @@ export function pluginSettingsEntries({
 
     const icon = isRecord(contribution.data) && nonEmpty(contribution.data.icon) ? contribution.data.icon : undefined
 
-    entries.push({
+    const entry: PluginSettingsEntry = {
       children: subpagesOf(contribution.data),
       icon,
       id: contribution.id,
@@ -215,7 +220,12 @@ export function pluginSettingsEntries({
       render: contribution.render,
       title: contribution.title,
       uid: `desktop:${contribution.id}`
-    })
+    }
+
+    entries.push(entry)
+    if (isRecord(contribution.data) && contribution.data.hideAgentSettings === true) {
+      customForms.add(entry)
+    }
   }
 
   for (const row of rows) {
@@ -234,6 +244,13 @@ export function pluginSettingsEntries({
     })
 
     if (owner) {
+      // An arbitrary plugin id can match a different package. Only let the
+      // package that supplied the form suppress the generated settings.
+      if (customForms.has(owner) && owner.pluginId && packageOf?.(owner.pluginId) === row.name) {
+        owner.replacesAgentKey = row.key
+        continue
+      }
+
       if (!owner.children.some(child => child.agentKey)) {
         owner.children.push({ agentKey: row.key, id: row.key, title: configTitle })
       }
@@ -276,6 +293,10 @@ export function resolvePluginSettingsTarget(
     }
 
     for (const entry of entries) {
+      if (entry.replacesAgentKey === route.agent) {
+        return { entry }
+      }
+
       const child = entry.kind === 'desktop' ? entry.children.find(node => node.agentKey === route.agent) : undefined
 
       if (child) {

@@ -298,7 +298,7 @@ Import the area constants from the SDK; each area has its own `data` payload.
 | Kanban card badges | `KANBAN_CARD_AREAS.badges` | `data: KanbanCardBadgeContribution` — short text labels per card, painted by the board |
 | Appearance settings | `APPEARANCE_AREAS.extra` | `render` — controls appended to Settings → Appearance |
 | Tool media | `TOOL_MEDIA_RENDERER_AREA` (`'transcript.toolMedia'`) | `data: { tools, render }` — draw the `MEDIA:` files your package's own tools produced ([Tool media renderers](#tool-media-renderers)) |
-| Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children? })` — your own entry (with sub-pages) under Settings → Plugins |
+| Plugin settings page | `SETTINGS_PLUGINS_AREA` (`'settings.plugins'`) | Use `ctx.registerSettingsPage({ id, title, render, icon?, order?, children?, hideAgentSettings? })` — your own entry (with sub-pages) under Settings → Plugins |
 
 ### Panes
 
@@ -1185,7 +1185,7 @@ ctx.registerSettingsPage?.({
   core Settings. Each page renders inside its own error boundary.
 - `registerSettingsPage` is new; the `?.` keeps the plugin loading on older
   hosts. On those hosts, `ctx.register({ area: SETTINGS_PLUGINS_AREA, id, title,
-  render, data: { icon, children } })` is the same thing spelled out.
+  render, data: { icon, children, hideAgentSettings } })` is the same thing spelled out.
 - Deep link: `host.navigate(pluginSettingsHref('<your-plugin-id>', 'units'))`
   (`/settings?tab=plugins&plugin=<id>&ppage=<sub-page>`). Sub-page ids are
   yours: none is reserved.
@@ -1197,6 +1197,11 @@ ctx.registerSettingsPage?.({
   selected. In a unified package (agent half plus `desktop/plugin.js`), when
   the desktop half also registers a page, the schema form shows up as that
   entry's **Agent settings** sub-page, so the package has one entry.
+  If your landing page already edits the entire schema, pass
+  `hideAgentSettings: true` to `ctx.registerSettingsPage`. The agent gear
+  and existing agent links then open your landing page. Your own sub-pages
+  stay available. This requires a matching desktop package and agent name.
+  Omitting the option keeps the generated form.
 
 `src/plugins/hello-runtime/plugin.runtime.js` is a complete runtime example: one
 page and two sub-pages, backed by `ctx.storage`.

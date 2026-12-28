@@ -68,9 +68,10 @@ def number_required_approvals(session_key: str) -> list[tuple[int, dict]]:
 
 
 def names_listed_approval(session_key: str, numbers: list[int]) -> bool:
-    """One of *numbers* is a waiting approval's, from a list the person was shown."""
+    """A list shown in this session gave out one of *numbers*, whether or not its command still waits: the
+    list is still on screen, so the number must not come to mean a job either."""
     with _lock:
-        return any(e.typed_number in numbers for e in _gateway_queues.get(session_key, []))
+        return any(1 <= number <= _numbers_given.get(session_key, 0) for number in numbers)
 
 
 def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: bool,

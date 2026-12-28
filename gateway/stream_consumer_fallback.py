@@ -62,18 +62,14 @@ class StreamFallbackMixin:
             if result.success:
                 if _edit_skipped(result):
                     break
-                if result.message_id:
-                    self._message_id = str(result.message_id)
-                    self._track_preview_ids_from_result(result)
-                    self._already_sent = True
-                    self._last_sent_text = text
-                    self._notify_new_message()
-                    return str(result.message_id)
-                self._ceiling_note_unknown()
+                # A sealed head needs no edit handle. An adapter can acknowledge
+                # delivery without returning an id to thread the next chunk on.
+                self._message_id = str(result.message_id) if result.message_id else "__no_edit__"
+                self._track_preview_ids_from_result(result)
                 self._already_sent = True
                 self._last_sent_text = text
                 self._notify_new_message()
-                return "__no_edit__"
+                return self._message_id
             raw = getattr(result, "raw_response", None)
             if isinstance(raw, dict) and raw.get("partial_overflow"):
                 break

@@ -333,9 +333,11 @@ The band's trailing Agent settings steps `--portal-band-trail-inset` in from the
 over the developer rail that inset is 0 where the band runs to the window's end (macOS, the
 browser), so the button stands on the rail's column, and it stays beside native caption buttons.
 The band carries the leading cluster past the rail (Back and Forward through the window's own router
-history on every screen, `app/shell/history-position.ts`; a page with nothing behind it closes to the
-chat), the open session's title pill with "+" at the stage's leading edge, and the panel toggles at
-the end. Pages cover the chat, they do not replace it (`contrib/route-cover.tsx`): a route overlay or
+history, `app/shell/history-position.ts`), the open session's title pill with "+" at the stage's
+leading edge, and the panel toggles at the end. Settings has its own Back rule: detail pages return
+to Settings home. Home is a top-level destination with no Back button or Back action; use the rail
+to switch sections. Other pages with nothing behind them return to chat.
+Pages cover the chat, they do not replace it (`contrib/route-cover.tsx`): a route overlay or
 workspace page paints over a chat that stays mounted, skipped by style, layout and paint
 (`content-visibility: hidden`), inert and aria-hidden, so returning to Chats is a flip with its
 scroll, draft and focus intact. Toasts of every kind stack at the stage's end corner, resting on a
@@ -388,6 +390,10 @@ width, so it returns at the width it had; a drag that stops short rests at the m
 menu's Minimize folds it the same way rather than leaving a restore rail, so both gestures end in one
 state with the same ways back. Classic defines no fold width, so its sash never folds and its
 Minimize keeps the rail.
+
+In a split chat layout, select a pane before choosing a chat in the sidebar. The chat opens in
+that pane; choosing an already-open chat focuses its tab instead. Close pane merges its tabs
+into another pane without deleting conversations. The last chat pane stays open.
 
 Below New chat the sidebar follows the same panel (Centre 16292:15509): sections under sentence-case
 mono captions with the disclosure chevron right after the label (Agents keeps its brand count badge at
@@ -874,6 +880,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-text-secondary` | `color-mix(in srgb, var(--ui-base) 70%, transparent)` | `color-mix(in srgb, var(--ui-base) 80%, transparent)` |  |
 | `--portal-text-tertiary` | `color-mix(in srgb, var(--ui-base) 64%, transparent)` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` |  |
 | `--portal-text-quaternary` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | `color-mix(in srgb, var(--ui-base) 64%, transparent)` |  |
+| `--portal-tray-unread-icon` | `var(--portal-raw-violet-ink-dark)` | `var(--portal-raw-violet)` | Notifications tray badges (HADESK-1076): unread is violet ink on a violet tile, read is neutral ink on a neutral tile. Both pairs clear 4.5:1 against the card in each mode. |
+| `--portal-tray-unread-bg` | `color-mix(in srgb, var(--portal-raw-violet) 26%, transparent)` | `color-mix(in srgb, var(--portal-raw-violet) 12%, transparent)` |  |
+| `--portal-tray-read-icon` | `var(--portal-text-tertiary)` | ″ |  |
+| `--portal-tray-read-bg` | `color-mix(in srgb, var(--ui-base) 8%, transparent)` | `color-mix(in srgb, var(--ui-base) 6%, transparent)` |  |
 | `--portal-breadcrumb-ink` | `color-mix(in srgb, var(--ui-base) 60%, transparent)` | ″ | A page's breadcrumb trail (HADESK-387): 60% ink at rest, its parent steps 90% ink and underlined under the pointer, the current page plain text at the trail's own ink. |
 | `--portal-breadcrumb-link-ink` | `color-mix(in srgb, var(--ui-base) 90%, transparent)` | ″ |  |
 | `--portal-page-description-ink` | `color-mix(in srgb, var(--ui-base) 72%, transparent)` | ″ | The one-line description under a page's H1 (HADESK-387): 72% ink, the same on every page. |
@@ -1030,6 +1040,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-type-ui-size` | `0.875rem` | ″ | Nav row, sidebar row, menu item, description. Figma draws 13px (1036:7410); the designer asked for 14 after seeing it in the app (2026-11-13). |
 | `--portal-type-meta-size` | `0.75rem` | ″ | Timestamps, row meta, the composer's model row (906:19738). |
 | `--portal-type-micro-size` | `0.75rem` | ″ | Nav counts, tags, the "You" label (1036:7434). |
+| `--portal-type-tray-title-size` | `1.75rem` | ″ | The notifications tray's title and card title (HADESK-1076): Oswald Regular 28/32 over Mona Sans 16/22. The rest of the tray rides the 14px body and 12px meta steps. |
+| `--portal-type-tray-card-title-size` | `1rem` | ″ |  |
 | `--portal-type-keycap-size` | `0.6875rem` | ″ | Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. |
 | `--portal-type-composer-size` | `0.9375rem` | ″ | The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the queued line and the sub-row's pills ride the prototype's 13. |
 | `--portal-type-composer-line` | `1.375rem` | ″ |  |
@@ -1108,6 +1120,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-composer-inset` | `1.25rem` | ″ | `(max-width: 639.98px)`: `var(--portal-space-compact)`. |
 | `--portal-column-landing` | `40rem` | ″ | The 640 column: the landing's composer before the first message (16292:14822), and what stands on the stage in its place (the splashes, the held exchange, the offers over the composer). |
 | `--portal-tool-panel-width` | `23.75rem` | ″ | The developer tool panel's default width (Files, Terminal, Review and Browser share one width, redesign/developer-tool-panel.ts): room for an 80-column terminal beside the conversation. |
+| `--developer-tool-panel-collapse-width` | `calc(17.5rem - 4.5rem)` | ″ | Dragging the panel's sash this far under its minimum (the Overview tab's 17.5rem floor) folds the panel away — the right side's mirror of --sessions-pane-collapse-width — as the ⌘\ toggle does; a drag that stops short rests at the minimum. Classic has no such width, so its sash never folds. |
 | `--page-content-inset` | `1.5rem` | ″ | The least a page's column keeps clear of its stage's sides, when the stage is narrower than the column. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
@@ -1161,6 +1174,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
+| `--portal-radius-tray-count` | `6px` | ″ | The tray's own steps (HADESK-1076): the unread count's 6px rounded rectangle and the 8px card badge tile. The notice card itself takes the 10px sheet-card step. |
+| `--portal-radius-tray-badge` | `8px` | ″ |  |
+| `--portal-radius-tray-qr` | `8px` | ″ | The mobile app card's QR tile: the tray's one white square. |
 | `--portal-radius-chip` | `2px` | ″ | Chips, counts, segments, tags (877:4186). |
 | `--portal-radius-control` | `3px` | ″ | Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). |
 | `--portal-radius-card` | `4px` | ″ | Cards, tables, banners, menus (1036:7576, 878:6044). |
@@ -1170,6 +1186,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |
 | `--portal-radius-composer` | `0.75rem` | ″ | The redesigned composer's one rounded rectangle (HADESK-378). |
+| `--portal-radius-connector-card` | `1rem` | ″ | Chat in-transcript connector and catalog-install cards (HADESK-1188): the quiet 16px surface the card's rows sit on; the rows carry the dividers, not the card. |
 | `--portal-radius-composer-control` | `0.625rem` | ″ | The composer's 36px icon buttons — plus, mic, ×, ■, Mute, … (HADESK-378, Yuna's 10px). |
 | `--portal-radius-frame` | `15px` | ″ | The workspace frame: the one card the chat sidebar and the stage (or a page's nav and body) sit in, inset from the window (Content 16292:14463). Global Settings' cards round the same (Card 16292:16456). |
 | `--portal-radius-settings-card` | `var(--portal-radius-frame)` | ″ |  |
@@ -1196,9 +1213,10 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-motion-tab` | `150ms` | ″ |  |
 | `--portal-motion-base` | `180ms` | ″ |  |
 | `--portal-motion-slow` | `240ms` | ″ |  |
+| `--portal-motion-tray-wing` | `600ms` | ″ | The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). |
 | `--portal-motion-spin` | `1.2s` | ″ |  |
 | `--portal-motion-orbit` | `2.2s` | ″ |  |
-| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 when a period changes. |
+| `--portal-ease-indicator-spin` | `steps(29)` | ″ | The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the 2.2s orbit) instead of on every display frame. At 11px a step moves the arc under a pixel, so it still reads as a smooth turn, while a 144Hz screen renders the glyph 24 times a second, not 144 (HADESK-759). Keep each count at its period × 24 and aligned with portal-status-glyph.tsx. |
 | `--portal-ease-indicator-orbit` | `steps(53)` | ″ |  |
 | `--portal-motion-type-erase-step` | `14ms` | ″ |  |
 | `--portal-motion-type-out` | `70ms` | ″ |  |
@@ -1224,6 +1242,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
+| `--portal-layer-tray-veil` | `2` | ″ | The notifications tray's scroll veil, over the list but under its pinned header (HADESK-1076). |
+| `--portal-layer-frame-corners` | `2` | ″ | Layout-tree corner-spandrel masks: over layout-cover's z-index: 1 top highlight without clipping. |
 | `--portal-layer-dock` | `5` | ″ | The docked composer's own top layer (its spectrum edge over the card). |
 | `--portal-layer-stage-overlay` | `20` | ″ | What floats over the transcript inside the stage (the conversation header row). |
 | `--portal-layer-sheet-scrim` | `44` | ″ | Sheets below wide (the chat sidebar, a page panel) and their scrim: over the stage and the band, under menus and popovers (z-50), so a row's menu opens over its sheet. The rail joins a compact sheet from outside the page layer, so it alone sits just over route pages and z-50 surfaces. |
@@ -1482,7 +1502,10 @@ One routine on the stage: the breadcrumb (Routines › agent) at the page top li
 the H1 with its status chip, and three actions, each with a tooltip on hover and keyboard focus: Run now
 (Run routine while paused; Stop while a run is live), a Pause / Resume icon button and an Edit pencil.
 Under it, while the last run went wrong, a danger-tint banner names which run ("Yesterday's run
-failed"), its chip, the reason as one plain sentence (the backend's text behind Details) and Retry. One
+failed"), its chip, the reason as one plain sentence (the backend's text behind Details), Dismiss and Retry.
+Dismiss (also the × on a failed row under NEEDS ATTENTION) hides that one run's alert wherever the app counts
+it; it is kept by machine, agent, routine and run (`routine-dismissal.ts`), never sent to the backend, and the
+next failed run shows again. An overdue routine has no Dismiss: that is a live condition, not a run. One
 card holds the instruction (mono, folding past eight lines) beside Frequency, Last ran, Next run and Send
 results to, read in the app's own moment words; one column on compact. Run history is When · Duration ·
 Outcome; outcome chips only where the backend recorded one (never a guessed success); each row's View
@@ -1565,8 +1588,9 @@ The desktop updater's dialog (`updates-overlay.tsx`, shared with classic) takes 
 language in the redesign only while it pitches or installs an update (E2 18677:29477, E3
 18677:29591, `updates-portal-views.tsx`): the column's width, the title and line, the update's real
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
-installing, each updater stage reached as a row, done or under way, over the real progress. Every
-other view of the dialog is classic's.
+installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
+app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
+same notice a backend update uses, in both looks. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is
 the second splash, for a new install (the verdict the rename splash records as `not_applicable`). It
@@ -1796,7 +1820,8 @@ ordinary minimize/close behavior is retained rather than hiding an unreachable a
 Glass defaults to **29% Tint, Sidebar only** in both light and dark appearances.
 Fade defaults to zero so the content column and text stay opaque. Native frost
 keeps its platform/appearance defaults. Explicitly saved settings take precedence;
-changing defaults must not overwrite a user's existing choices. The shared
+changing defaults must not overwrite a user's existing choices. Where the OS has no
+glass material (Windows before 11 22H2) the untouched window is solid. The shared
 `apps/shared/src/translucency.ts` resolver owns these defaults for both the
 renderer and Electron's first window paint.
 

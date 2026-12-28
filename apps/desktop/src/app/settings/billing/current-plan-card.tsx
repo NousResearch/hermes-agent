@@ -43,16 +43,16 @@ export function CurrentPlanCard({ onViewPlans, plan }: { onViewPlans: () => void
               {plan.action.label}
             </Button>
           )}
-          {/* Scheduled downgrade → chargeless undo (subscription.resume), no confirm. */}
-          {plan.pending && (
-            <Button disabled={resumeFlow.busy} onClick={() => void resumeFlow.resume()} size="sm" type="button">
-              {resumeFlow.busy ? b.plan.undoing : b.plan.undo}
-            </Button>
-          )}
           {plan.link && (
             <Button onClick={() => plan.link && openExternal(plan.link.url)} size="sm" type="button" variant="outline">
               {externalActionLabel(plan.link.label)}
               <ExternalLink className="size-3.5" />
+            </Button>
+          )}
+          {/* Scheduled downgrade → chargeless undo (subscription.resume), no confirm. */}
+          {plan.pending && (
+            <Button disabled={resumeFlow.busy} onClick={() => void resumeFlow.resume()} size="sm" type="button">
+              {resumeFlow.busy ? b.plan.undoing : b.plan.undo}
             </Button>
           )}
         </div>
@@ -79,15 +79,15 @@ export function CurrentPlanRow({ onViewPlans, plan }: { onViewPlans: () => void;
               {plan.action.label}
             </Button>
           )}
-          {plan.pending && (
-            <Button disabled={resumeFlow.busy} onClick={() => void resumeFlow.resume()} size="sm" type="button">
-              {resumeFlow.busy ? b.plan.undoing : b.plan.undo}
-            </Button>
-          )}
           {plan.link && (
             <Button onClick={() => plan.link && openExternal(plan.link.url)} size="sm" type="button" variant="outline">
               {externalActionLabel(plan.link.label)}
               <ExternalLink className="size-3.5" />
+            </Button>
+          )}
+          {plan.pending && (
+            <Button disabled={resumeFlow.busy} onClick={() => void resumeFlow.resume()} size="sm" type="button">
+              {resumeFlow.busy ? b.plan.undoing : b.plan.undo}
             </Button>
           )}
         </>

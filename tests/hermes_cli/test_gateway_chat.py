@@ -4,6 +4,15 @@ import argparse
 import pytest
 
 
+def test_footer_tracks_the_serving_model_across_partial_session_info():
+    from hermes_cli.gateway_chat_view import GatewayChatView
+
+    view = GatewayChatView(None, {"stored_session_id": "sid", "info": {"model": "pick"}})
+    view._dispatch_event("session.info", None, {"model": "nous/welcome"})
+    view._dispatch_event("session.info", None, {"pending": []})
+    assert view.model == "welcome"
+
+
 def test_unsupported_launch_options_fail_before_connection(monkeypatch, capsys):
     from hermes_cli import gateway_chat
     calls = []

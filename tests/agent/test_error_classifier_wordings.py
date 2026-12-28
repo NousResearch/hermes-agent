@@ -81,6 +81,9 @@ class TestInputLengthOverflowWordings:
         # SiliconFlow code 20015.
         (400, 'Error code: 400 - {"code":20015,"message":"length of prompt_tokens (51353) must be less than '
               'max_seq_len (32768).","data":null}'),
+        # OpenCode Go upstreams.
+        (400, 'Error code: 400 - [BadRequestError] Input too long: model context limit 1048576 tokens exceeded'),
+        (400, "Error code: 400 - This text request is too large for the model's configured input limit."),
     ])
     def test_input_length_rejection_compresses(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
@@ -94,6 +97,15 @@ class TestInputLengthOverflowWordings:
     def test_sibling_validation_rejections_stay_format_errors(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
         assert result.reason == FailoverReason.format_error
+
+
+@pytest.mark.parametrize("code", ["invalid_type", "integer_below_min_value"])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_bad_max_tokens_is_not_a_prompt_overflow(code, wrapped):
+    payload = {"message": "Invalid max_tokens", "code": code, "param": "max_tokens"}
+    error = MockAPIError(payload["message"], status_code=400, body={"error": payload} if wrapped else payload)
+    result = classify_api_error(error, provider="custom", approx_tokens=90000)
+    assert (result.reason, result.should_compress, result.retryable) == (FailoverReason.format_error, False, False)
 
 
 class TestOverflowByErrorCode:

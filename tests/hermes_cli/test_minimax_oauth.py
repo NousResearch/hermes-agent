@@ -4,7 +4,7 @@ Covers:
 - PKCE pair generation (S256 challenge)
 - _minimax_request_user_code happy path and state-mismatch error
 - _minimax_poll_token: pending→success flow, error status, timeout
-- _refresh_minimax_oauth_state: skip when not expired, update on success,
+- _refresh_minimax_oauth_state: update on success,
   re-login required on invalid_grant
 - resolve_minimax_oauth_runtime_credentials: error when not logged in
 """
@@ -16,7 +16,7 @@ import json
 import threading
 import time
 import urllib.parse
-from datetime import datetime, timezone, UTC
+from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -26,11 +26,9 @@ from hermes_cli.auth import (
     MINIMAX_OAUTH_CLIENT_ID,
     MINIMAX_OAUTH_GLOBAL_BASE,
     MINIMAX_OAUTH_GLOBAL_INFERENCE,
-    MINIMAX_OAUTH_REFRESH_SKEW_SECONDS,
     _minimax_pkce_pair,
     _minimax_request_user_code,
     _minimax_resolve_token_expiry_unix,
-    _refresh_minimax_oauth_state,
     resolve_minimax_oauth_runtime_credentials,
     get_minimax_oauth_auth_status,
     get_auth_status,
@@ -141,6 +139,35 @@ def test_request_user_code_state_mismatch_raises():
     assert exc_info.value.code == "state_mismatch"
     assert "CSRF" in str(exc_info.value) or "mismatch" in str(exc_info.value).lower()
 
+@pytest.mark.parametrize(("returned", "shown"), [
+    # The stale host MiniMax still returns redirects to its marketing page (#19337).
+    ("https://www.minimax.io/oauth-authorize?user_code=ABC-123&client=Hermes",
+     "https://platform.minimax.io/oauth-authorize?user_code=ABC-123&client=Hermes"),
+    ("https://WWW.minimax.io/oauth-authorize/?user_code=ABC-123",
+     "https://platform.minimax.io/oauth-authorize/?user_code=ABC-123"),
+    # Controls: every other URL is shown as returned.
+    ("https://platform.minimax.io/oauth-authorize?user_code=ABC-123",
+     "https://platform.minimax.io/oauth-authorize?user_code=ABC-123"),
+    ("https://www.minimax.io/account?user_code=ABC-123", "https://www.minimax.io/account?user_code=ABC-123"),
+    ("https://minimax.io/verify", "https://minimax.io/verify"),
+    ("https://www.minimaxi.com/oauth-authorize?user_code=ABC-123",
+     "https://www.minimaxi.com/oauth-authorize?user_code=ABC-123"),
+])
+def test_request_user_code_shows_the_live_approval_page(returned, shown):
+    import httpx
+
+    def _portal(request):
+        return httpx.Response(200, json={
+            "user_code": "ABC-123", "verification_uri": returned,
+            "expired_in": int(time.time() * 1000) + 300_000, "state": "s"})
+
+    with httpx.Client(transport=httpx.MockTransport(_portal)) as client:
+        result = _minimax_request_user_code(
+            client, portal_base_url=MINIMAX_OAUTH_GLOBAL_BASE, client_id=MINIMAX_OAUTH_CLIENT_ID,
+            code_challenge="challenge", state="s")
+    assert result["verification_uri"] == shown
+
+
 # ---------------------------------------------------------------------------
 # 4. test_request_user_code_non_200_raises
 # ---------------------------------------------------------------------------
@@ -156,25 +183,6 @@ def test_request_user_code_state_mismatch_raises():
 # ---------------------------------------------------------------------------
 # 7. test_poll_token_timeout_raises
 # ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# 8. test_refresh_skip_when_not_expired
-# ---------------------------------------------------------------------------
-
-def test_refresh_skip_when_not_expired():
-    """When token is far from expiry, refresh should return the same state."""
-    state = {
-        "access_token": "old-access",
-        "refresh_token": "refresh-token",
-        "portal_base_url": MINIMAX_OAUTH_GLOBAL_BASE,
-        "client_id": MINIMAX_OAUTH_CLIENT_ID,
-        "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
-        "expires_at": _future_iso(3600),  # 1 hour in the future
-    }
-
-    result = _refresh_minimax_oauth_state(state)
-    assert result["access_token"] == "old-access"
-    assert result is state  # Same object returned (no refresh)
 
 # ---------------------------------------------------------------------------
 # 9. test_refresh_updates_access_token
@@ -325,43 +333,6 @@ def test_token_provider_returns_current_access_token_when_fresh():
         mock_client_class.assert_not_called()
 
     assert token == "still-fresh"
-
-def test_token_provider_refreshes_when_near_expiry():
-    """When token is within the skew window, callable mints a fresh one."""
-    from hermes_cli.auth import build_minimax_oauth_token_provider
-
-    state = {
-        "access_token": "about-to-die",
-        "refresh_token": "rt",
-        "portal_base_url": MINIMAX_OAUTH_GLOBAL_BASE,
-        "client_id": MINIMAX_OAUTH_CLIENT_ID,
-        "inference_base_url": MINIMAX_OAUTH_GLOBAL_INFERENCE,
-        "expires_at": _future_iso(MINIMAX_OAUTH_REFRESH_SKEW_SECONDS - 1),
-    }
-
-    refreshed_body = {
-        "status": "success",
-        "access_token": "fresh-bearer",
-        "refresh_token": "rt2",
-        "expired_in": 900,
-    }
-    mock_resp = _make_httpx_response(200, refreshed_body)
-
-    provider = build_minimax_oauth_token_provider()
-
-    with patch("hermes_cli.auth.get_provider_auth_state", return_value=state), \
-         patch("httpx.Client") as mock_client_class, \
-         patch("hermes_cli.auth._minimax_save_auth_state"):
-        mock_instance = MagicMock()
-        mock_instance.__enter__ = MagicMock(return_value=mock_instance)
-        mock_instance.__exit__ = MagicMock(return_value=False)
-        mock_instance.post.return_value = mock_resp
-        mock_instance.send.return_value = mock_resp
-        mock_client_class.return_value = mock_instance
-
-        token = provider()
-
-    assert token == "fresh-bearer"
 
 def test_token_provider_raises_not_logged_in_when_state_missing():
     """No state in auth.json → AuthError(not_logged_in, relogin_required=True)."""

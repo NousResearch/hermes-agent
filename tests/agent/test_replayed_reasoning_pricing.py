@@ -13,7 +13,7 @@ reaching the wire, and Claude signed thinking is charged only where conversion k
 """
 from unittest.mock import MagicMock, patch
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.message_metadata import stamp_reasoning_tokens, stamped_reasoning_tokens
 
 
@@ -37,7 +37,7 @@ def _compacted_then_long_tool_turn(rounds: int = 12, reasoning_tokens: int = 8_0
 
 
 def test_window_reaches_into_a_reasoning_heavy_active_turn():
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         c = ContextCompressor(model="grok-4.7", threshold_percent=0.5, protect_first_n=1,
                               protect_last_n=2, quiet_mode=True)
         _ = c.context_length

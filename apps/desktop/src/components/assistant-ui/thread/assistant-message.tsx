@@ -11,7 +11,7 @@ import {
 } from '@assistant-ui/react'
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import {
@@ -35,15 +35,18 @@ import {
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
-import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
+import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
-import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
+import { PendingReplyIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
+import { tailReply } from '@/components/assistant-ui/thread/turn-activity'
+import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
+import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
+import { CronUndoOnReply } from '@/components/assistant-ui/tool/cron-undo'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
@@ -98,20 +101,22 @@ import { $connectionsRegistry, registryConnectionKind } from '@/store/connection
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
-import { startManualProviderOAuth } from '@/store/onboarding'
+import { startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
+import { replyExcerpt } from '@/store/reply-target'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
+import { isWatchWindow } from '@/store/windows'
 
 // Stable empty identity for the settled-parts selector — a fresh [] per render
 // would re-derive the changed-files card on every message re-render.
-const EMPTY_PARTS: readonly unknown[] = []
+const EMPTY_PARTS: readonly never[] = []
 
 // PERF: hoisted to module scope so the element OBJECT is identical on every
 // render of every assistant message. React bails out of re-rendering a child
@@ -245,6 +250,8 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   onDismissError
 }) => {
   const messageId = useAuiState(s => s.message.id)
+  const scope = useComposerScope()
+  const replyRowId = useAuiState(s => s.message.metadata?.custom?.rowId as number | undefined)
   // Tool drawers retract when this message's agent moves on, and a message
   // mounted out of history rests with every drawer closed (HADESK-328).
   // Subscribed in a leaf so status/step flips never re-render this root.
@@ -299,6 +306,12 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // 3bdd4cc5fd delivered.
   const getMessageText = useCallback(() => messageContentText(messageRuntime.getState().content), [messageRuntime])
 
+  // Watch windows spectate; an empty/tool-only reply has no quotable line. Such
+  // a message is not a reply target and offers no Reply action.
+  const readOnly = isWatchWindow()
+  const canReply =
+    !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
+
   const getFullResponseText = useCallback(
     () =>
       responseIds.length
@@ -334,6 +347,15 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
       data-approval-activity-only={approval && activityOnly ? '' : undefined}
+      data-message-id={messageId}
+      {...(canReply
+        ? {
+            'data-reply-message-id': messageId,
+            'data-reply-role': 'assistant',
+            'data-reply-session-key': scope.sessionKey ?? undefined
+          }
+        : {})}
+      data-reply-row-id={replyRowId !== undefined ? String(replyRowId) : undefined}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
       // Collapsed inter-agent rows never carried the tapback listener; keeping
@@ -352,8 +374,10 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             {/* Todos render in the composer status stack now, not inline. */}
             {MESSAGE_PARTS}
             <StoppedNotice />
+            <RuntimeFooter />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
+            <ReplyCronUndo />
             <MessagePrimitive.Error>
               <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
@@ -425,6 +449,20 @@ const StoppedNotice: FC = () => {
   )
 }
 
+/** `display.runtime_footer` (model, context, folder) under the reply it belongs to. */
+const RuntimeFooter: FC = () => {
+  const footer = useAuiState(s => s.message.metadata?.custom?.runtimeFooter as string | undefined)
+
+  return footer ? (
+    <div
+      className="px-(--message-text-indent) pt-1 text-xs text-(--ui-text-tertiary)"
+      data-slot="aui_assistant-message-runtime-footer"
+    >
+      {footer}
+    </div>
+  ) : null
+}
+
 /**
  * PERF leaf: the only subscriber to this message's streaming status inside the
  * message content. Previously `messageStatus` / `isPlaceholder` /
@@ -467,7 +505,8 @@ const AssistantStatusSlot: FC = () => {
     }
 
     if (s.message.content.length === 0) {
-      return 'placeholder'
+      // Under a mid-turn notice, the reply above it is still the one being worked on.
+      return tailReply(s.thread.messages) ? 'activity' : 'placeholder'
     }
 
     return s.message.content.every(part => part.type === 'reasoning') ? 'thinking' : 'activity'
@@ -478,7 +517,7 @@ const AssistantStatusSlot: FC = () => {
   }
 
   return slot === 'placeholder' ? (
-    <ResponseLoadingIndicator />
+    <PendingReplyIndicator />
   ) : (
     <TurnActivityIndicator thinking={slot === 'thinking'} />
   )
@@ -506,8 +545,13 @@ const AssistantStatusSlot: FC = () => {
  * of its own, so unlike StreamingMarker this needs no placement care.
  */
 const AssistantPreviewEmbeds: FC = () => {
+  const fold = use(TurnWorkFoldContext)
+
+  // A folded note takes its links' previews with it, in a bubble of its own or in history's one.
   const completedText = useAuiState(s =>
-    s.message.status?.type === 'running' ? '' : messageContentText(s.message.content)
+    s.message.status?.type === 'running'
+      ? ''
+      : messageContentText(s.message.content.filter((_, index) => !noteFolded(fold, s.message.id, index)))
   )
 
   const previewTargets = useMemo(() => {
@@ -549,6 +593,23 @@ const AssistantPreviewEmbeds: FC = () => {
  * stack a wall of stale cards down the transcript. Sending the next message
  * retires it — the working tree it describes is already history by then.
  */
+/** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
+const ReplyCronUndo: FC = () => {
+  // Keep `EMPTY_PARTS` referentially stable while text streams so replies
+  // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
+  const parts = useAuiState(s =>
+    s.message.content.some(
+      part =>
+        part.type === 'tool-call' &&
+        (part.toolName === 'cronjob' || part.toolName === 'cronjob_manage' || part.toolName === 'tool_call')
+    )
+      ? s.message.content
+      : EMPTY_PARTS
+  )
+
+  return parts.length ? <CronUndoOnReply parts={parts} /> : null
+}
+
 const SettledChangedFiles: FC = () => {
   const settledParts = useAuiState(s => {
     const isLastMessage = s.thread.messages[s.thread.messages.length - 1]?.id === s.message.id
@@ -556,7 +617,7 @@ const SettledChangedFiles: FC = () => {
     return s.message.status?.type === 'running' || !isLastMessage ? EMPTY_PARTS : s.message.parts
   })
 
-  return <ChangedFilesCard parts={settledParts} />
+  return settledParts.length ? <ChangedFilesCard parts={settledParts} /> : null
 }
 
 /**
@@ -788,9 +849,10 @@ const CompressConversationAction: FC<{ className: string; label: string }> = ({ 
 // only once the switch applied: a guarded target waits for the user's answer,
 // and keeping the current model re-runs nothing. Session-only on purpose: the
 // user's default stays put.
-const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion }> = ({
+const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion; suppressReload?: boolean }> = ({
   className,
-  suggestion
+  suggestion,
+  suppressReload = false
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
@@ -812,7 +874,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     setBusy(true)
 
     try {
-      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider)) {
+      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider) && !suppressReload) {
         aui.message().reload()
       }
     } catch (error) {
@@ -820,7 +882,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     } finally {
       setBusy(false)
     }
-  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider])
+  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider, suppressReload])
 
   return (
     <button className={className} disabled={busy} onClick={() => void switchAndRetry()} type="button">
@@ -834,7 +896,10 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
 // setting on (the same call as Settings → Billing's switch), then re-runs the
 // turn. A refusal (remote spending not allowed yet, step-up) opens Billing, which
 // explains and fixes it.
-const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
+const UseCreditsAction: FC<{ className: string; suppressReload?: boolean }> = ({
+  className,
+  suppressReload = false
+}) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
   const aui = useAui()
@@ -849,7 +914,9 @@ const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
       const result = await api.updateKeepGoingOnCredits(true)
 
       if (result.ok) {
-        aui.message().reload()
+        if (!suppressReload) {
+          aui.message().reload()
+        }
       } else {
         requestBillingSettings()
       }
@@ -858,7 +925,7 @@ const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
     } finally {
       setBusy(false)
     }
-  }, [api, aui, copy.errorUseCreditsFailed])
+  }, [api, aui, copy.errorUseCreditsFailed, suppressReload])
 
   return (
     <button className={className} disabled={busy} onClick={() => void turnOnCredits()} type="button">
@@ -1173,14 +1240,19 @@ const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; su
   )
 }
 
+/** False on a reply to a delivered result: its turn has no prompt of the user's to resend. */
+const useCanRerunTurn = () => useAuiState(s => !answersDeliveredResult(s.thread.messages, s.message.id))
+
 const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
   const inRouter = useInRouterContext()
   const remote = useOwnerRemote()
-  const actions = errorCardActions(surface)
+  const canRerun = useCanRerunTurn()
+  const actions = errorCardActions(surface, canRerun)
   // A remote disk has no folder on this machine to open: Retry is the action
   // left once the user frees space there, so it takes the primary slot.
   const folderActionHidden = remote && actions.primary === 'open_hermes_folder'
-  const primary = folderActionHidden ? (actions.secondary ?? 'retry') : actions.primary
+  const retryFallback = canRerun && !surface?.toolsMayHaveRun ? 'retry' : null
+  const primary = folderActionHidden ? (actions.secondary ?? retryFallback) : actions.primary
   const secondary = folderActionHidden ? undefined : actions.secondary
 
   return (
@@ -1198,6 +1270,8 @@ interface ErrorActionContext {
   link: boolean
   ownerConnectionId?: null | string
   ownerProfile: string | null | undefined
+  /** The agent the chat itself names; empty when `ownerProfile` is only the window's current one. */
+  namedProfile?: null | string
   /** The chat's gateway is another machine: no local folder actions. */
   remote: boolean
   surface?: ErrorSurface
@@ -1250,14 +1324,39 @@ const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorS
   return textButton(className, () => (block ? runBillingRecovery(block) : requestBillingSettings()), label)
 }
 
+/** The agent and machine a chat belongs to, as provider setup takes them. */
+function chatOwnerScope({
+  namedProfile,
+  ownerConnectionId: connectionId,
+  ownerProfile
+}: Pick<ErrorActionContext, 'namedProfile' | 'ownerConnectionId' | 'ownerProfile'>) {
+  const key = normalizeProfileKey(ownerProfile)
+  const profile = key === 'default' ? undefined : key
+
+  if (connectionId !== undefined) {
+    return { connectionId, profile: profile ?? null }
+  }
+
+  // With no machine known, `undefined` means "the agent this window is on", which may not be the default one.
+  return profile ?? (namedProfile ? key : undefined)
+}
+
 // One renderer per action (Error System Overhaul action table → the app's existing handlers).
 const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) => ReactNode> = {
   switch_to_model: ({ className, surface }) => {
     const suggestion = surface?.usageLimit?.suggestions[0]
 
-    return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
+    return suggestion ? (
+      <SwitchToModelAction
+        className={className}
+        suggestion={suggestion}
+        suppressReload={surface?.toolsMayHaveRun === true}
+      />
+    ) : null
   },
-  use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  use_credits: ({ className, surface }) => (
+    <UseCreditsAction className={className} suppressReload={surface?.toolsMayHaveRun === true} />
+  ),
   upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
   open_billing: ({ className, copy, surface }) => (
     <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
@@ -1287,22 +1386,20 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
         to={updateApiKeyRoute(surface)}
       />
     ) : null,
-  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
-    if (!isOAuthReauthSurface(surface)) {
-      return null
-    }
-
-    const key = normalizeProfileKey(ownerProfile)
-    const profile = key === 'default' ? undefined : key
-    const scope =
-      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
-
-    return textButton(
+  set_up_provider: ({ className, copy, ...owner }) =>
+    textButton(
       className,
-      () => startManualProviderOAuth(surface.provider, scope),
-      copy.errorSignInAgain(surface.providerLabel || surface.provider)
-    )
-  },
+      () => startManualOnboarding(null, chatOwnerScope(owner)),
+      copy.errorProviderMissing.action
+    ),
+  sign_in_again: ({ className, copy, surface, ...owner }) =>
+    isOAuthReauthSurface(surface)
+      ? textButton(
+          className,
+          () => startManualProviderOAuth(surface.provider, chatOwnerScope(owner)),
+          copy.errorSignInAgain(surface.providerLabel || surface.provider)
+        )
+      : null,
   sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
   connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
     inRouter ? (
@@ -1374,7 +1471,7 @@ const ErrorActionControl: FC<{
   variant: 'link' | 'primary'
 }> = ({ action, inRouter, surface, variant }) => {
   const { t } = useI18n()
-  const { connectionId: ownerConnectionId, target } = useComposerScope()
+  const { connectionId: ownerConnectionId, profile: namedProfile, target } = useComposerScope()
   const ownerProfile = useOwnerProfile()
   const remote = useOwnerRemote()
   const link = variant === 'link'
@@ -1388,6 +1485,7 @@ const ErrorActionControl: FC<{
     link,
     ownerConnectionId,
     ownerProfile,
+    namedProfile,
     remote,
     surface,
     target
@@ -1483,8 +1581,29 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
+  const scope = useComposerScope()
+  const readOnly = isWatchWindow()
+  // Read lazily at action time; the same gate decides whether Reply is offered
+  // at all (an empty/tool-only reply has no quotable line).
+  const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getMessageText()))
+  const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
+  const surface = useErrorSurface()
+  const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
+  const canRerun = useCanRerunTurn()
+  const reloadDisabled = actionBarReloadDisabled || !canRerun || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
+
+  const startReply = () => {
+    startReplyToMessage({
+      author: 'assistant',
+      messageId,
+      readOnly,
+      rowId: replyRowId,
+      scopeKey: scope.sessionKey,
+      target: scope.target,
+      text: getMessageText()
+    })
+  }
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
@@ -1557,6 +1676,11 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
         data-slot="aui_msg-actions"
       >
         <div className="aui-message-actions-desktop flex items-center justify-end gap-1.5">
+          {canReply && (
+            <TooltipIconButton onClick={startReply} tooltip={copy.reply}>
+              <Codicon name="reply" size="0.875rem" />
+            </TooltipIconButton>
+          )}
           <MessageHoverTime className="mr-1 px-0.5" />
           {branchInNewChat && (
             <TooltipIconButton onClick={branchInNewChat} tooltip={copy.branchNewChat}>
@@ -1581,6 +1705,8 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
               ariaLabel={copy.moreActions}
               items={kit => (
                 <>
+                  {canReply &&
+                    renderActionItem(kit, { icon: 'reply', key: 'reply', label: copy.reply, onSelect: startReply })}
                   {branchInNewChat &&
                     renderActionItem(kit, {
                       icon: 'git-branch',

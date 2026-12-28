@@ -1,6 +1,8 @@
 import { randomUuid, SLASH_COMMAND_RE } from '@hermes/shared'
 import { atom } from 'nanostores'
 
+import { translateNow } from '@/i18n'
+
 import {
   type ComposerAttachment,
   draftHasTerminalChips,
@@ -9,6 +11,8 @@ import {
   revokeDiscardedAttachmentPreviews
 } from './composer'
 import { connectionWire } from './connection-wire'
+import { dismissNotification, notify } from './notifications'
+import type { ReplyTarget } from './reply-target'
 import { $connection } from './session'
 import { knownOwnerForSession } from './session-states'
 
@@ -42,9 +46,13 @@ export interface RemoveQueuedPromptOptions {
 export interface QueuedPromptEntry {
   id: string
   serverStatus?: string
-  /** The queued-row verbs the owner serves for a server row (`steer`, `replace`); none from an
+  /** Owner check window translated once to this viewer's clock. Expiry never releases the hold. */
+  detachedHold?: { deadline: number; duration: number; firstDetectedAt: number }
+  /** The queued-row verbs the owner serves for a server row (`steer`, `replace`, `send_next`); none from an
    *  owner that predates them. Projected from the pending snapshot, never set locally. */
   serverControls?: string[]
+  /** The owner queued this itself (a background-process result, a plugin or bot wake): not the user's words. */
+  automatic?: boolean
   text: string
   /** What the queue panel and the sent bubble show, when it differs from the
    *  text the agent receives. A queued `/skill` invocation carries the whole
@@ -55,6 +63,8 @@ export interface QueuedPromptEntry {
   /** A hidden note (a setup line for the model) parked while the turn ran. The panel
    *  shows a neutral label and the drain submits it hidden again. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Consecutive auto-drain attempts that rejected this entry, persisted with
    *  the queue so a restart does not replay the whole retry ladder (and its
    *  exhaustion notice) for a session that is just as dead as before (#98015).
@@ -69,6 +79,8 @@ export interface QueuedPromptEntry {
    *  whose ack was lost resends that exact batch, so an entry queued after it never changes it. */
   drainBatch?: string[]
   interruptTurn?: boolean
+  /** The message this queued prompt replies to; sent as `reply_to` when it drains. */
+  replyTo?: ReplyTarget
   attachments: ComposerAttachment[]
   queuedAt: number
 }
@@ -85,6 +97,10 @@ export interface EnqueueQueuedPromptPayload {
   attachments: ComposerAttachment[]
   displayText?: string
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
+  /** Quote-reply target captured when the draft was queued (HADESK-838). */
+  replyTo?: ReplyTarget
   /** Fenced `@terminal` transport. Runtime-only; never written to localStorage. */
   frozenTransport?: string
 }
@@ -180,26 +196,39 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
 
 /** Whether a queued entry can ride a mid-turn redirect: text-only, non-empty,
  *  not a slash command — the same gate `steerDraft` applies to the live draft
- *  (attachments can't ride a redirect; slash commands execute, not steer). */
-export const isSteerableEntry = (entry: Pick<QueuedPromptEntry, 'attachments' | 'text' | 'serverStatus'>): boolean => {
+ *  (attachments can't ride a redirect; slash commands execute, not steer).
+ *  A quote reply can't either: the steer wire has no reply target. */
+export const isSteerableEntry = (
+  entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
+): boolean => {
   const text = entry.text.trim()
 
-  return !entry.serverStatus && Boolean(text) && entry.attachments.length === 0 && !SLASH_COMMAND_RE.test(text)
+  return (
+    !entry.serverStatus &&
+    Boolean(text) &&
+    entry.attachments.length === 0 &&
+    !entry.replyTo &&
+    !SLASH_COMMAND_RE.test(text)
+  )
 }
 
 /** One queue pop: the entries it sends as ONE message, head first. */
 export interface QueuedDrainBatch {
   attachments: ComposerAttachment[]
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   displayText?: string
   entries: QueuedPromptEntry[]
   submissionId: string
   transportText: string
 }
 
-// A command executes and a hidden note is a setup line: each is a turn of its own, never joined.
+// A command executes, a hidden note is a setup line and a quote reply carries one target:
+// each is a turn of its own, never joined into a batch.
 const drainsAlone = (entry: QueuedPromptEntry) =>
-  Boolean(entry.interruptTurn || entry.displayKind) || [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
+  Boolean(entry.interruptTurn || entry.displayKind || entry.goalResume || entry.replyTo) ||
+  [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
 
 // 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
 const hashIds = (ids: string[]) => {
@@ -266,6 +295,7 @@ export function compileQueuedDrainBatch(
     return {
       attachments: head.attachments,
       ...(head.displayKind ? { displayKind: head.displayKind } : {}),
+      ...(head.goalResume ? { goalResume: head.goalResume } : {}),
       ...(headResolved.displayText ? { displayText: headResolved.displayText } : {}),
       entries: [head],
       submissionId: queuedSubmissionId(head),
@@ -306,10 +336,39 @@ const load = (): QueueState => {
   }
 }
 
-// Cleared when a save throws (quota, unavailable storage): storage then lags
-// the atom, so mutations build on the atom instead and the queue keeps working
-// in-memory for this window.
-let storageCurrent = typeof window !== 'undefined'
+// Sessions whose queue the last save could not store (quota, unavailable storage), each with the
+// stored queue this window's atom was last built on. The atom's differences from it are the only
+// copy of this window's changes; everything else is still read from storage (see `current`).
+const unsavedSessions = new Map<string, QueuedPromptEntry[]>()
+
+/** `stored` with this window's unsaved changes (`mine` against `base`) applied entry by entry: its
+ *  additions, edits, deletions and order hold, and so do another window's additions and removals. */
+const mergeUnsaved = (base: QueuedPromptEntry[], mine: QueuedPromptEntry[], stored: QueuedPromptEntry[]) => {
+  const baseById = new Map(base.map(entry => [entry.id, JSON.stringify(entry)]))
+  const storedById = new Map(stored.map(entry => [entry.id, entry]))
+  const mineIds = new Set(mine.map(entry => entry.id))
+
+  const kept = mine.flatMap(entry => {
+    const changedHere = baseById.get(entry.id) !== JSON.stringify(toPersistedEntry(entry))
+
+    return changedHere ? [entry] : (storedById.get(entry.id) ?? [])
+  })
+
+  return [...kept, ...stored.filter(entry => !baseById.has(entry.id) && !mineIds.has(entry.id))]
+}
+
+/** Publish a map built by `current`; what is stored now is the base of its unsaved sessions. */
+const publish = (state: QueueState) => {
+  if (unsavedSessions.size > 0) {
+    const stored = load()
+
+    for (const sid of unsavedSessions.keys()) {
+      unsavedSessions.set(sid, stored[sid] ?? [])
+    }
+  }
+
+  $queuedPromptsBySession.set(state)
+}
 
 const persistableState = (state: QueueState): QueueState => {
   const out: QueueState = {}
@@ -321,25 +380,49 @@ const persistableState = (state: QueueState): QueueState => {
   return out
 }
 
-const save = (state: QueueState) => {
-  if (typeof window === 'undefined') {
-    return
-  }
+export const $queuedPromptsBySession = atom<QueueState>(load())
 
-  try {
-    if (Object.keys(state).length === 0) {
-      window.localStorage.removeItem(STORAGE_KEY)
-    } else {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistableState(state)))
-    }
+const UNSAVED_NOTICE_ID = 'composer-queue-unsaved'
 
-    storageCurrent = true
-  } catch {
-    storageCurrent = false
+/** A failed save leaves the queue working, but a message only this window holds is gone when it
+ *  closes: say so for each new or edited one. The gateway keeps its own rows. */
+const warnUnsaved = (state: QueueState, changed: string[]) => {
+  const known = new Set(Object.values($queuedPromptsBySession.get()).flat().map(queuedSubmissionId))
+  const written = changed.flatMap(sid => state[sid] ?? [])
+
+  if (written.some(entry => !entry.serverStatus && !known.has(queuedSubmissionId(entry)))) {
+    notify({
+      id: UNSAVED_NOTICE_ID,
+      kind: 'warning',
+      title: translateNow('composer.queueUnsavedTitle'),
+      message: translateNow('composer.queueUnsavedBody'),
+      durationMs: 0
+    })
   }
 }
 
-export const $queuedPromptsBySession = atom<QueueState>(load())
+/** Store and publish the next queue map; `changed` names the sessions this write touched. */
+const commit = (state: QueueState, ...changed: string[]) => {
+  try {
+    if (typeof window !== 'undefined') {
+      if (Object.keys(state).length === 0) {
+        window.localStorage.removeItem(STORAGE_KEY)
+      } else {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(persistableState(state)))
+      }
+    }
+
+    if (unsavedSessions.size > 0) {
+      unsavedSessions.clear()
+      dismissNotification(UNSAVED_NOTICE_ID)
+    }
+  } catch {
+    changed.forEach(sid => unsavedSessions.set(sid, []))
+    warnUnsaved(state, changed)
+  }
+
+  publish(state)
+}
 
 /** A lost (`unknown`) owner card: the turn a restart lost, holding the owner FIFO until Discard. */
 export const isLostQueueEntry = (entry: Pick<QueuedPromptEntry, 'serverStatus'>): boolean =>
@@ -353,6 +436,7 @@ export function queuePausedOnLostTurn(queueKey: string): boolean {
 /** Drop runtime payloads and rehydrate the atom from localStorage (renderer restart). */
 export const simulateComposerQueueReloadForTests = (): void => {
   frozenQueuedTransportById.clear()
+  unsavedSessions.clear()
   $queuedPromptsBySession.set(load())
 }
 
@@ -383,7 +467,28 @@ const setParked = (sid: string, parked: boolean) => {
   $parkedQueueSessions.set(next)
 }
 
-const current = (): QueueState => (storageCurrent ? load() : $queuedPromptsBySession.get())
+/** The stored queues, with the changes this window could not store merged in. */
+const current = (): QueueState => {
+  const memory = $queuedPromptsBySession.get()
+
+  if (typeof window === 'undefined') {
+    return memory
+  }
+
+  const state = load()
+
+  for (const [sid, base] of unsavedSessions) {
+    const queue = mergeUnsaved(base, memory[sid] ?? [], state[sid] ?? [])
+
+    if (queue.length > 0) {
+      state[sid] = queue
+    } else {
+      delete state[sid]
+    }
+  }
+
+  return state
+}
 
 // Apply `op` to the LIVE persisted queue, not to one derived from the in-memory
 // atom: another window may have written since our last storage event, into any
@@ -408,8 +513,7 @@ const mutateSession = (sid: string, op: (queue: QueuedPromptEntry[]) => null | Q
     next[sid] = queue
   }
 
-  $queuedPromptsBySession.set(next)
-  save(next)
+  commit(next, sid)
 
   if (queue.length === 0) {
     // An empty queue has nothing to hold back — drop the park so it can't
@@ -437,7 +541,7 @@ if (typeof window !== 'undefined') {
       return
     }
 
-    $queuedPromptsBySession.set(load())
+    publish(current())
   })
 }
 
@@ -514,6 +618,8 @@ export const enqueueQueuedPrompt = (
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
+    ...(payload.goalResume ? { goalResume: payload.goalResume } : {}),
+    ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
     attachments: cloneAttachments(payload.attachments),
     queuedAt: Date.now()
   }
@@ -742,10 +848,11 @@ export const updateQueuedPrompt = (
       // The user rewrote the text, so any display projection it carried (a
       // `/skill` invocation standing in for the expanded body) no longer
       // describes it — unless the caller froze a new chip/display pair.
-      const { displayText: _dropped, ...rest } = entry
+      const { displayText: _dropped, goalResume: _resume, ...rest } = entry
 
       return {
         ...rest,
+        ...(entry.goalResume && entry.text === update.text && { goalResume: entry.goalResume }),
         ...editedSubmission(entry, update.text, attachments, previousTransport),
         text: update.text,
         attachments,
@@ -808,8 +915,7 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
   delete next[from]
   next[to] = [...target, ...pending.filter(entry => !onTarget.has(entry.id))]
 
-  $queuedPromptsBySession.set(next)
-  save(next)
+  commit(next, from, to)
 
   // The park is a property of the entries the user halted — it re-homes with
   // them. Without this, a backend bounce right after Stop would shed the park

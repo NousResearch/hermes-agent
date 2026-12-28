@@ -26,6 +26,7 @@ import time
 import threading
 import atexit
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,9 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
+from tools.context import acting_for_tid, hard_stop_pending
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
@@ -1117,7 +1120,9 @@ from tools.terminal_tool_guards import (
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
-from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
+from tools.terminal_tool_result import (
+    _cwd_fallback_note, _error_json, _stopped_before_start, finalize_foreground_result, yielded_output,
+)
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1240,15 +1245,6 @@ def _resolve_command_cwd(
     return coerce_ssh_remote_cwd(recorded or _container_visible_default(default_cwd, env_type, env), env_type)
 
 
-def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:
-    """The terminal error envelope: ``output``/``exit_code``/``error`` (+ ``status``, extras)."""
-    body: dict[str, Any] = {"output": "", "exit_code": exit_code, "error": error}
-    if status is not None:
-        body["status"] = status
-    body.update(extra)
-    return json.dumps(body, ensure_ascii=False)
-
-
 def _fatal_error_json(e: BaseException) -> str:
     """Log the traceback and return the redacted error+traceback envelope (no traceback in a hosted scope).
 
@@ -1323,7 +1319,7 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
             "Use the approval prompt to allow it, or rephrase the command."
         )
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
-                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
+                                    **{key: approval[key] for key in ("user_summary", "policy_stop") if approval.get(key)}))
     desc = approval.get("description", "flagged as dangerous")
     if approval.get("user_approved"):
         return _ApprovalVerdict(
@@ -1481,6 +1477,31 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     return json.dumps(data, ensure_ascii=False)
 
 
+def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
+    """The guards' env: local now; a live sandbox from ONE lookup (no is-live/eviction race); else None, made after consent."""
+    if plan.env_type == "local":
+        return _acquire_env(plan, task_id)
+    with _env_lock:
+        return _lookup_active_env(plan.effective_task_id, task_id, plan.backends)
+
+
+def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir: Optional[str], session_key: str) -> None:
+    """:func:`_pre_exec_block` under the command's deadline (its psutil probe has wedged for an hour, #111922); no verdict
+    fails CLOSED. ``env=None`` (a sandbox not started yet) is guarded through a cwd-only stand-in; /stop still reaches it."""
+    env = SimpleNamespace(cwd=plan.cwd, host_cwd=plan.host_cwd) if env is None else env
+    timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
+    token = acting_for_tid.set(threading.current_thread().ident)
+    try:
+        bounded = run_bounded_sync(lambda: _pre_exec_block(command, env=env, env_type=plan.env_type, cwd=plan.cwd,
+                                                           workdir=workdir, session_key=session_key),
+                                   timeout, label="terminal.pre-exec-guard")
+    finally:
+        acting_for_tid.reset(token)
+    if bounded.timed_out:
+        raise _Rejected(_error_json(f"Terminal pre-execution guard did not finish within {timeout}s (process-identity "
+                                    "probe wedged); the command was not run. Retry the call.", status="error"))
+
+
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     """Cached env for the task, else create it under the per-task creation lock.
 
@@ -1548,10 +1569,12 @@ def _run_foreground(
     # loop: drop a stale bit that landed during the approval-wait so it
     # can't SIGINT the just-approved run. Do NOT re-clear inside the loop —
     # a genuine interrupt during the backoff sleep must survive and abort
-    # the next attempt (rc 130).
+    # the next attempt (rc 130). An explicit stop is not stale: do not start.
     if clear_interrupt:
         from tools.context import clear_current_thread_interrupt
         clear_current_thread_interrupt()
+    if hard_stop_pending():
+        return _stopped_before_start()
 
     for retry_count in range(max_retries + 1):
         try:
@@ -1590,7 +1613,7 @@ def _run_foreground(
 
     if result.get("yielded_session_id"):  # handed to the background: no exit status yet
         return json.dumps({
-            "output": result.get("output", ""), "exit_code": None, "error": None,
+            "output": yielded_output(command, result, eff, env_type), "exit_code": None, "error": None,
             "status": "yielded_to_background", "session_id": result["yielded_session_id"],
             "pid": result.get("pid"), "notify_on_complete": True, "note": _YIELDED_NOTE,
             **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),
@@ -1617,7 +1640,7 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
     from terminal_backends.local import LocalEnvironment
     if not isinstance(env, LocalEnvironment):
         return
-    _, fallback = env._usable_cwd(workdir)
+    _, fallback = LocalEnvironment._usable_cwd(env, workdir)  # existence only, not a sandbox's own move
     if fallback:
         raise _Rejected(_error_json(
             f"workdir {workdir} does not exist or is not accessible; the command did not run. "
@@ -1734,7 +1757,7 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
-        env = _acquire_env(plan, task_id)
+        env = _env_before_consent(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
@@ -1744,41 +1767,13 @@ def terminal_tool(
             # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
-
-            # The supervised-gateway identity probe ends in a kernel process query
-            # (psutil create_time) that has wedged for the better part of an hour on
-            # macOS; ``env.execute`` is already behind ``run_bounded_sync`` but this
-            # chain ran ahead of it, so the tool call never returned and the cron
-            # slot stayed occupied (#111922). Share the command's own deadline. A
-            # guard that never rendered a verdict fails CLOSED: these checks apply
-            # unconditionally (``force`` cannot bypass them), so the command is
-            # refused with a retryable error instead of running unguarded.
-            from agent.deadline import run_bounded_sync
-            from tools.context import acting_for_tid
-
-            # The guard chain runs on the deadline worker; keep it answerable to /stop
-            # aimed at this tool thread (a remote-backend script read polls is_interrupted()).
-            guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
-            _acting_token = acting_for_tid.set(threading.current_thread().ident)
-            try:
-                bounded_guard = run_bounded_sync(
-                    lambda: _pre_exec_block(
-                        command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
-                    ),
-                    guard_timeout,
-                    label="terminal.pre-exec-guard",
-                )
-            finally:
-                acting_for_tid.reset(_acting_token)
-            if bounded_guard.timed_out:
-                raise _Rejected(_error_json(
-                    f"Terminal pre-execution guard did not finish within {guard_timeout}s "
-                    "(process-identity probe wedged); the command was not run. Retry the call.",
-                    status="error",
-                ))
+            _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            if env is None:  # the stand-in had no backend to read a script the command names from; read it now
+                env = _acquire_env(plan, task_id)
+                _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
@@ -1786,6 +1781,9 @@ def terminal_tool(
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
             if background:
+                # A detached process never polls the interrupt, so this is its last check.
+                if hard_stop_pending():
+                    raise _Rejected(_stopped_before_start())
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
                     task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,

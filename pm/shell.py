@@ -36,6 +36,36 @@ from pm import paths
 from pm.lock import Facts
 
 
+def _entry_bash(entry) -> str | None:
+    for candidate in (entry / "usr" / "bin" / "bash.exe", entry / "bin" / "bash.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _copied_bash() -> str | None:
+    """bash.exe in PM's verified copy of Git outside a sealed Windows payload (#161495).
+
+    Programs the terminal starts cannot start an executable inside the package, and a
+    login bash puts its own ``/usr/bin`` first, so the packaged bash hands every child the
+    packaged git and ssh. ``None`` outside an MSIX package or when PM may not copy.
+    """
+    from pm.package import InstallError
+    from pm.user_facing import applies, in_package, writable_copy
+
+    try:
+        location = writable_copy("git") if applies() and in_package() else None
+    except (InstallError, OSError):
+        return None
+    if location is None:
+        return None
+    from pm.filesystem import native
+
+    facts, store = location
+    bash_exe = _entry_bash(store.entry(facts.get("git")["entry"]))
+    return native(bash_exe) if bash_exe else None  # argv, and the PATH dirs derived from it
+
+
 def _staged_bash() -> str | None:
     """The git Package's bash.exe under the store (Windows bundles only)."""
     import platform
@@ -46,20 +76,15 @@ def _staged_bash() -> str | None:
     if not facts_path.is_file():
         return None
     try:
-        facts = Facts(facts_path)
-        fact = facts.get("git")
+        copied = _copied_bash()
+        if copied:
+            return copied
+        fact = Facts(facts_path).get("git")
         if fact is None or "entry" not in fact:
             return None
-        entry = paths.store_root() / fact["entry"]
-        for candidate in (
-            entry / "usr" / "bin" / "bash.exe",
-            entry / "bin" / "bash.exe",
-        ):
-            if candidate.is_file():
-                return str(candidate)
+        return _entry_bash(paths.store_root() / fact["entry"])
     except Exception:
         return None
-    return None
 
 
 # PATH dirs whose bash.exe is not a shell: System32 holds the WSL launcher

@@ -30,6 +30,29 @@ describe('video playback speed preference', () => {
     expect(video.controls).toBe(true)
   })
 
+  it('starts an unloaded clip from a click on its picture, once (#171936)', async () => {
+    const { TranscriptVideo } = await loadComponent()
+    const { container } = render(<TranscriptVideo controls src="file:///tmp/clip.mp4" />)
+    const video = container.querySelector('video')!
+    const paused = vi.spyOn(video, 'paused', 'get').mockReturnValue(true)
+    const play = vi.spyOn(video, 'play').mockResolvedValue()
+    const settled = () => new Promise(resolve => setTimeout(resolve))
+
+    fireEvent.click(video)
+    await settled()
+    expect(play).toHaveBeenCalledOnce()
+
+    // Playing already (the browser's own click handling), or loaded: the click is the browser's.
+    paused.mockReturnValue(false)
+    fireEvent.click(video)
+    await settled()
+    paused.mockReturnValue(true)
+    vi.spyOn(video, 'readyState', 'get').mockReturnValue(4)
+    fireEvent.click(video)
+    await settled()
+    expect(play).toHaveBeenCalledOnce()
+  })
+
   it('persists a user rate change and seeds the next player from it', async () => {
     const { TranscriptVideo } = await loadComponent()
     const { container } = render(<TranscriptVideo src="file:///tmp/clip.mp4" />)

@@ -8,6 +8,7 @@ monkeypatch points authoritative.
 import json
 import logging
 import sys
+from functools import partial
 from typing import Any, List, Optional
 
 from tools.user_device.routes import current_call
@@ -99,6 +100,8 @@ def _stamp_gateway_routing(proc_session, get_session_env) -> None:
     proc_session.watcher_platform = platform
     for attr, var in _ROUTING_FIELDS:
         setattr(proc_session, attr, get_session_env(var, ""))
+    from gateway.session_private_reply import private_asker  # health: allow PLC0415 -- lazy like the gateway imports below
+    proc_session.watcher_private_to = private_asker()
 
 
 def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, task_id,
@@ -170,6 +173,7 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
         **{attr.removeprefix("watcher_"): getattr(proc_session, attr)
            for attr, _ in _ROUTING_FIELDS[:-1]},
         "notify_on_complete": True, "parent_session_id": proc_session.parent_session_id,
+        "private_to": getattr(proc_session, "watcher_private_to", ""),  # absent on a process an older module built
     }
     runner_ref = getattr(sys.modules.get("gateway.run"), "_gateway_runner_ref", None)
     runner = runner_ref() if callable(runner_ref) else None
@@ -271,6 +275,10 @@ def spawn_background_process(
         if watch_patterns:
             proc_session.watch_patterns = list(watch_patterns)
             result_data["watch_patterns"] = proc_session.watch_patterns
+        if notify_on_complete or watch_patterns:
+            # The spawn checkpointed before these flags and the chat routing were set; persist
+            # them so a restart's recovery re-arms the completion instead of a silent process.
+            process_registry._write_checkpoint()
         return json.dumps(result_data, ensure_ascii=False)
     except Exception as e:
         return json.dumps({
@@ -317,6 +325,9 @@ def yield_to_background_handler(
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
         }
+    # Hides *output_so_far*: its cuts are cleared of secrets while their other side is still known.
+    from agent.redact import redact_terminal_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    setattr(_handler, "hide", partial(redact_terminal_output, command=command))  # noqa: B010 -- a function attribute
     return _handler
 
 
@@ -333,3 +344,4 @@ def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:
     _stamp_gateway_routing(session, get_session_env)
     if session.watcher_platform:
         _register_completion_watcher(process_registry, session, session_key)
+    process_registry._write_checkpoint()  # adopt_local checkpointed before the routing existed

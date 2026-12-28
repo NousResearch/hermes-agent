@@ -251,6 +251,13 @@ def bound_turn_origin() -> str | None:
     return event.turn_origin() if event is not None else None
 
 
+def bound_turn_client() -> dict[str, Any] | None:
+    """``MessageEvent.turn_client`` override recorded when a steer/redirect joined this turn."""
+    event = _SESSION_TURN_EVENT.get()
+    reader = getattr(event, "turn_client", None)
+    return reader() if callable(reader) else None
+
+
 def bound_webhook_delivery_platforms() -> tuple[str, ...] | None:
     """``MessageEvent.webhook_delivery_platforms`` of the turn this context runs, ``None`` with no
     turn bound or for a turn no webhook route produced."""

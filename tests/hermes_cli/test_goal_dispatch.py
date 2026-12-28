@@ -54,11 +54,11 @@ def _surface(surface, mgr, monkeypatch, prompts=None):
     return execute
 
 
-@pytest.mark.parametrize('surface', ['cli', 'gateway', 'tui'])
+@pytest.mark.parametrize('surface', ['gateway', 'tui'])
 @pytest.mark.parametrize('command', [
     'show', 'draft', 'draft build it', 'drafting docs', 'wait', 'wait nope',
     'wait {pid} build', 'unwait', 'gate add true', 'gate remove 1',
-    'gate clear', 'gate list', 'pause', 'resume', 'continue 30', 'clear', 'stop', 'done',
+    'gate clear', 'gate list', 'pause', 'resume', 'continue 30', 'clear', 'stop', 'done', 'cancel',
     'build it\nverify: test passes', 'status', '',
 ])
 def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
@@ -78,6 +78,8 @@ def test_surface_goal_state_matches_cli(surface, command, monkeypatch):
         if state:
             from dataclasses import asdict
             state = asdict(state)
+            # Compare whether a resume happened, not its wall-clock instant across two runs.
+            state['resumed_at'] = state['resumed_at'] > 0
             for key in ('created_at', 'updated_at', 'waiting_since'):
                 state.pop(key, None)
         snapshots.append(state)
@@ -141,6 +143,27 @@ def test_control_verb_with_trailing_words_never_replaces_the_goal(command, pause
 
 
 
+@pytest.mark.parametrize('command', ['resume', 'unpause', 'continue'])
+def test_manual_resume_keeps_progress_and_reports_remaining_turns(command):
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='manual-' + command)
+    mgr.set('ship the feature', max_turns=10)
+    mgr.state.turns_used = 4
+    _dispatch(mgr, 'pause')
+    paused = goals.load_goal(mgr.session_id)
+    result = _dispatch(goals.GoalManager(mgr.session_id), command)
+    resumed = goals.load_goal(mgr.session_id)
+    assert (resumed.status, resumed.turns_used, resumed.max_turns) == ('active', 4, 10)
+    assert result.prompt and '6 more turns' in result.output
+    assert resumed.round > paused.round  # invalidate stale work even without a budget reset
+
+    _dispatch(goals.GoalManager(mgr.session_id), 'pause')
+    result = _dispatch(goals.GoalManager(mgr.session_id), command + ' 3')
+    renewed = goals.load_goal(mgr.session_id)
+    assert (renewed.turns_used, renewed.max_turns) == (0, 3)
+    assert result.prompt and '3 more turns' in result.output
+
+
 def test_continue_gives_a_budget_spent_goal_another_round(monkeypatch):
     """A goal that used its whole budget pauses; /goal continue [N] runs it N more turns (default: its budget)."""
     monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('continue', 'not yet', False, None, False))
@@ -188,3 +211,13 @@ def test_double_dash_sets_control_word_goal_and_announces_the_replace():
     assert 'replaced' not in _dispatch(fresh, 'fresh objective').output
     _dispatch(fresh, '--dry-run the migration')
     assert goals.load_goal(mgr.session_id).goal == '--dry-run the migration'
+
+
+@pytest.mark.parametrize('command', ['cancel', 'Cancel', 'STOP'])
+def test_cancel_and_any_case_stop_clear_the_goal_instead_of_replacing_it(command):
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id='cancel-' + command)
+    mgr.set('original objective')
+    result = _dispatch(mgr, command)
+    state = goals.load_goal(mgr.session_id)
+    assert not result.kickoff and (state.goal, state.status) == ('original objective', 'cleared')

@@ -24,6 +24,8 @@ import weakref
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from agent.turn_surface_tools import request_tools
+
 logger = logging.getLogger(__name__)
 
 SIDE_QUESTION_ORIGIN = "side_question"
@@ -68,7 +70,7 @@ def capture_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str) -> Si
         messages=copy.deepcopy(messages),
         system_prompt=agent._cached_system_prompt,
         system_prompt_static=getattr(agent, "_cached_system_prompt_static", None),
-        tools=copy.deepcopy(agent.tools or []),
+        tools=copy.deepcopy(request_tools(agent, agent.tools) or []),
         session_id=agent.session_id,
         turn_id=turn_id,
         runtime=runtime_key(agent),
@@ -290,7 +292,7 @@ def _log_audit(audit: _Audit) -> None:
 def ask_text_only(
     capture: SideQuestionCapture, prompt: str, *, plugin_id: str = "", timeout: float = 15.0,
     task: str = PLUGIN_SIDE_QUESTION_TASK, reasoning_effort: Optional[str] = None,
-    skip_cache_write: bool = False,
+    skip_cache_write: bool = False, stop_with_parent: bool = False,
 ) -> Optional[str]:
     """Ask the session's own agent ``prompt`` after the captured turn; its text answer or None.
     ``task`` names the request in the auxiliary hooks, the audit line and the session's usage
@@ -301,8 +303,10 @@ def ask_text_only(
     max_tokens, tool_choice) are the parent's verbatim: changing any of them changes the cache
     key, and an inherited thinking budget 400s against a smaller max_tokens. ``reasoning_effort``
     asks for a lower effort only where that leaves the cached prefix intact
-    (:func:`_append_effort_update`); elsewhere the request keeps the turn's."""
+    (:func:`_append_effort_update`); elsewhere the request keeps the turn's. ``stop_with_parent``: the
+    parent's turn waits for this answer, so a Stop there ends the request too."""
     from agent.background_review import release_cache_parity_fork
+    from agent.plugin_session_fork import _track_child
     from agent.turn_facade import bind_detached_fork_origin
 
     audit = _Audit(plugin_id, task)
@@ -332,6 +336,11 @@ def ask_text_only(
     try:
         fork = _build_fork(parent, capture)
         built.append(fork)
+        if stop_with_parent:
+            _track_child(parent, fork, register=True)
+            if getattr(parent, "_interrupt_requested", False) is True:  # stopped while the fork was built
+                audit.outcome = "stopped"
+                return None
         if timed_out.is_set():
             audit.outcome = "timeout"
             return None
@@ -354,6 +363,8 @@ def ask_text_only(
     finally:
         timer.cancel()
         if fork is not None:
+            if stop_with_parent:
+                _track_child(parent, fork, register=False)
             # Billed to the session the token was issued for: the parent's id may have rotated
             # (``/compress``, a session reset) since the turn ended.
             audit.usage = release_cache_parity_fork(

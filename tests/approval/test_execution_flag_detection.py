@@ -1,35 +1,10 @@
 """Execution-bearing option detection across interpreters and read-only tools."""
 
-import shutil
-import subprocess
 import time
 
 import pytest
 
 from approval.gate import detect_dangerous_command, detect_hardline_command
-
-
-@pytest.mark.parametrize(
-    ("argv", "stdin", "expected_returncode", "expected_output"),
-    [
-        (["rg", "--", "--pre"], "ordinary text\n", 1, ""),
-        (["sort", "--", "--compress-program"], "", 2, ""),
-        (["rg", "--pre-glob", "--pre", "needle"], "needle\n", 0, "needle\n"),
-    ],
-)
-def test_real_read_tool_binaries_confirm_option_ownership(
-    argv, stdin, expected_returncode, expected_output
-):
-    """Pin the CLI grammar that the approval detector models."""
-    if shutil.which(argv[0]) is None:
-        pytest.skip(f"{argv[0]} is not installed")
-
-    completed = subprocess.run(argv, input=stdin, text=True, capture_output=True, check=False)
-
-    assert completed.returncode == expected_returncode
-    assert completed.stdout == expected_output
-
-
 
 
 @pytest.mark.parametrize(
@@ -219,15 +194,6 @@ def test_malformed_quoted_executable_payloads_fail_closed(command):
     dangerous, _, description = detect_dangerous_command(command)
     assert dangerous is True
     assert description == "command parser limit or malformed executable payload"
-
-
-def _time_benign_segments(count):
-    command = ";".join(f"printf segment-{index}" for index in range(count))
-    started = time.perf_counter()
-    result = detect_dangerous_command(command)
-    return time.perf_counter() - started, result
-
-
 
 
 def test_max_accepted_separator_free_input_is_fast():

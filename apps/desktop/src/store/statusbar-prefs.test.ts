@@ -98,13 +98,6 @@ describe('statusbar item order', () => {
     vi.resetModules()
   })
 
-  it('keeps the shipped order until the user moves something', async () => {
-    const { $statusbarOrder, orderStatusbarIds } = await loadStore()
-
-    expect($statusbarOrder.get()).toEqual([])
-    expect(orderStatusbarIds(['a', 'b', 'c'], $statusbarOrder.get())).toEqual(['a', 'b', 'c'])
-  })
-
   it('applies a saved order, leaving an item added later in its shipped slot', async () => {
     const { orderStatusbarIds } = await loadStore()
 

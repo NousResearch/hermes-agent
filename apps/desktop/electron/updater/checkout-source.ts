@@ -77,6 +77,11 @@ export async function sourceUpdateEnvironment(
 
   delete env.HERMES_RUNTIME_DIR
 
+  // A GUI launch can pin an installed SDK that the active linker cannot read.
+  if (process.platform === 'darwin') {
+    delete env.SDKROOT
+  }
+
   return env
 }
 

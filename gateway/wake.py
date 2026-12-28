@@ -51,12 +51,16 @@ class WakeNotAccepted(RuntimeError):
     """No adapter admission: retry without treating a healthy chat as dead. ``reason`` is the
     store's refusal code when the session authority refused it, ``runtime_draining`` when the
     adapter path refused it during a drain (None: the adapter did not accept);
-    ``permanent`` is set once the refusal is proven final (``refusal_proven_permanent``)."""
+    ``permanent`` is set once the refusal is proven final (``refusal_proven_permanent``);
+    ``receipt_refused`` when the local chat's own receipt was refused, which seldom clears by itself,
+    and ``refused_by`` the profile id of the authority that refused it."""
 
     def __init__(self, message: str = "internal wake not accepted by adapter", *, reason: Optional[str] = None):
         super().__init__(message)
         self.reason = reason
         self.permanent = False
+        self.receipt_refused = False
+        self.refused_by: Optional[str] = None
 
 
 def session_owned_by_profile(config: Any, profile: Optional[str], session_id: Any) -> bool:
@@ -148,7 +152,9 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
         from gateway.platforms.event import MessageEvent, MessageType
         runner = getattr(adapter, "gateway_runner", None)
         if runner is not None:
+            from gateway.session_authorities import active_authority
             from gateway.session_automation import admit_route_wake
+            from gateway.session_local_recovery import LocalSessionGone, _ReceiptRefused
             from persistence.core.errors import AuthorityRefusal
             category = {"notification_category": notification_category} if notification_category != "result" else {}
             try:
@@ -156,7 +162,11 @@ async def deliver_wake(adapter: Any, *, text: str, session_id: str = "", source:
                                           category | _local_receipt(source, display_text)):
                     return  # committed to the session FIFO: never interrupts the admitted turn
             except AuthorityRefusal as exc:
-                raise WakeNotAccepted(str(exc), reason=exc.reason) from exc
+                refused = WakeNotAccepted(str(exc), reason=exc.reason)
+                refused.permanent = isinstance(exc, LocalSessionGone)
+                refused.receipt_refused = isinstance(exc, _ReceiptRefused)
+                refused.refused_by = getattr(active_authority(runner), "profile_id", None)
+                raise refused from exc
         synth_event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True,
                                    metadata={"notification_category": notification_category})
         synth_event.set_turn_origin("kanban_wake")

@@ -71,6 +71,7 @@ export const enOnboarding: Translations['onboarding'] = {
   pasteAuthCode: 'Paste authorization code or callback URL',
   reopenAuthPage: 'Re-open authorization page',
   waitingAuthorize: 'Waiting for you to authorize...',
+  runOnMachine: machine => `Run it on ${machine}, not on this computer.`,
   externalPending: provider =>
     `${provider} signs in through its own CLI. Run this command in a terminal, then come back and pick "I've signed in":`,
   qwenOAuthDiscontinued:
@@ -80,6 +81,8 @@ export const enOnboarding: Translations['onboarding'] = {
   reopenVerification: 'Re-open verification page',
   copy: 'Copy',
   defaultModel: 'Default model',
+  defaultReadyDesc: 'You can change your default model now or anytime from the composer.',
+  defaultUnchangedDesc: "Your default model wasn't changed. New models are ready in the model picker.",
   freeTier: 'Free tier',
   pro: 'Pro',
   free: 'Free',

@@ -353,6 +353,29 @@ def _get_named_custom_provider(
     return found[0] if found else None
 
 
+def unique_custom_pick(config: dict, slug: str, url: str | None, model: str) -> bool:
+    """A picker label is not an identity. Require one config path, even before display grouping."""
+    from hermes_cli.config_providers import _normalize_custom_provider_entry, is_provider_enabled
+
+    found = _select_named_custom_provider(slug, config=config, resolve_credentials=False)
+    if not found or not url or _route_key(found[0]["base_url"]) != _route_key(url):
+        return False
+    providers = config.get("providers")
+    legacy = config.get("custom_providers")
+    entries = [(('providers', k), _normalize_custom_provider_entry(v, provider_key=k))
+               for k, v in (providers.items() if isinstance(providers, dict) else ())
+               if isinstance(v, dict) and is_provider_enabled(v)]
+    entries.extend((('custom_providers', i), _normalize_custom_provider_entry(v))
+                   for i, v in enumerate(legacy if isinstance(legacy, list) else ()))
+    # A suffix invented for display may actually name a different server. Neither
+    # a second spelling of the same route nor another seller of this model is unique.
+    key = _normalize_custom_provider_name(slug)
+    candidates = [path for path, entry in entries if entry and (
+        key in custom_provider_aliases(entry["name"], entry.get("provider_key", ""))
+        or _entry_serves_model(entry, model.lower()))]
+    return candidates == [found[1]]
+
+
 def named_custom_provider_config_path(requested_provider: str, config: dict[str, Any]) -> Optional[tuple]:
     """The config path (``("providers", key)`` / ``("custom_providers", index)``) of the ONE entry
     the runtime routes *requested_provider* through, else None. Reads no credential."""
@@ -895,23 +918,28 @@ class LocalRuntimeUnavailableError(ValueError):
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
     """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
     No server => say so and stop; falling through to the generic custom path would surface "local
-    server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
+    server is off" as OpenRouter's baffling "401 Invalid API key"."""
     rp = _rp()
+    config = {}
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        config = rp.load_config() or {}
+        endpoint = resolve_llamacpp_endpoint(config=config)
     except Exception:
         endpoint = None
     if endpoint:
         return rp._runtime("custom", "chat_completions", endpoint["base_url"],
                            (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
                            requested_provider=requested_provider)
-    try:
-        enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))
-    except Exception:
-        enabled = False
-    if enabled:
+    if (config.get("local_runtime") or {}).get("enabled"):
+        from hermes_cli.local_runtime.binaries import missing_engine_hint
+
+        try:
+            hint = missing_engine_hint(config)
+        except Exception:
+            hint = None  # A failed lookup is not evidence that the user needs to install anything.
+        if hint:
+            raise LocalRuntimeUnavailableError(hint)
         raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
                                            "starting — try again in a moment, or switch to another "
                                            "model with /model.", retryable=True)

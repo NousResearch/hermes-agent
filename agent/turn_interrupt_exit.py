@@ -7,10 +7,14 @@ import cycle between the recovery and overflow modules.
 from __future__ import annotations
 
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
+from agent import turn_retry_receipt
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.turn_retry_state import TurnRetryState
+
+if TYPE_CHECKING:
+    from agent.interrupt_control import TurnEndSettlement
 
 COMPRESSION_RETRY_PAUSE_S = 2.0
 _SLEEP_SLICE_S = 0.2
@@ -35,7 +39,11 @@ def abort_turn_on_interrupt(
     # already-executed tool result. Strip only that request-local scaffold before
     # closing, so this exit owner can persist its specific interrupt reason.
     agent._drop_trailing_empty_response_scaffolding(messages)
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent, interrupt=True)
     agent._persist_session(messages, conversation_history)
     result = {
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
@@ -45,11 +53,21 @@ def abort_turn_on_interrupt(
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
     # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
     # owner to withdraw. This exit never reaches the finalizer, so the hand-back happens here.
-    from agent.interrupt_control import settle_turn_end_steer
-    _leftover_steer = settle_turn_end_steer(agent).leftover
+    _leftover_steer = settle_turn_end(agent).leftover
     if _leftover_steer:
         result["pending_steer"] = _leftover_steer
     return result
+
+
+def settle_turn_end(agent: Any) -> TurnEndSettlement:
+    """Settle a turn's interrupt and leftover steer (``settle_turn_end_steer``) at either turn-end exit (this
+    module's interrupt exit, the finalizer). The person's Stop also ends the route's open provider outage."""
+    from agent.interrupt_control import settle_turn_end_steer
+    settlement = settle_turn_end_steer(agent)
+    if settlement.user_stop:
+        from agent.provider_outage_budget import close_on_user_stop
+        close_on_user_stop(agent)
+    return settlement
 
 
 def end_turn_on_interrupt(
@@ -59,6 +77,8 @@ def end_turn_on_interrupt(
     """A pending interrupt's exit: ``None`` with ``_retry.restart_with_redirected_messages`` armed
     when it carries a redirect, else the ``interrupted`` result dict."""
     if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent, interrupt=True)
         _retry.restart_with_redirected_messages = True
         return None
     return abort_turn_on_interrupt(
@@ -90,15 +110,21 @@ def interruptible_backoff_sleep(
     activity every ~30 s so the gateway's inactivity monitor knows we are alive. Returns
     ``end_turn_on_interrupt``'s verdict on interrupt (a zero wait still honours a pending Stop),
     else ``None``."""
-    sleep_end = time.time() + wait_time
+    started = time.time()
+    sleep_end = started + wait_time
     _touch_counter = 0
     while True:
         if is_interrupt_requested(agent):
-            return end_turn_on_interrupt(
+            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
+            stopped = end_turn_on_interrupt(
                 agent, _retry, messages=messages, conversation_history=conversation_history,
                 api_call_count=api_call_count, abort_message=abort_message, interrupt_text=interrupt_text,
             )
+            if stopped is not None:
+                turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.STOPPED)
+            return stopped
         if time.time() >= sleep_end:
+            turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
             break
         time.sleep(_SLEEP_SLICE_S)
         _touch_counter += 1

@@ -45,6 +45,12 @@ export const vaultOwnerKey = (connectionId: null | string, profile: string) => `
 const vaultQueryKey = (owner: string) => ['vault-items', owner] as const
 const vaultSourcesQueryKey = (owner: string) => ['vault-sources', owner] as const
 
+// A lock in another window or an expired manager session sends no event.
+const SOURCES_POLL_MS = 30_000
+
+/** Backends whose logins need an unlock: the password managers `vault.sources` reports. */
+const LOCKING_BACKENDS = ['bitwarden', 'onepassword']
+
 export type VaultSourceName = 'bitwarden' | 'local' | 'onepassword'
 
 /** One login source as reported by `vault.sources` — the backend is authoritative for enabled/unlocked. */
@@ -279,21 +285,43 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
   const pendingSecret = useRef<null | Record<string, string>>(null)
   const draft = useDraftGeneration()
 
-  const { data: sourcesData, isPending: sourcesPending } = useQuery({
+  const {
+    data: sourcesData,
+    isError: sourcesFailed,
+    isPending: sourcesPending
+  } = useQuery({
     enabled: gatewayState === 'open',
     queryKey: VAULT_SOURCES_QUERY_KEY,
     // Manager detection can change while this settings page is closed. Mark this
     // metadata query immediately stale so remount and closed-to-open recovery
     // refetch instead of honouring the shared 60s cache.
     staleTime: 0,
+    refetchInterval: SOURCES_POLL_MS,
+    refetchOnWindowFocus: true,
     queryFn: async () => {
       const result = await requestGateway<{ sources: VaultSource[] }>('vault.sources', {})
+      const shown = queryClient.getQueryData<VaultSource[]>(VAULT_SOURCES_QUERY_KEY)
+      const stillUnlocked = new Set(result.sources.filter(s => s.unlocked).map(s => s.name))
+
+      // A manager that locked by itself takes its logins out of the list.
+      if (shown?.some(s => s.unlocked && !stillUnlocked.has(s.name))) {
+        void queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY })
+      }
 
       return result.sources
     }
   })
 
   const externalSources = useMemo(() => (sourcesData ?? []).filter(s => s.needs_unlock), [sourcesData])
+
+  // The query client refetches on visibilitychange only; returning to an already visible window
+  // (another app was in front) is a window focus, and the lock may have ended meanwhile.
+  useEffect(() => {
+    const refresh = () => void queryClient.invalidateQueries({ queryKey: VAULT_SOURCES_QUERY_KEY })
+    window.addEventListener('focus', refresh)
+
+    return () => window.removeEventListener('focus', refresh)
+  }, [VAULT_SOURCES_QUERY_KEY, queryClient])
 
   const invalidateVault = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: VAULT_QUERY_KEY })
@@ -356,7 +384,15 @@ export function VaultSettings({ after, subpage }: VaultSettingsProps = {}) {
     }
   }, [error, v.loadFailed])
 
-  const items = useMemo(() => data ?? [], [data])
+  // A password manager's logins show only while the latest sources read confirms it unlocked, so a
+  // manager that locked by itself drops out even when refetching the list (or the sources) failed.
+  const items = useMemo(() => {
+    // Only password managers lock; browser-profile and plugin logins always show.
+    const managers = new Set([...LOCKING_BACKENDS, ...externalSources.map(s => s.name)])
+    const unlocked = new Set(sourcesFailed ? [] : externalSources.filter(s => s.unlocked).map(s => s.name))
+
+    return (data ?? []).filter(item => !item.backend || !managers.has(item.backend) || unlocked.has(item.backend))
+  }, [data, externalSources, sourcesFailed])
 
   // Clears the secret fields with the rest of the form — the password/CVC
   // never outlive the dialog.

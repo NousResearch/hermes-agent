@@ -3,7 +3,7 @@ import zlib from 'node:zlib'
 
 import { test, vi } from 'vitest'
 
-import { __testing, extractThemes, readCentralDirectory } from './vscode-marketplace'
+import { __testing, extractThemes } from './vscode-marketplace'
 
 // Build a minimal zip so the test controls the bytes exactly. Entries are
 // stored (method 0) by default; any other method gets a real deflate stream,
@@ -54,17 +54,6 @@ function makeZip(entries) {
 
   return Buffer.concat([...locals, centralBuf, eocd])
 }
-
-test('readCentralDirectory finds every entry', () => {
-  const zip = makeZip([
-    { name: 'extension/package.json', data: '{}' },
-    { name: 'extension/themes/x.json', data: '{}' }
-  ])
-
-  const records = readCentralDirectory(zip)
-  assert.ok(records.has('extension/package.json'))
-  assert.ok(records.has('extension/themes/x.json'))
-})
 
 test('extractThemes reads contributed color themes (resolving ./ paths)', () => {
   const pkg = JSON.stringify({

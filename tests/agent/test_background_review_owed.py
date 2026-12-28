@@ -1,14 +1,11 @@
 """A background review a live turn supersedes is owed to that turn's end, never dropped."""
+import threading
 import types
 
 import run_agent
-from agent.background_review import with_owed_background_review
-
-
-class _Run:
-    def __init__(self, cancelled):
-        self.cancel_requested = types.SimpleNamespace(is_set=lambda: cancelled)
-        self.stopped = False
+from agent.background_review import (
+    _BackgroundReviewRun, cancel_background_review_for_live_turn, finish_background_review_run, with_owed_background_review,
+)
 
 
 def _agent(monkeypatch):
@@ -18,8 +15,11 @@ def _agent(monkeypatch):
 
 
 def _finish_review(agent, cancelled):
-    run_agent.AIAgent._maybe_requeue_preempted_review(
-        agent, _Run(cancelled), {"task_cfg": {}, "focus": None, "review_memory": True, "review_skills": False})
+    run = _BackgroundReviewRun()
+    run.owed_scope = (True, False)
+    if cancelled:
+        run.cancel()
+    finish_background_review_run(agent, run)
 
 
 def test_superseded_review_is_owed_until_a_review_spawns(monkeypatch):
@@ -32,7 +32,7 @@ def test_superseded_review_is_owed_until_a_review_spawns(monkeypatch):
     assert with_owed_background_review(agent, False, False) == (True, False)
 
     spawned = []
-    monkeypatch.setattr("agent.background_review.prepare_background_review_run", lambda a: object())
+    monkeypatch.setattr("agent.background_review.prepare_background_review_run", lambda a: _BackgroundReviewRun())
     monkeypatch.setattr("agent.background_review.spawn_background_review_thread",
                         lambda *a, **k: spawned.append(k) or ((lambda: None), ""))
     monkeypatch.setattr(run_agent.threading, "Thread", lambda **k: types.SimpleNamespace(start=lambda: None))
@@ -48,21 +48,36 @@ def test_a_review_that_ran_owes_nothing(monkeypatch):
 
 def test_only_live_turn_preemption_creates_review_debt(monkeypatch):
     """Stopping or closing a session must not schedule the stopped review on its next turn."""
-    from agent.background_review import _BackgroundReviewRun, cancel_background_review_for_live_turn
-
-    for reason, expected in (
-        ("background review superseded", True),
-        ("session interrupted", False),
-        ("session ended", False),
-    ):
+    for reason, expected in (("background review superseded", True), ("session interrupted", False), ("session ended", False)):
         agent = _agent(monkeypatch)
-        review_run = _BackgroundReviewRun()
-        agent._background_review_run = review_run
-        # The thread's request acknowledgement is already delivered in this isolated boundary test.
-        review_run.request_done.set()
+        run = agent._background_review_run = _BackgroundReviewRun()
+        run.owed_scope = (True, False)
+        run.request_done.set()  # the canceller does not wait here; the worker acknowledges below
         cancel_background_review_for_live_turn(agent, tool_reason=reason)
-        run_agent.AIAgent._maybe_requeue_preempted_review(
-            agent, review_run,
-            {"task_cfg": {}, "focus": None, "review_memory": True, "review_skills": False},
-        )
+        finish_background_review_run(agent, run)
         assert with_owed_background_review(agent, False, False) == (expected, False), reason
+
+
+def test_the_debt_is_visible_as_soon_as_the_live_turn_is_released(monkeypatch):
+    """The worker still closes its clients after acknowledging the cancel. A quick last message ended in
+    that window, saw no debt, and the review waited for a message that never came."""
+    agent = _agent(monkeypatch)
+    started, cleaned_up = threading.Event(), threading.Event()
+
+    def spawn(agent, _messages, *, review_run, **_):
+        def target():
+            started.set()
+            review_run.cancel_requested.wait(10)
+            finish_background_review_run(agent, review_run)
+            cleaned_up.wait(10)
+        return target, ""
+
+    monkeypatch.setattr("agent.background_review.spawn_background_review_thread", spawn)
+    agent._maybe_requeue_preempted_review = types.MethodType(run_agent.AIAgent._maybe_requeue_preempted_review, agent)
+    run_agent.AIAgent._spawn_background_review_now(agent, [], review_memory=True)
+    try:
+        assert started.wait(10)
+        cancel_background_review_for_live_turn(agent)
+        assert with_owed_background_review(agent, False, False) == (True, False)
+    finally:
+        cleaned_up.set()

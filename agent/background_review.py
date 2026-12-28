@@ -71,6 +71,7 @@ class _BackgroundReviewRun:
         self.cancel_requested = threading.Event()
         self.request_done = threading.Event()
         self.stopped = False  # cancelled by Stop or teardown, not by a new live turn
+        self.owed_scope: Optional[tuple[bool, bool]] = None  # (memory, skills) a superseding live turn must review
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
@@ -137,6 +138,9 @@ def finish_background_review_run(agent: Any, run: Optional[_BackgroundReviewRun]
     """Publish one run's request exit without clearing a successor (ABA-safe)."""
     if run is None or not run.mark_request_finished():
         return
+    if run.owed_scope and run.cancel_requested.is_set() and not (run.stopped or run.examined):
+        # Before the event releases the live turn: a quick one ends while this worker is still cleaning up.
+        owe_background_review(agent, *run.owed_scope)
     with _optional_lock(agent, "_background_review_lock"):
         if getattr(agent, "_background_review_run", None) is run:
             agent._background_review_run = None

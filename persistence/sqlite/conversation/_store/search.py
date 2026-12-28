@@ -106,6 +106,11 @@ FROM target t JOIN messages m ON m.id IN (
 ORDER BY t.id, m.timestamp, m.id"""
 
 
+# Punctuation outside ASCII (``？``, ``、``, ``「``) separates words; the sanitizer already strips the ASCII kind. U+3099 and
+# U+309A are the combining kana voicing marks, part of a word.
+_WIDE_PUNCTUATION_RE = re.compile(r"[^\w\x00-\x7f\u3099\u309a]+")
+
+
 # Character pairs (and other words) of an unmatched CJK phrase one retry scan looks for; each is a LIKE per message.
 _MAX_PHRASE_PIECES = 16
 
@@ -137,10 +142,10 @@ def _like_params(term: str) -> list[str]:
 
 
 def _rank_tokens(raw_query: str) -> list[str]:
-    """The distinct tokens the any-word CJK scan ranks by: a ``NOT``-ed token still matches (that scan
-    ignores operators) but must not lift a row above the ones that lack it."""
+    """The distinct words the any-word CJK scan ranks by, without punctuation: a ``NOT``-ed token still matches
+    (that scan ignores operators) but must not lift a row above the ones that lack it."""
     tokens, negate = [], False
-    for tok in raw_query.split():
+    for tok in _WIDE_PUNCTUATION_RE.sub(" ", raw_query).split():
         if tok.upper() in _FTS_OPERATORS:
             negate = tok.upper() == "NOT"
             continue
@@ -162,12 +167,17 @@ def _like_any_column(term: str) -> tuple[str, list[str]]:
             [bind for spelling in spellings for bind in _like_params(spelling)])
 
 
-def _phrase_pieces(raw_query: str) -> tuple[list[str], list[str]]:
-    """``(pairs, words)`` of CJK text: every two neighbouring CJK characters, and the runs of other characters."""
-    runs = ["".join(chars) for token in _non_operator_tokens(raw_query) for _, chars in groupby(token, _contains_cjk)]
-    pairs = [run[i:i + 2] for run in runs if _contains_cjk(run) for i in range(len(run) - 1)]
+def _phrase_pieces(raw_query: str) -> tuple[list[list[str]], list[str]]:
+    """``(pairs of each CJK word, words)`` of CJK text: every two neighbouring CJK characters, and the runs of other characters."""
+    text = _WIDE_PUNCTUATION_RE.sub(" ", raw_query.replace('"', " "))
+    runs = ["".join(chars) for token in _non_operator_tokens(text) for _, chars in groupby(token, _contains_cjk)]
     words = [run for run in runs if not _contains_cjk(run)]
-    return list(dict.fromkeys(pairs))[:_MAX_PHRASE_PIECES], list(dict.fromkeys(words))[:_MAX_PHRASE_PIECES]
+    groups, room = [], _MAX_PHRASE_PIECES
+    for run in dict.fromkeys(run for run in runs if _contains_cjk(run) and len(run) > 1):
+        if pairs := list(dict.fromkeys(run[i:i + 2] for i in range(len(run) - 1)))[:room]:
+            groups.append(pairs)
+            room -= len(pairs)
+    return groups, list(dict.fromkeys(words))[:_MAX_PHRASE_PIECES]
 
 
 def _strip_cjk_wildcards(raw_query: str) -> str:
@@ -1070,21 +1080,24 @@ def _search_cjk(holder: StoreHolder, query: str, wants_unindexed_rows: bool, rou
 def _search_cjk_pieces(holder: StoreHolder, query: str, raw_query: str, route: _SearchRoute) -> list[dict[str, Any]]:
     """Retry for CJK text that matched nothing as written. Chinese and Japanese put no spaces between words, so
     ``数据库迁移`` is one token and misses a message saying ``数据库的迁移``. Rows the trigram index covers match when they
-    hold more than half of the text's character pairs, most pairs first, and all of its other words. Quoted text and
-    OR/NOT are exact."""
-    pairs, words = _phrase_pieces(raw_query)
-    if (len(pairs) < 2 or '"' in query or route["compacted_in_session"] is not None
+    hold more than half of the character pairs of each CJK word, most pairs first, and all other words. Quoted CJK text,
+    a quoted phrase and OR/NOT are exact; the sanitizer's own quotes (``"config.yaml"``) hold neither CJK nor a space."""
+    groups, words = _phrase_pieces(raw_query)
+    if (not groups or route["compacted_in_session"] is not None
+            or any(_contains_cjk(quoted) or " " in quoted for quoted in _QUOTED_PHRASE_RE.findall(query))
             or any(tok.upper() in {"OR", "NOT"} for tok in raw_query.split())):
         return []
     holds = "(m.content LIKE ? ESCAPE '\\')"
-    held = " + ".join([holds] * len(pairs))
-    pair_binds, word_binds = ([f"%{_escape_like(piece)}%" for piece in pieces] for pieces in (pairs, words))
+    held = " + ".join([holds] * sum(map(len, groups)))
+    enough = [f"({' + '.join([holds] * len(pairs))}) > {len(pairs) // 2}" for pairs in groups]
+    pair_binds = [f"%{_escape_like(pair)}%" for pairs in groups for pair in pairs]
+    word_clauses, word_binds = zip(*map(_like_any_column, words)) if words else ((), ())
     by_rank = route["order_by_sql"] == _FTS_RANK_ORDER_BY
     direction = "ASC" if route["order_by_sql"] == _FTS_ORDER_BY["oldest"] else "DESC"
     # The role test comes first: tool rows are the longest text and no candidates.
-    where = ["m.role <> 'tool'", *[holds] * len(words), f"({held}) > {len(pairs) // 2}", fts_trigram_session_sql("s")]
+    where = ["m.role <> 'tool'", *word_clauses, *enough, fts_trigram_session_sql("s")]
     return _scan_cjk(
-        holder, pairs[0], where, [*word_binds, *pair_binds],
+        holder, groups[0][0], where, [*(bind for binds in word_binds for bind in binds), *pair_binds],
         f"ORDER BY {f'{held} DESC, ' if by_rank else ''}m.timestamp {direction}, m.id {direction}",
         pair_binds if by_rank else [], route)
 

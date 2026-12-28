@@ -1,6 +1,6 @@
 name: bemtevi
 repo: https://github.com/BHHZIN/bemtevi
-sha: 8f30d3efa11ef6afb50dd336857f74b97716c4bf
+sha: b3b128fb7bc1c15fa9f38f90b502165522ed173d
 subdir: src/bemtevi/resources/plugins/hermes/bemtevi
 title: Bemtevi
 description: Windows desktop control with a visual agent pointer, per-window coordination and physical confirmation for sensitive actions.
@@ -8,14 +8,16 @@ maintainer: BHHZIN
 tier: community
 category: desktop
 version: "0.24.0-rc.13"
+requires_hermes: ">=1.1.0"
 platforms:
   - windows
-docs_url: https://github.com/BHHZIN/bemtevi/blob/8f30d3efa11ef6afb50dd336857f74b97716c4bf/docs/hermes-setup.md
+docs_url: https://github.com/BHHZIN/bemtevi/blob/b3b128fb7bc1c15fa9f38f90b502165522ed173d/docs/hermes-setup.md
 screenshots:
-  - https://raw.githubusercontent.com/BHHZIN/bemtevi/8f30d3efa11ef6afb50dd336857f74b97716c4bf/docs/media/popup-active.png
-  - https://raw.githubusercontent.com/BHHZIN/bemtevi/8f30d3efa11ef6afb50dd336857f74b97716c4bf/docs/media/agents.png
+  - https://raw.githubusercontent.com/BHHZIN/bemtevi/b3b128fb7bc1c15fa9f38f90b502165522ed173d/docs/media/popup-active.png
+  - https://raw.githubusercontent.com/BHHZIN/bemtevi/b3b128fb7bc1c15fa9f38f90b502165522ed173d/docs/media/agents.png
 known_issues:
   - Requires a separate Bemtevi application installation with the bemtevi executable available to Hermes through PATH or BEMTEVI_BIN.
+  - Native screenshots require Python SDK 0.1.1-beta multimodal tool-result support (Hermes PR 177618). SDK 0.1.0-beta returns text and accessibility data.
 capabilities:
   provides_tools:
     - bemtevi_observe
@@ -27,6 +29,7 @@ capabilities:
     - bemtevi_models
     - bemtevi_confirm
     - bemtevi_popup
-  provides_hooks: []
+  provides_hooks:
+    - pre_tool_call
   provides_middleware: []
   requires_env: []

@@ -28,6 +28,8 @@ export function createReconnectGate(now: () => number = Date.now) {
 
   return {
     dispose: cancelDeferred,
+    /** The `replay_epoch` of the latest `gateway.ready` (null: none, or not advertised). */
+    currentEpoch: () => epoch,
     /** Every `gateway.ready` on the primary socket. */
     noteReady(replayEpoch: unknown) {
       epoch = typeof replayEpoch === 'string' && replayEpoch ? replayEpoch : null

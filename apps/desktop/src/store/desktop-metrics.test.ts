@@ -277,7 +277,7 @@ describe('friction', () => {
     expect(noticeIdForToast('toast-42')).toBe('other')
   })
 
-  it('classifies a backend drop after the settle window, and a switch cancels it', async () => {
+  it('classifies a backend drop once its redial wait ends, and a switch cancels it', async () => {
     vi.useFakeTimers({ now: DAY1 })
     const { calls, request } = requester()
 
@@ -286,9 +286,9 @@ describe('friction', () => {
 
     noteBackendDrop(null)
     noteBackendExited()
-    await vi.advanceTimersByTimeAsync(3500)
+    await vi.advanceTimersByTimeAsync(60_000)
     noteBackendDrop('timeout')
-    await vi.advanceTimersByTimeAsync(3500)
+    await vi.advanceTimersByTimeAsync(60_000)
 
     expect(calls.filter(([m]) => m === 'shared_metrics.desktop_friction').map(([, p]) => p.detail)).toEqual([
       'backend_exit',

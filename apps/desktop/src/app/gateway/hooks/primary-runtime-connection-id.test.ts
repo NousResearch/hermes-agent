@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { primaryRuntimeConnectionId } from './use-gateway-boot'
+import { primaryRuntimeConnectionId } from './primary-runtime-connection-id'
 
 describe('primaryRuntimeConnectionId', () => {
   it('uses the registry identity when the primary connection has one', () => {

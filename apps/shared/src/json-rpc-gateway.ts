@@ -231,6 +231,7 @@ export class JsonRpcGatewayClient {
   private socket: WebSocketLike | null = null
   private state: ConnectionState = 'idle'
   private lastClose: SocketCloseInfo | null = null
+  private livenessClosed = false
   private readonly channel: JsonRpcRequestChannel
   private readonly events = new GatewayEventHub()
   /** Last observed event seq per session_id — drives lossless reconnect replay. */
@@ -372,7 +373,10 @@ export class JsonRpcGatewayClient {
         }
       },
       onEvent: event => this.handleEvent(event),
-      onHeartbeatFailure: error => this.invalidate(error.message, `heartbeat: ${error.message}`),
+      onHeartbeatFailure: error => {
+        this.livenessClosed = true
+        this.invalidate(error.message, `heartbeat: ${error.message}`)
+      },
       onRequestHandlerError: this.options.onRequestHandlerError,
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
@@ -389,6 +393,11 @@ export class JsonRpcGatewayClient {
   /** Code and reason of the most recent socket close event on this client, cleared on each connect(). */
   get lastSocketClose(): SocketCloseInfo | null {
     return this.lastClose
+  }
+
+  /** This client's own heartbeat deadline or stall probe closed the last socket; cleared on each connect(). */
+  get closedByLiveness(): boolean {
+    return this.livenessClosed
   }
 
   /**
@@ -456,6 +465,7 @@ export class JsonRpcGatewayClient {
 
     this.dialedUrl = dialed
     this.lastClose = null
+    this.livenessClosed = false
     this.setState('connecting')
 
     let socket: WebSocketLike

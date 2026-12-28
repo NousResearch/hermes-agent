@@ -1057,3 +1057,231 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
         wire = agent.client.chat.completions.create.call_args.kwargs["messages"]
         wire_assistants = [m for m in wire if m.get("role") == "assistant"]
         assert wire_assistants[0]["content"] == "visible text"
+
+
+# Importing close_storage_handles activates its autouse fixture for this module, so the
+# storage_handle() the mid-turn rows tests open is closed after each test.
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+
+
+class TestMidTurnUserRowsKeepPlatformMessageId:
+    """A busy steer/redirect row must keep the inbound platform message id (#176284).
+
+    The gateway knows the id at delivery — the steer text's origin envelope even carries it —
+    but neither the steer/redirect buffers nor the row builders had a field for it, so the
+    persisted mid-turn user row lost it and everything keyed on the id (restart drain-window
+    recovery dedup via ``has_platform_message_id``, the reply-ingress newest-row check,
+    card-answer evidence lookup) silently missed mid-turn messages, while turn-opening rows
+    kept it.
+    """
+
+    @staticmethod
+    def _midturn_agent(db, session_id: str) -> AIAgent:
+        """A steer-capable agent: the file's bare steer state plus the narrow persistence
+        surface the turn loop's flush reads (the attrs test_restart_drain_recovery_dedup.py
+        installs on its ``_MinimalAgent``)."""
+        agent = _bare_agent()
+        agent._session_db = agent.persistence = db
+        agent._session_db_created = True
+        agent.session_id = session_id
+        agent._last_flushed_db_idx = 0
+        agent._flushed_db_message_ids = set()
+        agent._flushed_db_message_session_id = session_id
+        agent._persist_user_message_idx = None
+        agent._persist_user_message_override = None
+        agent._persist_user_message_timestamp = None
+        agent._persist_disabled = False
+        return agent
+
+    @staticmethod
+    def _runner(tmp_path, monkeypatch):
+        from gateway.config import GatewayConfig
+        from gateway.run import GatewayRunner
+
+        monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+        (tmp_path / "config.yaml").write_text("privacy:\n  redact_pii: false\n", encoding="utf-8")
+        return GatewayRunner(config=GatewayConfig())
+
+    @staticmethod
+    def _event(text: str, message_id: str, *, internal: bool = False):
+        from gateway.config import Platform
+        from gateway.platforms.event import MessageEvent, MessageType
+        from gateway.session import SessionSource
+
+        return MessageEvent(
+            text=text, message_type=MessageType.TEXT,
+            source=SessionSource(platform=Platform.TELEGRAM, chat_id="chat", user_id="user"),
+            message_id=message_id, internal=internal,
+        )
+
+    def _drained_rows(self, agent, *, redirect: bool) -> list[dict]:
+        """Drain the mid-turn buffer and shape/flush the row(s) the way the turn loop does."""
+        from agent.conversation_loop import _apply_active_turn_redirect
+        from agent.voice_turn_route import spoken_steer_row
+
+        rows: list[dict] = []
+        if redirect:
+            _apply_active_turn_redirect(agent, rows, agent._drain_pending_redirect())
+        else:
+            rows.append(spoken_steer_row(agent, agent._drain_pending_steer()))
+        assert rows and rows[-1].get("role") == "user", "the mid-turn text never became a user row"
+        assert AIAgent._flush_messages_to_session_db_unlocked(agent, rows) is True
+        return rows
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("route", [
+        "priority_steer", "explicit_steer", "normal_steer", "redirect", "priority_redirect",
+    ])
+    async def test_busy_steer_and_redirect_rows_keep_the_inbound_platform_message_id(
+        self, route, tmp_path, monkeypatch
+    ):
+        from tests.fixtures.storage_seed import seed_session
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-midturn", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        is_redirect = "redirect" in route
+        if is_redirect:  # the buffer path of redirect(): a live model request to interrupt
+            agent._supports_active_turn_redirect = True
+            agent._model_request_active.set()
+        mid = f"tg-{route}"
+        body = f"tighten the summary ({route})"
+        event = self._event(f"/steer {body}" if route == "explicit_steer" else body, mid)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+
+        async def _priority_steer():
+            runner._hm_busy_steer(event, agent, "key")
+
+        # One busy entry point per route, as a table (the priority steer alone is sync).
+        routes = {
+            "priority_steer": _priority_steer,
+            "explicit_steer": lambda: runner._busy_steer_command(event, "key", event.source),
+            "normal_steer": lambda: runner._resolve_busy_steer_or_redirect(event, "key", "steer", agent),
+            "redirect": lambda: runner._resolve_busy_steer_or_redirect(event, "key", "interrupt", agent),
+            "priority_redirect": lambda: runner._hm_busy_interrupt(event, event.source, agent, "key"),
+        }
+        await routes[route]()
+
+        assert agent._turn_user_steered, f"{route} delivery never reached the running agent"
+        self._drained_rows(agent, redirect=is_redirect)
+        assert db.messages.has_platform_message_id(session_id, mid), (
+            f"persisted busy {route} row lost the inbound platform message id: the id was known "
+            "at delivery, so drain-window recovery and reply ingress cannot key mid-turn rows"
+        )
+
+    @pytest.mark.asyncio
+    async def test_an_internal_wakes_producer_id_is_never_persisted_as_a_platform_id(
+        self, tmp_path, monkeypatch
+    ):
+        """An internal wake's message_id is its producer identity, not a platform id (#139611):
+        the row must not carry it, or drain-window dedup would match a synthetic wake against a
+        platform message."""
+        from tests.fixtures.storage_seed import seed_session
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-internal-wake", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        event = self._event("background work finished", "producer-42", internal=True)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+        runner._hm_busy_steer(event, agent, "key")
+
+        rows = self._drained_rows(agent, redirect=False)
+        assert "platform_message_id" not in rows[-1]
+        assert not db.messages.has_platform_message_id(session_id, "producer-42")
+
+    @pytest.mark.asyncio
+    async def test_merged_mid_turn_texts_keep_the_newest_platform_message_id(
+        self, tmp_path, monkeypatch
+    ):
+        """Several mid-turn messages can merge into one pending text (steer concatenation); one
+        row carries one id, so it keeps the newest — the one reply-ingress and restart-drain
+        compare against the newest row."""
+        from tests.fixtures.storage_seed import seed_session
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-merged", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+        for text, mid in (("tighten the summary", "tg-earlier"), ("and cite the source", "tg-newest")):
+            runner._hm_busy_steer(self._event(text, mid), agent, "key")
+
+        rows = self._drained_rows(agent, redirect=False)
+        assert rows[-1]["platform_message_id"] == "tg-newest"
+        assert db.messages.has_platform_message_id(session_id, "tg-newest")
+
+    @pytest.mark.asyncio
+    async def test_a_merged_row_keeps_the_newest_id_it_can_find(self, tmp_path, monkeypatch):
+        """``_platform_message_id_of`` keeps the newest part THAT HAS an id: a client-submitted steer
+        (no platform id) merged after a platform message does not blank the platform message's id —
+        the row still carries it, so the id-keyed readers can key it (#176284)."""
+        from tests.fixtures.storage_seed import seed_session
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-merged-no-id", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+        runner._hm_busy_steer(self._event("tighten the summary", "tg-platform"), agent, "key")
+        agent.steer("and cite the source")  # client-submitted: carries no platform message id
+
+        rows = self._drained_rows(agent, redirect=False)
+        assert rows[-1]["platform_message_id"] == "tg-platform"
+        assert db.messages.has_platform_message_id(session_id, "tg-platform")
+
+    @pytest.mark.asyncio
+    async def test_a_non_string_platform_message_id_is_stored_as_the_turn_opening_path_stores_it(
+        self, tmp_path, monkeypatch
+    ):
+        """Telegram message ids are ints. The turn-opening row stores ``str(event.message_id)``
+        (gateway/run_turn_persistence.py ``_hmwa_user_transcript_entry``; gateway/run_turn_runner.py
+        ``persist_user_platform_id = str(ctx.inbound_message_id)``) and the dedup reader str()s the
+        same, so the mid-turn row must carry the same string form — a raw int here would silently
+        miss the id-keyed readers on SQLite text/integer affinity."""
+        from gateway.platforms.event import inbound_platform_message_id
+        from tests.fixtures.storage_seed import seed_session
+
+        event = self._event("tighten the summary", 12345)  # an int id, as Telegram delivers it
+        # The mid-turn coercion matches the turn-opening coercion for the SAME event.
+        assert inbound_platform_message_id(event) == str(event.message_id) == "12345"
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-int-id", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+        runner._hm_busy_steer(event, agent, "key")
+
+        rows = self._drained_rows(agent, redirect=False)
+        assert rows[-1]["platform_message_id"] == "12345"
+        assert db.messages.has_platform_message_id(session_id, "12345")
+
+    def test_a_redirect_that_degrades_to_a_steer_keeps_the_inbound_platform_message_id(self):
+        """During tool execution ``redirect()`` degrades to ``steer()``; the id rides the degraded
+        steer's part, so the row it becomes keeps it (#176284)."""
+        from agent.voice_turn_route import spoken_steer_row
+
+        agent = _bare_agent()
+        agent._executing_tools = True
+        assert agent.redirect("also check migrations", platform_message_id="tg-1") is True
+        assert agent._pending_redirect is None
+        assert agent._pending_steer == "also check migrations"
+        row = spoken_steer_row(agent, agent._drain_pending_steer())
+        assert row["platform_message_id"] == "tg-1"
+
+    def test_hand_back_unapplied_redirect_rebuffers_the_inbound_platform_message_id(self):
+        """The restart cap ends the turn with corrections it never took: ``hand_back_unapplied_redirect``
+        re-buffers each as a steer WITH its platform message id, so the row they become keeps it
+        (#176284)."""
+        from agent.interrupt_control import hand_back_unapplied_redirect
+        from agent.voice_turn_route import spoken_steer_row
+
+        agent = _bare_agent()
+        agent._model_request_active.set()
+        assert agent.redirect("use Postgres instead", platform_message_id="tg-1") is True
+        hand_back_unapplied_redirect(agent)
+        assert agent._pending_steer == "use Postgres instead"
+        row = spoken_steer_row(agent, agent._drain_pending_steer())
+        assert row["platform_message_id"] == "tg-1"

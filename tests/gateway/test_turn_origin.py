@@ -250,10 +250,10 @@ class _Receiver:
     def __init__(self, accept=True):
         self.accept = accept
 
-    def steer(self, text):
+    def steer(self, text, *, platform_message_id=None):
         return self.accept
 
-    def redirect(self, text):
+    def redirect(self, text, *, platform_message_id=None):
         return self.accept
 
 

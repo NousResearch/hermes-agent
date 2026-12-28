@@ -21,8 +21,9 @@ class _Agent:
         self._active_children = list(children)
         self._active_children_lock = threading.Lock()
 
-    def steer(self, text):
+    def steer(self, text, *, platform_message_id=None):
         self.payload = text
+        self.platform_message_id = platform_message_id
         return True
 
 def _event(text="focus on rows 10-20"):

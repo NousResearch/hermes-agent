@@ -71,3 +71,20 @@ def unconfirmed_media_result(error: Exception, what: str, *, as_failure: bool = 
         return SendResult(success=False, error=safe_error, retryable=False,
                           raw_response={"delivery_uncertain": True, "failure_notice_sent": True})
     return SendResult(success=True, raw_response={"ambiguous": True, "error": safe_error})
+
+
+async def send_refused_voice_as_file(adapter: Any, error: Exception, sent_path: str, source_path: str, chat_id: str,
+                                     caption: Optional[str], reply_to: Optional[str], metadata: Any) -> Optional[SendResult]:
+    """``source_path`` again as an ordinary audio track or file when the chat refused it as a voice note
+    (``sent_path``: what was uploaded, a transcode of it or itself); ``None`` for any other failure."""
+    voice_exts = (".ogg", ".opus")
+    if not (kinds.voice_note_refused(error) and sent_path.lower().endswith(voice_exts)):
+        return None
+    logger.info("[Telegram] chat %s takes no voice messages; sending the audio as a file", chat_id)
+    if source_path.lower().endswith((".mp3", ".m4a")):  # all that sendAudio takes
+        return await adapter.send_voice(chat_id, source_path, caption, reply_to, metadata, is_voice=False)
+    result = await adapter.send_document(chat_id, source_path, reply_to=reply_to, metadata=metadata)
+    if result.success and caption:  # a file's caption shows raw Markdown, and this may be the reply's only text
+        text = await adapter.send(chat_id, caption, reply_to=reply_to, metadata=metadata)
+        return result if text.success else text
+    return result

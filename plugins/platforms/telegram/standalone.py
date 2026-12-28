@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 from agent.redact import redact_sensitive_text
 from plugins.platforms.telegram.rich_code_regions import strip_code
-from plugins.platforms.telegram.telegram_send_errors import SAME_REQUEST_ATTEMPTS, is_entity_parse_error
+from plugins.platforms.telegram.telegram_send_errors import SAME_REQUEST_ATTEMPTS, is_entity_parse_error, voice_note_refused
 from pm import install_hint
 
 logger = logging.getLogger(__name__)
@@ -261,6 +261,10 @@ async def _telegram_send_one_media(bot, chat_id, media_path, is_voice, *, captio
                 if _is_telegram_thread_not_found(media_err) and media_kwargs.get("message_thread_id"):
                     logger.warning("Thread %s not found for media send, retrying without message_thread_id",
                                    media_kwargs.pop("message_thread_id"))
+                elif voice_note and voice_note_refused(media_err):
+                    logger.info("The chat takes no voice messages; sending the audio as a file")
+                    is_voice = False
+                    media_kwargs.pop("duration", None)
                 elif media_kwargs.get("parse_mode") and is_entity_parse_error(media_err, ("parse", "caption")):
                     logger.warning("Caption parse failed for media send, retrying plain: %s",
                                    _sanitize_error_text(media_err))

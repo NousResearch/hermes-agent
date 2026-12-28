@@ -1,0 +1,23 @@
+name: ha-error-log
+repo: https://github.com/dashiming/hermes-ha-error-log
+sha: "13731c69c5f00c90313349ca7b583bf3e4274918"
+version: "0.1.0"
+title: Home Assistant Error Log
+description: "Standalone diagnostic companion to the official Home Assistant plugin: a single tool, ha_get_errors, reads the Home Assistant instance's own error log over the REST API (GET /api/error_log, admin token required) and returns filtered, newest-first entries with tracebacks attached, so the model can explain why an entity is unavailable or an integration is failing without shell access. Reuses the same HASS_TOKEN / HASS_URL secrets as the official homeassistant plugin; pure Python standard library, no third-party runtime dependencies. Disclosure — unofficial, not affiliated with Home Assistant / Nabu Casa: talks only to the configured http(s) Home Assistant URL; HASS_TOKEN is read only through Hermes secrets and sent only to that host; the endpoint requires an admin token and is not available on default Home Assistant OS or Supervised installs (no log file); the log content returned can include IPs, entity names and stack traces and is sent to your model provider when the tool is called; responses larger than 8 MB are trimmed to the newest 8 MB; no telemetry, no background processes, no self-update, no state changes."
+maintainer: dashiming
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/dashiming/hermes-ha-error-log/blob/13731c69c5f00c90313349ca7b583bf3e4274918/README.md
+platforms: [linux, macos, windows]
+known_issues:
+  - "Requires the /api/error_log endpoint and an admin Long-Lived Access Token; a default Home Assistant OS or Supervised install writes no log file and returns 404 for this endpoint (Container/Core installs with a log file work)."
+  - "The endpoint returns the whole error log and takes no query parameters; level/limit/contains filtering runs client-side and responses over 8 MB are trimmed to the newest 8 MB."
+  - "The returned log can contain sensitive context (IPs, entity names, stack traces) and is sent to the model when the tool is called."
+  - "Diagnostic companion only: installing this does not add the official homeassistant plugin's device control tools."
+capabilities:
+  provides_tools:
+    - ha_get_errors
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

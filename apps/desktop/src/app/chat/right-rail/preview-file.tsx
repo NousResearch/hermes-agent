@@ -32,6 +32,7 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
+  desktopFsSessionOwner,
   desktopGitRoot,
   isReadFileErrorResult,
   readDesktopFileText,
@@ -64,7 +65,9 @@ import {
   type PreviewTarget
 } from '@/store/preview'
 import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
+import { previewFileMachine } from '@/store/preview-ownership'
 import { $connection, $currentCwd } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
@@ -430,9 +433,16 @@ const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:
 async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
   const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
 
-  if (preview) {
-    openPreview(preview)
+  if (!preview) {
+    return
   }
+
+  // A pinned note can be another machine's than the chat on screen. What it links to is on the
+  // note's machine too, so it opens for the note's chat, and pinned like the note to be seen here.
+  const focused = $focusedStoredSessionId.get()
+  const away = preview.kind === 'file' && previewFileMachine(sessionId) !== previewFileMachine(focused)
+
+  openPreview(preview, away ? (sessionId ?? null) : focused, undefined, undefined, undefined, away)
 }
 
 // Same doors as chat links: web → ExternalLink (in-app browser, Cmd/Ctrl for
@@ -1086,11 +1096,13 @@ function buildTextPreviewState(
   }
 }
 
-async function loadOptionalFileDiff(filePath: string): Promise<string> {
+async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promise<string> {
   try {
-    const root = await desktopGitRoot(filePath)
+    // The machine the text was read from: the same path here can be another checkout.
+    const scope = { owner: desktopFsSessionOwner({ sessionId }) }
+    const root = await desktopGitRoot(filePath, scope)
 
-    return root ? await desktopFileDiff(root, filePath) : ''
+    return root ? await desktopFileDiff(root, filePath, scope) : ''
   } catch {
     return ''
   }
@@ -1142,8 +1154,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
-  const connection = useStore($connection)
-  const fsCacheKey = desktopFsCacheKey(connection)
+  const fsCacheKey = desktopFsCacheKey(useStore($connection))
   const filePath = filePathForTarget(target)
   const forcePreview = forcedPath === filePath
   const filePathRef = useRef(filePath)
@@ -1235,7 +1246,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setState(nextState)
 
         if (!shouldBlock) {
-          const diff = await loadOptionalFileDiff(filePath)
+          const diff = await loadOptionalFileDiff(filePath, sessionId)
 
           if (active && diff.trim()) {
             setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1249,7 +1260,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         const missing = error instanceof DesktopFileMissingError
 
         if (missing) {
-          markPreviewTabMissing(target.url)
+          markPreviewTabMissing(tabId || target.url)
         }
 
         setState({
@@ -1276,6 +1287,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     reloadKey,
     selfReload,
     sessionId,
+    tabId,
     target.dataUrl,
     target.language,
     target.url

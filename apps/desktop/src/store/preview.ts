@@ -39,7 +39,8 @@ import {
   drawerShowsTab,
   ownerIdentity,
   type PreviewOwner,
-  setPendingRuntime
+  setPendingRuntime,
+  tabsOnSameMachine
 } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
 import {
@@ -1515,7 +1516,9 @@ export function openPreview(
   profile?: null | string,
   /** Explicit gateway connection owning `runtimeId` (e.g. a pooled background tile
    *  whose stored session id has not bound yet). */
-  ownerConnectionId?: null | string
+  ownerConnectionId?: null | string,
+  /** Pin the tab, so a file of another chat shows in the one on screen. */
+  pin = false
 ) {
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
@@ -1539,7 +1542,7 @@ export function openPreview(
     target.kind === 'url'
       ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
       : target.kind === 'file'
-        ? fileTabFor(visible, target)
+        ? fileTabFor(tabsOnSameMachine(visible, owner ?? agentRuntimeId), target)
         : current.find(tab => tab.id === previewTabId(target))
 
   const id =
@@ -1557,7 +1560,7 @@ export function openPreview(
     ...(tabConnectionId ? { connectionId: tabConnectionId } : {}),
     ...trackedPreviewTabMeta(existing, tabConnectionId),
     id,
-    pinned: Boolean(existing?.pinned),
+    pinned: pin || Boolean(existing?.pinned),
     // An artifact is one tab per artifact; opening it from another session
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
@@ -1570,7 +1573,7 @@ export function openPreview(
   // (a tile's tab, a hidden session) never open someone else's side.
   if (
     !offscreen &&
-    (Boolean(existing?.pinned) || owner === focusedOwner) &&
+    (tab.pinned || owner === focusedOwner) &&
     $portalShell.get() &&
     !$narrowViewport.get()
   ) {

@@ -90,6 +90,50 @@ def test_snippet_reads_base_url_and_key_env_from_hermes_provider_entry(tmp_path,
     assert 'env_key = "OPENCODE_KEY"' in logged[0]
 
 
+@pytest.mark.parametrize("provider", ["ollama", "lmstudio"])
+def test_reserved_builtin_id_warns_to_rename(tmp_path, monkeypatch, caplog, provider):
+    """Codex reserves these ids: no table means codex ignores base_url, a table means it rejects
+    the config — the missing-table snippet would be wrong advice, so only a rename is offered."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("# no model_providers tables\n", encoding="utf-8")
+    agent = _agent(requested_provider=f"custom:{provider}")
+    with caplog.at_level(logging.WARNING, logger="agent.codex_runtime"):
+        codex_runtime._warn_codex_provider_preflight(agent, provider)
+        codex_runtime._warn_codex_provider_preflight(agent, provider)
+    assert len(agent.warnings) == 1
+    assert "Rename" in agent.warnings[0]
+    assert f"{provider}-custom" in agent.warnings[0]
+    assert "will fail until you add" not in agent.warnings[0]
+    logged = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(logged) == 1
+    assert "Rename" in logged[0]
+    assert "will fail until you add" not in logged[0]
+
+
+@pytest.mark.parametrize("provider", ["ollama", "lmstudio"])
+def test_reserved_builtin_id_warns_even_with_table_present(tmp_path, monkeypatch, provider):
+    """A table for a reserved id makes codex refuse the whole config, so it cannot be 'ok'."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text(
+        f'model_provider = "{provider}"\n[model_providers.{provider}]\nwire_api = "responses"\n',
+        encoding="utf-8",
+    )
+    agent = _agent(requested_provider=f"custom:{provider}")
+    codex_runtime._warn_codex_provider_preflight(agent, provider)
+    assert len(agent.warnings) == 1
+    assert "Rename" in agent.warnings[0]
+
+
+def test_reserved_builtin_id_warning_does_not_need_readable_config(tmp_path, monkeypatch):
+    """The rename advice holds whatever the local codex config says, so unreadable TOML still warns."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("[[[definitely not toml", encoding="utf-8")
+    agent = _agent(requested_provider="custom:ollama")
+    codex_runtime._warn_codex_provider_preflight(agent, "ollama")
+    assert len(agent.warnings) == 1
+    assert "Rename" in agent.warnings[0]
+
+
 def test_present_table_does_not_warn(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("CODEX_HOME", str(tmp_path))
     (tmp_path / "config.toml").write_text(

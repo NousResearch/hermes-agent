@@ -662,6 +662,14 @@ def _hermes_named_provider_settings(provider_name: str) -> dict[str, str]:
     }
 
 
+# Codex reserves these ids for its built-in providers (RESERVED_MODEL_PROVIDER_IDS in
+# codex-rs/config/src/config_toml.rs). A ``[model_providers.<id>]`` table makes codex refuse the
+# whole config ("Built-in providers cannot be overridden"), and without the table codex silently
+# uses its own local endpoint instead of the Hermes base_url — so the missing-table advice is wrong
+# either way and the only fix is a rename. ``openai`` is reserved too, with its own rules.
+_CODEX_BUILTIN_PROVIDER_IDS = frozenset({"ollama", "lmstudio"})
+
+
 def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
     """Tell the user once per provider when codex's config is missing what ``modelProvider`` needs.
 
@@ -683,6 +691,20 @@ def _warn_codex_provider_preflight(agent, model_provider: str | None) -> None:
             return
     if model_provider in checked:
         # One verdict per provider per agent instance; a second agent costs one small file read.
+        return
+    if model_provider in _CODEX_BUILTIN_PROVIDER_IDS:
+        # Independent of the local config, so no config read: renaming is the only working setup.
+        checked[model_provider] = "reserved"
+        table_header = f"[model_providers.{model_provider}]"
+        message = (
+            f"providers.{model_provider} uses a codex built-in provider id: codex ignores this "
+            f"entry's base_url and uses its own local {model_provider} endpoint, and adding "
+            f"{table_header} makes codex reject the config. Rename the Hermes provider entry "
+            f"(for example {model_provider}-custom) and point the model at "
+            f"custom:{model_provider}-custom, or switch runtime with /codex-runtime auto."
+        )
+        logger.warning(message)
+        agent._emit_warning(message)
         return
     try:
         from pathlib import Path

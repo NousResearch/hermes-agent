@@ -110,11 +110,6 @@ export interface WindowRendererLifecycleOptions {
   reloadMax?: number
   /** Shared per-process reload budget. Omitted → per-window budget (tests). */
   recentReloadTimesRef?: { current: number[] }
-  /** Minimum gap, ms, between two `onRendererTerminated` surfaces for one
-   *  window. Defaults to 10_000. Loading the surfaced error page emits another
-   *  `render-process-gone` when the renderer cannot launch at all (e.g. the
-   *  zygote is gone), so surfacing on every event is an unbounded hot loop. */
-  terminatedSurfaceCooldownMs?: number
   /** Enable bounded auto-reload + visible-error surfacing for main-frame
    *  `did-fail-load` (primary content windows; off by default so OAuth/portal
    *  windows loading remote URLs never auto-reload into a loop). */
@@ -137,7 +132,7 @@ export interface LifecycleWindowLike {
 
 const DEFAULT_RELOAD_WINDOW_MS = 60_000
 const DEFAULT_RELOAD_MAX = 3
-const DEFAULT_TERMINATED_SURFACE_COOLDOWN_MS = 10_000
+const TERMINATED_SURFACE_COOLDOWN_MS = 10_000
 
 const RECOVERABLE_REASONS = new Set(['crashed', 'oom', 'killed'])
 
@@ -291,30 +286,30 @@ export function installWindowRendererLifecycle(
   const reloadMax = options.reloadMax ?? DEFAULT_RELOAD_MAX
   const now = options.now
   const budgetRef = options.recentReloadTimesRef ?? { current: [] }
-  const surfaceCooldownMs = options.terminatedSurfaceCooldownMs ?? DEFAULT_TERMINATED_SURFACE_COOLDOWN_MS
   const contents = win.webContents
   let lastSurfaceAt: number | null = null
 
-  // One terminal-error surface per cooldown window. The caller's surface loads
-  // an error page with `loadURL`; when the renderer cannot launch at all
-  // (`launch-failed`, e.g. the zygote is gone) that load fails and emits
-  // `render-process-gone` again, so surfacing on every event re-enters this
-  // handler in an unbounded hot loop. Suppressing the re-entry breaks it.
-  const surfaceTerminated = (details?: RendererLifecycleDetails) => {
-    if (typeof onRendererTerminated !== 'function') {
-      return
-    }
-
+  // One recovery surface per cooldown window. The caller's hooks load an error
+  // page with `loadURL`; when the renderer cannot launch (`launch-failed`, e.g.
+  // the zygote is gone) or crashes on that page too, the load emits
+  // `render-process-gone` again, so surfacing on every event is an unbounded
+  // hot loop. A suppressed event starts no load, which ends it.
+  const surfaceTerminated = (details?: RendererLifecycleDetails, crashLoop = false) => {
     const nowMs = safeNow(now)
 
-    if (lastSurfaceAt !== null && nowMs - lastSurfaceAt < surfaceCooldownMs) {
-      log(`[renderer:${kind}] terminal surface suppressed for ${surfaceCooldownMs}ms (error page load failed)`)
+    if (lastSurfaceAt !== null && nowMs - lastSurfaceAt < TERMINATED_SURFACE_COOLDOWN_MS) {
+      log(`[renderer:${kind}] the recovery page's own renderer was lost too; not loading it again`)
 
       return
     }
 
     lastSurfaceAt = nowMs
-    onRendererTerminated(details)
+
+    if (crashLoop) {
+      onCrashLoopSuppressed?.(details)
+    }
+
+    onRendererTerminated?.(details)
   }
 
   // A page actually finished loading: the next renderer loss is a new episode
@@ -356,10 +351,9 @@ export function installWindowRendererLifecycle(
         log(
           `[renderer:${kind}] suppressing reload: ${budgetRef.current.length} crashes within ${reloadWindowMs}ms (likely a crash loop)`
         )
-        onCrashLoopSuppressed?.(details)
         // The budget is spent and the window is still live: end on the caller's
         // recovery affordance, not a dead window (#85048).
-        surfaceTerminated(details)
+        surfaceTerminated(details, true)
 
         return
       }

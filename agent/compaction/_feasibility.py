@@ -302,7 +302,15 @@ def check_compression_model_feasibility(agent: Any) -> None:
     later, so ``replay_compression_warning`` resends it."""
     from agent.compaction.route_plan import route_plan_for_agent
 
-    plan = route_plan_for_agent(agent)
+    if not agent.compression_enabled:
+        return
+    try:
+        # Resolving reads the engine (and has a plugin engine adopt a capped trigger first, so the
+        # summariser below is compared with the trigger compaction really fires at).
+        plan = route_plan_for_agent(agent)
+    except Exception as exc:  # a broken engine read is not a reason to refuse the session
+        logger.debug("Compression feasibility check failed (non-fatal): %s", exc, exc_info=True)
+        return
     if plan.strategy == "disabled":
         return
     try:

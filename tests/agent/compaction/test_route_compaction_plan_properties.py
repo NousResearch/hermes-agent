@@ -21,7 +21,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from agent.compaction import route_plan as rp
-from agent.compaction._feasibility import aux_window_below_trigger
+from agent.compaction._feasibility import aux_window_below_trigger, check_compression_model_feasibility
 from agent.compaction.modes.native import native_compaction_context_management, resolve_compact_threshold
 from agent.compaction.modes.prepared import PREPARE_BAND_RATIO, PreparedCompaction
 from agent.compaction.policy import CompactionPolicy
@@ -114,12 +114,16 @@ def test_resolver_is_pure_and_deterministic(policy: CompactionPolicy, facts: dic
 def test_budgets_stay_inside_the_window(policy: CompactionPolicy, facts: dict[str, Any]) -> None:
     plan = rp.resolve_route_compaction_plan(policy, **facts)
     assert plan.context_window == max(0, policy.context_length)
-    if plan.strategy != "disabled" and plan.context_window > 0:
+    if plan.strategy != "disabled" and plan.context_window > 0 and policy.threshold > 0:
         assert 0 < plan.target_tokens <= plan.threshold_tokens <= plan.context_window
-        assert plan.input_window <= plan.context_window
-    # The resolver reads the policy's trigger; it only clamps one the window cannot reach.
-    if 0 < policy.threshold <= policy.context_length:
+    if plan.context_window > 0:
+        assert plan.threshold_tokens <= plan.context_window and plan.input_window <= plan.context_window
+    # The resolver reads the policy's trigger; it only caps one the window cannot reach, and an engine
+    # that sets none (0) keeps none: inventing a trigger of 1 would fire native compaction at its floor.
+    if policy.threshold <= policy.context_length or policy.context_length <= 0:
         assert plan.threshold_tokens == policy.threshold
+    if policy.threshold == 0:
+        assert plan.threshold_tokens == 0 and plan.target_tokens == 0
 
 
 @given(policy=st.one_of(_policies(), _raw_policies()), facts=_route_facts())
@@ -135,50 +139,36 @@ def test_strategy_and_mode_flags_match_the_decision_table(policy: CompactionPoli
         assert plan.strategy == "local"
 
 
-@given(policy=st.one_of(_policies(), _raw_policies()), facts=_route_facts(),
-       window=st.one_of(st.integers(-5, 0), _windows))
-def test_confirmed_window_keeps_facts_and_moves_the_trigger_with_the_window(
-        policy: CompactionPolicy, facts: dict[str, Any], window: int) -> None:
-    plan = rp.resolve_route_compaction_plan(policy, **facts)
-    confirmed = rp.with_confirmed_window(plan, window)
-    for name in ("strategy", "protect_first_n", "protect_last_n", "prepared_enabled", "fallback_allowed",
-                 "summary_model", "native_requested"):
-        assert getattr(confirmed, name) == getattr(plan, name)
-    if window <= 0:
-        assert confirmed == plan
-        return
-    assert confirmed.context_window == window
-    assert rp.with_confirmed_window(confirmed, window) == confirmed
-    if plan.strategy != "disabled":
-        assert 0 < confirmed.target_tokens <= confirmed.threshold_tokens <= window
-    if plan.threshold_tokens > 0 and plan.context_window > 0:
-        if window < plan.context_window:
-            assert confirmed.threshold_tokens <= plan.threshold_tokens
-            assert confirmed.target_tokens <= plan.target_tokens
-        else:
-            assert confirmed.threshold_tokens == plan.threshold_tokens
-
-
 @given(policy=_policies(), shrink=st.floats(0.05, 0.99), facts=_route_facts())
-def test_confirmed_window_matches_the_session_overflow_clamp(
+def test_a_confirmed_smaller_window_reaches_the_plan_through_the_session_clamp(
         policy: CompactionPolicy, shrink: float, facts: dict[str, Any]) -> None:
+    """The one live path for a provider-stated window: ``CompactionSession.on_overflow`` clamps the policy and
+    the plan is resolved from it. Route facts carry over and the trigger only moves down with the window."""
     stated = max(1_024, int(policy.context_length * shrink))
     clamped, _ = CompactionSession(policy).on_overflow(
         f"This model's maximum context length is {stated} tokens.", policy.context_length,
         now_monotonic=time.monotonic(), now_wall=time.time(),
     )
-    via_session = rp.resolve_route_compaction_plan(clamped, **facts)
-    via_plan = rp.with_confirmed_window(rp.resolve_route_compaction_plan(policy, **facts), clamped.context_length)
-    assert via_plan.context_window == via_session.context_window
-    assert via_plan.threshold_tokens == via_session.threshold_tokens
-    assert via_plan.input_window == via_session.input_window
+    before = rp.resolve_route_compaction_plan(policy, **facts)
+    after = rp.resolve_route_compaction_plan(clamped, **facts)
+    for name in ("strategy", "protect_first_n", "protect_last_n", "prepared_enabled", "fallback_allowed",
+                 "summary_model", "native_requested"):
+        assert getattr(after, name) == getattr(before, name)
+    assert after.context_window <= before.context_window
+    assert after.threshold_tokens <= before.threshold_tokens
+    if after.strategy != "disabled" and after.threshold_tokens > 0:
+        assert 0 < after.target_tokens <= after.threshold_tokens <= after.context_window
+    if clamped.context_length < policy.context_length:  # the session clamps with the shared budget helper
+        assert (clamped.input_window, clamped.threshold) == rp.confirmed_window_budget(
+            context_window=policy.context_length, input_window=policy.input_window, threshold=policy.threshold,
+            confirmed=clamped.context_length)
 
 
 # -- single-owner parity through the real consumers ------------------------------------------------
 
 
 class _PluginEngine:
-    """A plugin ``ContextEngine`` as the runtime sees one: contract fields only, its own numbers."""
+    """A plugin ``ContextEngine`` as the runtime sees one: contract fields and its own trigger check."""
 
     def __init__(self, window: int, threshold: int) -> None:
         self.context_length = window
@@ -186,13 +176,44 @@ class _PluginEngine:
         self.protect_first_n = 3
         self.protect_last_n = 6
 
+    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+        return self.threshold_tokens > 0 and (prompt_tokens or 0) >= self.threshold_tokens
+
+
+class _ReadOnlyTriggerEngine(_PluginEngine):
+    """An engine whose trigger is a computed property: the plan cannot lower it and must not raise."""
+
+    def __init__(self, window: int, threshold: int) -> None:
+        super().__init__(window, 0)
+        self._fixed = threshold
+
+    @property  # type: ignore[override]
+    def threshold_tokens(self) -> int:
+        return self._fixed
+
+    @threshold_tokens.setter
+    def threshold_tokens(self, value: int) -> None:
+        if value:
+            raise AttributeError("read-only trigger")
+
+
+class _BrokenEngine:
+    """An engine whose every read fails, counting the reads."""
+
+    def __init__(self) -> None:
+        object.__setattr__(self, "reads", 0)
+
+    def __getattr__(self, name: str) -> Any:
+        object.__setattr__(self, "reads", self.reads + 1)
+        raise RuntimeError(f"engine read failed: {name}")
+
 
 _ROUTES = [("openai", "https://api.openai.com/v1"), ("openai-codex", "https://chatgpt.com/backend-api/codex"),
            ("openai", "https://chatgpt.com/backend-api/codex"), ("openrouter", "https://openrouter.ai/api/v1")]
 
 
 @st.composite
-def _agents(draw: Any, *, kinds: tuple[str, ...] = ("builtin", "plugin", "plugin_over_window"),
+def _agents(draw: Any, *, kinds: tuple[str, ...] = ("builtin", "plugin", "plugin_over_window", "plugin_unset"),
             enabled: st.SearchStrategy[bool] = st.booleans(),
             rejected: st.SearchStrategy[bool] = st.booleans()) -> SimpleNamespace:
     window = draw(st.integers(min_value=65_536, max_value=2_000_000))
@@ -204,6 +225,8 @@ def _agents(draw: Any, *, kinds: tuple[str, ...] = ("builtin", "plugin", "plugin
         )
     elif kind == "plugin":
         engine = _PluginEngine(window, draw(st.integers(1, window)))
+    elif kind == "plugin_unset":  # leaves the contract default: it makes its own compression decision
+        engine = _PluginEngine(window, 0)
     else:  # reports a trigger above its own window: the plan clamps it, every consumer must agree
         engine = _PluginEngine(window, window + draw(st.integers(1, 2 * window)))
     provider, base_url = draw(st.sampled_from(_ROUTES))
@@ -301,6 +324,68 @@ def test_prepared_pass_eligibility_and_band_follow_the_plan(agent: SimpleNamespa
         return
     band_floor = int(plan.threshold_tokens * (1 - PREPARE_BAND_RATIO))
     assert blocked is (compressor.last_prompt_tokens <= 0 or compressor.last_prompt_tokens < band_floor)
+
+
+@settings(max_examples=100, deadline=None)
+@given(agent=_agents(kinds=("plugin_over_window",), enabled=st.just(True)), data=st.data())
+def test_an_over_window_plugin_trigger_is_adopted_so_the_engine_fires_at_the_plan_trigger(
+        agent: SimpleNamespace, data: st.DataObject) -> None:
+    engine = agent.context_compressor
+    own = engine.threshold_tokens
+    plan = rp.route_plan_for_agent(agent)
+    assert plan.threshold_tokens == plan.context_window < own
+    # Every gate resolves the plan before it asks the engine: the engine now decides at the same trigger.
+    assert engine.threshold_tokens == plan.threshold_tokens
+    tokens = data.draw(st.integers(plan.threshold_tokens, own - 1))
+    assert engine.should_compress(tokens)
+    assert rp.route_plan_for_agent(agent) == plan  # adopting is idempotent
+
+
+@settings(max_examples=60, deadline=None)
+@given(window=st.integers(65_536, 2_000_000), extra=st.integers(1, 100_000))
+def test_a_read_only_over_window_trigger_resolves_without_raising(window: int, extra: int) -> None:
+    agent = SimpleNamespace(context_compressor=_ReadOnlyTriggerEngine(window, window + extra), compression_enabled=True,
+                            api_mode="chat_completions", codex_responses_native_compaction=False)
+    plan = rp.route_plan_for_agent(agent)
+    assert plan.threshold_tokens == window and agent.context_compressor.threshold_tokens == window + extra
+
+
+@settings(max_examples=60, deadline=None)
+@given(agent=_agents(kinds=("plugin_unset",), enabled=st.just(True), rejected=st.just(False)),
+       configured=st.sampled_from([None, 50_000, 150_000]))
+def test_an_unset_plugin_trigger_stays_unset_for_native_compaction(agent: SimpleNamespace, configured: Any) -> None:
+    agent.provider, agent.base_url = "openai-codex", "https://chatgpt.com/backend-api/codex"
+    agent.codex_responses_native_compaction, agent.compression_checkpoint_required = True, False
+    agent.api_mode, agent.codex_responses_compact_threshold = "codex_responses", configured
+    plan = rp.route_plan_for_agent(agent)
+    assert plan.strategy == "native_api" and plan.threshold_tokens == 0 and plan.target_tokens == 0
+    assert agent.context_compressor.threshold_tokens == 0
+    payload = native_compaction_context_management(agent, is_codex_backend=True)
+    # No local trigger to follow: the configured threshold, else the native default, never the 1,024 floor.
+    assert payload == [{"type": "compaction", "compact_threshold": configured or 200_000}]
+    assert compaction_banner(agent).endswith("= 0)")
+
+
+def test_disabled_feasibility_never_reads_the_engine() -> None:
+    engine = _BrokenEngine()
+    check_compression_model_feasibility(SimpleNamespace(context_compressor=engine, compression_enabled=False))
+    assert engine.reads == 0
+
+
+def test_feasibility_survives_an_engine_that_cannot_be_read() -> None:
+    engine = _BrokenEngine()
+    agent = SimpleNamespace(context_compressor=engine, compression_enabled=True, api_mode="chat_completions")
+    assert check_compression_model_feasibility(agent) is None
+    assert engine.reads > 0
+
+
+@settings(max_examples=30, deadline=None)
+@given(agent=_agents(kinds=("plugin_over_window",), enabled=st.just(True)))
+def test_feasibility_leaves_an_over_window_plugin_firing_at_the_window(agent: SimpleNamespace) -> None:
+    check_compression_model_feasibility(agent)
+    engine = agent.context_compressor
+    assert engine.threshold_tokens == engine.context_length
+    assert engine.should_compress(engine.context_length)
 
 
 def test_importing_the_plan_loads_only_the_standard_library() -> None:

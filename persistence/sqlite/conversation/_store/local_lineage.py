@@ -2,10 +2,32 @@
 
 
 import json
+import re
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.canonical import canonical_json as _json
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 import itertools
+
+# The id ``reset_target`` is given for the overflow reset (``gateway/session_lifecycle.py::_new_session_id``). A
+# reset the user asked for (``reset_in_transaction``) mints a bare uuid. The two store nothing else apart.
+_OVERFLOW_RESET_ID = re.compile(r'\d{8}_\d{6}_[0-9a-f]{8}')
+
+
+def is_overflow_reset(holder, child, parent):
+    """Whether Hermes itself moved a local chat from *parent* to the empty *child* because the chat no longer
+    fitted its model. Older versions did that to any Desktop, TUI or CLI chat, and a bot's DM still does it to a
+    Bot Chat: the user never cleared it, so display reads keep showing *parent* (#174173). A messaging reset has
+    the same id shape but no local receipt."""
+    owner = child['chat_id']
+    if (parent['end_reason'] != 'session_reset' or not owner or parent['chat_id'] != owner
+            or not _OVERFLOW_RESET_ID.fullmatch(child['id'])):
+        return False
+    try:
+        config = json.loads(child['model_config'] or '{}')
+    except ValueError:
+        return False
+    return (isinstance(config, dict) and config.get('_reset_from') == parent['id']
+            and holder._read_one('SELECT 1 FROM state_meta WHERE key=?', (POLICY_PREFIX + owner,)) is not None)
 
 
 def validate_local_lineage(conn, receipt):

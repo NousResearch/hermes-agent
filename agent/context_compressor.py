@@ -67,6 +67,7 @@ from agent.compaction.skills import (
     _build_verbatim_user_section, _collect_ghosted_skill_names, _collect_protected_skill_names,
     _reinject_pruned_skill_markers, _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
 )
+from agent.compaction.continuity import CannotPreserve, HistoryPlan, plan_history, without_history
 from agent.compaction.summary import (
     _TERMINAL_SUMMARY_FAILURES, _TRUNCATED_SUMMARY_MARKER, _classify_summary_failure,
     _is_hygiene_preagent_only_cooldown, _is_refusal_response, _is_summary_access_or_quota_error, _is_summary_refusal,
@@ -1637,7 +1638,7 @@ class ContextCompressor(
 
     def _finalize_compressed(
         self, compressed: list[dict[str, Any]], messages: list[dict[str, Any]], n_messages: int,
-        spare_pending_images: bool, pruned_count: int = 0,
+        spare_pending_images: bool, pruned_count: int = 0, history: HistoryPlan = HistoryPlan(),
     ) -> list[dict[str, Any]]:
         """Post-assembly cleanup: orphan pairs, media, savings, markers, replay prune, mem trim."""
         # Sanitize before replay: a trailing user row would strip pending tool calls (#79278).
@@ -1651,6 +1652,7 @@ class ContextCompressor(
             turn = None
         compressed = self._reappend_inflight_user_task(compressed, inflight)
         compressed = self._restate_inflight_turn_requests(compressed, turn)
+        history.verify(self, compressed)
         self.compression_count += 1
         # Replace image parts in all compressed messages before the newest image-bearing user turn with a
         # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image
@@ -1783,6 +1785,13 @@ class ContextCompressor(
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
+        try:
+            history = plan_history(self, messages, scan)
+        except CannotPreserve:
+            self._previous_summary = scan.previous_summary_before
+            self._summary_has_user_turn = scan.has_user_turn_before
+            self._structural_no_op_result(telemetry, "continuity_unavailable", "cannot preserve history", n_messages)
+            return canonical_messages
         feasibility_skip = not (force or prepared) and (
             self._fallback_streak_skip(telemetry)
             or self._feasibility_skip(telemetry, turns_to_summarize, compress_start, compress_end)
@@ -1803,10 +1812,24 @@ class ContextCompressor(
             summary = self._fallback_summary_for_window(
                 telemetry, turns_to_summarize, compress_end - compress_start, feasibility_skip,
             )
+        # Prepared summaries may have been made before a same-identity edit. Never
+        # trust the model or a cached quote block over the current source rows.
+        if getattr(self, "tail_mode", "lean") == "lean":
+            prose = without_history(summary)
+            if prose != summary or scan.summary_indices:
+                self._previous_summary = self._strip_summary_prefix(prose) + history.block
+            summary = prose + history.block
         # Phase 4: the summary exists, so archive what the compaction drops or shortens, then assemble.
         messages, pruned_count = self._commit_window(canonical_messages, plan, pruned_count, compress_start, compress_end)
         compressed = self._assemble_with_archive_list(messages, compress_start, compress_end, scan, summary)
-        return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count)
+        try:
+            return self._finalize_compressed(compressed, canonical_messages, n_messages, spare_pending_images, pruned_count, history)
+        except CannotPreserve:
+            _raise_if_stale_attempt(self)
+            self._previous_summary = scan.previous_summary_before
+            self._summary_has_user_turn = scan.has_user_turn_before
+            self._structural_no_op_result(telemetry, "continuity_unavailable", "cannot preserve restatement", n_messages)
+            return canonical_messages
 
     def _assemble_compressed(
         self, messages: list[dict[str, Any]], compress_start: int, compress_end: int, scan: _HandoffScan, summary: str,
@@ -1819,7 +1842,7 @@ class ContextCompressor(
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
-        summarized = messages[compress_start:scan.tail_start]  # what the summary replaces (a handoff can sit past the window): it keeps their data_use
+        summarized = [*messages[compress_start:scan.tail_start], *(messages[i] for i in scan.summary_indices)]
         if not merge_into_tail:
             # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
             summary_ts = max((float(ts) for m in messages[compress_start:compress_end] if isinstance(m, dict)

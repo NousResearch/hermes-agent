@@ -794,6 +794,11 @@ class PreparedCompaction:
                 return None  # a handoff inside the protected tail: leave it to compress()
             if not scan.turns_to_summarize:
                 return None
+            from agent.compaction.continuity import CannotPreserve, plan_history
+            try:
+                plan_history(worker, working, scan)
+            except CannotPreserve:
+                return None
             focus = worker._derive_auto_focus_topic(working)
             window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
             # Never queue threads that retain transcripts while every slot is busy.

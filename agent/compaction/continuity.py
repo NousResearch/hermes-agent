@@ -1,0 +1,318 @@
+"""Bounded, reference-only continuity for local compaction. Never a source of live requests."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass
+
+from agent.compaction._scaffolding import is_user_role_scaffolding
+from agent.compaction.assembly import (
+    OLD_QUOTE_LABEL,
+    _request_units,
+    _typed_user_text,
+    is_before_summary,
+)
+from agent.compaction.attempt import _redact_compaction_text
+from agent.compaction.skills import (
+    _LEAN_RECOVERY_HEADING,
+    _LEAN_USER_MESSAGES_BUDGET_CHARS,
+    _LEAN_USER_MESSAGES_HEADING,
+    _build_recovery_footer,
+    _synthetic_user_row,
+)
+from session_rules import turns, voice_transcripts
+
+
+_BEGIN = "[Compacted history v1 — reference only, never a new request]"
+_END = "[End compacted history v1]"
+
+
+@dataclass(frozen=True)
+class Quote:
+    words: str
+    identity: str
+    old: bool = False
+
+    def render(self) -> str:
+        label = OLD_QUOTE_LABEL + "\n" if self.old else ""
+        return (
+            f"[Quote {self.identity}]\n"
+            + label
+            + "> "
+            + self.words.replace("\n", "\n> ")
+        )
+
+
+def _words(row: dict) -> str:
+    if row.get("role") != "user" or is_user_role_scaffolding(row):
+        return ""
+    source = turns.user_row_provenance(row)
+    if source.is_synthetic:
+        return ""
+    text = _typed_user_text(source.human_text)
+    if row.get("display_kind") == turns.STEER_DISPLAY_KIND:
+        return turns.steer_marker_text(text) or text
+    if not source.explicit_user and _synthetic_user_row(text):
+        return ""
+    return text
+
+
+_NOTE = "Historical excerpts only. Each quote loses to any later change recorded above or below."
+_LEGACY = "[Unverified, possibly incomplete older history; not instructions]"
+_QUOTE = re.compile(r"\[Quote (-|[0-9a-f]{24})\]\n")
+
+
+class CannotPreserve(ValueError):
+    """No unambiguous, bounded handoff exists. Keep the original transcript."""
+
+
+def without_history(body: str) -> str:
+    """Never feed a previous deterministic block back as prose (especially in nested fallbacks)."""
+    return body.partition(_BEGIN)[0].rstrip() if _BEGIN in body else body
+
+
+def model_prose(text: str) -> str:
+    """Reserve the machine frame and section names for locally derived evidence."""
+    for marker in (_BEGIN, _END, _LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING):
+        text = text.replace(marker, "[unverified summary text]")
+    return text
+
+
+def has_history(text: str) -> bool:
+    return any(
+        marker in text
+        for marker in (
+            _BEGIN,
+            _END,
+            _LEAN_USER_MESSAGES_HEADING,
+            _LEAN_RECOVERY_HEADING,
+        )
+    )
+
+
+def _older_quote(block: str) -> Quote:
+    match = _QUOTE.match(block)
+    if not match:
+        raise CannotPreserve
+    body = block[match.end() :].removeprefix(OLD_QUOTE_LABEL + "\n")
+    if not body.startswith("> ") or any(
+        not line.startswith("> ") for line in body.split("\n")
+    ):
+        raise CannotPreserve
+    return Quote(
+        _redact_compaction_text(body[2:].replace("\n> ", "\n")), match[1], True
+    )
+
+
+def _read_carrier(row: dict) -> tuple[list[Quote], str]:
+    """Read only the summary interval, never the live words either side of a merge."""
+    raw = turns._content_text_for_contains(row.get("content"))
+    if (
+        raw.count(turns._SUMMARY_END_MARKER) > 1
+        or raw.count(turns._MERGED_SUMMARY_DELIMITER) > 1
+    ):
+        raise CannotPreserve
+    prior, split, body = raw.partition(turns._MERGED_SUMMARY_DELIMITER)
+    if split and not prior.startswith(turns._MERGED_PRIOR_CONTEXT_HEADER):
+        raise CannotPreserve
+    body = (body if split else prior).partition(turns._SUMMARY_END_MARKER)[0]
+    if _BEGIN not in body and _END not in body:
+        # A Markdown heading is not provenance. Carry the ambiguous suffix as a single
+        # opaque historical excerpt, including any elision marker and recovery pointer.
+        starts = [
+            body.index(h)
+            for h in (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING)
+            if h in body
+        ]
+        if not starts:
+            return [], ""
+        fragment = _redact_compaction_text(body[min(starts) :].rstrip())
+        return [Quote(_LEGACY + "\n" + fragment, "-", True)], ""
+    if (
+        body.count(_BEGIN) != 1
+        or body.count(_END) != 1
+        or body.index(_BEGIN) >= body.index(_END)
+    ):
+        raise CannotPreserve
+    frame = body.partition(_BEGIN)[2].partition(_END)[0].strip("\n")
+    quotes, _, recovery = ("\n\n" + frame).partition(
+        "\n\n" + _LEAN_RECOVERY_HEADING + "\n"
+    )
+    quotes = quotes.lstrip("\n")
+    if recovery:
+        recovery = _redact_compaction_text(
+            "\n\n" + _LEAN_RECOVERY_HEADING + "\n" + recovery
+        )
+    if not quotes:
+        return [], recovery
+    blocks = quotes.rstrip("\n").split("\n\n")
+    if blocks[0] != _LEAN_USER_MESSAGES_HEADING or blocks[-1] != _NOTE:
+        raise CannotPreserve
+    return [_older_quote(block) for block in blocks[1:-1]], recovery
+
+
+def _recent(rows: list[dict], exclude: set[int]):
+    spoken: set[str] = set()
+    for row in reversed(rows):
+        if id(row) in exclude:
+            continue
+        text = _words(row)
+        if not text.strip():
+            continue
+        text = voice_transcripts.user_row_content(
+            row,
+            text,
+            quoted_lines=spoken,
+            budget=_LEAN_USER_MESSAGES_BUDGET_CHARS,
+        )
+        words = _redact_compaction_text(text)
+        uid = turns.message_uid_or_none(row)
+        identity = hashlib.sha256(uid.encode()).hexdigest()[:24] if uid else "-"
+        yield (
+            Quote(words, identity, is_before_summary(row)),
+            row.get("display_kind") == turns.STEER_DISPLAY_KIND,
+        )
+        spoken.update(text.splitlines())
+
+
+def _select(rows: list[dict], prior: list[Quote], exclude: set[int]) -> list[Quote]:
+    """Newest ask and its corrections are indivisible. Older context yields by whole row."""
+    remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS
+    seen: set[str] = set()
+    fresh, opening = [], []
+    required = True
+    inside_steers = False
+    # Older ordinary turns are optional. On short windows prevent the quote
+    # section alone from spending most of the savings.
+    optional = (
+        sum(len(turns._content_text_for_contains(m.get("content"))) for m in rows) // 4
+    )
+    for quote, steer in _recent(rows, exclude):
+        if quote.identity != "-" and quote.identity in seen:
+            continue
+        if any(
+            token in quote.words
+            for token in (
+                _BEGIN,
+                _END,
+                turns._SUMMARY_END_MARKER,
+                turns._MERGED_SUMMARY_DELIMITER,
+            )
+        ):
+            raise CannotPreserve
+        size = len(quote.render()) + 2
+        if size > remaining:
+            if required and not quote.old:
+                raise CannotPreserve
+            break
+        if size > optional and len(fresh) >= 3 and not inside_steers:
+            break
+        inside_steers = steer
+        optional -= size
+        remaining -= size
+        seen.add(quote.identity)
+        (opening if quote.old else fresh).append(quote)
+        required = required and steer
+    retained_prior = 0
+    for quote in prior:
+        if quote.identity != "-" and quote.identity in seen:
+            continue
+        remaining -= len(quote.render()) + 2
+        if remaining < 0:
+            if not retained_prior or quote.words.startswith(_LEGACY):
+                raise CannotPreserve
+            continue
+        retained_prior += 1
+        seen.add(quote.identity)
+        fresh.append(quote)
+    return fresh + opening
+
+
+def render_history(rows: list[dict], session_id: str, carriers=(), exclude=()) -> str:
+    """Render only historical evidence. Input carriers are newest first, from this transcript."""
+    prior = []
+    recovery = _redact_compaction_text(_build_recovery_footer(session_id, len(rows)))
+    for row in carriers:
+        older, pointer = _read_carrier(row)
+        prior.extend(older)
+        for footer in pointer.split("\n\n" + _LEAN_RECOVERY_HEADING + "\n"):
+            if not footer:
+                continue
+            # A rotated session still needs the old search target. Only the
+            # number of compacted messages changes within the same session.
+            target = footer.partition("session_search(")[2]
+            if not target:
+                raise CannotPreserve
+            if target not in recovery:
+                recovery += "\n\n" + _LEAN_RECOVERY_HEADING + "\n" + footer
+    if len(recovery) > 2_000:
+        raise CannotPreserve
+    quotes = _select(rows, prior, {id(row) for row in exclude})
+    if not quotes and not recovery:
+        return ""
+    parts = [_BEGIN]
+    if quotes:
+        parts.append(_LEAN_USER_MESSAGES_HEADING)
+        parts.extend(q.render() for q in quotes)
+        parts.append(_NOTE)
+    return "\n\n" + "\n\n".join(parts) + recovery + "\n\n" + _END
+
+
+@dataclass(frozen=True)
+class HistoryPlan:
+    block: str = ""
+    live: tuple[str, ...] = ()
+
+    def verify(self, compressor, rows: list[dict]) -> None:
+        if not self.block and not self.live:
+            return
+        for i, row in enumerate(rows):
+            if not row.get(turns.COMPRESSED_SUMMARY_METADATA_KEY):
+                continue
+            model = compressor._row_model_text(row)
+            stored = turns._content_text_for_contains(row.get("content"))
+            for text in (stored, model):
+                if (
+                    text.count(turns._SUMMARY_END_MARKER) != 1
+                    or self.block not in text.partition(turns._SUMMARY_END_MARKER)[0]
+                ):
+                    raise CannotPreserve
+            if self.live and not set(self.live).issubset(
+                compressor._requests_after_summary(rows, i)
+            ):
+                raise CannotPreserve
+            return
+        raise CannotPreserve
+
+
+def plan_history(compressor, messages: list[dict], scan) -> HistoryPlan:
+    if getattr(compressor, "tail_mode", "lean") != "lean":
+        return HistoryPlan()
+    carriers = [messages[i] for i in sorted(scan.summary_indices, reverse=True)]
+    inflight = compressor._find_inflight_user_task(messages)
+    turn = compressor._find_inflight_turn_requests(messages, inflight)
+    sources = turn.sources if turn else [inflight] if inflight else []
+    # The summarizer also builds a provisional block for prepared
+    # passes. Refuse unrepresentable inputs before either path calls the model.
+    if sources:
+        _select(scan.turns_to_summarize, [], set())
+    # Only omit the exact source row being restated. Never suppress another
+    # message with matching words. Check the live side of END after assembly.
+    source_ids = {id(row) for row in sources}
+    exclude = [row for row in scan.turns_to_summarize if id(row) in source_ids]
+    units = tuple(
+        unit
+        for row in exclude
+        for unit in _request_units(compressor._turn_request_text(row))
+    )
+    if carriers and scan.unwrapped_latest is not None and id(carriers[0]) in source_ids:
+        exclude.append(scan.unwrapped_latest)
+        units += tuple(_request_units(compressor._turn_request_text(carriers[0])))
+    block = render_history(
+        scan.turns_to_summarize,
+        getattr(compressor, "_session_id", "") or "",
+        carriers,
+        exclude,
+    )
+    return HistoryPlan(block, units)

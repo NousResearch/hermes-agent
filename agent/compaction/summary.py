@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
     aux_interrupt_protection,
     extract_content_or_reasoning,
 )
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.continuity import has_history, model_prose, render_history, without_history
 from agent.compaction.attempt import (
     _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
     _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
@@ -47,12 +47,10 @@ from agent.compaction.assembly import (
     is_before_summary,
 )
 from agent.compaction.skills import (
-    _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_HEADING,
     _PRUNED_SKILLS_SECTION_HEADING,
     _build_anchor_index,
-    _build_recovery_footer,
     _build_verbatim_user_section,
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
@@ -615,6 +613,9 @@ def salvage_grown_transcript(
             isinstance(content, str)
             and len(content) > _SALVAGE_SUMMARY_MAX_CHARS
             and _looks_like_compaction_summary(msg, content)
+            and not has_history(content)
+            and content.count(_SUMMARY_END_MARKER) == 1
+            and not msg.get("api_content") and "cache/pruned/" not in content
         ):
             msg["content"] = (
                 elide_keeping_skill_safety_rule(content, _SALVAGE_SUMMARY_MAX_CHARS) + "\n\n" + _SUMMARY_END_MARKER
@@ -931,7 +932,7 @@ class SummaryGenerationMixin:
         active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
-            previous_summary = redact_sensitive_text(self._previous_summary.strip())
+            previous_summary = redact_sensitive_text(without_history(self._previous_summary).strip())
             previous_summary = elide(previous_summary, _FALLBACK_PREVIOUS_SUMMARY_MAX_CHARS)
             previous_summary_note = (
                 "\n\n## Previous Summary Snapshot\n"
@@ -1001,14 +1002,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
                 return summary
             return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
-        for heading, build in (
-            (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
-            (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
-            (_LEAN_RECOVERY_HEADING, lambda: _build_recovery_footer(getattr(self, "_session_id", "") or "", len(turns_to_summarize))),
-        ):
-            if heading not in summary:
-                summary += build()
-        return summary
+        summary += _redact_compaction_text(_build_anchor_index(turns_to_summarize))
+        return summary + render_history(turns_to_summarize, getattr(self, "_session_id", "") or "")
 
     def _record_summary_input_coverage(self, coverage: dict[str, int]) -> None:
         """Expose lean sampling coverage without including transcript content in telemetry."""
@@ -1212,7 +1207,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             from agent.agent_runtime_helpers import strip_think_blocks
             content = strip_think_blocks(None, content).strip() or content
             # The summarizer may echo secrets verbatim; redact the output too.
-            summary = _redact_compaction_text(content.strip())
+            summary = _redact_compaction_text(model_prose(content.strip()))
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             # Ground the snapshot first: it replaces that whole section, so a marker deduped into it would be lost.
             summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
@@ -1277,7 +1272,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         _template_sections = self._summary_template_sections(_section, summary_budget, _session_log_section)
         if self._previous_summary:
             # Iterative update. Bound the previous summary too: a rehydrated handoff can be huge.
-            _bounded_previous_summary = self._bound_summary_input(self._previous_summary)
+            _bounded_previous_summary = self._bound_summary_input(without_history(self._previous_summary))
             instructions = f"""{_summarizer_preamble}
 
 You are updating a context compaction summary. A previous compaction produced the summary below. New conversation turns have occurred since then and need to be incorporated.

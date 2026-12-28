@@ -251,6 +251,7 @@ class _HandoffScan:
     tail_start: int
     previous_summary_before: Optional[str]
     has_user_turn_before: Optional[bool]
+    unwrapped_latest: Optional[dict[str, Any]] = None
 
 
 
@@ -617,45 +618,17 @@ class HandoffAndInflightMixin:
         """
         from agent.conversation_compression import _is_real_user_message
 
-        last_user_idx = -1
-        # Find the newest user message that carries at least one image part. We anchor on image-bearing user
-        # messages (not all user messages) so a plain text follow-up after a big-image turn still strips the
-        # old image — matching the problem kilocode#9434 set out to solve.
-        # Newest tool message carrying an image. Tool-result images (``vision_analyze``,
-        # screenshot-returning tools) accumulate on their own timeline and the user anchor never protects
-        # the stale ones: a session whose only image-bearing user message is the FIRST one leaves ``anchor
-        # <= 0`` and strips nothing at all, so twenty tool results keep multi-MB of base64 in every request
-        # body until the provider answers 413 -- and the 413 handler's recovery compaction lands right back
-        # here and frees nothing, which is the wedge in #89938. Keep the newest tool image, since that is
-        # the one the model is reasoning about, and drop every older one wherever it sits.
-        for i in range(len(messages) - 1, -1, -1):
-            msg = messages[i]
-            # _is_real_user_message also rejects metadata-flagged scaffolding
-            # (_todo_snapshot_synthetic, recovery nudges, ...) that
-            # _is_actionable_user_turn cannot see.
-            if cls._is_actionable_user_turn(msg) and _is_real_user_message(msg):
-                last_user_idx = i
-                break
+        for msg in reversed(messages):
             if cls._has_merged_inflight_replay(msg):
-                # A previous cycle merged the live request onto this summary
-                # carrier; it is the only copy left, so it is still the task.
-                last_user_idx = i
-                break
-        if last_user_idx < 0:
-            return None
-
-        for msg in reversed(messages[last_user_idx + 1:]):
-            if not isinstance(msg, dict) or msg.get("role") != "assistant":
-                # Trailing tool result (or anything else): still mid-task.
-                break
-            if msg.get("tool_calls"):
-                break
-            if _content_text_for_contains(msg.get("content")).strip():
-                # Final answer already delivered — replaying the ask would
-                # hand the model finished work as a fresh instruction.
+                return msg
+            # A notice after an answer cannot reopen a completed turn. Likewise
+            # an old protected head is not the request behind a newer handoff.
+            if cls._is_context_summary_message(msg) or (msg.get("role") == "assistant" and _closes_turn(msg)):
                 return None
-            # Empty assistant row (a bare reasoning/stub turn): keep looking.
-        return messages[last_user_idx]
+            if (cls._is_actionable_user_turn(msg) and _is_real_user_message(msg)
+                    and not _turns.user_row_provenance(msg, for_task=True).is_synthetic):
+                return msg
+        return None
 
     def _reappend_inflight_user_task(
         self,
@@ -834,7 +807,15 @@ class HandoffAndInflightMixin:
 
         text = cls._row_model_text(message)
         if cls._is_context_summary_message(message):
+            if message.get("role") != "user":
+                return ""
             text = text.rpartition(_SUMMARY_END_MARKER)[2] if _SUMMARY_END_MARKER in text else ""
+            live = {**message, "content": text}
+            live.pop(_turns.COMPRESSED_SUMMARY_METADATA_KEY, None)
+            if live.get("display_kind") == "hidden":
+                live.pop("display_kind")
+            if _turns.user_row_provenance(live, for_task=True).is_synthetic:
+                return ""
         return _request_text_as_typed(text).strip()
 
     @classmethod
@@ -879,7 +860,8 @@ class HandoffAndInflightMixin:
             if role == "assistant":
                 if _closes_turn(msg):
                     return None
-            elif role == "user" and cls._is_real_user_turn(msg) and is_real_user_message(msg):
+            elif (role == "user" and cls._is_real_user_turn(msg) and is_real_user_message(msg)
+                  and not _turns.user_row_provenance(msg, for_task=True).is_synthetic):
                 own = _request_units(cls._turn_request_text(msg))
                 units[:0] = own
                 sources.insert(0, msg)
@@ -1270,7 +1252,8 @@ class HandoffAndInflightMixin:
         keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
         window = mark_rows_before_summary([_window_row(i, messages[i]) for i in range(compress_start, summary_idx)], messages[summary_idx])
         if not keeps_calls:
-            window.append(_window_row(summary_idx, messages[summary_idx]))
+            scan.unwrapped_latest = _window_row(summary_idx, messages[summary_idx])
+            window.append(scan.unwrapped_latest)
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]
         scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
         return scan

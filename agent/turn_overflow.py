@@ -528,13 +528,16 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
         )
         # Persist the provider-reported limit BEFORE compression/retry: rate limit,
         # missing usage, or restart must not lose confirmed metadata. Probe flags
-        # remain a fallback if this write fails.
-        save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
+        # remain a fallback if this write fails. A window under the minimum (LM Studio pinned below it) serves this
+        # session only: saved, it would refuse the model once the pin is gone.
+        usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
+        if usable:
+            save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
         # Probe flags only on the built-in compressor (plugin engines manage their
         # own); provider-sourced value, so safe to cache.
         if hasattr(compressor, "_context_probed"):
             compressor._context_probed = True
-            compressor._context_probe_persistable = True
+            compressor._context_probe_persistable = usable
         agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
         return new_ctx
 

@@ -4,13 +4,13 @@
 whose ``role`` was not ``"user"`` — which silently deleted Hermes' own local
 compression summaries (``role="assistant"``) from the wire on every native
 compaction turn. These tests cover the fix's summary retention path, its
-reliance on the canonical ``agent.context_compressor`` provenance check (not
+reliance on the canonical ``agent.compaction.context_compressor`` provenance check (not
 an ad-hoc heuristic), framing-safe elision, and idempotency.
 """
 
 import pytest
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
     ContextCompressor,
     SUMMARY_PREFIX,

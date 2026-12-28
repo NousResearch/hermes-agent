@@ -34,7 +34,7 @@ def _compressor_ctor_default(name: str, fallback: Any) -> Any:
     """
     try:
         import inspect
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
         default = inspect.signature(ContextCompressor.__init__).parameters[name].default
         return fallback if default is inspect.Parameter.empty else default
     except Exception:
@@ -85,6 +85,89 @@ _COMPRESSION_INT_KEYS = (
 )
 
 
+def _runtime_context_length_pin(agent: Any, cfg: dict) -> int | None:
+    """The ``model.context_length`` pin for *agent*'s CURRENT runtime (``None`` = absent, invalid or scoped
+    out), after updating a fallback session's saved primary against its own identity.
+
+    Same scoping rule as construction and the switch path: the pin describes the configured default route,
+    so a session that /model-switched elsewhere must not have it re-applied on a config save. This settings
+    revision is consumed once, even if a backup is still serving: the saved primary is updated without
+    giving its pin to the backup."""
+    from agent.agent_init import config_context_length_for_runtime
+    primary = getattr(agent, "_primary_runtime", None)
+    if getattr(agent, "_fallback_activated", False) and isinstance(primary, dict) and primary.get("model"):
+        from agent.voice_turn_route import _SessionRuntimeView
+        view = _SessionRuntimeView(agent, {"snapshot": primary})
+        pin = config_context_length_for_runtime(view, cfg)
+        if pin != primary.get("config_context_length"):
+            primary["config_context_length"] = pin
+            primary["compressor_context_length"] = pin  # None: infer on restore, not while on backup.
+    return config_context_length_for_runtime(agent, cfg)
+
+
+def _sync_live_context_length_pin(agent: Any, cfg: dict, compressor: Any) -> None:
+    """Adopt a ``model.context_length`` edit on the agent and the built-in *compressor*'s cached window."""
+    from agent.agent_init import set_config_context_length
+    new_ctx = _runtime_context_length_pin(agent, cfg)
+    if new_ctx is not None:
+        # Both cached copies: the compressor's (its own re-resolution) and the agent's
+        # (switch/fallback + every display surface). Writing one left the other stale, so the
+        # session showed a pinned ceiling while compressing against a different window (#116467).
+        set_config_context_length(agent, new_ctx)
+        with contextlib.suppress(Exception):
+            compressor.context_length = new_ctx
+    elif getattr(compressor, "_config_context_length", None) is not None:
+        # model.context_length removed: drop the override and force re-inference from model metadata on
+        # next access (construction's deferred resolution); re-applies the small-context floor too.
+        set_config_context_length(agent, None)
+        compressor._resolved_context_length = None
+
+
+def _live_model_thresholds(compression: dict) -> dict[str, float]:
+    """``compression.model_thresholds`` as construction reads it: an absent or invalid shape is empty, so a
+    removed override stops steering."""
+    raw = compression.get("model_thresholds")
+    return {
+        str(k): float(v) for k, v in raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
+    } if isinstance(raw, dict) else {}
+
+
+def _sync_plugin_engine_live_config(agent: Any, cfg: dict, engine: Any, thresholds: dict[str, float]) -> None:
+    """Apply a live config edit to a plugin context engine through the contract alone.
+
+    Construction (``agent_init._build_context_engine``) gives a plugin engine exactly two things from
+    config: ``compression.model_thresholds`` and the window resolved with the ``model.context_length`` pin,
+    both through ``update_model``. The live path gives the same two and nothing else: no compressor-only
+    knob and no private attribute is written (#103410). Only when one of them changed is ``update_model``
+    called, so a compression-only edit leaves the engine alone. The pin is the current runtime's
+    (``_runtime_context_length_pin``), so a session serving from a fallback never receives the primary's.
+    """
+    from agent.compaction.route_plan import engine_policy
+    from agent.model_metadata import get_model_context_length
+    from hermes_cli.config import get_compatible_custom_providers
+
+    new_ctx = _runtime_context_length_pin(agent, cfg)
+    pin_changed = new_ctx != getattr(agent, "_config_context_length", None)
+    current = getattr(engine, "model_thresholds", None)
+    thresholds_changed = thresholds != (current if isinstance(current, dict) else {})
+    if pin_changed or thresholds_changed:
+        if thresholds_changed:  # before update_model, which resolves the per-model threshold from it
+            engine.model_thresholds = thresholds
+        base_url, api_key = getattr(agent, "base_url", "") or "", getattr(agent, "api_key", "")
+        api_key = api_key if isinstance(api_key, str) else ""
+        window = get_model_context_length(
+            agent.model, base_url=base_url, api_key=api_key, config_context_length=new_ctx,
+            provider=agent.provider, custom_providers=get_compatible_custom_providers(cfg),
+        ) if pin_changed else engine_policy(engine).context_length
+        if window > 0:  # an engine that reports no window yet keeps the one it will resolve itself
+            engine.update_model(
+                model=agent.model, context_length=window, base_url=base_url, api_key=api_key,
+                provider=agent.provider, api_mode=getattr(agent, "api_mode", "") or "",
+            )
+    # The agent's copy only: the engine resolved its window above and keeps no Hermes pin.
+    agent._config_context_length = new_ctx
+
+
 def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     """Update a live session's compressor in place from config.yaml. Every adopted key has UNSET semantics:
     a removed key restores the normalized default (or model-derived value) through the construction
@@ -99,14 +182,19 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     cfg = cfg if isinstance(cfg, dict) else {}
     section = cfg.get("compression")
     compression = section if isinstance(section, dict) else {}
-    from agent.agent_init import config_context_length_for_runtime, set_config_context_length
     from agent.compaction.modes.native import apply_live_compaction_settings
     apply_live_compaction_settings(agent, compression)
     # Absence restores the agent_init/config default (0 = disabled).
-    with contextlib.suppress(TypeError, ValueError):
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
         agent.compression_idle_compact_after_seconds = max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
     cc = getattr(agent, "context_compressor", None)
     if cc is None:
+        return
+    from agent.compaction.context_compressor import ContextCompressor
+    thresholds = _live_model_thresholds(compression)
+    if not isinstance(cc, ContextCompressor):
+        # A plugin context engine implements none of the built-in compressor's internals (#103410).
+        _sync_plugin_engine_live_config(agent, cfg, cc, thresholds)
         return
     # tail_mode: unknown/absent values land on the ctor default ("lean"), matching agent_init.
     default_tail = str(_compressor_ctor_default("tail_mode", "lean"))
@@ -119,19 +207,16 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
             # agent_init's parser for these keys: a bool is never a count (YAML `true` is not a 1-token trigger).
             from agent.agent_init import _parse_config_int
             raw = _parse_config_int(raw, default)
-        with contextlib.suppress(TypeError, ValueError):
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
             setattr(cc, key, max(min_value, default if raw is None else int(raw or default) if key == "proactive_prune_min_result_chars" else int(raw)))
     with contextlib.suppress(TypeError, ValueError):
         ratio_raw = compression.get("target_ratio", _compressor_ctor_default("summary_target_ratio", 0.20))
         cc.summary_target_ratio = max(0.10, min(float(ratio_raw), 0.80))
     # Absent or invalid shape (agent_init treats both as empty): stale overrides must stop steering.
-    raw_thresholds = compression.get("model_thresholds")
-    cc.model_thresholds = {
-        str(k): float(v) for k, v in raw_thresholds.items() if isinstance(v, (int, float)) and not isinstance(v, bool)
-    } if isinstance(raw_thresholds, dict) else {}
+    cc.model_thresholds = thresholds
     # threshold: present value wins; absence derives via the agent_init resolution (default + autoraise).
     # resolve_model_threshold returns ``pct`` unchanged when model_thresholds is empty.
-    from agent.context_compressor import resolve_model_threshold
+    from agent.compaction.context_compressor import resolve_model_threshold
     pct: float | None = None
     if isinstance(compression, dict) and "threshold" in compression:
         with contextlib.suppress(TypeError, ValueError):
@@ -146,32 +231,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
         cc.threshold_percent = cc._effective_threshold_percent(cc.context_length, base)
     except Exception:
         cc.threshold_percent = pct
-    # Same scoping rule as construction and the switch path: the pin describes the configured default
-    # route, so a session that /model-switched elsewhere must not have it re-applied on a config save
-    # (None = absent, invalid, or scoped out).
-    # This settings revision is consumed once, even if a backup is still serving. Update
-    # the saved primary against its own identity, without giving its pin to the backup.
-    primary = getattr(agent, "_primary_runtime", None)
-    if getattr(agent, "_fallback_activated", False) and isinstance(primary, dict) and primary.get("model"):
-        from agent.voice_turn_route import _SessionRuntimeView
-        view = _SessionRuntimeView(agent, {"snapshot": primary})
-        pin = config_context_length_for_runtime(view, cfg)
-        if pin != primary.get("config_context_length"):
-            primary["config_context_length"] = pin
-            primary["compressor_context_length"] = pin  # None: infer on restore, not while on backup.
-    new_ctx = config_context_length_for_runtime(agent, cfg)
-    if new_ctx is not None:
-        # Both cached copies: the compressor's (its own re-resolution) and the agent's
-        # (switch/fallback + every display surface). Writing one left the other stale, so the
-        # session showed a pinned ceiling while compressing against a different window (#116467).
-        set_config_context_length(agent, new_ctx)
-        with contextlib.suppress(Exception):
-            cc.context_length = new_ctx
-    elif getattr(cc, "_config_context_length", None) is not None:
-        # model.context_length removed: drop the override and force re-inference from model metadata on
-        # next access (construction's deferred resolution); re-applies the small-context floor too.
-        set_config_context_length(agent, None)
-        cc._resolved_context_length = None
+    _sync_live_context_length_pin(agent, cfg, cc)
     cc.threshold_tokens_cap = cc._coerce_threshold_tokens_cap(
         compression.get("threshold_tokens", _default_threshold_tokens_cap())
     )

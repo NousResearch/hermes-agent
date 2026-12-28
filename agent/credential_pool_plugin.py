@@ -71,7 +71,7 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
 
     pool = load_pool(provider)
     picked = choose_pool_key(pool, provider, mode=mode)
-    if picked is None and pool.entries():
+    if picked is None and refuse and pool.entries():  # never on a read-only lookup: the check starts the CLI
         if not revive_signed_back_in(pool, provider):
             # A concurrent resolution may have revived a row while this one waited on its check: decide on the saved pool.
             pool = load_pool(provider)

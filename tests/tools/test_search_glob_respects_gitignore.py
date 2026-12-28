@@ -52,3 +52,11 @@ def test_star_file_listing_stays_out_of_ignored_and_git_dirs(repo):
     names = _names(ops.search("*", path=str(repo), target="files"), repo)
     assert "src/app.py" in names
     assert not [n for n in names if n.startswith(("node_modules", ".git/")) or n == "generated.py"]
+
+
+def test_a_zero_result_for_an_ignored_file_says_ignore_rules_apply(repo):
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(repo)), cwd=str(repo))
+    ignored = ops.search("generated.py", path=str(repo), target="files")
+    assert not ignored.files
+    assert ".gitignore" in (ignored.warning or "")
+    assert ops.search("app.py", path=str(repo), target="files").warning is None

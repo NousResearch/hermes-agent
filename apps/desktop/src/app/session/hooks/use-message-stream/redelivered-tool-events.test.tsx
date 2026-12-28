@@ -7,7 +7,11 @@ import type { GatewayEventName } from '@hermes/shared'
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { delegateProgress, delegateRowsFromCall, mergeDelegateRows } from '@/components/assistant-ui/tool/delegate-model'
+import {
+  delegateProgress,
+  delegateRowsFromCall,
+  mergeDelegateRows
+} from '@/components/assistant-ui/tool/delegate-model'
 import { $subagentsBySession } from '@/store/subagents'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'

@@ -28,6 +28,10 @@ const isGatewayAt = (entry: RegistryConnection, url: unknown): boolean =>
 const holdsToken = (entry: RegistryConnection): boolean =>
   normAuthMode(entry.authMode) === 'token' && Boolean(entry.token)
 
+/** Header names ignore case, and the two files may spell one differently. */
+const headersByName = (headers: unknown): Map<string, [string, unknown]> =>
+  new Map(Object.entries(headers ?? {}).map(header => [header[0].toLowerCase(), header]))
+
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
 
 /**
@@ -62,16 +66,19 @@ export function routeAfterEdit(
   }
 
   if (all || !sameJson(was?.headers, after.headers)) {
-    delete remote.headers
+    const [listed, saved, current] = [was?.headers, after.headers, config.remote.headers].map(headersByName)
+    // A header the list never had is the route's own; only a new token replaces the whole set.
+    const own = all ? [] : [...current].filter(([key]) => !listed.has(key) && !saved.has(key))
 
-    if (after.headers) {
-      remote.headers = Object.fromEntries(
-        Object.entries(after.headers).map(([name, value]) => [
-          name,
-          carried(was?.headers?.[name], value, config.remote.headers?.[name])
-        ])
-      )
-    }
+    const updated = [...saved].map(
+      ([key, [name, value]]) =>
+        [key, [name, carried(listed.get(key)?.[1], value, current.get(key)?.[1])] as const] as const
+    )
+
+    const headers = Object.fromEntries([...own, ...updated].map(([, header]) => header))
+
+    delete remote.headers
+    Object.assign(remote, Object.keys(headers).length ? { headers } : {})
   }
 
   return sameJson(remote, config.remote) ? null : { ...config, remote }

@@ -113,12 +113,25 @@ it('a secret Desktop may not store fails the save before either file changes', a
   expect(io.log).toHaveBeenCalledWith(expect.stringContaining('no keyring'))
 })
 
+it('editing one header keeps those only the route has, whatever their case', async () => {
+  const plain = (value: string) => ({ encoding: 'plain', value })
+  const headers = { 'X-Proxy': plain('proxy'), 'x-team': plain('old'), 'X-Gone': plain('gone') }
+  const { io, state } = disk({ mode: 'remote', remote: { url: URL, authMode: 'token', token, headers } })
+  const before = list({ headers: { 'X-Team': plain('old'), 'x-gone': plain('gone') } })
+  await saveGatewayEdit(row(list({ headers: { 'X-Team': plain('new') } })), before, io)
+
+  expect(resolveDesktopRemoteRoute({ config: state.config, registry: state.registry! })).toMatchObject({
+    headers: { 'X-Proxy': plain('proxy'), 'X-Team': plain('new') }
+  })
+  expect(Object.keys(state.config.remote.headers)).toEqual(['X-Proxy', 'X-Team'])
+})
+
 it('removing one header stores no other secret again', () => {
   const plain = (value: string) => ({ encoding: 'plain', value })
   const sealed = (value: string) => ({ encoding: 'safeStorage', value })
   const before = row(list({ headers: { 'CF-Id': plain('id'), 'CF-Secret': plain('secret') } }))
   const after = row(list({ headers: { 'CF-Id': plain('id') } }))
-  const headers = { 'CF-Id': sealed('id'), 'CF-Secret': sealed('secret') }
+  const headers = { 'cf-id': sealed('id'), 'CF-Secret': sealed('secret') }
   const config = { mode: 'remote', remote: { url: URL, authMode: 'token', token: sealed('token'), headers } }
 
   const encode = () => {

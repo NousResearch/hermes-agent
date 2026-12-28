@@ -52,6 +52,7 @@ import {
   PTY_RESUME_SANITIZE_WINDOW_MS,
   PTY_TICKET_TIMEOUT_MS,
   type PtyConnectionState,
+  deferPtyReconnect,
   ptyReconnectDelayMs,
   shouldBlockPtyInput,
   shouldReconnectPtyOnPageResume,
@@ -1145,26 +1146,13 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         ticketTimer = null;
       }
     };
-    // ChatPage remains mounted behind other dashboard routes. Do not churn
-    // through reconnect attempts while it is inactive or the document is
-    // hidden; the page-resume listener starts one when the user returns.
-    const deferReconnectIfNotVisible = () => {
-      if (
-        isActiveRef.current &&
-        (typeof document === "undefined" || document.visibilityState !== "hidden")
-      ) {
-        return false;
-      }
-      // Clear any stale banner (e.g. a failed image upload): the resume
-      // listener refuses to reconnect while a banner sits on a closed PTY.
-      setBanner(null);
-      setBannerAction(null);
-      // The next visible event resumes a new deferred disconnect, not the
-      // previous page-resume attempt that the throttle was deduplicating.
-      lastResumeReconnectAtRef.current = 0;
-      setPtyState("closed");
-      return true;
-    };
+    const deferReconnectIfNotVisible = () =>
+      deferPtyReconnect(isActiveRef.current, typeof document === "undefined" ? undefined : document.visibilityState, () => {
+        setBanner(null);
+        setBannerAction(null);
+        lastResumeReconnectAtRef.current = 0;
+        setPtyState("closed");
+      });
     // `code` is null when the attempt died before any socket existed — the
     // banner then omits the "(code N)" suffix rather than inventing one.
     const scheduleReconnect = (code: number | null) => {

@@ -53,6 +53,22 @@ export function ptyReconnectDelayMs(attempt: number): number {
 // repainted, while under-running it re-opens the blank-viewport bug.
 export const PTY_RESUME_SANITIZE_WINDOW_MS = 30000
 
+/**
+ * ChatPage remains mounted behind other dashboard routes. Defer retries
+ * while inactive or hidden, both when scheduled and when their timer fires.
+ * The caller's onDeferred transition clears stale banners that block the
+ * resume listener and resets the previous resume throttle for this new drop.
+ */
+export function deferPtyReconnect(
+  isActive: boolean,
+  visibilityState: DocumentVisibilityState | undefined,
+  onDeferred: () => void
+): boolean {
+  if (isActive && visibilityState !== 'hidden') return false
+  onDeferred()
+  return true
+}
+
 export interface PtyResumeReconnectInput {
   isActive: boolean
   visibilityState?: DocumentVisibilityState

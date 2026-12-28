@@ -1,12 +1,30 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   PTY_RECONNECT_BASE_MS,
   PTY_RECONNECT_MAX_MS,
+  deferPtyReconnect,
   ptyReconnectDelayMs,
   shouldBlockPtyInput,
   shouldReconnectPtyOnPageResume
 } from './pty-reconnect'
+
+describe('deferPtyReconnect', () => {
+  it('defers an inactive route or hidden document exactly once per call', () => {
+    for (const [active, visibility] of [[false, 'visible'], [true, 'hidden'], [false, 'hidden']] as const) {
+      const onDeferred = vi.fn()
+      expect(deferPtyReconnect(active, visibility, onDeferred)).toBe(true)
+      expect(onDeferred).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('keeps an active page eligible for reconnect, including without a document', () => {
+    const onDeferred = vi.fn()
+    expect(deferPtyReconnect(true, 'visible', onDeferred)).toBe(false)
+    expect(deferPtyReconnect(true, undefined, onDeferred)).toBe(false)
+    expect(onDeferred).not.toHaveBeenCalled()
+  })
+})
 
 describe('shouldReconnectPtyOnPageResume', () => {
   it('reconnects a missing socket when the active page becomes visible', () => {

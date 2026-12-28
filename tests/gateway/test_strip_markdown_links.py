@@ -58,3 +58,11 @@ def test_every_formatter_reads_bracketed_and_long_labels(platform, raw, label):
 def test_matrix_does_not_ping_a_user_named_in_a_bracketed_label():
     text = "[[Fix] cc @bob:hs.org](https://e.com/1)"
     assert object.__new__(MatrixAdapter)._inject_outbound_mention_links(text) == text
+
+
+def test_link_label_keeps_its_code_and_bold():
+    """Code is stashed before the link around it, so restoring in stash order lost the code's text."""
+    text = "[[Fix] `foo` fails](https://e.com/1)"
+    assert google_chat_format("[[Fix] `foo` is **slow**](https://e.com/1)") == "<https://e.com/1|[Fix] `foo` is *slow*>"
+    assert object.__new__(MatrixAdapter)._inject_outbound_mention_links(text) == text
+    assert MatrixAdapter._markdown_to_html_fallback(text) == '<a href="https://e.com/1">[Fix] <code>foo</code> fails</a>'

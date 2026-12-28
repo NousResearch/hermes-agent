@@ -13,6 +13,7 @@ import pytest
 
 from tools.builtin.files.operations import Shell
 from tools.builtin.files.tool import patch_tool, read_file_tool, write_file_tool
+from tools.registry import registry
 from tools.builtin.files.extract import (
     ExtractionError,
     extract_document_bytes,
@@ -454,6 +455,32 @@ def test_mapinfo_mid_text_remains_readable_and_editable(tmp_path, monkeypatch):
     assert path.read_text(encoding="utf-8-sig") == '"Lyon",1\n'
     assert "error" not in json.loads(write_file_tool(str(path), '"Nice",1\n', task_id="geo"))
     assert path.read_text(encoding="utf-8-sig") == '"Nice",1\n'
+
+
+def test_default_score_page_is_compact_and_continues_into_the_same_note_table(tmp_path):
+    path = tmp_path / "song.mid"
+    notes = bytes.fromhex("00 90 3c 64 78 80 3c 00") * 210
+    path.write_bytes(_build_smf([notes + _meta(0, 47, b"")], fmt=0))
+
+    first = json.loads(registry.dispatch("read_file", {"path": str(path)}))
+    assert "Notes: 210" in first["content"]
+    assert len(first["content"].splitlines()) == 80
+    assert first["truncated"] and "offset=81" in first["hint"]
+    second = json.loads(read_file_tool(str(path), offset=81))
+    assert len(second["content"].splitlines()) == 80
+    full = json.loads(registry.dispatch("read_file", {"path": str(path), "limit": 2000}))
+    assert not full["truncated"]
+    assert first["content"].splitlines() + second["content"].splitlines() == full["content"].splitlines()[:160]
+    tail = json.loads(read_file_tool(str(path), offset=-100))
+    assert tail["content"].splitlines() == full["content"].splitlines()[-100:]
+
+
+def test_default_table_page_keeps_the_standard_text_limit(tmp_path):
+    path = tmp_path / "cities.mid"
+    path.write_text("Paris,1\n" * 100)
+    page = json.loads(read_file_tool(str(path)))
+    assert not page["truncated"]
+    assert len(page["content"].splitlines()) == 100
 
 
 @pytest.mark.parametrize("name", ["melody.mid", "melody.MIDI"])

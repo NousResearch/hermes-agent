@@ -214,191 +214,203 @@ async function flushAsync() {
   })
 }
 
-it.each(['failpick', 'failExact', 'quickPick', 'quickExact', 'shared', 'reconnect'])('retries unresolved history after a new pick or dial (%s)', async mode => {
-  resetPromptHistoryCache()
-  const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
-  const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
-  const other = { ...coderConn, profile: 'work', mode: 'remote', registryScoped: true }
-  const desktop = fakeDesktop()
-  const getConnectionFor = vi.fn(async () => work)
-  const failed = mode !== 'shared' && mode !== 'reconnect'
-  let target: typeof work | typeof other = failed ? work : other
-  desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? target : host))
-  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor, getGatewayWsUrlFor: async () => other.wsUrl }
-  render(<Harness />)
-  await flushAsync()
-  const owner = mode.endsWith('Exact') ? { connectionId: 'local', profile: 'work' } : 'work'
-  const load = () => loadPromptHistory(activeGateway()!, owner, 'work')
-  const entries = () => promptHistoryEntries(owner, 'work', activeGateway())
-  const send = FakeWebSocket.prototype.send
-  const reads = vi.fn()
-  vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
-    const { method, id } = JSON.parse(raw)
-
-    if (method !== 'prompt.history.list') {
-      return send.call(this, raw)
+it.each(['failpick', 'failExact', 'quickPick', 'quickExact', 'shared', 'reconnect'])(
+  'retries unresolved history after a new pick or dial (%s)',
+  async mode => {
+    resetPromptHistoryCache()
+    const host = { ...primaryConn, connectionId: 'local', mode: 'local', registryScoped: true }
+    const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
+    const other = { ...coderConn, profile: 'work', mode: 'remote', registryScoped: true }
+    const desktop = fakeDesktop()
+    const getConnectionFor = vi.fn(async () => work)
+    const failed = mode !== 'shared' && mode !== 'reconnect'
+    let target: typeof work | typeof other = failed ? work : other
+    desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? target : host))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
+      ...desktop,
+      getConnectionFor,
+      getGatewayWsUrlFor: async () => other.wsUrl
     }
-    reads()
-    const result = { entries: [target === work ? 'new' : 'old'] }
-    queueMicrotask(() => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, result }) }))
-  })
-
-  if (mode.endsWith('Exact')) {
-    getConnectionFor.mockRejectedValueOnce(new Error('lookup'))
-  } else if (failed) {
-    desktop.getConnection.mockRejectedValueOnce(new Error('lookup'))
-  }
-  load()
-  await flushAsync()
-  expect(entries()).toEqual([])
-  expect(reads).toHaveBeenCalledTimes(failed ? 0 : 1)
-  reads.mockClear()
-
-  if (mode.startsWith('quick')) {
-    // Picked while the router still cools down the failed lookup: that read is
-    // refused, and must not hold history back once the router recovers.
-    const pick = typeof owner === 'string' ? ensureGatewayProfile(owner) : ensureGatewayAgent(owner.connectionId, owner.profile)
+    render(<Harness />)
     await flushAsync()
-    await pick
-    load()
-    await flushAsync()
-  }
+    const owner = mode.endsWith('Exact') ? { connectionId: 'local', profile: 'work' } : 'work'
+    const load = () => loadPromptHistory(activeGateway()!, owner, 'work')
+    const entries = () => promptHistoryEntries(owner, 'work', activeGateway())
+    const send = FakeWebSocket.prototype.send
+    const reads = vi.fn()
+    vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
+      const { method, id } = JSON.parse(raw)
 
-  if (failed) {
-    await vi.advanceTimersByTimeAsync(30_000)
-  }
-  target = work
+      if (method !== 'prompt.history.list') {
+        return send.call(this, raw)
+      }
+      reads()
+      const result = { entries: [target === work ? 'new' : 'old'] }
+      queueMicrotask(() => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, result }) }))
+    })
 
-  if (mode === 'reconnect') {
-    const dial = activeGateway()!.socketIdentity
-    const reconnect = reconnectGateway()
-    await flushAsync()
-    await reconnect
-    await flushAsync()
-    expect(activeGateway()!.socketIdentity).not.toBe(dial)
-  } else if (!mode.startsWith('quick')) {
-    const pick = typeof owner === 'string' ? ensureGatewayProfile(owner) : ensureGatewayAgent(owner.connectionId, owner.profile)
-    await flushAsync()
-    await pick
-  }
-  expect(isActivePrimary()).toBe(true)
-  load()
-  await flushAsync()
-  expect(reads).toHaveBeenCalledOnce()
-  expect(entries()).toEqual(['new'])
-})
-
-it.each(['pooled', 'pooledError', 'pooledPick', 'early', 'late'])('handles unresolved history reads (%s)', async mode => {
-  resetPromptHistoryCache()
-  const host = { ...primaryConn, mode: 'remote', registryScoped: true }
-  const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
-  const desktop = fakeDesktop()
-  const pooled = mode.startsWith('pooled')
-  const target = pooled ? coderConn : work
-  desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? target : host))
-  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor: async () => work }
-  render(<Harness />)
-  await flushAsync()
-  const gateway = activeGateway()!
-  const owner = pooled ? 'work' : { connectionId: host.connectionId, profile: 'work' }
-  const load = () => loadPromptHistory(gateway, owner, 'work')
-  const entries = () => promptHistoryEntries(owner, 'work', gateway)
-  const replies: (() => void)[] = []
-  const send = FakeWebSocket.prototype.send
-  const add = vi.fn()
-  vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
-    const { method, id } = JSON.parse(raw)
-    // pooledError: the first read fails on the dedicated socket (an older backend).
-    const answer =
-      mode === 'pooledError' && method === 'prompt.history.list' && replies.length === 0
-        ? { error: { code: -32601, message: 'Method not found' } }
-        : { result: { entries: ['old'] } }
-    const reply = () => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, ...answer }) })
-
-    if (method === 'prompt.history.list') {
-      replies.push(reply)
-    } else if (method === 'prompt.history.add') {
-      add()
-      queueMicrotask(reply)
-    } else {
-      send.call(this, raw)
+    if (mode.endsWith('Exact')) {
+      getConnectionFor.mockRejectedValueOnce(new Error('lookup'))
+    } else if (failed) {
+      desktop.getConnection.mockRejectedValueOnce(new Error('lookup'))
     }
-  })
-
-  if (mode === 'pooledPick') {
     load()
     await flushAsync()
-    expect(replies).toHaveLength(1)
-    const opening = ensureGatewayProfile('work')
-    await flushAsync()
-    await opening
-    expect(isActivePrimary()).toBe(false)
-    load()
-    await flushAsync()
-    expect(replies).toHaveLength(1)
-    replies[0]!()
-    await flushAsync()
-    expect(entries()).toEqual(['old'])
-    return
-  }
+    expect(entries()).toEqual([])
+    expect(reads).toHaveBeenCalledTimes(failed ? 0 : 1)
+    reads.mockClear()
 
-  if (pooled) {
-    const { HistoryGhost } = await import('@/app/chat/composer/history-ghost')
-    const editor = render(<div role="textbox" tabIndex={0} />).getByRole('textbox') as HTMLDivElement
-    editor.focus()
-    const candidates = () => {
+    if (mode.startsWith('quick')) {
+      // Picked while the router still cools down the failed lookup: that read is
+      // refused, and must not hold history back once the router recovers.
+      const pick =
+        typeof owner === 'string' ? ensureGatewayProfile(owner) : ensureGatewayAgent(owner.connectionId, owner.profile)
+      await flushAsync()
+      await pick
       load()
-      return entries()
-    }
-    const ghost = render(
-      <HistoryGhost
-        candidates={candidates}
-        disabled={false}
-        editorRef={{ current: editor }}
-        onBeforeAccept={() => {}}
-        trigger={null}
-      />
-    )
-
-    for (let i = 0; i < 6; i++) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(32)
-      })
-      replies[i]?.()
       await flushAsync()
     }
-    ghost.unmount()
 
-    expect(replies).toHaveLength(1)
-    expect(entries()).toEqual([])
-    const opening = ensureGatewayProfile('work')
-    await flushAsync()
-    await opening
+    if (failed) {
+      await vi.advanceTimersByTimeAsync(30_000)
+    }
+    target = work
+
+    if (mode === 'reconnect') {
+      const dial = activeGateway()!.socketIdentity
+      const reconnect = reconnectGateway()
+      await flushAsync()
+      await reconnect
+      await flushAsync()
+      expect(activeGateway()!.socketIdentity).not.toBe(dial)
+    } else if (!mode.startsWith('quick')) {
+      const pick =
+        typeof owner === 'string' ? ensureGatewayProfile(owner) : ensureGatewayAgent(owner.connectionId, owner.profile)
+      await flushAsync()
+      await pick
+    }
+    expect(isActivePrimary()).toBe(true)
     load()
     await flushAsync()
-    expect(replies).toHaveLength(2)
-    replies[1]!()
-    await flushAsync()
-    expect(entries()).toEqual(['old'])
-    return
+    expect(reads).toHaveBeenCalledOnce()
+    expect(entries()).toEqual(['new'])
   }
+)
 
-  load()
-
-  if (mode === 'late') {
+it.each(['pooled', 'pooledError', 'pooledPick', 'early', 'late'])(
+  'handles unresolved history reads (%s)',
+  async mode => {
+    resetPromptHistoryCache()
+    const host = { ...primaryConn, mode: 'remote', registryScoped: true }
+    const work = { ...host, profile: 'work', sharedPrimary: true, sharedRemote: true }
+    const desktop = fakeDesktop()
+    const pooled = mode.startsWith('pooled')
+    const target = pooled ? coderConn : work
+    desktop.getConnection.mockImplementation(async profile => (profile === 'work' ? target : host))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { ...desktop, getConnectionFor: async () => work }
+    render(<Harness />)
     await flushAsync()
+    const gateway = activeGateway()!
+    const owner = pooled ? 'work' : { connectionId: host.connectionId, profile: 'work' }
+    const load = () => loadPromptHistory(gateway, owner, 'work')
+    const entries = () => promptHistoryEntries(owner, 'work', gateway)
+    const replies: (() => void)[] = []
+    const send = FakeWebSocket.prototype.send
+    const add = vi.fn()
+    vi.spyOn(FakeWebSocket.prototype, 'send').mockImplementation(function (this: FakeWebSocket, raw: string) {
+      const { method, id } = JSON.parse(raw)
+      // pooledError: the first read fails on the dedicated socket (an older backend).
+      const answer =
+        mode === 'pooledError' && method === 'prompt.history.list' && replies.length === 0
+          ? { error: { code: -32601, message: 'Method not found' } }
+          : { result: { entries: ['old'] } }
+      const reply = () => this['emit']('message', { data: JSON.stringify({ jsonrpc: '2.0', id, ...answer }) })
+
+      if (method === 'prompt.history.list') {
+        replies.push(reply)
+      } else if (method === 'prompt.history.add') {
+        add()
+        queueMicrotask(reply)
+      } else {
+        send.call(this, raw)
+      }
+    })
+
+    if (mode === 'pooledPick') {
+      load()
+      await flushAsync()
+      expect(replies).toHaveLength(1)
+      const opening = ensureGatewayProfile('work')
+      await flushAsync()
+      await opening
+      expect(isActivePrimary()).toBe(false)
+      load()
+      await flushAsync()
+      expect(replies).toHaveLength(1)
+      replies[0]!()
+      await flushAsync()
+      expect(entries()).toEqual(['old'])
+      return
+    }
+
+    if (pooled) {
+      const { HistoryGhost } = await import('@/app/chat/composer/history-ghost')
+      const editor = render(<div role="textbox" tabIndex={0} />).getByRole('textbox') as HTMLDivElement
+      editor.focus()
+      const candidates = () => {
+        load()
+        return entries()
+      }
+      const ghost = render(
+        <HistoryGhost
+          candidates={candidates}
+          disabled={false}
+          editorRef={{ current: editor }}
+          onBeforeAccept={() => {}}
+          trigger={null}
+        />
+      )
+
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(32)
+        })
+        replies[i]?.()
+        await flushAsync()
+      }
+      ghost.unmount()
+
+      expect(replies).toHaveLength(1)
+      expect(entries()).toEqual([])
+      const opening = ensureGatewayProfile('work')
+      await flushAsync()
+      await opening
+      load()
+      await flushAsync()
+      expect(replies).toHaveLength(2)
+      replies[1]!()
+      await flushAsync()
+      expect(entries()).toEqual(['old'])
+      return
+    }
+
+    load()
+
+    if (mode === 'late') {
+      await flushAsync()
+    }
+    rememberPrompt(gateway, owner, 'work', 'sent')
+    await flushAsync()
+    expect(add).toHaveBeenCalledOnce()
+    load() // The shared route is now known, but its first reply is still pending.
+    replies[0]!()
+    await flushAsync()
+    expect(entries()).toEqual(['sent', 'old'])
+    load()
+    await flushAsync()
+    expect(replies).toHaveLength(1)
   }
-  rememberPrompt(gateway, owner, 'work', 'sent')
-  await flushAsync()
-  expect(add).toHaveBeenCalledOnce()
-  load() // The shared route is now known, but its first reply is still pending.
-  replies[0]!()
-  await flushAsync()
-  expect(entries()).toEqual(['sent', 'old'])
-  load()
-  await flushAsync()
-  expect(replies).toHaveLength(1)
-})
+)
 
 describe('shared history', () => {
   sharedHistoryCases(async () => {

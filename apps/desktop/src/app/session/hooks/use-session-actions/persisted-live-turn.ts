@@ -13,7 +13,7 @@ import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { mergeLiveAssistantRun } from './live-turn-remainder'
 import { withoutStoredLiveSteps } from './stored-live-steps'
-import { reconcileDurableHistory } from './utils'
+import { appendLiveSessionProjection, reconcileDurableHistory } from './utils'
 
 const rowId = (row: SessionMessage) => row.row_id ?? row.id
 const userText = (text: string) => textWithoutReferenceLines(text).trim()
@@ -292,6 +292,111 @@ function snapshotIntervals(inflight: NonNullable<SessionResumeResult['inflight']
   )
 }
 
+type LiveProjection = Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id' | 'turn_started_at'>
+
+/**
+ * The part of the owner's snapshot that comes after a page lying entirely inside
+ * the running turn. The page's lines are followed through the snapshot in order;
+ * a line the model repeats is matched at its first occurrence, so an ambiguous
+ * page shows a line again rather than losing one. Null when it cannot be proven.
+ */
+function projectionAfterPage(rows: SessionMessage[], projection: LiveProjection): LiveProjection | null {
+  const { inflight, turn_started_at: startedAt } = projection
+  const text = inflight?.assistant ?? ''
+  const corrections = inflight?.corrections ?? []
+  const offsets = inflight?.correction_offsets ?? []
+  const users = rows.filter(row => row.role === 'user').map(row => userText(String(row.content ?? '')))
+
+  if (
+    !inflight ||
+    typeof startedAt !== 'number' ||
+    offsets.length !== corrections.length ||
+    users.includes(userText(inflight.user ?? '')) ||
+    !rows.every(row => typeof row.timestamp === 'number' && row.timestamp >= startedAt)
+  ) {
+    return null
+  }
+
+  let cut = 0
+
+  for (const row of rows) {
+    const line = row.role === 'assistant' && typeof row.content === 'string' ? row.content.trim() : ''
+    const at = text.indexOf(line, cut)
+
+    if (at < 0) {
+      return null
+    }
+
+    cut = line ? at + line.length : cut
+  }
+
+  if (!cut) {
+    return null
+  }
+
+  // Offsets count Unicode code points, like Python's len().
+  const covered = Array.from(text.slice(0, cut)).length
+
+  const unsaved = corrections.flatMap((correction, index) =>
+    offsets[index] >= covered && !users.includes(userText(correction))
+      ? [{ correction, offset: offsets[index] - covered }]
+      : []
+  )
+
+  return {
+    ...projection,
+    inflight: {
+      ...inflight,
+      // Stored on an older page.
+      user: '',
+      assistant: text.slice(cut),
+      corrections: unsaved.map(entry => entry.correction),
+      correction_offsets: unsaved.map(entry => entry.offset)
+    }
+  }
+}
+
+/** Reconcile a running turn so long that the newest page starts after its opening prompt. */
+function reconcileTruncatedTurn(
+  messages: ChatMessage[],
+  previous: ChatMessage[],
+  rows: SessionMessage[],
+  projection: LiveProjection
+): ChatMessage[] | null {
+  const remainder = projectionAfterPage(rows, projection)
+
+  if (!remainder) {
+    return null
+  }
+
+  const lastStored = previous.findLastIndex(message => message.rowId !== undefined)
+  const shown = previous.slice(lastStored + 1)
+
+  // What the screen adds must be this turn's reply; a prompt of its own or an older turn is not.
+  if (
+    shown.length &&
+    (shown.some(message => message.role !== 'assistant') ||
+      remainder.inflight?.corrections?.length ||
+      !((previous[lastStored]?.timestamp ?? 0) >= projection.turn_started_at!))
+  ) {
+    return null
+  }
+
+  const history = reconcileDurableHistory(messages, previous.slice(0, lastStored + 1))
+  const local = withoutStoredLiveSteps([...history, ...shown], previous).slice(history.length)
+  const projected = appendLiveSessionProjection([], remainder)
+
+  // Without local bubbles the projection keeps its own order of replies and corrections.
+  const tail = local.length
+    ? [
+        ...mergeLiveAssistantRun(projected.filter(message => message.role === 'assistant'), local),
+        ...projected.filter(message => message.role !== 'assistant')
+      ]
+    : projected
+
+  return keepWaitingToolCallsRunning(withoutStoredLiveSteps([...history, ...tail], previous), previous)
+}
+
 /**
  * Reconcile the anchored partial turn before role-ordinal pairing sees it.
  * Missing provenance takes the legacy path without subtracting any snapshot text.
@@ -300,7 +405,7 @@ export function reconcilePersistedLiveTurn(
   messages: ChatMessage[],
   previous: ChatMessage[],
   rows: SessionMessage[],
-  projection: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id'>
+  projection: LiveProjection
 ): ChatMessage[] | null {
   const inflight = projection.inflight
 
@@ -326,7 +431,7 @@ export function reconcilePersistedLiveTurn(
   const turn = locateTurn(source, messages, inflight)
 
   if (!turn) {
-    return null
+    return reconcileTruncatedTurn(messages, previous, source, projection)
   }
 
   const localStart = findLocalTurnStart(previous, turn)

@@ -1,7 +1,7 @@
 name: pstack
 repo: https://github.com/Cloeille/pstack
 sha: e789451ef69a1838cddbc186bc5a2d9e6971843c
-description: "Engineering rigor stack: poteto-mode orchestrator with 23 playbooks, plus how, architect, interrogate, swarm, unslop, and 54 other skills and principles. Disclosure — registers skills only, no tools, hooks or network calls of its own. When the user asks: setup-pstack changes Hermes `delegation` model/provider/reasoning settings via `hermes config set`; the autopilot, shipping and babysit playbooks push and force-push the agent's own branches, squash-merge pull requests and arm hourly Hermes cron jobs to watch them; the worktree-cleanup playbook force-removes clean, merged git worktrees and deletes their leftover build folders without asking per worktree; the reflect skill files backlog issues in your team's tracker without asking per item; the bundled watch-pr and statechart TypeScript helpers run `bun install --frozen-lockfile`, fetch Java, TLA+ tools and the Lean v4.34.1 toolchain via mise (pinned by checksum) on first use, and Lean runs write a `.lake/` folder in the target package."
+description: "Engineering rigor stack: poteto-mode orchestrator with 23 playbooks, plus how, architect, interrogate, swarm, unslop, and 54 other skills and principles. Disclosure — registers skills only, no tools, hooks or network calls of its own. When the user asks: setup-pstack reads config.yaml and the cached model lists, changes Hermes `delegation` settings via `hermes config set`, and can install or enable the advanced-delegation plugin; several skills read the current profile's session history and memory provider; the autopilot, shipping and babysit playbooks push branches (autopilot also force-pushes the agent's own), squash-merge pull requests and arm Hermes cron jobs to watch them; the worktree-cleanup playbook removes only the clean git worktrees the user picks by exact path, without force; the bundled watch-pr and statechart TypeScript helpers run `bun install --frozen-lockfile` and fetch TLA+ tools and, if missing, the Lean v4.34.1 toolchain via mise (pinned by checksum) on first use; statechart needs Java 11+ already installed, and its Lean runs execute the target package's code, only with `--trusted`, and write a `.lake/` folder there."
 maintainer: Cloeille
 tier: community
 category: tools
@@ -13,4 +13,4 @@ capabilities:
   provides_hooks: []
   provides_middleware: []
   requires_env: []
-requires_hermes: ">=0.21.0"
+requires_hermes: ">=0.22.5"

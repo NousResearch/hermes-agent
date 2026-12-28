@@ -929,7 +929,7 @@ function ConfigSettingsInner({
   const agentRowCopy = (key: string) =>
     compactAgent ? { descriptionOverride: agentRows[key]?.[1], labelOverride: agentRows[key]?.[0] } : {}
 
-  const { engineFields, pageFields } = splitLiveVoiceFields(visibleFields, redesign && activeSectionId === 'voice')
+  const { engineFields, pageFields } = splitLiveVoiceFields(visibleFields, redesign, activeSectionId)
 
   const renderControl = ([key, field]: [string, ConfigFieldSchema], summary?: string) => (
     <>
@@ -968,11 +968,10 @@ function ConfigSettingsInner({
             ) : undefined
           }
           descriptionOverride={
-            key === 'voice.voice_chat_mode'
-              ? (summary ?? (compactAgent ? agentCopy.voiceModeDescription : undefined))
-              : compactAgent
-                ? agentRows[key]?.[1]
-                : undefined
+            summary ??
+            (compactAgent && key === 'voice.voice_chat_mode'
+              ? agentCopy.voiceModeDescription
+              : agentRowCopy(key).descriptionOverride)
           }
           enumOptions={
             key === 'tts.elevenlabs.voice_id'

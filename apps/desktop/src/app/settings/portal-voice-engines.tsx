@@ -45,8 +45,8 @@ function fieldEngine([key]: Field) {
 }
 
 /** Group only on pages with the picker. Search still indexes the original schema fields. */
-export function splitLiveVoiceFields(fields: Field[], enabled: boolean) {
-  if (!enabled || !fields.some(([key]) => key === 'voice.voice_chat_mode')) {
+export function splitLiveVoiceFields(fields: Field[], redesign: boolean, section: string) {
+  if (!redesign || section !== 'voice' || !fields.some(([key]) => key === 'voice.voice_chat_mode')) {
     return { pageFields: fields, engineFields: [] }
   }
 

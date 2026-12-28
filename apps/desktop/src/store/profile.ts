@@ -254,12 +254,19 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 
   const flight = (async () => {
     const epoch = profileListEpoch
-    const source = profileListSource($connection.get())
+    const connection = $connection.get()
+    const source = profileListSource(connection)
+    // Read the list over the connection it is filed under. Unscoped, the read
+    // rides the ambient REST route, which is still the window's primary while
+    // the window sits on another connection: the primary's profile names land
+    // under the connection being switched to (its sidebar rows, and a dial per
+    // name). A legacy route without a registry id keeps the ambient read.
+    const scope = connection?.connectionId ? { connectionId: connection.connectionId } : undefined
     const MAX_RETRIES = 2
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
-        const response = await getProfiles()
+        const response = await getProfiles(scope)
         const profiles = Array.isArray(response?.profiles) ? response.profiles : []
         const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 

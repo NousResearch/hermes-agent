@@ -290,7 +290,11 @@ class GatewayGoalCommandsMixin:
             return None
         policy = policy_for_runner_source(self, source)
         caller, setter = str(getattr(source, "user_id", None) or ""), (state.route or {}).get("user_id")
-        if policy.is_admin(caller) or (caller and caller == setter):
+        if policy.is_admin(caller):
+            return None
+        # WhatsApp names one member by phone or by LID: ``same_principal`` knows both as the same account.
+        if caller and setter and (caller == setter or (
+                policy.same_principal is not None and policy.same_principal(caller, frozenset({setter})))):
             return None
         return admin_only_reply(policy, "loop resume")
 

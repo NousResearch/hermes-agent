@@ -8,6 +8,7 @@ and ``/loop`` rows drive the real Discord adapter and session authority, with a 
 """
 
 import asyncio
+import json
 import time
 from datetime import datetime
 from types import SimpleNamespace
@@ -304,3 +305,46 @@ async def test_a_slash_loop_is_resumed_only_by_its_setter_or_an_admin(
     state = rig.loop(sid).state
     assert (state.status, state.route) == ("active" if resumes else stopped, route)
     assert any("/loop resume is admin-only" in reply for reply in rig.sent) is not resumes
+
+
+PHONE, LID = "351912345678@s.whatsapp.net", "77214955630717@lid"
+
+
+@pytest.mark.parametrize(("setter", "caller", "resumes"), [
+    (PHONE, LID, True), (LID, PHONE, True), (PHONE, "88888888888888@lid", False), (PHONE, "351912345678@lid", False),
+    (None, LID, False),
+], ids=["phone-then-lid", "lid-then-phone", "another-member", "unmapped-lid-with-the-phones-digits", "set-in-the-cli"])
+@pytest.mark.asyncio
+async def test_a_whatsapp_member_resumes_their_own_loop_under_either_id(skills, monkeypatch, setter, caller, resumes):
+    """The bridge names one member by phone or by LID; only its own mapping files tie the two together."""
+    from hermes_cli.goals import manager as goals
+    from hermes_cli.loops import LoopManager
+    from hermes_constants import get_hermes_home
+
+    session_dir = get_hermes_home() / "platforms" / "whatsapp" / "session"
+    session_dir.mkdir(parents=True)
+    phone, lid = PHONE.partition("@")[0], LID.partition("@")[0]
+    (session_dir / f"lid-mapping-{phone}.json").write_text(json.dumps(lid), encoding="utf-8")
+    (session_dir / f"lid-mapping-{lid}_reverse.json").write_text(json.dumps(phone), encoding="utf-8")
+    goals._DB_CACHE.clear()
+    await asyncio.to_thread(goals._get_session_db)  # a cold store may drop a loop set on the event loop
+    runner = _runner({})
+    runner.adapters = {Platform.WHATSAPP: runner.adapters[Platform.TELEGRAM]}
+    runner.config.platforms = {Platform.WHATSAPP: PlatformConfig(enabled=True, extra={
+        "group_allow_admin_from": [ADMIN], "group_user_allowed_commands": ["loop", "open-skill"]})}
+
+    async def say(user_id, text):
+        source = SessionSource(platform=Platform.WHATSAPP, user_id=user_id, chat_id="g1@g.us", chat_type="group")
+        return await runner._handle_message(MessageEvent(text=text, source=source, message_id=text))
+
+    if setter is None:
+        LoopManager(session_id="sess-1").set("/open-skill do it", interval_seconds=60)
+    else:
+        await say(setter, "/loop 1m /open-skill do it")
+    LoopManager(session_id="sess-1").pause()
+
+    reply = await say(caller, "/loop resume")
+
+    state = LoopManager(session_id="sess-1").state
+    assert (state.status, state.route.get("user_id")) == ("active" if resumes else "paused", setter)
+    assert ("/loop resume is admin-only" in reply) is not resumes

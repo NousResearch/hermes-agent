@@ -151,13 +151,16 @@ def test_hosted_v4a_relative_and_absolute_headers_reach_the_sandbox_as_written(p
 def test_hosted_v4a_tilde_headers_name_the_sandbox_home(provider, monkeypatch, host_home, declared_home):
     sent = _record_v4a(monkeypatch)
     patches = [_v4a("Update File: ~/t.txt", "@@\n-old\n+new\n"), _v4a("Delete File: ~/del.txt"),
-               _v4a("Move File: ~/src.txt -> ~/dst.txt"), _v4a("Move File: ~/a.txt -> rel.txt")]
+               _v4a("Move File: ~/src.txt -> ~/dst.txt"), _v4a("Move File: ~/a.txt -> rel.txt"),
+               _v4a("Update File: ~/t.txt", "*** Move to: ~/u.txt\n@@\n-old\n+new\n")]
     with c._bind(A):
         results = [c.call_tool("patch", {"mode": "patch", "patch": text}, task_id="t") for text in patches]
     assert sent == [_v4a("Update File: /home/tenant-sandbox/t.txt", "@@\n-old\n+new\n"),
                     _v4a("Delete File: /home/tenant-sandbox/del.txt"),
                     _v4a("Move File: /home/tenant-sandbox/src.txt -> /home/tenant-sandbox/dst.txt"),
-                    _v4a("Move File: /home/tenant-sandbox/a.txt -> rel.txt")], results
+                    _v4a("Move File: /home/tenant-sandbox/a.txt -> rel.txt"),
+                    _v4a("Update File: /home/tenant-sandbox/t.txt", "@@\n-old\n+new\n"
+                         "*** Move File: /home/tenant-sandbox/t.txt -> /home/tenant-sandbox/u.txt\n")], results
     assert host_home not in _sent(provider) and host_home not in json.dumps(results)
 
 

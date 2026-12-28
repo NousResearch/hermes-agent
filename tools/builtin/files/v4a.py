@@ -1,6 +1,7 @@
 """V4A patch parser/applier (codex, cline). ``*** Begin Patch``/``*** End Patch`` wrap ops:
 ``*** Update File: p`` + hunks (``@@ hint @@``, `` ctx``, ``-old``, ``+new``); ``*** Add File: n``
-+ ``+`` lines; ``*** Delete File: o``; ``*** Move File: a -> b``. Entry points:
++ ``+`` lines; ``*** Delete File: o``; ``*** Move File: a -> b``. Codex's own spellings are read too:
+``@@ hint`` left open, ``*** End of File``, and ``*** Move to: b`` under an Update. Entry points:
 ``parse_v4a_patch(text) -> (ops, error)`` and ``apply_v4a_operations(ops, file_ops)``."""
 
 import contextlib
@@ -69,6 +70,7 @@ class HunkLine:
 class Hunk:
     context_hint: Optional[str] = None
     lines: list[HunkLine] = field(default_factory=list)
+    at_eof: bool = False  # closed by ``*** End of File``
 
 
 @dataclass
@@ -89,12 +91,36 @@ _OP_MARKERS: list[tuple[OperationType, re.Pattern]] = [
     (OperationType.DELETE, re.compile(r'\*\*\*\s*Delete\s+File:\s*(.+)')),
     (OperationType.MOVE, re.compile(r'\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)'))]
 _HINT_RE = re.compile(r'@@\s*(.+?)\s*@@')
+# Codex apply_patch lines inside an Update block that are not hunk content.
+_EOF_MARKER = re.compile(r'^\*\*\*\s*End\s+of\s+File\s*$')
+_MOVE_TO_MARKER = re.compile(r'^\*\*\*\s*Move\s+to:\s*(.*)$')
+
+
+def expand_move_to(patch: str) -> str:
+    """Spell Codex's edit-and-rename (``*** Move to: b`` right under ``*** Update File: a``, then hunks) as
+    that Update followed by ``*** Move File: a -> b``. Everything that reads paths out of a patch calls this
+    first, so the rename meets every check, lock and prompt a written-out Move File does. Any other
+    ``Move to`` line stays as it is and the parser refuses it."""
+    out: list[str] = []
+    move: Optional[str] = None
+    lines = patch.split('\n')
+    for prev, line, following in zip(['', *lines], lines, [*lines[1:], '']):
+        text = line.removesuffix('\r')
+        if move and (_BEGIN_MARKER.match(text) or _END_MARKER.match(text) or any(rx.match(text) for _, rx in _OP_MARKERS)):
+            out.append(move)
+            move = None
+        update, dst = _OP_MARKERS[0][1].match(prev), _MOVE_TO_MARKER.match(text)
+        if update and dst and dst.group(1).strip() and following.startswith(('@@', '+', '-', ' ')):
+            move = f"*** Move File: {update.group(1).strip()} -> {dst.group(1).strip()}"
+        else:
+            out.append(line)
+    return '\n'.join([*out, move] if move else out)
 
 
 def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[str]]:
     """-> ``(operations, None)`` (empty patch = ``[]``, no error) or ``([], "Parse error: …")``."""
     # Tolerate CRLF: a stray ``\r`` would land in every HunkLine.content and defeat the markers.
-    lines = [ln.removesuffix('\r') for ln in patch_content.split('\n')]
+    lines = [ln.removesuffix('\r') for ln in expand_move_to(patch_content).split('\n')]
     start_idx = -1  # parse from the top when no Begin marker is present
     end_idx = len(lines)
     for i, line in enumerate(lines):
@@ -104,11 +130,18 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
             end_idx = i
             break
     operations: list[PatchOperation] = []
+    parse_errors: list[str] = []
     current_op: Optional[PatchOperation] = None
     current_hunk: Optional[Hunk] = None
 
     def _flush_hunk() -> None:
-        if current_op and current_hunk and current_hunk.lines:
+        if not (current_op and current_hunk and current_hunk.lines):
+            return
+        last = current_op.hunks[-1] if current_op.hunks else None
+        if last and last.context_hint and (last.context_hint, last.at_eof) == (current_hunk.context_hint, current_hunk.at_eof) \
+                and all(l.prefix == '+' for l in last.lines + current_hunk.lines):
+            last.lines += current_hunk.lines  # added under one anchor twice: keep the patch's order
+        else:
             current_op.hunks.append(current_hunk)
 
     def _flush() -> None:
@@ -131,11 +164,21 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
             if kind in (OperationType.DELETE, OperationType.MOVE):
                 operations.append(current_op)
                 current_op = None
+        elif _EOF_MARKER.match(line):
+            if current_hunk:
+                current_hunk.at_eof = True
+        elif move_to := _MOVE_TO_MARKER.match(line):
+            src, dst = current_op.file_path if current_op else "<src>", move_to.group(1).strip()
+            parse_errors.append(
+                f"'*** Move to: {dst}' only works right under '*** Update File:' with hunks below it; "
+                f"to rename without edits use '*** Move File: {src} -> {dst}'")
         elif line.startswith('@@'):
             if current_op:
                 _flush_hunk()
                 hint_match = _HINT_RE.match(line)
-                current_hunk = Hunk(context_hint=hint_match.group(1) if hint_match else None)
+                # Codex writes the anchor open-ended (``@@ class Foo:``, no closing ``@@``).
+                hint = hint_match.group(1) if hint_match else line[2:].strip()
+                current_hunk = Hunk(context_hint=hint or None)
         elif current_op and line:
             if current_hunk is None:
                 current_hunk = Hunk()
@@ -144,7 +187,6 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
             elif line[0] != '\\':  # "\ No newline at end of file" marker is skipped
                 current_hunk.lines.append(HunkLine(' ', line))  # implicit context line
     _flush()
-    parse_errors: list[str] = []
     for op in operations:
         if not op.file_path:
             parse_errors.append("Operation with empty file path")
@@ -290,6 +332,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
         if read_err or simulated is None:
             errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
+        placed: dict[str, str] = {}
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
             if search_lines == replace_lines:
@@ -306,6 +349,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                                       f"'{hunk.context_hint}' not found")
                     elif ambiguous:
                         errors.append(f"{op.file_path}: addition-only hunk {ambiguous}")
+                # Later hunks see the added lines, as they will when the patch is applied.
+                simulated = _insert_addition_only(simulated, hunk, replace_lines, placed)[0] or simulated
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
@@ -413,7 +458,7 @@ def _unified_diff(path: str, old: str, new: Optional[str]) -> str:
 
 def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> PatchResult:
     """Two-phase: validate everything, then apply (atomic on validation failure). A phase-2
-    failure (validate/apply race) carries a ``git diff`` note since state may be inconsistent.
+    failure (refused write, validate/apply race) stops the patch there and carries a ``git diff`` note.
     ``file_ops`` needs read_file_raw/write_file/delete_file/move_file, and entry_write_denied for Delete/Move."""
 
     def _bullets(errs: list[str]) -> str:
@@ -430,7 +475,7 @@ def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> Pat
     lsp_blocks: list[str] = []
     lint_results: dict[str, dict] = {}
     writes: list[tuple] = []
-    for op in operations:
+    for index, op in enumerate(operations):
         handler, verb, bucket = _APPLY_DISPATCH[op.operation]
         try:
             ok, payload, lsp, lint, write, op_notes = handler(op, file_ops)
@@ -439,7 +484,10 @@ def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> Pat
         if not ok:
             prefix = f"Failed to {verb}" if ok is False else "Error processing"
             errors.append(f"{prefix} {op.file_path}: {payload}")
-            continue
+            # Later operations were validated as if this one had succeeded: a rename or delete could lose the edit.
+            if skipped := [f"{_APPLY_DISPATCH[o.operation][1]} {o.file_path}" for o in operations[index + 1:]]:
+                errors.append(f"Not run because of that: {', '.join(skipped)}")
+            break
         is_move = op.operation is OperationType.MOVE
         files[bucket].append(f"{op.file_path} -> {op.new_path}" if is_move else op.file_path)
         all_diffs.append(payload)
@@ -515,23 +563,30 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
         True, f"# Moved: {op.file_path} -> {op.new_path}")
 
 
-def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tuple[Optional[str], Optional[str]]:
+def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str],
+                          placed: dict[str, str]) -> tuple[Optional[str], Optional[str]]:
     """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error).
-    The added lines take the ending of the line they follow; nothing else changes."""
+    The added lines take the ending of the line they follow; nothing else changes. ``placed`` (one per
+    Update) holds what each hint already got, so a later hunk under the same hint goes below it."""
     if hunk.context_hint:
         occurrences, ambiguous = _hint_ambiguity(
             new_content, hunk.context_hint, " — provide a more unique hint")
         if ambiguous:
             return None, f"Addition-only hunk: {ambiguous}"
-        if occurrences == 1:
+        if occurrences == 1 and not hunk.at_eof:
             hint_at = new_content.find(hunk.context_hint)
-            eol = new_content.find('\n', hint_at)
             ending = _ending_of_line_at(new_content, hint_at) or '\n'
-            if eol == -1:
-                return new_content + ending + ending.join(lines), None
-            return (new_content[:eol + 1] + ending.join(lines) + ending
-                    + new_content[eol + 1:]), None
-    # No hint / hint not found — append at end as a safe fallback.
+            end = new_content.find(ending, hint_at)
+            end = len(new_content) if end == -1 else end
+            anchor, block = new_content[new_content.rfind('\n', 0, hint_at) + 1:end], placed.get(hunk.context_hint, '')
+            if not (new_content + ending).startswith(block + ending, end):
+                block = ''  # edited since: only the anchor itself is certain
+            added, at = ending + ending.join(lines), end + len(block)
+            for hint, text in placed.items():  # an anchor inside added lines grows that block too
+                placed[hint] = text.replace(anchor + block, anchor + block + added, 1)
+            placed[hunk.context_hint] = block + added
+            return new_content[:at] + added + new_content[at:], None
+    # No hint / hint not found / closed by End of File — append at end.
     ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
     separator = '' if not new_content or new_content.endswith('\n') else ending
     return new_content + separator + ending.join(lines) + ending, None
@@ -547,13 +602,14 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     new_content: str = current_content
     notes: list[str] = []  # escape-drift corrections, appended by fuzzy_find_and_replace
     strategies: list[str] = []  # the fuzzy strategies that located the hunks
+    placed: dict[str, str] = {}
     for hunk in op.hunks:
         search_lines, replace_lines = _split_hunk(hunk)
         if search_lines and search_lines == replace_lines:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            inserted, err = _insert_addition_only(new_content, hunk, replace_lines)
+            inserted, err = _insert_addition_only(new_content, hunk, replace_lines, placed)
             if err or inserted is None:
                 return _fail(err or "Could not insert addition-only hunk")
             new_content = inserted

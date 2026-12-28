@@ -26,7 +26,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 from agent.compaction.stubs import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
-from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.builtin.files.v4a import PatchShape, expand_move_to, patch_shape
 from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.results import (
@@ -553,7 +553,7 @@ def _extract_file_mutation_targets(tool_name: str, args: dict[str, Any]) -> list
         return [str(p)] if p else []
     if shape is None:
         return []
-    body = args["patch"]
+    body = expand_move_to(args["patch"])
     paths = [m.group(1).strip() for m in _V4A_FILE_HEADER.finditer(body)]
     for m in _V4A_MOVE_HEADER.finditer(body):
         paths.extend((m.group(1).strip(), m.group(2).strip()))

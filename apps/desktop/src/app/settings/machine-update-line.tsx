@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 
 import { formatElapsed, useElapsedSeconds } from '@/components/chat/activity-timer'
 import { PortalStatusGlyph } from '@/components/ui/portal-status-glyph'
@@ -55,13 +55,14 @@ export function ConnectedMachineUpdateLine({ run }: { run: MachineUpdateRun }) {
   )
 }
 
-let listsOnScreen = 0
+const listsOnScreen = new Set<string>()
 
 /** For the page that lists the machines: tells a screen reader each machine's new step, once, and
  *  forgets the finished updates once the page is left. */
 export function MachineUpdateAnnouncer({ connections }: { connections: readonly DesktopRegistryConnection[] }) {
   const copy = useMachineUpdateCopy()
   const [spoken, setSpoken] = useState('')
+  const list = useId()
 
   useEffect(
     () =>
@@ -83,14 +84,14 @@ export function MachineUpdateAnnouncer({ connections }: { connections: readonly 
   )
 
   useEffect(() => {
-    listsOnScreen++
+    listsOnScreen.add(list)
 
     return () => {
-      listsOnScreen--
+      listsOnScreen.delete(list)
       // Not when React only remounts it.
-      queueMicrotask(() => listsOnScreen || clearSettledMachineUpdates())
+      queueMicrotask(() => listsOnScreen.has(list) || clearSettledMachineUpdates())
     }
-  }, [])
+  }, [list])
 
   return (
     <span className="sr-only" role="status">

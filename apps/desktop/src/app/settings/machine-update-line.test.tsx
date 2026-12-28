@@ -1,11 +1,16 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { WritableAtom } from 'nanostores'
+import { StrictMode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { MachineUpdateRun } from '@/lib/machine-update-rules'
+import { $machineUpdateRuns } from '@/store/machine-update-progress'
 
 import { machineUpdateCopy, type MachineUpdateFacts, machineUpdateView } from './machine-update-copy'
-import { MachineUpdateLine } from './machine-update-line'
+import { MachineUpdateAnnouncer, MachineUpdateLine } from './machine-update-line'
 
+// The store hands out a read-only view; these tests put a run in it directly.
+const runs = $machineUpdateRuns as WritableAtom<Record<string, MachineUpdateRun>>
 const NOW = Date.parse('2026-12-27T10:00:00Z')
 
 const run = (over: Partial<MachineUpdateRun> = {}): MachineUpdateRun => ({
@@ -81,6 +86,33 @@ it('keeps counting from the start of the update', () => {
   act(() => void vi.advanceTimersByTime(2_000))
 
   expect(screen.getByText('3:06')).toBeTruthy()
+})
+
+describe('a finished update', () => {
+  const page = (name: string) => (
+    <StrictMode>
+      <MachineUpdateAnnouncer connections={[]} key={name} />
+    </StrictMode>
+  )
+
+  afterEach(() => runs.set({}))
+
+  it('stays while its page is open', async () => {
+    runs.set({ homelab: run({ phase: 'done' }) })
+    render(page('machines'))
+    await act(async () => undefined)
+
+    expect(runs.get().homelab?.phase).toBe('done')
+  })
+
+  it('goes when the user moves to another page that lists the machines', async () => {
+    runs.set({ homelab: run({ phase: 'done' }), studio: run({ connectionId: 'studio' }) })
+    const { rerender } = render(page('machines'))
+    rerender(page('about'))
+    await act(async () => undefined)
+
+    expect(Object.keys(runs.get())).toEqual(['studio'])
+  })
 })
 
 it('speaks every language it is offered in', () => {

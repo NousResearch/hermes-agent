@@ -17,7 +17,6 @@ import type {
   PendingMemoryDiscardResponse,
   PendingMemoryResponse,
   UpdateActiveWorkResponse,
-  UpdateReceiptDetail
 } from '@/types/hermes'
 
 import {
@@ -329,6 +328,14 @@ export function getActionStatus(
     ...capabilityScoped(profile),
     path
   })
+}
+
+/** The parts of the full update receipt that its summary leaves out. */
+export interface UpdateReceiptDetail {
+  action_id?: string | null
+  /** Recorded when each stage ENDS (skipped ones too). */
+  stages?: { name: string; outcome: string }[]
+  stop_reason?: string | null
 }
 
 /** The full receipt of the machine's latest update, for the stages the status route's summary

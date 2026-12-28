@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import type { WritableAtom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -15,6 +16,7 @@ import { en } from '@/i18n/en'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
+  $machineUpdateRuns,
   beginMachineUpdate,
   failMachineUpdate,
   stopMachineUpdateFollowing
@@ -558,6 +560,21 @@ describe('AboutSettings', (): void => {
       } finally {
         stopMachineUpdateFollowing()
       }
+    })
+
+    it('forgets a finished update when the machines are checked again', async () => {
+      registry(FLEET)
+      const { container } = render(<AboutSettings />)
+      const line = () => container.querySelector('[data-slot=machine-update-line]')
+      act(() =>
+        ($machineUpdateRuns as WritableAtom<object>).set({
+          studio: { connectionId: 'studio', phase: 'done', runId: 'r1' }
+        })
+      )
+      expect(line()).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: settingsPagesCopy('en').about.checkForUpdates }))
+      await waitFor(() => expect(line()).toBeNull())
     })
 
     it('updates This device through the app’s own update, from whichever machine the window is on', async () => {

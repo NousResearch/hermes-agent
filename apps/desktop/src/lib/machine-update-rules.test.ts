@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ActionStatusResponse, UpdateReceiptDetail, UpdateReceiptSummary } from '@/types/hermes'
+import type { UpdateReceiptDetail } from '@/api/system'
+import type { ActionStatusResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 import { decideMachineUpdate, type MachineUpdateRun, type MachineUpdateSeen, pollDelayMs } from './machine-update-rules'
 

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import type { UpdateReceiptDetail } from '@/api/system'
 import type { DesktopRegistryConnection } from '@/global'
-import type { ActionStatusResponse, UpdateReceiptDetail, UpdateReceiptSummary } from '@/types/hermes'
+import type { ActionStatusResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 type Owner = { connectionId: null | string }
 

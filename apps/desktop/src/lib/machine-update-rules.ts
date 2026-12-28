@@ -4,8 +4,9 @@
  * proof; losing contact, or running out of patience, is `unknown` and never a failure.
  */
 
+import type { UpdateReceiptDetail } from '@/api/system'
 import { completedAfterRestart } from '@/lib/update-proof'
-import type { ActionStatusResponse, UpdateReceiptDetail, UpdateReceiptSummary } from '@/types/hermes'
+import type { ActionStatusResponse, UpdateReceiptSummary } from '@/types/hermes'
 
 export type MachineUpdatePhase =
   | 'cancelled'

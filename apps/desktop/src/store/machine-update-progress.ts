@@ -11,6 +11,7 @@ import { randomUuid } from '@hermes/shared'
 import { atom, type ReadableAtom } from 'nanostores'
 
 import { getActionStatus, getUpdateReceipt } from '@/api/system'
+import type { UpdateReceiptDetail } from '@/api/system'
 import { machineUpdateCopy, machineUpdateView } from '@/app/settings/machine-update-copy'
 import type { DesktopRegistryConnection } from '@/global'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
@@ -29,7 +30,6 @@ import { receiptProvesOutcome } from '@/lib/update-proof'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $machineVersions, refreshMachineVersion } from '@/store/machine-versions'
 import { notify } from '@/store/notifications'
-import type { UpdateReceiptDetail } from '@/types/hermes'
 
 import { connectionTargetKey } from '../../electron/connection-target'
 

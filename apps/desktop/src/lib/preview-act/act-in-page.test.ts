@@ -144,6 +144,26 @@ describe('secret-shaped fields', () => {
     expect(leaks([listed, result])).toBe(false)
   })
 
+  it.each([
+    ['inside a secret element', '<div data-secret><select>OPTIONS</select></div>'],
+    ['tied to a filled password field', '<input type="password" aria-describedby="hint" /><select id="hint">OPTIONS</select>'],
+    ['with an option tied to one', '<input type="password" aria-describedby="hint" /><select>OPTIONS</select>']
+  ])('keeps the options of a dropdown %s on the page', (_where, html) => {
+    const id = html.includes('id="hint"') ? '' : ' id="hint"'
+    page(html.replace('OPTIONS', `<option value="0">None</option><option value="1"${id}>Made-Up-Secret-4</option>`))
+    document.querySelectorAll('input').forEach(field => (field.value = 'Made-Up-Secret-4'))
+
+    const injected = new Function('return ' + actEngineSource())() as typeof actInPage
+    const listed = injected(document, {}, { kind: 'elements' })
+    const refused = injected(document, {}, { kind: 'type', selector: 'select', text: 'x' })
+    const chosen = injected(document, {}, { kind: 'type', selector: 'select', text: '1' })
+
+    expect(listed.elements?.some(entry => entry.role === 'select')).toBe(true)
+    expect([refused.success, chosen.success]).toEqual([false, true])
+    expect(document.querySelector('select')!.value).toBe('1')
+    expect([listed, refused, chosen].map(leaks)).toEqual([false, false, false])
+  })
+
   it('keeps a secret field out of the names of the elements around it', () => {
     page(`
       <div role="button">Row <textarea name="api_token">Made-Up-Secret-1</textarea></div>

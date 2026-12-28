@@ -7,7 +7,7 @@
  * its text.
  *
  * SELF-CONTAINMENT. `dropdownKit` is stringified into the guest page beside the
- * engine (see `act-in-page.ts`), so it closes over nothing but its argument.
+ * engine (see `act-in-page.ts`), so it closes over nothing but its arguments.
  */
 
 import type { SecretKit } from '../preview-secret'
@@ -25,17 +25,14 @@ export interface DropdownKit {
   list(el: Element, entry: PreviewElement): void
 }
 
-export function dropdownKit(secrets: SecretKit): DropdownKit {
+export function dropdownKit(doc: Document, secrets: SecretKit): DropdownKit {
+  const tied = secrets.ties(doc)
   const maxLabels = 30
   const maxLength = 60
 
   const tidy = (text: string) => text.trim().replace(/\s+/g, ' ')
   const labelOf = (option: HTMLOptionElement) => tidy(option.label || option.text || '')
   const clip = (text: string) => (text.length > maxLength ? text.slice(0, maxLength - 1) + '…' : text)
-
-  /** The options as the agent may read them: null when they must stay on the
-   *  page. Every answer below that quotes an option asks here first. */
-  const readable = (el: Element, options: HTMLOptionElement[]) => (secrets.isSecretControl(el) ? null : options)
 
   const usable = (el: Element): HTMLOptionElement[] =>
     Array.from((el as HTMLSelectElement).options).filter(option => {
@@ -44,16 +41,30 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
       return !option.disabled && !option.hidden && !(group && group.tagName === 'OPTGROUP' && group.disabled)
     })
 
+  /** May the agent read this dropdown's options? Not when it is, or sits
+   *  inside, a secret control, nor when an option repeats what a password field
+   *  tied to the dropdown or to one of its options holds. Every answer below
+   *  that quotes an option asks here first. */
+  const readable = (el: Element): boolean => {
+    for (let up: Element | null = el; up; up = up.parentElement) {
+      if (secrets.isSecretControl(up)) {
+        return false
+      }
+    }
+
+    const held = tied(el, true)
+
+    return !usable(el).some(option => secrets.repeats(held, labelOf(option)) || secrets.repeats(held, option.value))
+  }
+
   const keyOf = (options?: string[]) => (options || []).join('\n')
 
   const list = (el: Element, entry: PreviewElement) => {
-    const shown = el.tagName === 'SELECT' && readable(el, usable(el))
-
-    if (!shown) {
+    if (el.tagName !== 'SELECT' || !readable(el)) {
       return
     }
 
-    const labels = shown.map(labelOf).filter(Boolean)
+    const labels = usable(el).map(labelOf).filter(Boolean)
 
     if (labels.length) {
       entry.options = labels.slice(0, maxLabels).map(clip)
@@ -90,11 +101,12 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
 
   const refuse = (el: Element, text: string, hits: HTMLOptionElement[]) => {
     const what = hits.length ? 'Several options match "' + text + '"' : 'No option matches "' + text + '"'
-    const shown = readable(el, usable(el))
 
-    if (!shown) {
+    if (!readable(el)) {
       return { error: what + ', so nothing was chosen.' }
     }
+
+    const shown = usable(el)
 
     // Options that share a label can still be told apart by value.
     const lower = tidy(text).toLowerCase()
@@ -125,8 +137,7 @@ export function dropdownKit(secrets: SecretKit): DropdownKit {
 
     // Worded before the page hears of the choice: its handlers can unmark the
     // dropdown or rewrite its options.
-    const shown = readable(select, hits)
-    const chosen = shown ? '"' + (labelOf(shown[0]) || shown[0].value) + '"' : 'an option'
+    const chosen = readable(select) ? '"' + (labelOf(hits[0]) || hits[0].value) + '"' : 'an option'
 
     // An earlier click may have left the menu open over the page; a select
     // closes its own menu when it loses focus.

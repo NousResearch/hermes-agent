@@ -15,13 +15,23 @@ import { captureSubmissionDestination } from './submission-destination'
 import { useSubmitPrompt } from './submit'
 import type { GatewayRequest } from './utils'
 
-const wire = vi.hoisted(() => ({ request: vi.fn(), release: vi.fn() }))
+const wire = vi.hoisted(() => ({ request: vi.fn(), release: vi.fn(), resolveOwner: vi.fn() }))
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   requestGatewayForAgent: wire.request,
   requestGatewayForProfile: wire.request,
   retainGatewayForSessionTurn: vi.fn(async () => wire.release)
 }))
+vi.mock('../use-session-actions/utils', async original => {
+  const actual = await original<Record<string, unknown>>()
+  return {
+    ...actual,
+    resolveSessionOwner: (...args: unknown[]) =>
+      wire.resolveOwner.getMockImplementation()
+        ? wire.resolveOwner(...args)
+        : (actual.resolveSessionOwner as (...a: unknown[]) => unknown)(...args)
+  }
+})
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -842,6 +852,7 @@ describe('an SSH-owned chat never falls back to the local host', () => {
   })
 
   afterEach(() => {
+    wire.resolveOwner.mockReset()
     $profiles.set([])
     Reflect.deleteProperty(window, 'hermesDesktop')
   })
@@ -897,5 +908,46 @@ describe('an SSH-owned chat never falls back to the local host', () => {
 
     expect(requestGateway.mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
     expect(wire.request).not.toHaveBeenCalled()
+  })
+
+  it('probes resolveSessionOwner lazily when synchronous hints miss and routes on hit', async () => {
+    const { deps, requestGateway } = setup()
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+    wire.resolveOwner.mockResolvedValue({ connectionId: 'ssh-homelab', mode: 'remote', profile: 'work' })
+
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      expect(await result.current('deploy after cold link')).toBe(true)
+    })
+
+    expect(wire.resolveOwner).toHaveBeenCalledWith('stored-a')
+    expect(wire.request.mock.calls.find(([, , method]) => method === 'prompt.submit')?.slice(0, 3)).toEqual([
+      'ssh-homelab',
+      'work',
+      'prompt.submit'
+    ])
+    expect(requestGateway.mock.calls.some(([method]) => method === 'prompt.submit')).toBe(false)
+  })
+
+  it('stays fail-closed when a retained submission carries an undefined owner', async () => {
+    const ambientRequest = vi.fn(async () => ({ ok: true })) as GatewayRequest
+    Object.assign(window, { hermesDesktop: { connections: { list: vi.fn() } } })
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
+    wire.resolveOwner.mockResolvedValue(undefined)
+
+    const destination = captureSubmissionDestination(
+      'stored-a',
+      ambientRequest,
+      { owner: undefined },
+      { ambient: true }
+    )
+
+    await expect(destination.requestGateway('prompt.submit', { session_id: 'runtime-a' })).rejects.toThrow(
+      /owner|unresolved|route/i
+    )
+    expect(wire.resolveOwner).toHaveBeenCalledWith('stored-a')
+    expect(ambientRequest).not.toHaveBeenCalled()
   })
 })

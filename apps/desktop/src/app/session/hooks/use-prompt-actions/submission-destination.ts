@@ -97,7 +97,7 @@ export function captureSubmissionDestination(
 
   const knownOwner = restoredOwner ? restoredOwner.owner : knownOwnerForSession(sessionId)
   const owner = knownOwner && typeof knownOwner === 'object' ? Object.freeze({ ...knownOwner }) : knownOwner
-  const ambient = Boolean(options.ambient) && !restoredOwner
+  const ambient = Boolean(options.ambient)
   const routingSessionId = sessionId ?? null
 
   // The owner the request path actually uses. A route captured up front is
@@ -162,11 +162,6 @@ export function captureSubmissionDestination(
     // A known owner (or the one provable sole backend) dispatches in the same
     // task. Only an unresolved owner pays for the async cross-profile probe.
     const known = currentOwner()
-    const refusal = unresolvedSessionOwnerError(known, { method, sessionId: routingSessionId })
-
-    if (refusal) {
-      return Promise.reject(refusal)
-    }
 
     if (sessionOwnerIsKnown(known) || !routingSessionId || ambientGatewayOwnsEverySession()) {
       // A bare profile keeps the ambient dispatcher's own profile routing

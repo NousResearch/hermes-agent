@@ -948,9 +948,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         ? captureAmbientDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
         : captured
 
-      // Read at call time: a resume/create may re-pin the destination.
-      const requestGateway: GatewayRequest = (method, params, timeoutMs) =>
-        destination.requestGateway(method, params, timeoutMs)
       const submissionId = retained?.id ?? options?.submission_id ?? randomUuid()
 
       let startingStoredSessionId = routedSessionNeedsResume
@@ -1267,7 +1264,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             : await singleFlightSessionResume(storedId, async () => {
                 const resumeProfile = await resolveSessionProfile(storedId)
 
-                return requestGateway<{ session_id: string }>('session.resume', {
+                return destination.requestGateway<{ session_id: string }>('session.resume', {
                   session_id: storedId,
                   source: 'desktop',
                   omit_messages: true,
@@ -1477,7 +1474,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           attachResult = await syncAttachmentsForSubmit(sessionId, attachments, {
             updateComposerAttachments: usingComposerAttachments,
             storedSessionId: targetStoredSessionId,
-            requestGateway
+            requestGateway: destination.requestGateway
           })
         }
 
@@ -1563,7 +1560,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
-        const sendPrompt = createPromptSender(requestGateway, options)
+        const sendPrompt = createPromptSender(destination.requestGateway, options)
         let legacyAccepted = false
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
@@ -1635,7 +1632,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 }
               }),
             {
-              requestGateway,
+              requestGateway: destination.requestGateway,
               driftReason: sessionDriftReason,
               onRecovered: recoveredId => {
                 if (onRuntimeRecovered) {

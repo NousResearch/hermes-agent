@@ -903,19 +903,10 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
-        from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd, retired_command_notice)
-
-        def _canon(cmd):
-            # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
-            # So does a plugin command typed with the other separator, unless a quick command owns the spelling.
-            _def = _resolve_cmd(cmd) if cmd else None
-            if cmd and _def is None and self._hm_quick_command(cmd)[1] is None:
-                return None, self._hm_registered_plugin_name(cmd)
-            return _def, (_def.name if _def else cmd)
+        from hermes_cli.commands import is_gateway_known_command, is_interrupt_then_dispatch, retired_command_notice
 
         command = event.get_command()
-        _cmd_def, canonical = _canon(command)
+        _cmd_def, canonical = self._hm_canonical_command(command)
         retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
@@ -927,7 +918,7 @@ class GatewayInboundMixin(
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
-                    _cmd_def, canonical = _canon(command)
+                    _cmd_def, canonical = self._hm_canonical_command(command)
                     retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
         if retired:
             return True, retired, command, canonical
@@ -948,7 +939,7 @@ class GatewayInboundMixin(
             return True, _result, command, canonical
         if new_command is not None:
             command = new_command
-            _cmd_def, canonical = _canon(command)
+            _cmd_def, canonical = self._hm_canonical_command(command)
             # The rewritten command is the one that runs: it meets the gate its typed form would.
             # Plugin and quick targets meet theirs at their own dispatch.
             if _cmd_def is not None:

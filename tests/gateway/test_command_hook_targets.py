@@ -35,13 +35,17 @@ async def test_a_plugin_commands_deny_hook_fires_under_either_separator(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_a_quick_command_keeps_its_own_spelling_beside_a_plugin_command(monkeypatch):
-    ran = _plugin(monkeypatch, "my-cmd")
-    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": ["my_cmd"]})
-    runner.config.quick_commands = {"my_cmd": {"type": "exec", "command": "printf QUICK-RAN"}}
-    _hook(runner, "my-cmd", {"decision": "deny", "message": "HOOK-DENIED"})
+@pytest.mark.parametrize("quick, plugin", [("my_cmd", "my-cmd"), ("my-cmd", "my_cmd")])
+@pytest.mark.parametrize("typed", ["/my_cmd", "/my-cmd", "/go"])
+async def test_a_quick_command_is_judged_by_its_own_name_beside_a_plugin_command(monkeypatch, quick, plugin, typed):
+    """The quick command runs for either spelling and through the alias ``/go``: the plugin's hook and grant stay out."""
+    ran = _plugin(monkeypatch, plugin)
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": [quick]})
+    runner.config.quick_commands = {quick: {"type": "exec", "command": "printf QUICK-RAN"},
+                                    "go": {"type": "alias", "target": f"/{plugin}"}}
+    _hook(runner, plugin, {"decision": "deny", "message": "HOOK-DENIED"})
 
-    assert await runner._handle_message(_make_event("/my_cmd", _make_source(user_id="999"))) == "QUICK-RAN"
+    assert await runner._handle_message(_make_event(typed, _make_source(user_id="999"))) == "QUICK-RAN"
     assert ran == []
 
 

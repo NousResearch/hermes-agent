@@ -1221,9 +1221,7 @@ test('connect() respawns when the requested remote profile differs from the lock
     [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=52050\n']
   ])
 
-  const result = await connect(
-    connectDeps(ssh, { profile: 'default', reuseToken })
-  )
+  const result = await connect(connectDeps(ssh, { profile: 'default', reuseToken }))
 
   assert.equal(result.reused, false)
   assert.ok(
@@ -1249,9 +1247,7 @@ test('connect() respawns when the lockfile hermesPath differs from the resolved 
     [/cat .*\.log/, 'HERMES_DASHBOARD_READY port=52050\n']
   ])
 
-  const result = await connect(
-    connectDeps(ssh, { reuseToken, remoteHermesPath: '/new/hermes' })
-  )
+  const result = await connect(connectDeps(ssh, { reuseToken, remoteHermesPath: '/new/hermes' }))
 
   assert.equal(result.reused, false, 'must respawn, not reuse the old-path dashboard')
   assert.ok(

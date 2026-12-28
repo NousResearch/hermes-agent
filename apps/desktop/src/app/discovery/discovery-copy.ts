@@ -111,7 +111,8 @@ const en: DiscoveryCopy = {
     title: 'Hermes on your phone',
     description: 'Scan with your phone camera to get the app for iOS or Android.',
     action: 'Get the app',
-    cloudDescription: 'Chat with your agents from your phone. Your plan includes Hermes Cloud: copy your agents there and they’re always on, ready in the app.',
+    cloudDescription:
+      'Chat with your agents from your phone. Your plan includes Hermes Cloud: copy your agents there and they’re always on, ready in the app.',
     cloudAction: 'Transfer your agents to Hermes Cloud',
     qrLabel: 'QR code to download the Hermes mobile app'
   },
@@ -177,7 +178,8 @@ const fr: DiscoveryCopy = {
     title: 'Hermes sur votre téléphone',
     description: 'Scannez avec l’appareil photo de votre téléphone pour obtenir l’app pour iOS ou Android.',
     action: 'Obtenir l’app',
-    cloudDescription: 'Discutez avec vos agents depuis votre téléphone. Votre abonnement inclut Hermes Cloud : copiez-y vos agents, ils restent toujours actifs, prêts dans l’app.',
+    cloudDescription:
+      'Discutez avec vos agents depuis votre téléphone. Votre abonnement inclut Hermes Cloud : copiez-y vos agents, ils restent toujours actifs, prêts dans l’app.',
     cloudAction: 'Transférer vos agents vers Hermes Cloud',
     qrLabel: 'Code QR pour télécharger l’app mobile Hermes'
   },
@@ -243,7 +245,8 @@ const de: DiscoveryCopy = {
     title: 'Hermes auf deinem Handy',
     description: 'Scanne mit der Kamera deines Handys, um die App für iOS oder Android zu holen.',
     action: 'App holen',
-    cloudDescription: 'Chatte mit deinen Agenten auf deinem Handy. Dein Tarif enthält Hermes Cloud: Kopiere deine Agenten dorthin, dann sind sie immer an und in der App bereit.',
+    cloudDescription:
+      'Chatte mit deinen Agenten auf deinem Handy. Dein Tarif enthält Hermes Cloud: Kopiere deine Agenten dorthin, dann sind sie immer an und in der App bereit.',
     cloudAction: 'Agenten in die Hermes Cloud übertragen',
     qrLabel: 'QR-Code zum Herunterladen der Hermes Mobile App'
   },
@@ -309,7 +312,8 @@ const es: DiscoveryCopy = {
     title: 'Hermes en tu teléfono',
     description: 'Escanea con la cámara de tu teléfono para obtener la app para iOS o Android.',
     action: 'Obtener la app',
-    cloudDescription: 'Chatea con tus agentes desde tu teléfono. Tu plan incluye Hermes Cloud: copia allí tus agentes y estarán siempre activos, listos en la app.',
+    cloudDescription:
+      'Chatea con tus agentes desde tu teléfono. Tu plan incluye Hermes Cloud: copia allí tus agentes y estarán siempre activos, listos en la app.',
     cloudAction: 'Transferir tus agentes a Hermes Cloud',
     qrLabel: 'Código QR para descargar la app móvil de Hermes'
   },
@@ -375,7 +379,8 @@ const ja: DiscoveryCopy = {
     title: 'Hermes をスマートフォンで',
     description: 'スマートフォンのカメラでスキャンして、iOS または Android 用のアプリを入手できます。',
     action: 'アプリを入手',
-    cloudDescription: 'スマートフォンからエージェントとチャットできます。プランには Hermes Cloud が含まれています。エージェントをコピーすれば常時稼働し、アプリですぐに使えます。',
+    cloudDescription:
+      'スマートフォンからエージェントとチャットできます。プランには Hermes Cloud が含まれています。エージェントをコピーすれば常時稼働し、アプリですぐに使えます。',
     cloudAction: 'エージェントを Hermes Cloud に転送',
     qrLabel: 'Hermes モバイルアプリをダウンロードする QR コード'
   },
@@ -441,7 +446,8 @@ const zh: DiscoveryCopy = {
     title: 'Hermes 就在你手机上',
     description: '用手机相机扫描，获取 iOS 或 Android 应用。',
     action: '获取应用',
-    cloudDescription: '在手机上与你的智能体聊天。你的套餐包含 Hermes Cloud：把智能体复制过去，即可始终在线，在应用中随时可用。',
+    cloudDescription:
+      '在手机上与你的智能体聊天。你的套餐包含 Hermes Cloud：把智能体复制过去，即可始终在线，在应用中随时可用。',
     cloudAction: '将智能体转移到 Hermes Cloud',
     qrLabel: '下载 Hermes 移动应用的二维码'
   },
@@ -507,7 +513,8 @@ const zhHant: DiscoveryCopy = {
     title: 'Hermes 就在你手機上',
     description: '用手機相機掃描，取得 iOS 或 Android 應用程式。',
     action: '取得應用程式',
-    cloudDescription: '在手機上與你的代理程式聊天。你的方案包含 Hermes Cloud：把代理程式複製過去，就能隨時在線，在應用程式中隨時可用。',
+    cloudDescription:
+      '在手機上與你的代理程式聊天。你的方案包含 Hermes Cloud：把代理程式複製過去，就能隨時在線，在應用程式中隨時可用。',
     cloudAction: '將代理程式轉移到 Hermes Cloud',
     qrLabel: '下載 Hermes 行動應用程式的 QR 碼'
   },
@@ -574,7 +581,8 @@ const ru: DiscoveryCopy = {
     title: 'Hermes на вашем телефоне',
     description: 'Отсканируйте камерой телефона, чтобы получить приложение для iOS или Android.',
     action: 'Скачать приложение',
-    cloudDescription: 'Общайтесь со своими агентами с телефона. Ваш тариф включает Hermes Cloud: скопируйте туда агентов — они всегда будут на связи и готовы в приложении.',
+    cloudDescription:
+      'Общайтесь со своими агентами с телефона. Ваш тариф включает Hermes Cloud: скопируйте туда агентов — они всегда будут на связи и готовы в приложении.',
     cloudAction: 'Перенести агентов в Hermes Cloud',
     qrLabel: 'QR-код для загрузки мобильного приложения Hermes'
   },
@@ -640,7 +648,8 @@ const ar: DiscoveryCopy = {
     title: 'Hermes على هاتفك',
     description: 'امسح بالكاميرا في هاتفك للحصول على تطبيق iOS أو Android.',
     action: 'احصل على التطبيق',
-    cloudDescription: 'تحدث مع وكلائك من هاتفك. خطتك تتضمن Hermes Cloud: انسخ وكلاءك إليه ليبقوا يعملون دائمًا وجاهزين في التطبيق.',
+    cloudDescription:
+      'تحدث مع وكلائك من هاتفك. خطتك تتضمن Hermes Cloud: انسخ وكلاءك إليه ليبقوا يعملون دائمًا وجاهزين في التطبيق.',
     cloudAction: 'انقل وكلاءك إلى Hermes Cloud',
     qrLabel: 'رمز QR لتنزيل تطبيق Hermes للجوال'
   },

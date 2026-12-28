@@ -605,16 +605,56 @@ describe('ChatSidebar Hide messaging chats across pinned, archived, messaging se
     $sidebarMessagingOpenIds.set(['telegram'])
     $pinnedSessionIds.set(['tg-pinned', 'local-pinned'])
     $sessions.set([
-      makeSessionInfo({ id: 'local-pinned', last_active: 10, pinned: true, profile: 'default', source: 'desktop', title: 'Local pinned chat' }),
-      makeSessionInfo({ id: 'local-recent', last_active: 9, profile: 'default', source: 'cli', title: 'Local recent chat' })
+      makeSessionInfo({
+        id: 'local-pinned',
+        last_active: 10,
+        pinned: true,
+        profile: 'default',
+        source: 'desktop',
+        title: 'Local pinned chat'
+      }),
+      makeSessionInfo({
+        id: 'local-recent',
+        last_active: 9,
+        profile: 'default',
+        source: 'cli',
+        title: 'Local recent chat'
+      })
     ])
     $messagingSessions.set([
-      makeSessionInfo({ id: 'tg-pinned', last_active: 11, pinned: true, profile: 'default', source: 'telegram', title: 'Telegram pinned chat' }),
-      makeSessionInfo({ id: 'tg-unpinned', last_active: 8, profile: 'default', source: 'telegram', title: 'Telegram regular chat' })
+      makeSessionInfo({
+        id: 'tg-pinned',
+        last_active: 11,
+        pinned: true,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Telegram pinned chat'
+      }),
+      makeSessionInfo({
+        id: 'tg-unpinned',
+        last_active: 8,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Telegram regular chat'
+      })
     ])
     $archivedSessions.set([
-      makeSessionInfo({ archived: true, id: 'tg-arch', last_active: 5, profile: 'default', source: 'telegram', title: 'Archived Telegram chat' }),
-      makeSessionInfo({ archived: true, id: 'local-arch', last_active: 4, profile: 'default', source: 'desktop', title: 'Archived local chat' })
+      makeSessionInfo({
+        archived: true,
+        id: 'tg-arch',
+        last_active: 5,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Archived Telegram chat'
+      }),
+      makeSessionInfo({
+        archived: true,
+        id: 'local-arch',
+        last_active: 4,
+        profile: 'default',
+        source: 'desktop',
+        title: 'Archived local chat'
+      })
     ])
   })
 

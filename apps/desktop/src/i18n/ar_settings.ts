@@ -987,6 +987,9 @@ export const arSettings = {
     },
     mcp: {
       loading: 'جار تحميل خوادم MCP...',
+      signInKept: server => `تسجيل دخولك السابق إلى ${server} لا يزال مستخدمًا.`,
+      keepSignIn: 'إبقاء',
+      signedOut: server => `تم تسجيل الخروج من ${server}.`,
       invalidJson: 'JSON الخاص بـ MCP غير صالح',
       saveFailed: 'فشل الحفظ',
       removeFailed: 'فشلت الإزالة',

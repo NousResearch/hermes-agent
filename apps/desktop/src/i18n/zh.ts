@@ -1801,6 +1801,9 @@ export const zhOverrides = {
       authenticatedTitle: '已认证',
       authenticatedMessage: (server, count) => `${server}：${count} 个工具`,
       authenticate: '认证',
+      signInKept: server => `仍在使用之前登录 ${server} 的账户。`,
+      keepSignIn: '保留',
+      signedOut: server => `已退出 ${server}。`,
       noOutput: '暂无输出。',
       deepLinkTitle: '添加 MCP 服务器？',
       deepLinkDescription:

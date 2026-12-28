@@ -2470,6 +2470,15 @@ cli:
     bell_context: "soiléiriú"
     label: "Soiléirigh"
     timed_out_locked_answers: "(chuaigh an soiléiriú thar am tar éis {timeout}s — seoladh na freagraí glasáilte ar ais)"
+  mcp_sign_in:
+    question: "Leanúint ag úsáid do shínithe isteach roimhe seo ar {name}?"
+    still_in_use: "Tá do shíniú isteach roimhe seo ar {name} fós in úsáid."
+    how_to_sign_out: "Chun síniú amach, rith `{command}`."
+    signed_out: "Sínithe amach as {name}."
+    sign_out_failed: "Níorbh fhéidir síniú amach as {name}: {error}"
+    cancelled: "cuireadh an síniú isteach ar ceal"
+    all_still_in_use: "An síniú isteach roimhe seo fós in úsáid: {names}."
+    still_saved: "Tá do shíniú isteach roimhe seo ar {name} fós sábháilte."
   connect:
     bell_context: "socrú ceangail"
     cannot_restart: "Ní féidir an ceangal seo a thosú arís. Cealaigh agus iarr ar an ngníomhaire arís."

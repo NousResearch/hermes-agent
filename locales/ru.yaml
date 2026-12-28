@@ -2470,6 +2470,15 @@ cli:
     bell_context: "уточняющий вопрос"
     label: "Уточнение"
     timed_out_locked_answers: "(уточняющий вопрос: тайм-аут через {timeout} с — возвращены зафиксированные ответы)"
+  mcp_sign_in:
+    question: "Продолжить использовать прежний вход в {name}?"
+    still_in_use: "Прежний вход в {name} всё ещё используется."
+    how_to_sign_out: "Чтобы выйти, выполните `{command}`."
+    signed_out: "Выполнен выход из {name}."
+    sign_out_failed: "Не удалось выйти из {name}: {error}"
+    cancelled: "вход был отменён"
+    all_still_in_use: "Прежний вход всё ещё используется: {names}."
+    still_saved: "Прежний вход в {name} всё ещё сохранён."
   connect:
     bell_context: "настройка подключения"
     cannot_restart: "Это подключение нельзя запустить повторно. Отмените и попросите агента ещё раз."

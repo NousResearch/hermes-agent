@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.prepared_compaction import (
+from agent.compaction.modes.prepared import (
     PreparedCompaction,
     PreparedSummary,
     _PendingPass,

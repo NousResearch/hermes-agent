@@ -402,7 +402,7 @@ class HandoffAndInflightMixin:
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
         from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
@@ -615,7 +615,7 @@ class HandoffAndInflightMixin:
         whose only user-role row is an inherited summary yields ``None`` and is
         never re-animated (#80622).
         """
-        from agent.conversation_compression import _is_real_user_message
+        from agent.compaction.conversation_compression import _is_real_user_message
 
         last_user_idx = -1
         # Find the newest user message that carries at least one image part. We anchor on image-bearing user

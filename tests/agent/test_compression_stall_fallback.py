@@ -29,7 +29,7 @@ from agent.context_compressor import (
     pin_summary_route,
     take_pinned_summary_route,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     resolve_compression_fallback_route,
     run_compress_context_with_progress_timeout,
@@ -297,7 +297,7 @@ def test_same_turn_fallback_retry_is_not_gated_by_the_primary_stall_backoff(tmp_
     import time
     from pathlib import Path
 
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent.auxiliary_client import AuxiliaryExplicitCancellation
 
     session_id = "STALL_FALLBACK_SAME_TURN"

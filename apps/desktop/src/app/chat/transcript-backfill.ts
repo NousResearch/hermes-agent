@@ -708,6 +708,18 @@ export interface BackfillRequest {
   applyOlderPage: (olderPage: ChatMessage[]) => boolean | void
   /** The transcript the store holds now. Without it a click reads one page. */
   heldMessages?: () => ChatMessage[]
+  /** Rows per page, when the usual page is not enough. */
+  limit?: number
+}
+
+/**
+ * Page size for a transcript that starts mid-turn: large enough to reach the prompt of nearly every
+ * turn in one read. Each further page costs another round trip and another layout of the turn.
+ */
+const TURN_START_PAGE_ROWS = 360
+
+export function olderPageRows(held: readonly ChatMessage[]): number | undefined {
+  return held.some(message => message.role === 'user' && !message.hidden) ? undefined : TURN_START_PAGE_ROWS
 }
 
 // Held pages one click reads past before it stops; the next click carries on.
@@ -747,8 +759,13 @@ async function walkToOlderRows(
 
     try {
       page = tail.nextCursor
-        ? await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset, undefined, tail.nextCursor)
-        : await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset)
+        ? await getOlderSessionMessages(storedSessionId, tail.profile, tail.nextOffset, request.limit, tail.nextCursor)
+        : await getOlderSessionMessages(
+            storedSessionId,
+            tail.profile,
+            tail.nextOffset,
+            ...(request.limit ? [request.limit] : [])
+          )
     } catch {
       // Non-fatal: the action stays available and the next click retries.
       return undefined

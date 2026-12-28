@@ -1,7 +1,7 @@
 """Content-free per-attempt compression telemetry for ``ContextCompressor`` and the compression facade.
 
 One module that no release or canary shipped (see ``agent.compaction.ui.display``). Importing it loads
-only the standard library; ``agent/context_compressor.py`` and ``agent/conversation_compression.py``
+only the standard library; ``agent/context_compressor.py`` and ``agent/compaction/conversation_compression.py``
 import it at module level, so it must never import either at module level (import cycle).
 
 Sections, in order, named after the modules they were: the compressor's attempt record
@@ -38,12 +38,22 @@ class CompressionTelemetryMixin:
         context_length: int
         threshold_tokens: int
 
+    # Per-attempt state the host compressor resets on construction and session end; read as declared
+    # attributes so an object that never ran an attempt reads the same empty values.
+    _compression_telemetry_seed: dict[str, Any] | None = None
+    _active_compression_telemetry: dict[str, Any] | None = None
+    _last_compression_telemetry: dict[str, Any] | None = None
+    _last_summary_fallback_used: bool = False
+    _last_summary_dropped_count: int = 0
+    _last_aux_model_failure_model: str | None = None
+    _last_aux_model_failure_error: str | None = None
+
     def _begin_compression_telemetry(
         self, *, current_tokens: int | None, attempt_id: str | None = None, session_id: str | None = None,
         trigger_source: str | None = None,
     ) -> dict[str, Any]:
         """Initialize content-free per-attempt compression telemetry."""
-        seed = getattr(self, "_compression_telemetry_seed", None)
+        seed = self._compression_telemetry_seed
         seed = seed if isinstance(seed, dict) else {}
         attempt_id = attempt_id or seed.get("attempt_id")
         session_id = session_id or seed.get("session_id")
@@ -82,7 +92,7 @@ class CompressionTelemetryMixin:
     ) -> None:
         from agent.model_metadata import estimate_messages_tokens_rough
 
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if isinstance(telemetry, dict):
             telemetry["protected_head_tokens"] = estimate_messages_tokens_rough(head_messages)
             telemetry["middle_window_tokens"] = estimate_messages_tokens_rough(middle_messages)
@@ -96,7 +106,7 @@ class CompressionTelemetryMixin:
         from agent.model_metadata import estimate_messages_tokens_rough
         from agent.model_metadata_token_memo import forget_message_token_memo
 
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
         telemetry["aux_prompt_tokens"] = estimate_messages_tokens_rough(prompt_messages)
@@ -128,7 +138,7 @@ class CompressionTelemetryMixin:
         failed_model = route.get("failed_model")
         if not failed_model:
             return
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if isinstance(telemetry, dict):
             telemetry["fallback_used"] = True
             telemetry["failure_class"] = telemetry.get("failure_class") or "aux_model_fallback"
@@ -141,9 +151,9 @@ class CompressionTelemetryMixin:
 
     def _compression_method(self) -> str:
         """How the summary that replaced the middle window was produced."""
-        if getattr(self, "_last_summary_fallback_used", False):
+        if self._last_summary_fallback_used:
             return "deterministic_fallback"
-        if getattr(self, "_last_aux_model_failure_error", None):
+        if self._last_aux_model_failure_error:
             return "aux_fallback_main"
         return "llm_summary"
 
@@ -155,12 +165,12 @@ class CompressionTelemetryMixin:
         estimates (system prompt and tool schemas excluded), so they compare like for like."""
         from agent.model_metadata import estimate_messages_tokens_rough
 
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
         tokens_after = estimate_messages_tokens_rough(compressed)
         telemetry.update(
-            method=self._compression_method(), items_dropped=getattr(self, "_last_summary_dropped_count", 0) or 0,
+            method=self._compression_method(), items_dropped=self._last_summary_dropped_count or 0,
             messages_before=messages_before, messages_after=len(compressed), tokens_before=tokens_before,
             tokens_after=tokens_after, tokens_reclaimed=tokens_before - tokens_after,
             token_count_method="estimate_rough", tool_results_pruned=tool_results_pruned,
@@ -173,7 +183,7 @@ class CompressionTelemetryMixin:
         """Replace candidate counts with the exact transcript shape that crossed the commit boundary."""
         from agent.model_metadata import estimate_messages_tokens_rough
 
-        telemetry = getattr(self, "_active_compression_telemetry", None)
+        telemetry = self._active_compression_telemetry
         if not isinstance(telemetry, dict):
             return
         tokens_before = estimate_messages_tokens_rough(messages_before)
@@ -187,7 +197,7 @@ class CompressionTelemetryMixin:
 
 # --- conversation_compression_telemetry ---------------------------------------------------------------
 
-logger = logging.getLogger("agent.conversation_compression")
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 
 # Caller-side abort verdicts that only restate an outcome the compressor already classified more precisely:

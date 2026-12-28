@@ -304,6 +304,11 @@ export const zhHantAssistant = {
         title: '免費模型無法讀取此聊天',
         body: '此聊天包含來自已連接應用程式的結果，而免費模型可能會用你的資料進行訓練。升級方案後即可使用不訓練的模型，或開始一個不含該結果的新聊天。'
       },
+      errorProviderMissing: {
+        title: '尚未連接 AI 供應商',
+        body: '請先連接一個，然後重新傳送訊息。',
+        action: '連接供應商'
+      },
       errorConnectProvider: '使用其他服務商',
       errorSignInAgain: provider => `重新登入 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登入已過期或被撤銷。請重新登入以繼續聊天。`,

@@ -77,6 +77,13 @@ function sameOccurrencePart(stored: ChatMessagePart, local: ChatMessagePart): bo
   return false
 }
 
+/** The store finished a sentence this copy caught mid-stream (a reload keeps the half it had). */
+function extendsText(stored: ChatMessagePart, local: ChatMessagePart): boolean {
+  const text = local.type === 'text' ? normalizedText(local.text) : ''
+
+  return Boolean(text) && stored.type === 'text' && normalizedText(stored.text).startsWith(text)
+}
+
 /** Subtract an ordered, tool-anchored prefix within an already matched user
  * interval. Hydration can fold several live bubbles into one durable row;
  * bubble ordinals and equal text alone cannot establish that coverage. */
@@ -98,7 +105,9 @@ export function withoutCoveredAssistantPrefix(stored: ChatMessage[], local: Chat
     let consumed = 0
 
     for (const part of message.parts) {
-      if (!parts[cursor] || !sameOccurrencePart(parts[cursor], part)) {
+      const cutShort = anchored && message.pending === true && part === message.parts.at(-1)
+
+      if (!parts[cursor] || !(sameOccurrencePart(parts[cursor], part) || (cutShort && extendsText(parts[cursor], part)))) {
         break
       }
 

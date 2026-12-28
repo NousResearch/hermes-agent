@@ -25,7 +25,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _COMPRESSOR_ATTEMPT_GENERATION,
     _claim_compressor_attempt,
     _clear_compression_cancelled_check_if_owner,
@@ -133,7 +133,7 @@ class TestMidRestoreClaimRace:
     """TOCTOU: a claim landing between entry check and write must void the restore."""
 
     def test_claim_during_restore_body_voids_the_write(self, monkeypatch):
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         compressor = _compressor()
         snapshot = _snapshot_compressor_attempt_state(compressor)
@@ -198,7 +198,7 @@ class TestStaleAttemptEndToEnd:
     def test_outer_attempt_can_use_never_claimed_inner_compressor(self):
         from unittest.mock import patch
 
-        from agent.conversation_compression import _run_summary_dispatch
+        from agent.compaction.conversation_compression import _run_summary_dispatch
 
         inner = self._compressor()
 
@@ -229,7 +229,7 @@ class TestStaleAttemptEndToEnd:
         from unittest.mock import patch
 
         from agent.auxiliary_client import AuxiliaryExplicitCancellation
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             _claim_compressor_attempt,
             _run_summary_dispatch,
         )
@@ -300,7 +300,7 @@ class TestStaleAttemptEndToEnd:
         from unittest.mock import patch
 
         from agent.auxiliary_client import AuxiliaryExplicitCancellation
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             _claim_compressor_attempt,
             _run_summary_dispatch,
         )

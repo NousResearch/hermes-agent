@@ -174,7 +174,7 @@ class _ExecApprovalDeclined(RuntimeError):
 
 
 from gateway.run_turn_progress import GatewayTurnProgressMixin
-from gateway.session_execution import GatewaySessionAgentMixin, wait_for_mcp_servers
+from gateway.session_execution import GatewaySessionAgentMixin, ready_to_build_agent
 
 
 def _settle_api_runtime_lock(agent, result, captured):
@@ -211,13 +211,15 @@ def _cause_chain(exc: BaseException):
         link = link.__cause__ or link.__context__
 
 
-def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, str]:
+def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, Any]:
     """Best-effort ``{"provider", "model"}`` for a pre-agent resolution failure so ``error_surface``
     can classify OAuth vs API-key recovery instead of defaulting to "Update API key"."""
     from hermes_cli.auth import AuthError
 
     auth_links = [link for link in _cause_chain(exc) if isinstance(link, AuthError)]
-    if any(link.code in ("no_provider_configured", "invalid_provider") for link in auth_links):
+    if any(link.code == "no_provider_configured" for link in auth_links):
+        return {"provider_missing": True}
+    if any(link.code == "invalid_provider" for link in auth_links):
         return {}
     auth_provider = next(
         (p for link in auth_links if (p := str(link.provider or "").strip().lower()) not in ("", "auto")), "")
@@ -537,15 +539,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if not ctx._run_still_current():
                 return
             unseen = False
-            if local_viewer_route and str(text or "").strip():
+            if str(text or "").strip():
                 # Publish the in-process TUI's message.interim contract for both streamed and
                 # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
+                # A messaging chat open in Desktop / Mobile has viewers too (#176879); its own adapter
+                # still gets the text below, whoever is watching.
                 # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter
                 # publishes nothing, so count it as delivered only when a viewer or observer took it.
                 payload = {"text": text, "already_streamed": bool(already_streamed)}
                 published = self._publish_execution("message.interim", payload)
                 segment_has_deltas = False
-                if not already_streamed:
+                if local_viewer_route and not already_streamed:
                     unseen = not published
             if stts is not None:
                 # Flush accepted deltas; completed commentary is a separate speech segment.
@@ -717,7 +721,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
         agent.event_callback = ctx._event_callback_sync
         from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
-        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
+        # Every turn keeps its cache deadline current: a messaging chat opened in a local viewer
+        # reads the same keep-alive frame a local route's own viewer does.
+        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent)
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
@@ -748,7 +754,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
         agent.clarify_callback = self._clarify_callback_sync
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
-        agent.clarify_context_callback = None if want_interim_messages else clarify_context_sink(self)
+        # A finite (`chat -q`) viewer answers clarify headless and prints only the final reply.
+        agent.clarify_context_callback = (
+            None if want_interim_messages or _finite_viewer_turn() else clarify_context_sink(self))
         # Thinking between tool calls is independent of tool_progress mode (Mattermost opts in
         # per platform so global scratch-text doesn't leak into threads).
         agent.thinking_progress = ctx._thinking_enabled
@@ -1597,7 +1605,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
+                    result = self._run_sync_scoped() if ready_to_build_agent(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
                         "completed": False, "interrupted": True, "agent_persisted": False,
                         "turn_exit_reason": STOPPED_BEFORE_START_EXIT}
@@ -1752,13 +1760,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
         from gateway.run_turn_progress import local_viewer_turn
+        from gateway.session_usage import TURN_BASE_ATTR
+        # This turn's own output-token mark (``last_turn_tokens``), for every turn's usage frames.
+        setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:
             # Per turn on the shared cached agent: installed here, restored when the run returns.
             from gateway import local_viewer_events
             local_sinks = local_viewer_events.wire(self, agent)
-            from gateway.session_usage import TURN_BASE_ATTR
-            setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         from gateway import user_device_bridge
         device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
         try:
@@ -1776,11 +1785,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
             user_device_bridge.release_turn(device_token)
+            from gateway.session_usage import publish_usage
+            publish_usage(self, agent, record=True)  # turn end: the final API call's counters
             if local_sinks is not None:
                 from gateway import local_viewer_events
                 local_viewer_events.restore(agent, local_sinks)
-                from gateway.session_usage import publish_usage
-                publish_usage(self, agent, record=True)  # turn end: the final API call's counters
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)

@@ -233,7 +233,7 @@ def test_a_tail_that_fits_the_budget_still_anchors_the_active_request() -> None:
 def test_active_request_survives_repeated_compaction_and_restart(tmp_path) -> None:
     # Fallback compaction (no LLM summary) + SQLite reload between cycles:
     # the active request must be recognized from persisted content alone.
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from persistence.conversation.messages import NewMessage
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation

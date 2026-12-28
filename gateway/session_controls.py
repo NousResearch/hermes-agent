@@ -143,7 +143,8 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.send_queued_next',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
-                               'approval.respond', 'clarify.respond'})
+                               'approval.respond', 'clarify.respond',
+                               'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
 # Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
 _CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
 
@@ -942,13 +943,23 @@ class AuthorityConnection:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         if live.source.platform != Platform.LOCAL:
             # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
-            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            # this reply is the only place a viewer reads the model and effort its next turn runs. Its
+            # status-bar usage rides here too: a messaging chat opened in a local viewer paints its cache
+            # hit, context and t/s from this snapshot before a turn of its own has run.
             from gateway.session_local import local_session_info
+            from gateway.session_usage import snapshot_usage
+
+            def read_usage(agent):
+                with contextlib.suppress(Exception):  # the model and effort still show without it
+                    return snapshot_usage(self.authority, ref, agent)
             try:
-                return await to_thread(local_session_info, self.authority, ref)
+                info, usage = await asyncio.gather(
+                    to_thread(local_session_info, self.authority, ref),
+                    to_thread(read_usage, self.authority.agent(ref)))
             except Exception:  # health: allow BLE001 -- a display read never fails the open
                 logger.warning('messaging session info unavailable on resume', exc_info=True)
                 return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            return {**info, 'usage': usage} if usage is not None else info
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:

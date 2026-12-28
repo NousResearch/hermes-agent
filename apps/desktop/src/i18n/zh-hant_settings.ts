@@ -1713,6 +1713,7 @@ export const zhHantSettings = {
     },
     providers: {
       connectAccount: '連結帳號',
+      signInCheckFailed: '無法檢查此登入狀態',
       haveApiKey: '改用 API 金鑰？',
       intro: '使用訂閱登入，無需複製 API 金鑰。Hermes 會在應用程式中為您完成瀏覽器登入。',
       connected: '已連線',

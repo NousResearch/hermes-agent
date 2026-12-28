@@ -829,6 +829,14 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
         session["is_default_profile"] = session["profile"] == "default"
+        # Single-row delta refreshes need the same live-turn signal as projects.tree
+        # so mid-turn deltas keep a separate-process turn in Working and end-of-turn
+        # deltas clear it immediately instead of falling back to the 300s is_active window.
+        from tui_gateway.project_tree_paging import session_is_running_for_home
+
+        session["is_running"] = session_is_running_for_home(
+            session, str(_history_profile_home(profile)), persistence=store
+        )
         # A cron run's liveness is scheduler ownership, not the 300s activity
         # window (#88443): a run inside a long tool call is still owned. A
         # unified-runtime run's local id names no job, so stamp its identity first.
@@ -1096,13 +1104,20 @@ def _history_session_id(store, sid: str, owner: str) -> tuple[str, str]:
     return sid, sid
 
 
+# Read contracts this route honours, named in its own reply: the process serving REST may be older than the
+# gateway a client's socket reaches. ``session-history-reads-v1``: the default (active) view keeps the live
+# ``model_only`` rows of a rotated chat, and ``omit_tool_outputs`` works.
+_MESSAGE_READ_CAPABILITIES = ["session-history-reads-v1"]
+
+
 @manage_router.get("/api/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str, profile: Optional[str] = None, limit: Optional[int] = Query(None, ge=0),
     offset: int = Query(0, ge=0), order: Optional[str] = Query(None),
     include_compacted: bool = Query(False), inline_images: bool = Query(True),
     tool_preview_chars: _ToolPreviewChars = None,
-    before_cursor: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    before_cursor: Optional[str] = None, omit_tool_outputs: bool = False,
+    request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     if order not in (None, "oldest", "latest"):
         raise HTTPException(status_code=400, detail="order must be one of: oldest, latest")
     view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
@@ -1120,7 +1135,8 @@ async def get_session_messages(
         # pagination anchors at the start; the default view is the latest page.
         default_page = limit is None and parsed_cursor is None
         latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
-        _limit = 500 if limit is None else min(limit, 500)
+        # Without tool outputs a row is small; a very long chat then needs a few pages, not dozens.
+        _limit = 500 if limit is None else min(limit, 5000 if omit_tool_outputs else 500)
         # Include compression-ancestor messages so the REST transcript
         # matches the gateway's session.resume (which uses
         # include_ancestors=True). Without this, the desktop's REST
@@ -1130,7 +1146,7 @@ async def get_session_messages(
         page = store.messages.read_transcript_page(read_sid, TranscriptRead(
             view=view, limit=_limit, offset=offset, latest=latest_page,
             before_cursor=parsed_cursor, include_lineage=True,
-            tool_preview_chars=tool_preview_chars))
+            tool_preview_chars=tool_preview_chars, omit_tool_outputs=omit_tool_outputs))
         rows = [row.as_wire_row() for row in page.rows]
         return sid, _limit, latest_page, rows, page.has_more, page.next_cursor, heal and (store.scope.profile_dir, heal)
 
@@ -1162,6 +1178,7 @@ async def get_session_messages(
         "profile": _serving_profile(profile),
         "messages": projected_messages,
         "pagination": pagination,
+        "capabilities": _MESSAGE_READ_CAPABILITIES,
     }
     return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 

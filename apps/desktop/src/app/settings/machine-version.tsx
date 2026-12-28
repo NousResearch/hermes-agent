@@ -13,6 +13,7 @@ import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
   $machineVersions,
+  blockedMachines,
   type MachineVersion,
   recheckAfterUpdate,
   refreshMachineVersion,
@@ -29,6 +30,7 @@ import { $updateStatus, openUpdateOverlayFor, startActiveUpdate } from '@/store/
 import { connectionTargetKey } from '../../../electron/connection-target'
 
 import {
+  blockedMachineNotice,
   machinePlanCopy,
   type MachinePlanCopy,
   type MachineVersionCopy,
@@ -81,22 +83,31 @@ export function machineUpdatePlanLine(version: MachineVersion | undefined, copy:
     return version.current ? `${copy.upToDate} (${copy.version(version.current)})` : copy.upToDate
   }
 
+  if (version.blocker) {
+    return copy.updateOnRemote
+  }
+
   return version.current && version.target
     ? `${copy.version(version.current)} → ${copy.version(version.target)}`
     : copy.updateAvailable
 }
 
-/** Update all found nothing to run: say so only when every machine answered; otherwise name each
- *  one it could not check, since an unchecked machine may well be behind. */
+/** Update all found nothing to run: say so only when every machine answered and none is behind;
+ *  otherwise name each one it could not check (it may well be behind) or cannot update from here. */
 export function notifyNothingToUpdate(plan: UpdateAllPlan, copy: MachinePlanCopy, title: string): void {
   const unchecked = uncheckedMachines(plan)
+  const blocked = blockedMachines(plan)
 
-  if (unchecked.length === 0) {
+  if (unchecked.length === 0 && blocked.length === 0) {
     notify({ title, message: copy.updateAllNothing })
   }
 
   for (const connection of unchecked) {
     notify({ title: connection.label, message: copy.updateAllUnknown })
+  }
+
+  for (const machine of blocked) {
+    notify(blockedMachineNotice(machine, copy))
   }
 }
 
@@ -183,6 +194,13 @@ export async function updateMachine(
 
   // The confirm names what the machine says now (asked even when no socket holds it open).
   const fresh = await refreshMachineVersion(row, { interactive: true })
+
+  // A cold machine's refusal is known only once that ask connected to it.
+  if (fresh.state === 'known' && fresh.blocker) {
+    notify({ message: copy.updateOnRemote, title: row.label })
+
+    return
+  }
 
   const confirmed = await confirm({
     cancelLabel,
@@ -284,12 +302,16 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   const version = useStore($machineVersions)[row.id]
   const [busy, setBusy] = useState(false)
   const badge = machineUpdateBadge(version, copy)
+  // The window's own machine updates through its own gateway, which the SSH updater's refusal is not about.
+  const thisWindow = useWindowMachineId() === row.id
   // This device's update is the app's: a release already staged in the background installs on restart.
   const staged = Boolean(useStore($updateStatus)?.preparedVersion) && version?.state === 'known' && version.viaApp
 
   if (!badge || version?.state !== 'known') {
     return null
   }
+
+  const blocked = Boolean(version.blocker) && !thisWindow
 
   const run = async () => {
     setBusy(true)
@@ -304,7 +326,12 @@ export function MachineUpdateAction({ row }: { row: DesktopRegistryConnection })
   return (
     <span className="flex items-center gap-2" data-slot="machine-update">
       <Pill tone="warn">{badge}</Pill>
-      {version.updatable && (
+      {blocked && (
+        <span className="text-xs text-(--ui-text-tertiary)" data-slot="machine-update-hint">
+          {copy.updateOnRemote}
+        </span>
+      )}
+      {version.updatable && !blocked && (
         <Button disabled={busy} onClick={() => void run()} size="sm" variant="outline">
           {busy ? <Loader2 className="animate-spin" /> : null}
           {busy ? copy.updating : staged ? t.updates.restartToUpdate : copy.update}

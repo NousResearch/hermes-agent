@@ -42,7 +42,9 @@ it('preserves is_running across mid-turn deltas and clears it when the backend r
   }
 
   // Older backend delta (omits is_running) during a live turn must not clear cached is_running=true.
-  getSessionMock.mockResolvedValueOnce(makeSession({ id: 'cli-run', is_active: true, last_active: 1010, message_count: 3 }))
+  getSessionMock.mockResolvedValueOnce(
+    makeSession({ id: 'cli-run', is_active: true, last_active: 1010, message_count: 3 })
+  )
   await applySessionsChangeDelta([notice], 'local')
   expect($portalNoProjectPreviewSessions.get()[ownerKey]?.[0]?.is_running).toBe(true)
   expect($projectTree.get()[0]?.previewSessions?.[0]?.is_running).toBe(true)

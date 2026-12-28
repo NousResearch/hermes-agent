@@ -56,7 +56,11 @@ async function classifyLocalTarget(rawTarget: string, from: FileOrigin, sessionI
 
     if (resolved.previewKind === 'missing') {
       // A docker agent's container path: the gateway knows the host file behind it (#143098).
-      const hostPath = await resolveAgentHostPath(rawTarget, { sessionId })
+      const file = withoutLineReference(rawTarget)
+
+      const hostPath =
+        (await resolveAgentHostPath(rawTarget, { sessionId })) ??
+        (file && (await resolveAgentHostPath(file, { sessionId })))
 
       return hostPath ? { path: hostPath, type: 'file' } : { type: 'missing' }
     }

@@ -57,8 +57,8 @@ _PS_OPTION_STEP = (
 _PS_ENCODED_COMMAND_SWITCH = (
     r"(?:.*\s-(?:encodedcommand|enc|e)\b"
     # The rest of the program word: pwsh-preview.cmd, $(which pwsh 2>/dev/null | head -1), (Get-Command pwsh).Source
-    # (a pipe or `||` counts only up to the bracket that closes around the program: `which pwsh || ./setup.sh $(pwd) -en x` has none)
+    # (plain words only between a pipe or `||` and that bracket: the `)` in `which pwsh || ./setup.sh $(pwd) -en x` is not around pwsh)
     r"|(?:-preview|-lts)?(?:\.(?:exe|cmd|bat|com|dll))?(?:(?:\s*2>(?:\s*/dev/null|&1))?"
-    r"(?:\s*(?:\|\|?|&&)(?:[^()`\n]++|\([^()`\n]*\))*+)?(?=[)`]))?"
+    r"(?:\s*(?:\|\|?|&&)[^()`\"';\n]*+)?(?=[)`]))?"
     r"[)`\"']*+(?:\.(?:source|path|definition)\b)?"
     r"(?:" + _PS_OPTION_STEP + r"{64}+|" + _PS_OPTION_STEP + r"*+" + _PS_GAP + _PS_ENCODED_COMMAND_SPELLINGS + r"))")

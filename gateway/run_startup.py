@@ -1653,6 +1653,8 @@ class GatewayStartupMixin:
         self._spawn_supervised(lambda: runtime_downgrade_watcher(self), "runtime_downgrade_watcher")
         from gateway.dependency_generation_exit import arm_dependency_generation_watcher
         arm_dependency_generation_watcher(self)  # s6 slots: restart when idle off a superseded dependency generation
+        from gateway.package_gone_restart import arm_package_gone_watcher
+        arm_package_gone_watcher(self)  # Windows app package only
         from hermes_cli.pool_claim import is_pool_unclaimed
         if not is_pool_unclaimed():
             self._start_owner_watchers()

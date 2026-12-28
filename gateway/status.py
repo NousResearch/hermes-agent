@@ -780,11 +780,8 @@ def _get_code_identity_fields() -> dict[str, Any]:
     """Code identity of THIS process for ``gateway_state.json`` (restart picked up new code?).
     Lazy import keeps ``gateway.status`` free of ``hermes_cli`` at import time. Never raises.
 
-    A gateway keeps serving the module versions it imported at startup, so stamping the identity into
-    ``gateway_state.json`` lets `hermes update` (and the dashboard) prove whether a running gateway actually
-    picked up new code after the restart phase — instead of assuming it did (#88654, #69754). Never raises;
-    degrades to absent fields.
-    """
+    A gateway keeps serving the modules it imported at startup, so this lets `hermes update` and the dashboard
+    prove that a restart picked up new code (#88654, #69754). Degrades to absent fields."""
     try:
         from hermes_cli.version_info import get_code_identity
 
@@ -1102,6 +1099,8 @@ def _prepare_runtime_status_update(
         payload.update(kind=_GATEWAY_KIND, pid=pid, argv=_record_argv(), start_time=start_time)
         payload["updated_at"] = _utc_now_iso()
         payload.update(_get_code_identity_fields())
+        from hermes_cli.gateway_owner_install import own_install_record
+        payload["install"] = own_install_record(pid, start_time)
         _apply_set_fields(payload, (
             ("gateway_state", gateway_state, None), ("exit_reason", exit_reason, None),
             ("restart_requested", restart_requested, bool),

@@ -11,7 +11,8 @@ Two rules, one per failure that took a production gateway down:
   ``refuse_foreign_launchd_plist``.
 * **Live sessions.** ``gateway stop``/``restart`` name the turns, cron jobs or background delegations the
   gateway is running and ask y/N before interrupting them; ``-y``/``--yes`` (alias ``--interrupt``)
-  skips the question, and with no terminal to ask on they refuse. The in-band restart
+  skips the question, and with no terminal to ask on they refuse, except a restart of a gateway whose
+  own install was deleted under it: its sessions cannot finish (#168592). The in-band restart
   drains turns, but its stop still interrupts every async delegation (``interrupt_all``), and a stop
   ends the sessions outright.
 """
@@ -82,6 +83,14 @@ def refusal_lines(verb: str, homes: list[Path], *, flag_hint: str = f"hermes gat
     return []
 
 
+def _only_deleted_installs_busy(homes: list[Path]) -> bool:
+    """Whether every gateway among ``homes`` with live work lost its own install tree."""
+    from hermes_cli.gateway_owner_install import owner_install_gone
+
+    busy = [home for home in homes if refusal_lines("restart", [home])]
+    return bool(busy) and all(owner_install_gone(home) for home in busy)
+
+
 def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> list[str]:
     from hermes_cli.update_cmd_drain_report import describe_active_work_unit
 
@@ -107,7 +116,8 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
         # No answer (control socket down) proceeds: the park marker path exists for exactly that host.
         lines = refusal_lines(verb, [Path(host_home)], profile=profile, flag_hint=hint)
     else:
-        lines = refusal_lines(verb, _candidate_homes(getattr(args, "system", False)))
+        homes = _candidate_homes(getattr(args, "system", False))
+        lines = refusal_lines(verb, homes)
     if not lines:
         return
     from hermes_cli.gateway import print_error, print_warning
@@ -127,6 +137,14 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
             return
         print(f"  Cancelled: the gateway was not {'stopped' if verb == 'stop' else 'restarted'}.")
         sys.exit(1)
+    # Never for --all: it also restarts gateways this look does not cover, whose files are fine.
+    if verb == "restart" and not profile and not getattr(args, "all", False) and _only_deleted_installs_busy(homes):
+        print_warning(lines[0].replace("Refusing to restart the gateway",
+                                       "The running gateway's install was deleted by an update, so its "
+                                       "sessions cannot finish; restarting it"))
+        for line in lines[1:-2]:
+            print(line)
+        return
     print_error(lines[0])
     for line in lines[1:]:
         print(line)

@@ -1245,3 +1245,22 @@ def test_text_without_a_whole_citation_token_loses_no_character(text):
     assert strip_citation_markers(text) == text
     scrubber = CitationStreamScrubber()
     assert "".join(map(scrubber.feed, text)) + scrubber.flush() == text
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_codex_commentary_reaches_the_display_as_it_is_stored(streamed):
+    """A raw live copy next to a cleaned stored one showed the citation code, then the same message again."""
+    from agent.codex_runtime import _consume_codex_event_stream
+
+    text = f"Found it {_CITE}."
+    done = {"type": "message", "role": "assistant", "phase": "commentary", "id": "c1", "status": "completed",
+            "content": [{"type": "output_text", "text": text}]}
+    events = [{"type": "response.output_item.added", "output_index": 0, "item": {**done, "content": []}}]
+    if streamed:
+        events += [{"type": "response.output_text.delta", "output_index": 0, "item_id": "c1", "delta": piece}
+                   for piece in (text[:14], text[14:])]
+    events += [{"type": "response.output_item.done", "output_index": 0, "item": done},
+               {"type": "response.completed", "response": {"id": "r", "status": "completed"}}]
+    live: list[str] = []
+    _consume_codex_event_stream(iter(events), model="m", on_commentary_message=live.append)
+    assert live == [strip_citation_markers(text)] == ["Found it."]

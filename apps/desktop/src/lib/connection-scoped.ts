@@ -40,8 +40,9 @@ export interface ConnectionScopeDescriptor {
   /** The SSH target (`user@host`) of an SSH connection. */
   remoteHost?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
-  /** The configured SSH destination of an SSH connection; `port` is absent for 22. */
-  ssh?: { port?: null | number }
+  /** The configured SSH destination of an SSH connection; `port` is absent for 22, and
+   *  `remoteProfile` names the one remote agent the connection is pinned to, if any. */
+  ssh?: { port?: null | number; remoteProfile?: null | string }
 }
 
 export interface ConnectionScopeOptions {
@@ -89,8 +90,8 @@ function connectionEndpoint(connection: ConnectionScopeDescriptor): string {
 
   if (connection.remoteKind === 'ssh' && target) {
     // A Settings or profile SSH route has no registry id unless it matches a
-    // registry row. Its tunnel port still rotates, so the target alone keys it.
-    return `ssh:${id || ''}:${target}`
+    // registry row. Its tunnel port still rotates, so the agent it reaches keys it.
+    return `ssh:${id || ''}:${id ? target : sshAgentKey(connection)}`
   }
 
   return connection.baseUrl || 'remote'
@@ -113,6 +114,18 @@ export function sshTargetKey(connection: ConnectionScopeDescriptor | null | unde
   const port = connection?.ssh?.port
 
   return port && port !== 22 ? `${host}#${port}` : host
+}
+
+/**
+ * The agent an SSH connection reaches when no registry id names it: its target,
+ * plus the remote profile it is pinned to. Two connections to one host, each
+ * pinned to its own agent, both route as `default`, so only the pin tells them apart.
+ */
+export function sshAgentKey(connection: ConnectionScopeDescriptor | null | undefined): string {
+  const target = sshTargetKey(connection)
+  const pinned = connection?.ssh?.remoteProfile?.trim()
+
+  return target && pinned ? `${target}|${pinned}` : target
 }
 
 interface ScopedEntry<T> {

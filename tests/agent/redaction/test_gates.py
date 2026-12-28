@@ -9,6 +9,7 @@ import pytest
 
 from agent import redact, redact_connstr, redact_control_split, redact_db_url, redact_discord, redact_headers, redact_zhipu
 from agent.redaction import field_dumps, gates
+from agent.redaction.lazy_pattern import LazyPattern
 
 _ANY = "\0"  # one character of a class: matches no gate literal
 FOLDS = {"s": "\u017f", "i": "\u0130", "k": "\u212a"}
@@ -93,7 +94,8 @@ def test_fold_covers_every_character_ignorecase_accepts_for_an_ascii_one():
     assert gates.fold("Coo\u212a\u0130e: PA\u017f\u017fword \u03a3\u03a3") == "cookie: password \u03c3\u03c2"
 
 
-@pytest.mark.parametrize("pattern, literals", LITERAL_GATES, ids=lambda v: v.pattern[:40] if isinstance(v, re.Pattern) else "")
+@pytest.mark.parametrize("pattern, literals", LITERAL_GATES,
+                         ids=lambda v: v.pattern[:40] if isinstance(v, (re.Pattern, LazyPattern)) else "")
 def test_every_match_contains_a_gate_literal(pattern, literals):
     missing = [s for s in _expansions(sre_parse.parse(pattern.pattern, pattern.flags))
                if not any(literal in s.lower() for literal in literals)]
@@ -154,7 +156,7 @@ def _generate(rng, tree, groups):
 def _patterns():
     modules = (redact, redact_headers, redact_connstr, redact_control_split, redact_db_url, redact_discord,
                redact_zhipu, field_dumps)
-    found = {v.pattern: v for m in modules for v in vars(m).values() if isinstance(v, re.Pattern)}
+    found = {v.pattern: v for m in modules for v in vars(m).values() if isinstance(v, (re.Pattern, LazyPattern))}
     found |= {p: re.compile(p) for p in redact._PREFIX_PATTERNS}
     return [found[key] for key in sorted(found)]
 

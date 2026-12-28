@@ -37,7 +37,7 @@ def probe_with_rollback(
     values there, so they land with the authorization and never before it."""
     from hermes_cli.mcp_config import _oauth_tokens_present, _probe_single_server
     from tools.mcp.auth.coordinator import staged_sign_in  # health: allow PLC0415 -- defer MCP until the sign-in probe
-    from tools.mcp.auth.flows import exception_message, login_connect_timeout
+    from tools.mcp.auth.flows import exception_message, login_connect_timeout  # health: allow PLC0415 -- defer OAuth storage until sign-in
     details: dict[str, Any] = {}
     tools: list = []
     discovery_error = ""

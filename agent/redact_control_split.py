@@ -8,7 +8,7 @@ Match on a shadow copy with that noise removed, then mask the corresponding span
 import re
 from bisect import bisect_left, bisect_right
 
-from agent.redaction.lazy_pattern import lazy_compile
+from agent.redaction.lazy_pattern import lazy_compile, lazy_pattern
 
 # Control / zero-width characters that can split a token body (``sk-abc\x1bdef``,
 # ``ghp_abc\n123``) and escape the contiguous prefix regexes.
@@ -26,7 +26,7 @@ _CSI_SEQ_RE = lazy_compile(
     r"|\x1b(?:[\x20-\x2f]+[\x30-\x7e]|[NO][^\x00-\x1f\x7f]|[78=>M])"
 )
 
-_NOISE_RE = re.compile(f"{_CSI_SEQ_RE.pattern}|{_CONTROL_CHARS_RE.pattern}")  # everything _strip_shadow removes
+_NOISE_RE = lazy_pattern(lambda: re.compile(f"{_CSI_SEQ_RE.pattern}|{_CONTROL_CHARS_RE.pattern}"))  # everything _strip_shadow removes
 
 # Union of every _PREFIX_PATTERNS body class (incl. the ``/`` of Google's ``1//0``): a shadow match
 # may only span token-body chars or stripped noise. ``=`` is excluded so a KEY=value separator never

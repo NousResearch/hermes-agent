@@ -85,7 +85,7 @@ def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
     api_call_count: Any, api_request_id: Any, effective_task_id: Any, turn_id: Any,
-    interrupted: Any,
+    interrupted: Any, repetition_retry=None,
 ) -> ApiCallVerdict:
     """Issue the request (see ``_should_stream`` for the streaming decision)."""
     response = None
@@ -104,8 +104,14 @@ def perform_api_call(
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
     _use_streaming = _should_stream(agent)
-
     def _perform_api_call(next_api_kwargs):
+        if repetition_retry is not None:
+            from agent.turn_repetition_recovery import RepetitionRetryBlocked
+
+            if not _use_streaming:
+                raise RepetitionRetryBlocked("The original streaming route was not available for recovery.")
+            return agent._interruptible_streaming_api_call(
+                next_api_kwargs, on_first_delta=_stop_spinner, repetition_retry=repetition_retry)
         from hermes_cli.middleware import llm_execution_middleware_active
 
         untouched = agent.api_mode != "codex_responses" and not llm_execution_middleware_active()

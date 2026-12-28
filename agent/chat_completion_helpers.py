@@ -58,6 +58,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import PROVIDER_REPETITION_FINISH_REASONS, RunawayStreamWatch, is_repetition_dominated
+from agent.stream_delivery import stream_with_deferred_end, with_stream_emitters
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current, stream_writer_superseded
 from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
@@ -2384,49 +2385,13 @@ def _relay_stream_metadata(agent, api_mode: str) -> dict:
         "call_role": relay_llm.model_call_role(agent)}
 
 
-def _stream_final_text(response) -> str:
-    with contextlib.suppress(Exception):
-        choices = getattr(response, "choices", None)
-        first_choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
-        content = getattr(getattr(first_choice, "message", None), "content", None)
-        if isinstance(content, str):
-            return content
-    with contextlib.suppress(Exception):
-        content = getattr(response, "content", None)
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            return "".join(t for t in (getattr(part, "text", None) for part in content) if isinstance(t, str))
-    return ""
-
-
-def _with_stream_emitters(agent, run):
-    """Bracket ``run()`` with the agent's ``_emit_stream_start`` / ``_emit_stream_end``
-    hooks when present (end carries the final text on success, the error string on
-    failure) and re-raise."""
-    start = getattr(agent, "_emit_stream_start", None)
-    if start is not None:
-        start()
-    try:
-        response = run()
-    except Exception as exc:
-        end = getattr(agent, "_emit_stream_end", None)
-        if end is not None:
-            end(final_text="", finished=False, error=str(exc))
-        raise
-    end = getattr(agent, "_emit_stream_end", None)
-    if end is not None:
-        end(final_text=_stream_final_text(response), finished=True, error=None)
-    return response
-
-
 def _stream_codex_passthrough(agent, api_kwargs: dict, on_first_delta):
     """Codex streams internally via _run_codex_stream (reached through
     _interruptible_api_call); park ``on_first_delta`` on the agent so it can pick
     it up, and bracket the call with the stream start/end emitters."""
     agent._codex_on_first_delta = on_first_delta
     try:
-        return _with_stream_emitters(agent, lambda: agent._interruptible_api_call(api_kwargs))
+        return with_stream_emitters(agent, lambda: agent._interruptible_api_call(api_kwargs))
     finally:
         agent._codex_on_first_delta = None
 
@@ -2609,7 +2574,7 @@ class _BedrockStream:
         # Cross-turn stale-stream circuit breaker (#58962), as on the OpenAI/
         # Anthropic path.
         _check_stale_giveup(self.agent)
-        return _with_stream_emitters(self.agent, self._poll)
+        return with_stream_emitters(self.agent, self._poll)
 
 
 class _RouteSwitchedRetryAbort(Exception):
@@ -2623,7 +2588,10 @@ class _StreamingCall(StreamingWaitMonitor):
     State shared between the request worker and the poll-loop monitor (heartbeat,
     stale kill, interrupt abort) lives on the instance, mutated from both threads."""
 
-    def __init__(self, agent, api_kwargs: dict, on_first_delta):
+    repetition_retry: Any = None
+    repetition_checkpoint: Any = None
+
+    def __init__(self, agent, api_kwargs: dict, on_first_delta, *, repetition_retry=None):
         self.agent = agent
         self.api_kwargs = api_kwargs
         self.on_first_delta = on_first_delta
@@ -2661,6 +2629,8 @@ class _StreamingCall(StreamingWaitMonitor):
         self._stream_attempt = -1
         self._compat_retries = 0
         self._handoff = self._probe_error = self._last_retry_error = None  # caller-side reopen: next stream attempt, or the unmask probe
+        self.repetition_retry = repetition_retry
+        self.repetition_checkpoint = None
 
     # ── shared small helpers ────────────────────────────────────────────
 
@@ -2746,6 +2716,8 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _emit_text(self, text: str) -> None:
         self._fire_first_delta()
+        if self.repetition_retry is not None:
+            return  # publish only a validated final answer, not another attempt's partial
         self.agent._fire_stream_delta(text)
         self.deltas_were_sent["yes"] = True
 
@@ -2755,17 +2727,19 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _emit_reasoning(self, text: str) -> None:
         self._fire_first_delta()
-        self.agent._fire_reasoning_delta(text)
+        if self.repetition_retry is None:
+            self.agent._fire_reasoning_delta(text)
 
     def _emit_tool_started(self, name: str) -> None:
         self._fire_first_delta()
-        self.agent._fire_tool_gen_started(name)
+        if self.repetition_retry is None:
+            self.agent._fire_tool_gen_started(name)
 
     def _route_suppressed_text(self, text: str) -> None:
         """Tool-call turns suppress preambles, but the CLI delta callback extracts
         reasoning tags (and drops non-reasoning text once its stream box closes)."""
         from agent.reply_delivery import reply_held
-        if self.agent.stream_delta_callback and not reply_held(self.agent):
+        if self.repetition_retry is None and self.agent.stream_delta_callback and not reply_held(self.agent):
             self._quiet(lambda: (self.agent.stream_delta_callback(text), self.agent._record_streamed_assistant_text(text)))
 
     def _new_diag(self) -> dict:
@@ -2879,6 +2853,12 @@ class _StreamingCall(StreamingWaitMonitor):
         apply_stream_policy(stream_kwargs, self.agent)
         request_client = self._attempt_request_client = self.clients.set_client(
             self.agent._create_request_openai_client(reason="chat_completion_stream_request", api_kwargs=stream_kwargs))
+        from agent.turn_repetition_recovery import capture_checkpoint, lower_effort_request
+
+        if self.repetition_retry is not None:
+            stream_kwargs = lower_effort_request(self.agent, self.repetition_retry, request_client, stream_kwargs, self._live_route())
+        else:
+            self.repetition_checkpoint = capture_checkpoint(self._request_route, request_client, stream_kwargs)
         self.last_chunk_time["t"] = time.time()
         self.agent._touch_activity("waiting for provider response (streaming)")
         # #93650: as above — the streaming path carries the same bulk messages/tools payload.
@@ -3148,9 +3128,19 @@ class _StreamingCall(StreamingWaitMonitor):
         if exit_usage is not None:  # interrupt exit only; after assembly keeps partial-vs-stop
             response.usage = exit_usage
         carriers.apply(response)
+        return self._mark_chat_stream_outcome(response, runaway, content_parts, tool_calls_acc, refusal_parts, finish_reason)
+
+    def _mark_chat_stream_outcome(self, response, runaway, content_parts, tool_calls, refusals, finish_reason=None):
         if runaway or finish_reason in PROVIDER_REPETITION_FINISH_REASONS:
-            # Cut, not finished (a provider loop stop too: truncated args turn it into "length" above).
+            # Cut, not finished (a provider loop stop too: truncated args turn it into "length" above);
+            # never use generic length continuation on this fragment.
             response._runaway_repetition = True
+            response._runaway_repetition_channel = runaway
+            response._runaway_partial_output = bool(
+                self._visible_text_delivered() or any(part.strip() for part in content_parts) or tool_calls or refusals)
+            response._runaway_repetition_checkpoint = self.repetition_checkpoint
+        if self.repetition_retry is not None:
+            response._repetition_recovery_buffered = True
         return response
 
     def _log_runaway_cut(self, channel: str) -> None:
@@ -3162,6 +3152,9 @@ class _StreamingCall(StreamingWaitMonitor):
     def _adopt_final_response(self, final_response):
         """Adapter returned a completed response for ``stream=True``: switch this
         route to non-streaming and replay its content as deltas."""
+        if self.repetition_retry is not None:
+            from agent.turn_repetition_recovery import RepetitionRetryBlocked
+            raise RepetitionRetryBlocked("The recovery did not return a complete streaming response.")
         logger.info("Streaming request returned a final response object instead of an iterator; "
             "switching %s/%s to non-streaming on this route.", self.agent.provider or "unknown",
             self.agent.model or "unknown")
@@ -3631,7 +3624,7 @@ class _StreamingCall(StreamingWaitMonitor):
         return self._call_anthropic(request_client)
 
     def _call(self):
-        _max_stream_retries = env_int("HERMES_STREAM_RETRIES", 2)
+        _max_stream_retries = 0 if self.repetition_retry is not None else env_int("HERMES_STREAM_RETRIES", 2)
         # The one stream_options compatibility retry (#9705) is not a network retry and must not
         # consume the transient budget: on the last attempt (or HERMES_STREAM_RETRIES=0) the
         # handler returned True and the loop ended with neither a response nor an error set.
@@ -3655,14 +3648,18 @@ class _StreamingCall(StreamingWaitMonitor):
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
                 self._check_retry_dispatch_allowed()
                 try:
-                    self.result["response"] = _with_stream_emitters(
-                        self.agent, lambda: self._call_wire(stream_attempt_id))
+                    self.result["response"] = stream_with_deferred_end(
+                        self.agent, lambda: self._call_wire(stream_attempt_id), self.repetition_retry is not None, with_stream_emitters)
                     return  # success
                 except _RouteSwitchedRetryAbort as abort:
                     self.result["error"] = abort.original_error
                     return
                 except Exception as e:
                     self._close_managed_stream()
+                    if self.repetition_retry is not None:
+                        # No compatibility probe, non-streaming reissue, reconnect or route change.
+                        self.result["error"] = e
+                        return
                     if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
                         return
                     if self._route_switched_under_request():
@@ -3842,20 +3839,23 @@ class _StreamingCall(StreamingWaitMonitor):
         return response
 
 
-def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=None):
+def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=None, repetition_retry=None):
     """Streaming variant of _interruptible_api_call: fires the delta callbacks per
     text token (tool-call turns suppress them) and returns a SimpleNamespace in
     the non-streaming response shape. codex_responses delegates to the already-
     streaming codex runner; cron turns and delegated children run inline."""
     if agent._interrupt_requested:
         raise InterruptedError("Agent interrupted before streaming API call")
+    if repetition_retry is not None and agent.api_mode != "chat_completions":
+        from agent.turn_repetition_recovery import RepetitionRetryBlocked
+        raise RepetitionRetryBlocked("The route changed before repetition recovery.")
     if agent.api_mode == "codex_responses":
         return _stream_codex_passthrough(agent, api_kwargs, on_first_delta)
     if agent.api_mode == "bedrock_converse":
         return _BedrockStream(agent, api_kwargs, on_first_delta).run()
     # Cross-turn stale-stream circuit breaker (see ``_stale_streak()``).
     _check_stale_giveup(agent)
-    return _StreamingCall(agent, api_kwargs, on_first_delta).run()
+    return _StreamingCall(agent, api_kwargs, on_first_delta, repetition_retry=repetition_retry).run()
 
 
 __all__ = [

@@ -308,7 +308,7 @@ class StreamingWaitMonitor:
             # The failed attempt already emitted its terminal on_stream_end(finished=False),
             # so the recovered delivery opens and closes its OWN stream pair — consumers must
             # never see deltas after that error event.
-            h._with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
+            h.with_stream_emitters(self.agent, lambda: self._replay_final_response(probe))
         except Exception as replay_err:
             # A response we cannot replay must not escape into _call()'s except block.
             h.logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)

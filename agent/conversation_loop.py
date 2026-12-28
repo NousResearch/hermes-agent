@@ -49,17 +49,15 @@ from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
-from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
-from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
 from agent.compaction.stubs import route_change_offload
+from agent.turn_repetition_recovery import recover_reasoning_cut
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
-from agent.turn_response_intake import normalize_model_response
-from agent.turn_tool_round import run_tool_round
+from agent.turn_response_intake import process_turn_response
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from agent.turn_surface_tools import request_tools
@@ -1491,6 +1489,7 @@ class _LoopState:
     restart_count: int = 0
     _outer_error_count: int = 0  # outer-loop exceptions this turn (#92450), see _MAX_OUTER_LOOP_ERRORS
     truncated_tool_call_retries: int = 0
+    repetition_recovery_used: bool = False
     truncated_response_parts: list[tuple[str, bool]] = field(default_factory=list)
     compression_attempts: int = 0
     _last_preflight_pressure: Optional[int] = None
@@ -1531,6 +1530,7 @@ class _LoopState:
     api_request_id: Any = None
     _original_api_kwargs: Any = None
     _llm_middleware_trace: Any = None
+    repetition_retry: Any = None
     api_duration: Any = None
     assistant_message: Any = None
     _iteration_budget_charged: bool = False
@@ -1589,6 +1589,11 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             _run_phase(build_api_request, agent, s)
             if _run_phase(perform_api_call, agent, s).action == "break":
                 return None
+            if (not s.repetition_recovery_used and getattr(s.response, "_runaway_repetition", None) is True
+                    and getattr(s.response, "_runaway_repetition_channel", None) == "reasoning"
+                    and getattr(s.response, "_runaway_repetition_checkpoint", None) is not None):
+                # Leave the ordinary retry/failover machinery before attempting recovery.
+                break
             _rc = _run_phase(check_api_response, agent, s)
             if _rc.action == "return":
                 return _rc.result
@@ -1605,7 +1610,9 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _ae.result
             if _ae.action == "break":
                 return None
-    return None
+    else:
+        return None
+    return recover_reasoning_cut(agent, s)
 
 
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
@@ -1766,6 +1773,7 @@ def _run_conversation_turn(
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
         s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+        s.repetition_retry = None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
         early_result = _run_api_retry_loop(agent, s)
@@ -1778,24 +1786,12 @@ def _run_conversation_turn(
         if _rs.action == "continue":
             continue
 
-        try:
-            _ri = _run_phase(normalize_model_response, agent, s)
-            if _ri.action == "return":
-                return _ri.result
-            if _ri.action == "continue":
-                continue
-            _v = _run_phase(
-                run_tool_round if s.assistant_message.tool_calls else finish_text_response, agent, s
-            )
-            if _v.action == "return":
-                return _v.result
-            if _v.action == "break":
-                break
-            if _v.action == "continue":
-                continue
-        except Exception as e:
-            if _run_phase(handle_outer_loop_error, agent, s, e=e).action == "break":
-                break
+        action, result = process_turn_response(agent, s)
+        if action == "return":
+            assert result is not None
+            return result
+        if action == "break":
+            break
 
     result = _finalize_from_state(agent, s)
     if s._compression_timeout_exhausted:

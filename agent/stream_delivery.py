@@ -3,6 +3,7 @@
 Single-writer stream ownership, delta/reasoning hook fan-out, and interim assistant text dedup.
 Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO unchanged.
 """
+import contextlib
 import logging
 import re
 import threading
@@ -22,6 +23,83 @@ ECHOED_FRAMES = (_HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER)
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
+
+
+def _stream_final_text(response) -> str:
+    with contextlib.suppress(Exception):
+        choices = getattr(response, "choices", None)
+        first_choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
+        content = getattr(getattr(first_choice, "message", None), "content", None)
+        if isinstance(content, str):
+            return content
+    with contextlib.suppress(Exception):
+        content = getattr(response, "content", None)
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(t for t in (getattr(part, "text", None) for part in content) if isinstance(t, str))
+    return ""
+
+
+def with_stream_emitters(agent, run):
+    """Bracket ``run()`` with the agent's ``_emit_stream_start`` / ``_emit_stream_end``
+    hooks when present (end carries the final text on success, the error string on
+    failure) and re-raise.
+
+    A repetition-recovery attempt buffers every delta, so no truthful terminal receipt
+    exists at stream close: its end event is deferred to the single adjudication owner
+    (``settle_repetition_recovery_stream``), which publishes the validated answer or the
+    rejection error after response intake."""
+    start = getattr(agent, "_emit_stream_start", None)
+    if start is not None:
+        start()
+    deferred = bool(getattr(agent, "_stream_end_deferred", False))
+    if deferred:
+        agent._repetition_recovery_end_pending = True
+    try:
+        response = run()
+    except Exception as exc:
+        end = getattr(agent, "_emit_stream_end", None)
+        if end is not None and not deferred:
+            end(final_text="", finished=False, error=str(exc))
+        raise
+    end = getattr(agent, "_emit_stream_end", None)
+    if end is not None and not deferred:
+        if getattr(response, "_runaway_repetition", None) is True:
+            end(final_text="", finished=False, error="Repetition guard cut the stream")
+        elif getattr(response, "_repetition_recovery_buffered", None) is True:
+            # Buffered deltas cannot prove the recovery succeeded; leave the one terminal
+            # receipt to the adjudication owner instead of claiming an empty success.
+            pass
+        else:
+            end(final_text=_stream_final_text(response), finished=True, error=None)
+    return response
+
+
+def settle_repetition_recovery_stream(agent, *, final_text: str = "", error: str | None = None) -> None:
+    """Publish the one truthful terminal stream event for an adjudicated recovery attempt.
+
+    Deferred by ``with_stream_emitters`` when a buffered recovery attempt ends (or errors)
+    before validation. Call once with the validated answer (``error=None``) or the rejection
+    reason (empty ``final_text`` — discarded text never leaves the buffer). A recovery blocked
+    before any retry stream opened has no pending receipt, so this is a no-op."""
+    if not getattr(agent, "_repetition_recovery_end_pending", False):
+        return
+    agent._repetition_recovery_end_pending = False
+    end = getattr(agent, "_emit_stream_end", None)
+    if end is not None:
+        end(final_text=final_text if error is None else "", finished=error is None, error=error)
+
+
+def stream_with_deferred_end(agent, run, deferred: bool, emitter):
+    """Run one stream through ``emitter``, deferring its terminal receipt when asked."""
+    if deferred:
+        agent._stream_end_deferred = True
+    try:
+        return emitter(agent, run)
+    finally:
+        if deferred:
+            agent._stream_end_deferred = False
 
 
 def withhold_held_row(agent: Any, assistant_msg: dict[str, Any]) -> dict[str, Any]:

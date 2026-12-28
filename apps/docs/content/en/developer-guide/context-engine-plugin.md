@@ -195,7 +195,7 @@ What the host guarantees:
   the host folds one durable message into another (alternation repair's
   consecutive-user and consecutive-assistant merges, the compressor restating
   an in-flight task onto its summary carrier, the real user anchor folded into
-  a trailing scaffolding turn, micro-compaction's adjacent-user merge), the
+  a trailing scaffolding turn), the
   composite keeps the uid of the constituent whose text comes first and
   records the others in `_absorbed_message_uids` (text order). The list is
   persisted on the survivor's row (`messages.absorbed_message_uids`) and

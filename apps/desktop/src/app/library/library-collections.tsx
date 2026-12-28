@@ -13,6 +13,7 @@ import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
+import { ShowItemInFolder } from './show-item-in-folder'
 
 export const formatItemTime = (timestamp: number) => fmtDayTime.format(new Date(timestamp))
 
@@ -186,6 +187,7 @@ const ItemTableRow = memo(function ItemTableRow({ chat, copyPathLabel, item, onO
             text={item.value}
             title={link ? 'Copy URL' : copyPathLabel}
           />
+          {!link && <ShowItemInFolder chat={chat} item={item} />}
         </div>
       </td>
       <td className="library-col-chat">

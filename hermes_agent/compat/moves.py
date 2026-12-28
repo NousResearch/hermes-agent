@@ -118,12 +118,13 @@ MOVES: dict[str, str] = {
     "tools.file_tools_write_guards": "tools.builtin.files.guards",
     # Moved into agent/compaction by the compaction package move; processes that outlived the update
     # import these lazily from code they had already loaded (required_names.py pins the callers).
-    "agent.compression_automation": "agent.compaction.compression_automation",
-    "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
-    "agent.context_compressor_handoff_drive": "agent.compaction.context_compressor_handoff_drive",
+    "agent.compression_automation": "agent.compaction.turn.runtime_bridge",
+    "agent.conversation_compression_reply_anchor": "agent.compaction.transcript_anchors",
+    "agent.replay_cleanup": "agent.compaction.assembly",
+    "agent.context_compressor_handoff_drive": "agent.compaction.assembly",
     "agent.relay_compaction": "agent.compaction.compaction_events",
     "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
-    "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
+    "agent.conversation_compression_feasibility": "agent.compaction._feasibility",
     "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
     "agent.compression_marker": "agent.compaction.stubs",
     "agent.native_compaction": "agent.compaction.native_compaction",
@@ -132,7 +133,7 @@ MOVES: dict[str, str] = {
     # Same move; processes that outlived an update import these lazily.
     "agent.compaction_events": "agent.compaction.compaction_events",
     "agent.conversation_compression_archive": "agent.compaction.conversation_compression_archive",
-    "agent.conversation_compression_scaffolding": "agent.compaction.conversation_compression_scaffolding",
+    "agent.conversation_compression_scaffolding": "agent.compaction._scaffolding",
     "agent.conversation_compression_store": "agent.compaction.conversation_compression_store",
     "agent.conversation_compression_watermark": "agent.compaction.conversation_compression_watermark",
     "agent.manual_compression_feedback": "agent.compaction.manual_compression_feedback",
@@ -143,21 +144,65 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_image_shrink": "agent.compaction.media",
     # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
     "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into modules no earlier release had: a process that outlived the update may hold the old
+    # agent.compaction.anchors / media, so pointing these at either would hand it a copy without the names.
+    # Canary processes import all but conversation_compression_anchors lazily (required_names.py pins them).
+    "agent.compaction.context_pin": "agent.compaction.context_accounting",
+    "agent.compaction.conversation_compression_anchors": "agent.compaction.transcript_anchors",
+    "agent.compaction.conversation_compression_reply_anchor": "agent.compaction.transcript_anchors",
+    "agent.compaction.image_token_cost": "agent.compaction.context_accounting",
+    "agent.compaction.usage_anchor": "agent.compaction.context_accounting",
+    # Collapsed into agent.compaction.assembly; a canary process that outlived an update imports it lazily.
+    "agent.compaction.context_compressor_handoff_drive": "agent.compaction.assembly",
+    # Same collapse; a process on main since the compaction package move imports it lazily (agent/turn_context.py).
+    "agent.compaction.replay_cleanup": "agent.compaction.assembly",
+    # Collapsed into agent.compaction.attempt; a canary process that outlived an update imports them lazily.
+    "agent.compaction.context_compressor_durable": "agent.compaction.attempt",
+    "agent.compaction.context_compressor_refill": "agent.compaction.attempt",
+    # Folded behind agent.compaction.policy / session / attempt / assembly (which re-export them), into new
+    # modules: a process updated in place may already hold the pre-update owners, so callers import these.
+    # A canary imports the feasibility and scaffolding paths lazily (agent/route_binding.py, agent/turn_context.py).
+    "agent.compaction.conversation_compression_context_engine": "agent.compaction._engine_bindings",
+    "agent.compaction.conversation_compression_feasibility": "agent.compaction._feasibility",
+    "agent.compaction.conversation_compression_scaffolding": "agent.compaction._scaffolding",
+    "agent.compaction.in_place_config": "agent.compaction._in_place",
     "agent.context_compressor_summary": "agent.compaction.summary",
-    "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
-    "agent.context_compressor_window": "agent.compaction.context_compressor_window",
+    "agent.context_compressor_tail": "agent.compaction.attempt",
+    "agent.context_compressor_window": "agent.compaction.attempt",
     "agent.context_compressor_prune": "agent.compaction.stubs",
     "agent.prepared_compaction": "agent.compaction.prepared_compaction",
-    "agent.replay_cleanup": "agent.compaction.replay_cleanup",
-    "agent.turn_context_compaction": "agent.compaction.turn_context_compaction",
-    "agent.turn_preflight": "agent.compaction.turn_preflight",
-    "agent.turn_preflight_gate": "agent.compaction.turn_preflight_gate",
+    "agent.turn_context_compaction": "agent.compaction.turn.preflight_flow",
+    "agent.turn_preflight": "agent.compaction.turn.preflight_flow",
+    "agent.turn_preflight_gate": "agent.compaction.turn.preflight_flow",
     "agent.turn_proactive_prune": "agent.compaction.stubs",
     # Same move; agent.turn_preload names agent.context_pin in its warm-import table and
     # processes that outlived an update import these lazily.
     "agent.anchors": "agent.compaction.anchors",
-    "agent.image_token_cost": "agent.compaction.image_token_cost",
-    "agent.usage_anchor": "agent.compaction.usage_anchor",
-    "agent.context_pin": "agent.compaction.context_pin",
+    "agent.image_token_cost": "agent.compaction.context_accounting",
+    "agent.usage_anchor": "agent.compaction.context_accounting",
+    "agent.context_pin": "agent.compaction.context_accounting",
     "agent.context_breakdown": "agent.compaction.context_breakdown",
+    # Regrouped into agent.compaction.turn; canary processes that outlived an update import some of
+    # these lazily from code they had already loaded (required_names.py pins the callers).
+    "agent.compaction.turn_preflight": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn_preflight_gate": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn_context_compaction": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn_compaction_guard": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.runtime_session_compression": "agent.compaction.turn.runtime_bridge",
+    "agent.compaction.compression_facade": "agent.compaction.turn.runtime_bridge",
+    "agent.compaction.compression_automation": "agent.compaction.turn.runtime_bridge",
+    "agent.compaction.session_host": "agent.compaction.turn.runtime_bridge",
+    # Collapsed into two modules no release or canary had: a process that outlived the update may
+    # hold an earlier owner, so every path above and these point straight at the new modules.
+    "agent.compaction.turn.compaction_guard": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn.context_compaction": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn.preflight": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn.preflight_gate": "agent.compaction.turn.preflight_flow",
+    "agent.compaction.turn.automation": "agent.compaction.turn.runtime_bridge",
+    "agent.compaction.turn.facade": "agent.compaction.turn.runtime_bridge",
+    "agent.compaction.turn.runtime_session": "agent.compaction.turn.runtime_bridge",
+    "agent.compaction.turn.session_host": "agent.compaction.turn.runtime_bridge",
+    # The flat paths v0.21.6..v1.1.1 shipped for the same facade and worker compression APIs.
+    "agent.compression_facade": "agent.compaction.turn.runtime_bridge",
+    "agent.runtime_session_compression": "agent.compaction.turn.runtime_bridge",
 }

@@ -245,8 +245,8 @@ dashboard:
 | `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | `dashboard.basic_auth.secret` | Token-signing key (32+ random bytes) |
 | `HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS` | `dashboard.basic_auth.session_ttl_seconds` | Access-token lifetime in seconds |
 
-:::caution[Set an explicit `secret` for stable sessions]
-When `secret` is empty, a random per-process key is generated, so **every session is logged out on restart**. `hermes webapp password` generates and saves a persistent `secret` automatically; if configuring via env vars in Docker or systemd, set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a real random value (e.g. `openssl rand -base64 32`) — never a literal unexpanded shell string.
+:::note[Sign-ins survive a restart]
+When `secret` is empty, Hermes generates a signing key once and keeps it in `webapp/basic-auth-key` in its home, so a restart signs nobody out. To sign everyone out, delete that file and restart, or change the password. In Docker the key lives on the `/opt/data` volume. Set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` yourself only when several machines must share one key, to a real random value (e.g. `openssl rand -base64 32`), never a literal unexpanded shell string.
 :::
 
 The `/auth/password-login` endpoint is rate-limited per client IP (default 10 attempts/minute → HTTP `429`) and returns a single generic `401 Invalid credentials` for both unknown users and wrong passwords, preventing username enumeration.

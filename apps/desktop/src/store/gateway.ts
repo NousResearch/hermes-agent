@@ -63,6 +63,7 @@ import {
   clearSecondaryLivenessReprobe,
   clearTimer,
   dialRoute,
+  getFocusedRuntimeId,
   isLegacySecondary,
   isOpen,
   joinedDialOpened,
@@ -71,8 +72,7 @@ import {
   parksUntilOpen,
   parksUntilSignIn,
   routeOpened,
-  type Secondary,
-  secondaryDialTarget,
+  type Secondary, secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
@@ -790,7 +790,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
   const gateway = new HermesGateway({
     closeLogTarget: () => entry.connection,
-    dialTarget: () => secondaryDialTarget(entry),
+    dialTarget: () => secondaryDialTarget(entry), focusedRuntimeId: getFocusedRuntimeId,
     role: 'secondary',
     workingSessionCount: () => secondaryWorkCount(entry)
   })

@@ -58,6 +58,7 @@ describe('hidden-pane subagent polls', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
     request.mockClear()
     vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(request as never)
     setSessionOwnerHint(SID, { connectionId: 'remote-owner', profile: 'research' })

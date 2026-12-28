@@ -26,6 +26,7 @@ from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
+from persistence.sqlite.conversation._store.prompt_refs import point_session_at_stored_text
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
@@ -697,11 +698,7 @@ def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Op
 def _update_system_prompt_on_conn(
     holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
 ) -> None:
-    conn.execute(
-        "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-        (holder._store_system_prompt(conn, system_prompt), session_id),
-    )
-    _delete_unreferenced_system_prompts(conn)
+    point_session_at_stored_text(conn, session_id, "system_prompt_hash", holder._store_system_prompt(conn, system_prompt))
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -711,9 +708,7 @@ def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) ->
     (legacy rows: an inline JSON name list); ``get_session`` resolves either."""
     payload = json.dumps(pin) if pin is not None else None
     def _do(conn):
-        conn.execute("UPDATE sessions SET tool_names = ? WHERE id = ?",
-                     (holder._store_system_prompt(conn, payload), session_id))
-        _delete_unreferenced_system_prompts(conn)
+        point_session_at_stored_text(conn, session_id, "tool_names", holder._store_system_prompt(conn, payload))
     holder._execute_write(_do)
 
 

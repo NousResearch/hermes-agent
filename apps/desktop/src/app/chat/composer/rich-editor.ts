@@ -16,6 +16,7 @@ import {
   slashIconElement
 } from '@/components/assistant-ui/directive-text'
 import { referenceKind, referenceRe, unwrapReferenceValue } from '@/components/assistant-ui/reference-kinds'
+import { overlayHoldsFocusFrom } from '@/lib/keybinds/combo'
 
 import { slashCommandMatches, type SlashCommandScanOptions } from './slash-refs'
 
@@ -59,11 +60,15 @@ function meaningfulNextSibling(node: ChildNode | null): ChildNode | null {
 function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
   const selection = window.getSelection()
 
-  if (!selection?.isCollapsed || selection.rangeCount === 0) {
+  if (!selection || selection.rangeCount === 0) {
     return null
   }
 
   const range = selection.getRangeAt(0)
+
+  if (!range.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return null
+  }
 
   return editor.contains(range.startContainer) ? range.startContainer : null
 }
@@ -671,6 +676,9 @@ export function composerPlainText(node: Node): string {
   return block && text && el.dataset.slot !== RICH_INPUT_SLOT ? `${text}\n` : text
 }
 
+/** Where each composer's caret was when it lost focus, for the switch back to it. */
+export const rememberedCarets = new WeakMap<HTMLElement, Range>()
+
 export function placeCaretEnd(element: HTMLElement) {
   // A repaint can land on an editor React has already unmounted (the chat
   // bar toggles with the thread's loading gate). Selecting into a detached
@@ -680,8 +688,26 @@ export function placeCaretEnd(element: HTMLElement) {
     return
   }
 
-  const range = document.createRange()
   const selection = window.getSelection()
+
+  // Behind an open overlay, `addRange` would pull focus out of it. Moving the
+  // range already selected does not. With no caret in the editor there is
+  // nothing to move: focusEditorWithCaret places it when focus comes back.
+  if (overlayHoldsFocusFrom(element)) {
+    const current = selection?.rangeCount ? selection.getRangeAt(0) : null
+
+    if (current && element.contains(current.commonAncestorContainer)) {
+      current.selectNodeContents(element)
+      current.collapse(false)
+    }
+
+    // Remembered from the text this repaint replaced.
+    rememberedCarets.delete(element)
+
+    return
+  }
+
+  const range = document.createRange()
 
   range.selectNodeContents(element)
   range.collapse(false)

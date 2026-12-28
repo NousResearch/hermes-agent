@@ -37,9 +37,10 @@ import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/messa
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
-import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
+import { PendingReplyIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { tailReply } from '@/components/assistant-ui/thread/turn-activity'
 import { FoldedMessageMark, noteFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
@@ -115,7 +116,7 @@ import { isWatchWindow } from '@/store/windows'
 
 // Stable empty identity for the settled-parts selector — a fresh [] per render
 // would re-derive the changed-files card on every message re-render.
-const EMPTY_PARTS: readonly unknown[] = []
+const EMPTY_PARTS: readonly never[] = []
 
 // PERF: hoisted to module scope so the element OBJECT is identical on every
 // render of every assistant message. React bails out of re-rendering a child
@@ -489,7 +490,8 @@ const AssistantStatusSlot: FC = () => {
     }
 
     if (s.message.content.length === 0) {
-      return 'placeholder'
+      // Under a mid-turn notice, the reply above it is still the one being worked on.
+      return tailReply(s.thread.messages) ? 'activity' : 'placeholder'
     }
 
     return s.message.content.every(part => part.type === 'reasoning') ? 'thinking' : 'activity'
@@ -500,7 +502,7 @@ const AssistantStatusSlot: FC = () => {
   }
 
   return slot === 'placeholder' ? (
-    <ResponseLoadingIndicator />
+    <PendingReplyIndicator />
   ) : (
     <TurnActivityIndicator thinking={slot === 'thinking'} />
   )
@@ -578,9 +580,19 @@ const AssistantPreviewEmbeds: FC = () => {
  */
 /** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
 const ReplyCronUndo: FC = () => {
-  const parts = useAuiState(s => s.message.content)
+  // Keep `EMPTY_PARTS` referentially stable while text streams so replies
+  // without cron tool calls do not re-render `CronUndoOnReply` on every flush.
+  const parts = useAuiState(s =>
+    s.message.content.some(
+      part =>
+        part.type === 'tool-call' &&
+        (part.toolName === 'cronjob' || part.toolName === 'cronjob_manage' || part.toolName === 'tool_call')
+    )
+      ? s.message.content
+      : EMPTY_PARTS
+  )
 
-  return <CronUndoOnReply parts={parts} />
+  return parts.length ? <CronUndoOnReply parts={parts} /> : null
 }
 
 const SettledChangedFiles: FC = () => {

@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.host.runtime import is_wsl
+from tools.computer_use.atspi_page import Page, PageReader
 from tools.computer_use.backend import ActionResult, ComputerUseBackend, UIElement
 from tools.computer_use.cua_backend_capture import _CaptureMixin, _linux_x11_active_window_id, _x11_probe_env
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
@@ -457,6 +458,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._write_only_indices: set[int] = set()
         self._snapshot_read: Optional[tuple[dict[str, Any], Any]] = None  # (request, the window_bounds it saw)
 
+    _pages: Optional[PageReader] = None
+
     def _set_active_target(self, target: dict[str, Any]) -> None:
         if hasattr(self, "notebook"):
             self.notebook.invalidate()
@@ -468,12 +471,17 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._write_only_indices = set()
         self._last_target = {"pid": self._active_pid, "window_id": self._active_window_id}
 
+    def local_env(self) -> Optional[dict[str, str]]:
+        """Environment of the desktop the driver acts on, or None when that is not on this machine."""
+        if type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+            return None
+        return cua_driver_child_env()
+
     def _local_x11(self) -> Optional[dict[str, str]]:
         """Probe env for the local X11 screen the driver acts on (a running Bot Desktop wins over this
         process's DISPLAY), or None when focus there cannot be read from this machine."""
-        if sys.platform != "linux" or type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation():
+        if sys.platform != "linux" or (env := self.local_env()) is None:
             return None
-        env = cua_driver_child_env()
         if (not env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")
                 or env.get("XDG_SESSION_TYPE", "x11") != "x11"):
             return None
@@ -486,6 +494,42 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         if type(self._session) is not _CuaDriverSession or sandbox_mcp_invocation() is not None:
             return None
         return _linux_x11_active_window_id()
+
+    def _page_reader(self, target: dict[str, int]) -> Optional[tuple[PageReader, dict[str, str]]]:
+        if (env := self._local_x11()) is None:
+            return None
+        full = cua_driver_child_env()  # that screen's accessibility bus is found through its session bus
+        env = {**env, **{k: full[k] for k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR") if k in full}}
+        if self._pages is None or self._pages.pid != target["pid"] or self._pages.env != env:
+            self._pages = PageReader(target["pid"], env)
+        return self._pages, env
+
+    def page_shown(self, target: dict[str, int]) -> Optional[Page]:
+        """The loaded page in this browser window, or None when that cannot be told (most apps, other systems)."""
+        if (found := self._page_reader(target)) is None:
+            return None
+        reader, env = found
+        self._pressed_before = self.last_pressed(target)
+
+        def geometry() -> list[int]:
+            out = _x11_probe(env, "xdotool", "getwindowgeometry", "--shell", str(target["window_id"]))
+            fields = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+            return [int(fields[k]) for k in ("X", "Y", "WIDTH", "HEIGHT")]
+
+        return reader.read(geometry, lambda: _linux_x11_active_window_id(env) == target["window_id"])
+
+    def last_pressed(self, target: dict[str, int]) -> Optional[str]:
+        """When a key or mouse button last went down in this window. The browser keeps the time on the window itself;
+        the pointer, the wheel, focus, a page load and a new title leave it alone."""
+        if (env := self._local_x11()) is None:
+            return None
+        try:
+            return _x11_probe(env, "xprop", "-id", str(target["window_id"]), "_NET_WM_USER_TIME")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def still_shows(self, target: dict[str, int], page: Page) -> bool:
+        return (found := self._page_reader(target)) is not None and found[0].shows(page)
 
     def _local_windows(self) -> bool:
         return _HAS_WIN32 and type(self._session) is _CuaDriverSession and sandbox_mcp_invocation() is None
@@ -571,6 +615,14 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         payload.setdefault("session", self._session_id)
         return self._session.call_tool(name, payload, timeout=timeout)
 
+    def _changed_refusal(self, name: str, args: dict[str, Any]) -> Optional[ActionResult]:
+        """Refuse an index an earlier re-read already found changed; the capture's other rows stay usable."""
+        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
+        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
+            return ActionResult(ok=False, action=name, code="stale_element",
+                                message="Control changed since capture. No input was sent. Capture again.")
+        return None
+
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:
         # Attach the snapshot's `element_token` to an `element_index` call so a superseded snapshot yields an explicit
         # 'stale' error. Two ways to establish support, the live input schema first: cua-driver 0.21+ stopped
@@ -579,10 +631,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # left only pixel clicks working. The capability check stays so older drivers that shipped the vocabulary keep
         # working; drivers advertising neither (`additionalProperties: false`) must never see the property.
         idx = args.get("element_index")
-        blocked = self._invalidated_indices if name == "set_value" else self._invalidated_indices | self._write_only_indices
-        if any(args.get(k) in blocked for k in ("element_index", "from_element", "to_element")):
-            return ActionResult(ok=False, action=name, code="stale_element",
-                                message="Control changed since capture. No input was sent. Capture again.")
+        if (changed := self._changed_refusal(name, args)) is not None:
+            return changed
         token = self._snapshot_tokens.get(idx) if isinstance(idx, int) else None
         # cua-driver 0.32+ publishes strict token-only schemas (additionalProperties: false) that
         # drop `element_index` entirely, so sending both gets the action rejected before it runs

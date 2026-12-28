@@ -18,7 +18,7 @@ import type { HermesReviewFile } from '@/global'
 import { useI18n } from '@/i18n'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
-import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
+import { localPreviewTarget, normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { pickRevealLabel } from '@/lib/reveal-label'
 import { cn } from '@/lib/utils'
 import {
@@ -40,6 +40,7 @@ import {
   $reviewOpen,
   $reviewScope,
   $reviewScopeCwd,
+  $reviewScopeTarget,
   $reviewSelectedPath,
   $reviewTreeMode,
   requestRevert,
@@ -48,7 +49,8 @@ import {
   stageReviewFile,
   unstageReviewFile
 } from '@/store/review'
-import { $currentCwd } from '@/store/session'
+import { $currentCwd, $selectedStoredSessionId } from '@/store/session'
+import { isSessionRemote } from '@/store/session-states'
 
 import {
   buildReviewFlatList,
@@ -365,10 +367,14 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
   const openInPreview = () => {
     void (async () => {
       try {
-        const preview = await normalizeOrLocalPreviewTarget(dragPath)
+        const target = $reviewScopeTarget.get()
+        const sessionId = target.startsWith('tile:') ? target.slice('tile:'.length) : $selectedStoredSessionId.get()
+        const preview = isSessionRemote(sessionId)
+          ? localPreviewTarget(dragPath)
+          : await normalizeOrLocalPreviewTarget(dragPath, undefined, { sessionId })
 
         if (preview) {
-          openPreview(preview)
+          openPreview(preview, sessionId)
         }
       } catch (error) {
         notifyError(error, t.rightSidebar.previewUnavailable)

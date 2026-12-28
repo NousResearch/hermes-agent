@@ -1838,6 +1838,27 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
       expect($reviewFiles.get().map(f => f.path)).toEqual(['src/app.ts'])
       expect(calls.some(c => c.path.startsWith('/api/fs/git-root') && c.connectionId === 'gateway-b')).toBe(true)
       expect(calls.some(c => c.path.startsWith('/api/git/review/list') && c.connectionId === 'gateway-b')).toBe(true)
+
+      // In a browser the serving gateway is called local, but still needs an
+      // explicit REST route while the main chat points elsewhere.
+      const host = document.documentElement.dataset.hermesDesktopHost
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      try {
+        $sessions.set([...$sessions.get(), { id: 'pinned', connection_id: 'local', profile: 'work' } as never])
+        calls.length = 0
+        openReview('/home/user/project', 'tile:pinned')
+        await refreshReview()
+
+        for (const prefix of ['/api/fs/git-root', '/api/git/review/list']) {
+          expect(calls.find(call => call.path.startsWith(prefix))).toMatchObject({ connectionId: 'local', profile: 'work' })
+        }
+      } finally {
+        if (host === undefined) {
+          delete document.documentElement.dataset.hermesDesktopHost
+        } else {
+          document.documentElement.dataset.hermesDesktopHost = host
+        }
+      }
     })
 
     it('routes git-root and review.list to a remote session owner without touching the local bridge', async () => {

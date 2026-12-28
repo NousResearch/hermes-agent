@@ -117,7 +117,7 @@ export const $reviewScope = Object.assign(Object.create($reviewEffectiveScope) a
 })
 
 // HEAD sha per repo cwd, captured when the most recent turn started in that
-// repo — the baseRef for the 'lastTurn' scope. Keyed by cwd so a pinned tile
+// repo — the baseRef for the 'lastTurn' scope. Keyed by owner and cwd so a pinned tile
 // worktree or a background session gets its own baseline instead of inheriting
 // the foreground cwd's. Empty until a turn has been observed for a given cwd.
 //
@@ -138,6 +138,12 @@ export const $reviewTurnBase = atom<Record<string, string>>({})
 // long-lived session shouldn't hoard stale entries for abandoned worktrees:
 // beyond the cap, the least-recently-captured cwd is evicted.
 const MAX_TURN_BASES = 8
+
+function turnBaseKey(cwd: string, target = activeReviewOwnerTarget()): string {
+  const owner = target.gitOwner
+
+  return owner ? `${owner.connectionId}\0${owner.profile}\0${cwd}` : cwd
+}
 
 function recordTurnBase(cwd: string, sha: string): void {
   const prev = $reviewTurnBase.get()
@@ -248,9 +254,11 @@ function ownerTargetForSession(sessionId: null | string | undefined): ReviewOwne
   }
 
   const mode = ownerConnectionMode(owner)
-  const connectionId = owner.connectionId?.trim()
+  const connectionId = owner.connectionId?.trim() || (mode === 'local' ? 'local' : undefined)
 
-  if (mode === 'local' || connectionId === 'local') {
+  // Webapp's local gateway is still a REST destination. Pin both Git and
+  // root discovery to its profile, never the foreground chat's route.
+  if (hostHas('nativeHostFiles') && (mode === 'local' || connectionId === 'local')) {
     return { local: true }
   }
 
@@ -356,7 +364,7 @@ function reviewReadParams(scopeOverride?: HermesReviewScope): { scope: HermesRev
 
   const cwd = repoCwd()
 
-  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[cwd] ?? null) : null }
+  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[turnBaseKey(cwd)] ?? null) : null }
 }
 
 function canMutateReview(): boolean {
@@ -930,7 +938,7 @@ interface ScopeCandidate {
 
 function buildScopeCandidates(cwd: string): ScopeCandidate[] {
   const candidates: ScopeCandidate[] = [{ baseRef: null, scope: 'uncommitted' }]
-  const turnBase = $reviewTurnBase.get()[cwd]
+  const turnBase = $reviewTurnBase.get()[turnBaseKey(cwd)]
 
   if (turnBase) {
     candidates.push({ baseRef: turnBase, scope: 'lastTurn' })
@@ -1670,12 +1678,12 @@ async function captureTurnBase(cwd: string, runtimeId?: string): Promise<void> {
     return
   }
 
-  recordTurnBaseInOrder(cwd, sha, seq)
+  recordTurnBaseInOrder(turnBaseKey(cwd, target), sha, seq)
 
   const root = canProbeGitRoot(fsScope) ? (await desktopGitRoot(cwd, fsScope).catch(() => null))?.trim() : null
 
   if (root && root !== cwd) {
-    recordTurnBaseInOrder(root, sha, seq)
+    recordTurnBaseInOrder(turnBaseKey(root, target), sha, seq)
   }
 }
 

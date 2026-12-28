@@ -136,6 +136,9 @@ class TestForegroundScopeSweep:
             f"hermes-fg-{live}-c0ffee02.scope",  # a live gateway: it keeps its command
             "hermes-fg-4242-c0ffee03.scope",  # the dead gateway's second command
             "hermes-fg-c0ffee04.scope",  # no PID in the name: never touched
+            "hermes-mcp-4242-c0ffee05.scope",  # a disconnected MCP child left a descendant
+            f"hermes-mcp-{live}-c0ffee06.scope",
+            "hermes-worker-4242-c0ffee07.scope",  # background workers outlive the gateway
             "hermes-pty-99.scope",  # another scope family entirely
         ]
         # Real `systemctl --user list-units --plain --no-legend` rows: the parser keeps column 1.
@@ -157,6 +160,7 @@ class TestForegroundScopeSweep:
         assert stops == [
             ["/usr/bin/systemctl", "--user", "--no-block", "stop", "hermes-fg-4242-c0ffee01.scope"],
             ["/usr/bin/systemctl", "--user", "--no-block", "stop", "hermes-fg-4242-c0ffee03.scope"],
+            ["/usr/bin/systemctl", "--user", "--no-block", "stop", "hermes-mcp-4242-c0ffee05.scope"],
         ]
 
     def test_main_sweeps_only_after_a_permitted_reap(self, monkeypatch):

@@ -6,6 +6,11 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+# Re-exported API; in-tree callers import agent.compaction._in_place directly (its docstring says why).
+from agent.compaction._in_place import (
+    IN_PLACE_DEPRECATION_WARNING,
+    in_place_compaction,
+)
 
 FALLBACK_CONTEXT_LENGTH = 256_000  # when neither config nor the provider row knows the window
 _MIN_CONTEXT = 64_000  # trigger never sits below this unless the window is smaller

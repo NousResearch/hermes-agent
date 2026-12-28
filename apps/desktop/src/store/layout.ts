@@ -21,6 +21,7 @@ import {
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
+import { openForTyping } from '@/lib/open-for-typing'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
@@ -823,11 +824,8 @@ export function revealFileInTree(path: string): void {
 export const SESSION_SEARCH_FOCUS_EVENT = 'hermes:focus-session-search'
 
 export function requestSessionSearchFocus() {
-  setSidebarOpen(true)
-
-  if (typeof window !== 'undefined') {
-    window.setTimeout(() => window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)), 0)
-  }
+  openForTyping(() => setSidebarOpen(true))
+  openForTyping(() => window.dispatchEvent(new CustomEvent(SESSION_SEARCH_FOCUS_EVENT)))
 }
 
 export function togglePanesFlipped() {

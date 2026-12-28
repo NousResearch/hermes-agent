@@ -64,6 +64,20 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.conversation_compression_feasibility": "module",  # v0.23.0..v1.1.0: agent/agent_runtime_helpers.py:1842@v1.1.0
     "agent.conversation_compression_image_shrink": "module",  # v0.21.6..v1.1.0: agent/turn_request_assembly.py:139@v1.1.0
     "agent.compaction.conversation_compression_image_shrink": "module",  # canary.20261226T064437Z-v1.1.1: agent/turn_request_assembly.py:139@canary.20261226T064437Z-v1.1.1
+    "agent.compaction.context_compressor_handoff_drive": "module",  # canary.20261226T064437Z-v1.1.1: agent/conversation_loop.py:194@canary.20261226T064437Z-v1.1.1
+    "agent.compaction.conversation_compression_feasibility": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/route_binding.py:210@canary.20261226T205946Z-v1.1.1 (also agent/agent_runtime_helpers.py:1843, agent/chat_completion_helpers.py:1948)
+    "agent.compaction.conversation_compression_scaffolding": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/turn_context.py:1241@canary.20261226T205946Z-v1.1.1 (also agent/compaction/conversation_compression_reply_anchor.py:329)
+    "agent.compaction.context_pin": "module",  # canary.20261226T205946Z-v1.1.1: agent/agent_init.py:1668@canary.20261226T205946Z-v1.1.1
+    "agent.compaction.conversation_compression_reply_anchor": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/conversation_compression.py:1758@canary.20261226T205946Z-v1.1.1
+    "agent.compaction.image_token_cost": "module",  # canary.20261226T205946Z-v1.1.1: agent/chat_completion_helpers.py:396@canary.20261226T205946Z-v1.1.1
+    "agent.compaction.usage_anchor": "module",  # canary.20261226T205946Z-v1.1.1: agent/anthropic_thinking_replay.py:194@canary.20261226T205946Z-v1.1.1
+    "agent.compaction.replay_cleanup": "module",  # main 6a312e46653..589490d613b: agent/turn_context.py:1861@589490d613b
+    # Regrouped into agent.compaction.turn: canary sessions that outlive an update import these lazily
+    # from compaction and turn code they had already loaded.
+    "agent.compaction.compression_automation": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261226T205946Z-v1.1.1: agent/compaction/conversation_compression_rotation.py:254@canary.20261226T205946Z-v1.1.1 (also agent/conversation_compression.py:3064@canary.20261226T064437Z-v1.1.1)
+    "agent.compaction.session_host": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/turn_overflow.py:502@canary.20261226T205946Z-v1.1.1 (also run_agent.py:191, agent/context_engine/contract.py:358, agent/compaction/compression_facade.py:245)
+    "agent.compaction.turn_context_compaction": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/turn_context.py:1572@canary.20261226T205946Z-v1.1.1 (also gateway/run_watchers_idle.py:92)
+    "agent.compaction.turn_preflight": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/compaction/stubs.py:1267@canary.20261226T205946Z-v1.1.1 (also agent/compaction/turn_context_compaction.py:529)
     "agent.conversation_compression_manual": "module",  # v0.21.6..v1.1.0: gateway/slash_commands_session.py:867@v1.1.0 (also CLI/TUI /compress: hermes_cli/cli_session_mixin.py:1030, tui_gateway/methods_slash.py:456)
     "agent.conversation_compression_reply_anchor": "module",  # v2026.9.24..v1.1.0: agent/conversation_compression.py:2284@v1.1.0
     "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0
@@ -73,7 +87,9 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.context_compressor_prune": "module",  # v0.21.6..v1.1.0: agent/turn_identity_projection.py:66@v1.1.0
     "agent.context_compressor_summary": "module",  # v0.21.6..v1.1.0: agent/subagents/routes.py:332@v1.1.0
     "agent.context_compressor_tail": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:4349@v1.1.0
+    "agent.context_pin": "module",  # v0.21.6..canary.20261226T064437Z-v1.1.1: agent/agent_init.py:1668@canary.20261226T064437Z-v1.1.1
     "agent.context_compressor_window": "module",  # v0.21.6..v1.1.0: agent/prepared_compaction.py:752@v1.1.0
+    "agent.image_token_cost": "module",  # v0.21.6..canary.20261226T064437Z-v1.1.1: agent/chat_completion_helpers.py:396@canary.20261226T064437Z-v1.1.1
     "agent.manual_compression_feedback": "module",  # v0.21.6..v1.1.0: tui_gateway/methods_slash.py:458@v1.1.0
     "agent.native_compaction": "module",  # v0.21.6..v1.1.0: agent/chat_completion_helpers.py:1418@v1.1.0
     "agent.prepared_compaction": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1812@v1.1.0
@@ -83,6 +99,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.turn_preflight": "module",  # v0.21.6..v1.1.0: agent/compaction/turn_proactive_prune.py:23@v1.1.0
     "agent.turn_preflight_gate": "module",  # v0.21.6..v1.1.0: agent/turn_preflight.py:30@v1.1.0
     "agent.turn_proactive_prune": "module",  # v0.21.6..v1.1.0: agent/turn_context_compaction.py:147@v1.1.0
+    "agent.usage_anchor": "module",  # v0.21.6..canary.20261226T064437Z-v1.1.1: agent/anthropic_thinking_replay.py:194@canary.20261226T064437Z-v1.1.1
     "agent.outbound_webhooks": "module",  # v0.21.6..v0.22.6: hermes_cli/plugins.py:1261@v0.22.6
     "agent.retry_utils": "module",  # v0.22.7..v0.23.0: utils.py:259@v0.23.0
     "agent.safe_worker_policy": "module",  # v0.22.7..v0.23.0: hermes_cli/env_loader.py:536@v0.23.0

@@ -1867,6 +1867,10 @@ export interface PeerRouteStatus {
   room_id: string
   member_id: string
   status: string
+  reason?: string | null
+  connection_id?: string | null
+  since?: number | null
+  queued?: number | null
 }
 /** ``gateway/hosted_room_context.py::room_context``: the purpose and shared notes every member's turn prompt carries (inside the user-role message). */
 export interface RoomContext {
@@ -2086,7 +2090,8 @@ export interface GroupsPeerRegisterParams {
   profile?: string | null
   room_id: string
   member_id: string
-  target_url: string
+  target_url?: string | null
+  connection_id?: string | null
   target_profile: string
   grant: string
   catalog: Record<string, unknown>
@@ -2099,6 +2104,26 @@ export interface GroupsPeerRegisterResult {
   transport_security: string
   target_install_id: string
   target_profile: string
+}
+export interface GroupsPeerSeatParams {
+  profile?: string | null
+  room_id: string
+  member_id: string
+  connection_id: string
+}
+export interface GroupsPeerReachableParams {
+  profile?: string | null
+  connection_ids: string[]
+  profiles?: Record<string, string[]> | null
+}
+/** One row per requested connection id. */
+export type GroupsPeerReachableResult = Record<string, PeerMachine>
+/** ``ready``: every wanted profile can be seated now, else the first ``reason`` why not. */
+export interface PeerMachine {
+  ready: boolean
+  reason?: string | null
+  installation_id?: string | null
+  catalogs: Record<string, RoomLinkCatalog>
 }
 export interface BotRelayRosterSyncParams {
   profile?: string | null
@@ -3203,6 +3228,7 @@ export interface PromptSubmitParams {
   queued?: boolean | null
   surface?: string | null
   voice_context?: string | null
+  hud_origin?: boolean | null
   voice_turn?: boolean | null
   voice_aside?: VoiceAside | null
   title_preview?: string | null
@@ -5550,6 +5576,47 @@ export interface RollbackSessionDiffResult {
   empty?: boolean
   error?: string | null
 }
+/** ``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from ``versions``, to also read that version. */
+export interface RollbackFileHistoryParams {
+  session_id: string
+  profile?: string | null
+  path: string
+  hash?: string | null
+}
+/** ``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash`` is the sha256 of the file on disk (``""`` when checkpoints are off) and ``matches`` the newest version with those bytes. A later checkpoint can rename every hash, so reload after a restore. */
+export interface RollbackFileHistoryResult {
+  enabled: boolean
+  versions: RollbackFileVersion[]
+  current_hash: string
+  matches?: string | null
+  preview?: RollbackFilePreview | null
+}
+/** One retained content of the file, named by the first checkpoint that holds it. */
+export interface RollbackFileVersion {
+  hash: string
+  timestamp: number
+  reason: string
+}
+/** The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or ``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside ``text``, why there is no ``diff``. Nothing is ever cut short. */
+export interface RollbackFilePreview {
+  text?: string | null
+  image?: string | null
+  diff?: string | null
+  unavailable?: string | null
+}
+/** ``hash`` and ``current_hash`` as ``rollback.file_history`` returned them. */
+export interface RollbackFileRestoreParams {
+  session_id: string
+  profile?: string | null
+  path: string
+  hash: string
+  current_hash: string
+}
+/** ``ok: false`` carries the reason. The file is only replaced once its current content is proven to be in a checkpoint. */
+export interface RollbackFileRestoreResult {
+  ok: boolean
+  error?: string | null
+}
 /** ``format``: json (default) / md / markdown / html / snapshot (``normalize_save_format``). */
 export interface SessionExportParams {
   session_id: string
@@ -5788,7 +5855,8 @@ export interface CanonicalGroupsPeerRegisterParams {
   profile?: string | null
   room_id: string
   member_id: string
-  target_url: string
+  target_url?: string | null
+  connection_id?: string | null
   target_profile: string
   grant: string
   catalog: Record<string, unknown>
@@ -6080,6 +6148,7 @@ export interface CanonicalSubmitParams {
   interrupted?: boolean
   voice_turn?: boolean
   voice_aside?: VoiceAside | null
+  hud_origin?: boolean
   display_kind?: 'hidden' | null
   title_preview?: string | null
   reply_to?: Record<string, unknown> | null
@@ -6702,6 +6771,7 @@ export interface GatewayReadyPayload {
   heartbeat?: boolean | null
   session_authority?: boolean | null
   reply_surface?: boolean | null
+  hud_origin?: boolean | null
   observe_computer?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
@@ -7361,10 +7431,14 @@ export interface RpcMethods {
   'groups.members.update': { params: GroupsMembersUpdateParams; result: GroupsRenameResult }
   /** Mint one target-issued room/profile grant for a prospective room home. */
   'groups.peer.invite': { params: GroupsPeerInviteParams; result: GroupsPeerInviteResult }
+  /** Operator only: which saved machines this home can seat a room member from, without waking one. */
+  'groups.peer.reachable': { params: GroupsPeerReachableParams; result: GroupsPeerReachableResult }
   /** Register and probe one scoped peer route on the room home. */
   'groups.peer.register': { params: GroupsPeerRegisterParams; result: GroupsPeerRegisterResult }
   /** Revoke one target-issued grant using its exact profile scope. */
   'groups.peer.revoke': { params: GroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
+  /** Operator only: the home itself invites and registers a peer member over a machine it has saved. */
+  'groups.peer.seat': { params: GroupsPeerSeatParams; result: GroupsPeerRegisterResult }
   /** Continue a replicated room on this gateway at epoch + 1; requires confirm=true. */
   'groups.promote': { params: GroupsPromoteParams; result: GroupsPromoteResult }
   /** Rename one hosted room atomically with its replay event. */
@@ -7837,8 +7911,10 @@ export const RPC_METHODS = [
   'groups.log',
   'groups.members.update',
   'groups.peer.invite',
+  'groups.peer.reachable',
   'groups.peer.register',
   'groups.peer.revoke',
+  'groups.peer.seat',
   'groups.promote',
   'groups.rename',
   'groups.replica_state',
@@ -8075,10 +8151,14 @@ export interface CanonicalRpcMethods {
   'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** Operator only: mint one room grant for a member of another gateway's room. */
   'groups.peer.invite': { params: CanonicalGroupsPeerInviteParams; result: GroupsPeerInviteResult }
+  /** Operator only: which saved machines this home can seat a room member from. */
+  'groups.peer.reachable': { params: GroupsPeerReachableParams; result: GroupsPeerReachableResult }
   /** Bind a target grant to the room's pinned peer member after a live scoped probe. */
   'groups.peer.register': { params: CanonicalGroupsPeerRegisterParams; result: GroupsPeerRegisterResult }
   /** Operator only: revoke one grant this gateway issued, by its exact room scope. */
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
+  /** Operator only: seat a peer member over a machine in this home's saved gateway list. */
+  'groups.peer.seat': { params: GroupsPeerSeatParams; result: GroupsPeerRegisterResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
@@ -8107,6 +8187,10 @@ export interface CanonicalRpcMethods {
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
+  /** One file's retained checkpoint versions, and with a hash that version's content and diff. */
+  'rollback.file_history': { params: RollbackFileHistoryParams; result: RollbackFileHistoryResult }
+  /** Replace one file with a checkpoint version, unless it changed since current_hash was read. */
+  'rollback.file_restore': { params: RollbackFileRestoreParams; result: RollbackFileRestoreResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
@@ -8171,8 +8255,10 @@ export const CANONICAL_RPC_METHODS = [
   'groups.discard',
   'groups.list_all',
   'groups.peer.invite',
+  'groups.peer.reachable',
   'groups.peer.register',
   'groups.peer.revoke',
+  'groups.peer.seat',
   'groups.retry',
   'image.attach_bytes',
   'inbox.list',
@@ -8189,6 +8275,8 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.resume_queue',
   'prompt.steer_queued',
   'prompt.submit',
+  'rollback.file_history',
+  'rollback.file_restore',
   'rollback.session_diff',
   'runtime.describe',
   'session.account_usage',

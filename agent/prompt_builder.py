@@ -20,6 +20,7 @@ from typing import Any, Dict, Iterable, Optional
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
+from home_retirement import per_home
 
 from agent.cache_bounds import publish_lru
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
@@ -283,7 +284,7 @@ SESSION_SEARCH_GUIDANCE = (
 # patch-it coaching that used to open this block duplicated the ## Skills section (which teaches both "offer
 # to save as a skill" and "fix it with skill_manage(action='patch')") and skill_manage's own schema. The
 # [SKILL_PRUNED] reload rule that followed moved to the compaction summary, the only place markers exist
-# (agent/compaction/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
+# (agent/compaction/attempt.py::with_skill_safety_rule): fresh sessions no longer pay for it.
 SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skill_manage for future reuse."
 
 # cronjob_manage is deferred behind tool_search by default, so its schema is unseen until a model describes it;
@@ -533,6 +534,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
     names = direct | deferred
     if "read_window_below" not in names:
         return ""
+    # browser_navigate comes from the Camofox plugin, which replaces core's browser_exec.
+    own_browsers = " or ".join(
+        name for name in ("browser_exec", "browser_navigate", "desktop_preview") if name in names)
     gated = (
         (True,
          "[Note: this message came from HUD mode — a small floating Hermes "
@@ -546,9 +550,9 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
         ("computer_use" in names,
          "Prefer carrying the work out in that same app — computer_use "
          "takes its name in `app` — over pulling the task into a surface of your own."),
-        ("computer_use" in names and "browser_navigate" in names,
+        ("computer_use" in names and bool(own_browsers),
          "When the app underneath is a browser, that means driving the "
-         "user's browser rather than opening yours with browser_navigate."),
+         f"user's browser rather than opening yours with {own_browsers}."),
         (True, "This is a prior, not a rule: when the request names its own target, follow the request."),
     )
     note = " ".join(text for ok, text in gated if ok)
@@ -996,8 +1000,8 @@ def drain_truncation_warnings() -> list:
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
 # key -> (index, app_gated, ((environment tags, verdict), ...)) over every tier's rows
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = OrderedDict()
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = per_home(OrderedDict(), _SKILLS_PROMPT_CACHE_LOCK)
 # One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
 _SkillHeaders = dict[Path, tuple[bytes, dict]]
 _BOOT_HEADERS: dict[Path, _SkillHeaders] = {}
@@ -1033,9 +1037,9 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
 # re-checked every turn, and re-reading every SKILL.md for an unchanged signature cost ~5 ms per turn.
 # LRU over roots (profile homes, project and external dirs), same cap as the prompt cache. A published map is
 # replaced, never modified in place, so a reader may use it outside the lock; the file I/O happens outside it.
-_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = OrderedDict()
 _MANIFEST_DIGESTS_MAX = _SKILLS_PROMPT_CACHE_MAX
 _MANIFEST_DIGESTS_LOCK = threading.Lock()
+_MANIFEST_DIGESTS: OrderedDict[str, dict[str, tuple[tuple, str]]] = per_home(OrderedDict(), _MANIFEST_DIGESTS_LOCK)
 # Reuse needs a signature that changes on EVERY write. POSIX ctime does (userland cannot set it); on
 # Windows st_ctime is the creation time and st_ino may be 0, so an equal-length in-place rewrite that
 # restores the mtime keeps the whole signature: there every file is hashed on every scan, as before.

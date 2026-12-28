@@ -31,10 +31,12 @@ import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhPromptCache } from './zh_prompt_cache'
 import { zhReportExport } from './zh_report_export'
+import { zhReviewContext } from './zh_review_context'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
+import { zhVersionHistory } from './zh_version_history'
 
 export const zhOverrides = {
   githubPrLink: {
@@ -211,6 +213,9 @@ export const zhOverrides = {
       gatewaySignInRequired: '需要登录网关',
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
+    causes: {
+      savedState: '此版本的 Hermes 无法读取你保存的部分工作，因此没有启动。'
+    },
     failure: {
       title: 'Hermes 无法启动',
       description: '后台网关没有启动。请尝试下面的恢复步骤；这里不会删除你的对话或设置。',
@@ -225,6 +230,8 @@ export const zhOverrides = {
       repairHint: '修复会重新运行安装器，在新机器上可能需要几分钟。',
       bundledReinstallHint: '捆绑安装无法从应用内部自修复——重新安装 Hermes Desktop 以恢复其后端。',
       reinstallApp: '重新安装 Hermes Desktop',
+      savedStateGuide: '打开恢复指南',
+      savedStateHint: '如果你最近换回了旧版 Hermes，请重新安装较新的版本。否则，请按照指南恢复更新前的对话。',
       remoteSignInHint: signInLabel =>
         `先退出已保存的远程浏览器会话，然后打开${signInLabel}。也可以使用本地网关切换到随应用提供的后端。`,
       signOutAndSignIn: '退出并重新登录',
@@ -4022,6 +4029,7 @@ export const zhOverrides = {
       pinnedTo: title => `已固定到 ${title}`,
       pinnedToOtherChat: '已固定到另一个对话',
       readOnlyScope: '只读视图 — 暂存、还原和提交操作仅适用于“未提交”',
+      ...zhReviewContext,
       commit: '提交',
       commitAndPush: '提交并推送',
       commitPlaceholder: shortcut => `信息（${shortcut} 提交）`,
@@ -4720,7 +4728,8 @@ export const zhOverrides = {
       sentMessage: count => `已将 ${count} 条日志添加到输入框`
     },
     web: zhPreviewWeb,
-    reportExport: zhReportExport
+    reportExport: zhReportExport,
+    versionHistory: zhVersionHistory
   },
 
   interfaceMode: {

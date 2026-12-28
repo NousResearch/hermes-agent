@@ -39,12 +39,14 @@ import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
 import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
+import { enReviewContext } from './en_review_context'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
 import { enUpdateWait } from './en_update_wait'
+import { enVersionHistory } from './en_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
@@ -381,8 +383,8 @@ export const en: Translations = {
   },
 
   fileMenu: {
-    revealFinder: 'Reveal in Finder',
-    revealExplorer: 'Reveal in File Explorer',
+    revealFinder: 'Show in Finder',
+    revealExplorer: 'Show in Explorer',
     revealFileManager: 'Open containing folder',
     revealInSidebar: 'Reveal in filetree',
     copyPath: 'Copy path',
@@ -4079,6 +4081,7 @@ export const en: Translations = {
       pinnedTo: title => `Pinned to ${title}`,
       pinnedToOtherChat: 'Pinned to another chat',
       readOnlyScope: 'Read-only view — stage, revert, and commit apply to Uncommitted',
+      ...enReviewContext,
       commit: 'Commit',
       commitAndPush: 'Commit & Push',
       commitPlaceholder: shortcut => `Message (${shortcut} to commit)`,
@@ -4821,7 +4824,8 @@ export const en: Translations = {
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
     web: enPreviewWeb,
-    reportExport: enReportExport
+    reportExport: enReportExport,
+    versionHistory: enVersionHistory
   },
 
   interfaceMode: {

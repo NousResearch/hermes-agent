@@ -10,6 +10,7 @@ import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-scre
 import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
+import { ShowItemInFolder } from '@/app/library/show-item-in-folder'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
@@ -502,6 +503,7 @@ function OverviewPaneContent() {
       kind: 'artifacts' as const,
       meta: `${artifact.kind} · v${artifact.versions.length}`,
       onOpen: () => openPreview(artifactPreviewTarget(artifact)),
+      reveal: null,
       title: artifact.title
     })),
     ...items.files.map(item => ({
@@ -510,6 +512,7 @@ function OverviewPaneContent() {
       kind: 'files' as const,
       meta: itemType(item),
       onOpen: () => openItem(item),
+      reveal: <ShowItemInFolder chat={items.chat} item={item} />,
       title: item.label
     })),
     ...items.links.map(item => ({
@@ -518,6 +521,7 @@ function OverviewPaneContent() {
       kind: 'links' as const,
       meta: itemType(item),
       onOpen: () => openExternalLink(item.href),
+      reveal: null,
       title: item.label
     }))
   ]
@@ -624,11 +628,14 @@ function OverviewPaneContent() {
               <p className="portal-overview-empty">Files from this chat show up here</p>
             ) : (
               visibleItems.map(row => (
-                <button className="portal-overview-row" key={row.key} onClick={row.onOpen} type="button">
-                  <PixelIcon className="portal-overview-row-icon" name={row.icon} />
-                  <span className="portal-overview-row-title">{row.title}</span>
-                  <span className="portal-overview-row-meta">{row.meta}</span>
-                </button>
+                <div className="flex items-center" key={row.key}>
+                  <button className="portal-overview-row min-w-0 flex-1" onClick={row.onOpen} type="button">
+                    <PixelIcon className="portal-overview-row-icon" name={row.icon} />
+                    <span className="portal-overview-row-title">{row.title}</span>
+                    <span className="portal-overview-row-meta">{row.meta}</span>
+                  </button>
+                  {row.reveal}
+                </div>
               ))
             )}
           </div>

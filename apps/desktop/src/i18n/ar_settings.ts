@@ -822,6 +822,8 @@ export const arSettings = {
       webappHostTitle: 'مضيف Hermes',
       webappHostDesc:
         'يعمل Webapp دائمًا على مضيف Hermes الذي يقدّمه. الاتصالات المحفوظة أدناه هي قائمة هذا الجهاز، مشتركة مع تطبيق Hermes Desktop؛ ويتم الوصول إلى البوابات الأخرى عبر هذا المضيف.',
+      useTokenInstead: 'استخدام رمز الجلسة بدلًا من ذلك',
+      signInInstead: 'تسجيل الدخول بدلًا من ذلك',
       webappOauthPaste: {
         title: 'إكمال تسجيل الدخول',
         description:

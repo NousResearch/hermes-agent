@@ -31,10 +31,12 @@ import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
 import { esPromptCache } from './es_prompt_cache'
 import { esReportExport } from './es_report_export'
+import { esReviewContext } from './es_review_context'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
 import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
+import { esVersionHistory } from './es_version_history'
 import { introEs } from './intro-es'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
@@ -4575,6 +4577,7 @@ export const esOverrides = {
       scopeLastTurn: 'Último turno',
       pinnedTo: title => `Fijado a ${title}`,
       pinnedToOtherChat: 'Fijado a otro chat',
+      ...esReviewContext,
       commit: 'Hacer commit',
       commitAndPush: 'Hacer commit y enviar',
       commitPlaceholder: (shortcut: string) => `Mensaje (${shortcut} para hacer commit)`,
@@ -5309,7 +5312,8 @@ export const esOverrides = {
         `${count} ${count === 1 ? 'entrada de registro añadida' : 'entradas de registro añadidas'} al compositor`
     },
     web: esPreviewWeb,
-    reportExport: esReportExport
+    reportExport: esReportExport,
+    versionHistory: esVersionHistory
   },
   interfaceMode: {
     title: 'Modo de interfaz',

@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from home_retirement import per_home
 from hermes_constants import hermes_home_key
 
 # Environment-variable shape: what every shell and ``os.getenv`` caller treats as a variable name.
@@ -254,7 +255,7 @@ UNDECLARED_ENV_NAMES = frozenset((_CORE_READS + _BUNDLED_PLUGIN_READS).split())
 # per profile home: ``reload_env`` drops a removed ``.env`` line for the reloading profile's names, as
 # for core's own, including a plugin installed after ``hermes_cli.config`` read the manifests on disk
 # at import (an in-process install). Another profile's plugin names are not this profile's to drop.
-_LOADED_PLUGIN_ENV: dict[str, set[str]] = {}
+_LOADED_PLUGIN_ENV: dict[str, set[str]] = per_home({})
 
 
 def note_loaded_plugin_env(manifest) -> None:

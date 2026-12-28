@@ -208,3 +208,32 @@ def test_parsing_and_dumping_never_scan_the_ruamel_install_dir(monkeypatch):
     editor.dump(editor.load("a: 1  # keep\n"), out)
     assert out.getvalue() == "a: 1  # keep\n"
     assert scans == []
+
+
+def test_the_same_settings_text_is_parsed_once_and_an_edit_is_always_seen(tmp_path, monkeypatch):
+    """A gateway start reads each served agent's config.yaml dozens of times. Counted in documents parsed."""
+    import os
+
+    from hermes_cli.config_backend import read_config_doc
+
+    parsed = []
+    real = yaml._load
+    monkeypatch.setattr(yaml, "_load", lambda document, *, pure: parsed.append(document) or real(document, pure=pure))
+    text = "probe: once-per-text\nplugins: &p {enabled: [aaa]}\nagain: *p\nday: 2026-12-26\n"
+    homes = [tmp_path / "one", tmp_path / "two"]
+    for home in homes:
+        home.mkdir()
+        (home / "config.yaml").write_text(text, encoding="utf-8")
+
+    first = read_config_doc(homes[0] / "config.yaml")
+    first["plugins"]["enabled"].append("mine")  # a reader owns what it got
+    docs = [read_config_doc(home / "config.yaml") for home in homes for _ in range(5)]
+    assert all(doc == real(text, pure=False) and doc["again"] is doc["plugins"] for doc in docs)
+    assert len(parsed) == 1
+
+    edited = homes[0] / "config.yaml"  # same size and same time stamp: only the text differs
+    stamp = edited.stat().st_mtime_ns
+    edited.write_text(text.replace("aaa", "bbb"), encoding="utf-8")
+    os.utime(edited, ns=(stamp, stamp))
+    assert read_config_doc(edited)["plugins"] == {"enabled": ["bbb"]}
+    assert read_config_doc(homes[1] / "config.yaml")["plugins"] == {"enabled": ["aaa"]}

@@ -1128,6 +1128,7 @@ class SessionAuthority:
             # Captured in its ordered write: later input over any path stays behind it, a cancelled caller drops no lease.
             with capture_lease():
                 payload.update(admit_attachments(attachments, admitted=replayed))
+                session_acp_launch.keep_admitted_binding(payload, replayed)
                 try:
                     row, created = store.admissions.admit(
                         epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,

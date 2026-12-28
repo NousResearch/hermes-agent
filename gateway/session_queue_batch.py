@@ -9,6 +9,7 @@ from copy import deepcopy
 
 from gateway import session_queue_hold
 from gateway.config import Platform
+from gateway.session_acp_launch import ACP_LAUNCH_BINDING
 from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
 from gateway.session_operator import check_local_input, is_viewer_input
 from gateway.session_private_reply import asked_privately, result_asker
@@ -31,7 +32,8 @@ def _viewer_key(row):
     if 'model_override' in cli or cli.get('observe_computer'):
         return None
     return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
-            cli.get('turn_author'), cli.get('clarify_batch'))
+            cli.get('turn_author'), cli.get('clarify_batch'),
+            payload.get(ACP_LAUNCH_BINDING))  # a batch runs with its head's credentials
 
 
 def _native_key(live, row, authority):

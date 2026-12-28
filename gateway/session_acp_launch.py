@@ -44,6 +44,15 @@ def bind_admission(authority, ref, actor, launch: LaunchEnvironment | None) -> d
     return {ACP_LAUNCH_BINDING: binding}
 
 
+def keep_admitted_binding(payload: dict, admitted) -> None:
+    """An exact retry of an input already admitted keeps that row's binding (or its absence). A gateway
+    restart or an update in between changes the session's binding ID, never the input."""
+    if ACP_LAUNCH_BINDING in payload and (row := admitted()) is not None:
+        del payload[ACP_LAUNCH_BINDING]
+        if (stored := row["payload"].get(ACP_LAUNCH_BINDING)) is not None:
+            payload[ACP_LAUNCH_BINDING] = stored
+
+
 @contextmanager
 def turn_scope(authority, ref, payload):
     bound = None

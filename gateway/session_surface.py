@@ -160,6 +160,13 @@ def agent_surface_note(committed, agent):
     return surface_note(committed, direct, deferred)
 
 
+def desktop_answers_turn():
+    """Whether the executing admission came from the Desktop app: its window or its HUD. ``voice-live``
+    alone does not say so, the classic CLI submits it too; ``hud_origin`` does."""
+    committed = _surface_turn.get() or {}
+    return committed.get('surface') in {'desktop', 'hud'} or bool(committed.get('hud_origin'))
+
+
 def surface_turn_note(agent):
     """The executing admission's surface note, gated on the tools this agent actually has."""
     committed = _surface_turn.get()
@@ -173,7 +180,8 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     that ride the current user message (never the system prompt). Assigned unconditionally so a
     reused agent never replays a stale note or route."""
     # An attached viewer can change how a local reply is rendered, not the session's
-    # platform, tools or delivery policy. A legacy submit returns to the launch format.
+    # platform or delivery policy; the Desktop's own tools join the turn in
+    # session_policy.turn_surface_toolsets. A legacy submit returns to the launch format.
     surface = (_surface_turn.get() or {}).get('surface')
     launch = getattr(agent, 'platform', None)
     agent._reply_surface = None

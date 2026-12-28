@@ -2435,6 +2435,7 @@ export const esOverrides = {
     },
     providers: {
       connectAccount: 'Conectar una cuenta',
+      signInCheckFailed: 'No se pudo comprobar este inicio de sesión',
       haveApiKey: '¿Tienes una clave API?',
       intro:
         'Inicia sesión con una suscripción, sin copiar claves API. Hermes ejecuta el inicio de sesión del navegador por ti, aquí mismo en la app.',

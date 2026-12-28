@@ -1,4 +1,4 @@
-import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, reconnectBackoffDelayMs } from '@hermes/shared'
+import { isGatewayReauthRequired, LOCAL_CONNECTION_ID, reconnectBackoffDelayMs, updatingMachine } from '@hermes/shared'
 
 import type { HermesConnection } from '@/global'
 import {
@@ -23,6 +23,8 @@ const BOOT_RETRY_MAX_ATTEMPTS = 5
 // Base delay for boot retries. Deliberately slower than the socket reconnect
 // loop's 300ms: each attempt may rebuild an SSH master + remote dashboard.
 const BOOT_RETRY_BASE_DELAY_MS = 2_000
+// An SSH machine's update takes minutes and only its end matters: a steady redial.
+const MACHINE_UPDATING_RETRY_MS = 5_000
 
 export const WEBAPP_BOOT_RETRY_BASE_DELAY_MS = 500
 export const WEBAPP_BOOT_RETRY_CAP_MS = 4_000
@@ -94,6 +96,11 @@ export interface BootRetryDecisionInput {
 export type BootRetryDecision = { delayMs: number; retry: true } | { retry: false }
 
 export async function decideBootRetry(input: BootRetryDecisionInput): Promise<BootRetryDecision> {
+  // An update ends by itself and can take many minutes: wait it out instead of spending the attempts.
+  if (!input.signal?.aborted && updatingMachine(input.error)) {
+    return { delayMs: MACHINE_UPDATING_RETRY_MS, retry: true }
+  }
+
   if (input.signal?.aborted || input.attempt >= (input.maxAttempts ?? BOOT_RETRY_MAX_ATTEMPTS)) {
     return { retry: false }
   }

@@ -2450,6 +2450,7 @@ export const frOverrides = {
     },
     providers: {
       connectAccount: 'Connecter un compte',
+      signInCheckFailed: 'Impossible de vérifier cette connexion',
       haveApiKey: 'Vous avez une clé API ?',
       intro:
         "Connectez-vous avec un abonnement — pas de clé API à copier. Hermes lance la connexion navigateur pour vous, directement dans l'application.",

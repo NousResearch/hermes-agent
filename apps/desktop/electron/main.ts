@@ -148,7 +148,7 @@ import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { createWindowFocusClock, deliverCloseRequest } from './close-request-route'
 import { closeStopFailureMessage, finishWindowsCloseStop, type RuntimeLock } from './close-stop-kill'
-import { isCloudLoginRequired, needsNewSignIn, withCloudSignInSentinel } from './cloud-auth-errors'
+import { isCloudLoginRequired, isTranscriptRead, needsNewSignIn, withCloudSignInSentinel } from './cloud-auth-errors'
 import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
 import { routeCloudSignInToMainWindow } from './cloud-signin-window'
 import { installCommandScreenshot } from './command-screenshot'
@@ -169,7 +169,6 @@ import {
   buildGatewayWsUrlWithTicket,
   connectionScopeKey,
   cookiesHaveLiveSession,
-  cookiesHaveSession,
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
   isGatewayAuthRejection,
@@ -194,6 +193,7 @@ import {
   resolveTestWsUrl,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sessionCookieValues,
   sshScopeKey,
   tokenPreview
 } from './connection-config'
@@ -407,6 +407,7 @@ import { registerMachineProfile } from './machine-profile'
 import { resolveMainHermesHome } from './main-hermes-home'
 import { createMainProcessLagWatchdog } from './main-process-lag-watchdog'
 import { activateWindow, ensureMainWindow, handleSecondInstance, shouldQuitOnLastChatClosed } from './main-window-lifecycle'
+import { managedSshUpdateBlockers, remoteUpdateTargetFromState } from './managed-ssh-live-state'
 import { createManagedSshRecoveryJournal } from './managed-ssh-recovery-journal'
 import {
   assertManagedUpdatePreflightClear,
@@ -545,6 +546,7 @@ import {
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
+  parseQuickEntrySettingsPatch,
   parseQuickEntrySubmit,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
@@ -653,6 +655,7 @@ import { SshConfigProbe } from './ssh-config-probe'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
 import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
+import { answerUpdateStatus, assertMachineNotUpdating, sshBootstrapFailure, startFailureProgress } from './ssh-machine-updating'
 import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -6419,30 +6422,26 @@ async function captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl) {
   }
 }
 
-async function hasOauthSessionCookie(baseUrl, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  const sess = getOauthSessionForUrl(baseUrl, { connectionId, pendingAuthMode, pendingKind })
+async function oauthSessionCookieValues(baseUrl, identity = {}): Promise<string[]> {
+  const sess = getOauthSessionForUrl(baseUrl, identity)
 
   if (!sess) {
-    return false
+    return []
   }
 
-  const parsed = new URL(baseUrl)
+  // Query by URL so the cookie jar applies Domain/Path/Secure scoping for us; fall back to a host
+  // match if the URL query path errors.
+  const cookies = await sess.cookies
+    .get({ url: baseUrl })
+    .catch(() => sess.cookies.get({ domain: new URL(baseUrl).hostname }))
+    .catch(() => [])
 
-  try {
-    // Query by URL so the cookie jar applies Domain/Path/Secure scoping for us.
-    const cookies = await sess.cookies.get({ url: baseUrl })
+  return sessionCookieValues(cookies)
+}
 
-    return cookiesHaveSession(cookies)
-  } catch {
-    // Fall back to a host match if the URL query path errors.
-    try {
-      const cookies = await sess.cookies.get({ domain: parsed.hostname })
-
-      return cookiesHaveSession(cookies)
-    } catch {
-      return false
-    }
-  }
+/** *refused*: session values the gateway already turned down, which do not count. */
+async function hasOauthSessionCookie(baseUrl, { refused = [] as string[], ...identity } = {}) {
+  return (await oauthSessionCookieValues(baseUrl, identity)).some(value => !refused.includes(value))
 }
 
 // Like hasOauthSessionCookie, but returns true when EITHER a live access-token
@@ -6562,7 +6561,7 @@ const oauthLoginFlights = new OauthLoginFlights()
 
 function openOauthLoginWindow(
   baseUrl,
-  { silent = false, background = false, connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}
+  { silent = false, background = false, connectionId = '', pendingAuthMode = '', pendingKind = '', refused = [] as string[] } = {}
 ) {
   const identity = { connectionId, pendingAuthMode, pendingKind }
   const unattended = background || !canShowInteractiveOauthLogin()
@@ -6595,7 +6594,7 @@ function openOauthLoginWindow(
               webSecurity: true
             }
           }),
-        hasSessionCookie: () => hasOauthSessionCookie(baseUrl, identity),
+        hasSessionCookie: () => hasOauthSessionCookie(baseUrl, { ...identity, refused }),
         isExpectedNavigationAbort: isExpectedOauthNavigationAbort,
         loadOptionsFor: loginUrl => {
           const loginHeaders = headersForRemoteRequest(loginUrl)
@@ -8690,7 +8689,10 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
     }
 
     result = await connectSshRemote(ssh, profile, sshConfig, reuseToken, lease)
-  } catch (error: any) {
+  } catch (cause: any) {
+    const machine = readDesktopConnectionsRegistry().connections.find(c => c.id === metadata.registryConnectionId)?.label || hostLabel
+    const error = await sshBootstrapFailure(cause, ssh, machine)
+
     if (created) {
       try {
         await ssh.close()
@@ -8713,10 +8715,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       }
     }
 
-    const err = new Error(error.message) as any
-    err.sshError = error.kind || 'unknown'
-    err.isSshBootstrap = true
-    throw err
+    throw error
   }
 
   try {
@@ -9505,7 +9504,7 @@ async function ensureRegistryBackend(
   }
 
   if (source.kind === 'ssh') {
-    managedConnectionUpdateGate.assertCanDial(id, managedUpdateCorrelation)
+    assertMachineNotUpdating(source.label || id, () => managedConnectionUpdateGate.assertCanDial(id, managedUpdateCorrelation))
   }
 
   const profileKey = String(profile ?? '').trim() || 'default'
@@ -9915,24 +9914,6 @@ async function captureManagedSshScopes(source) {
   }
 
   return captured
-}
-
-function remoteUpdateTargetFromState(state): RemoteUpdateTarget {
-  if (!state?.ssh || !state?.hermesPath || !state?.hermesHome) {
-    throw new Error('The managed SSH scope does not carry a complete remote runtime identity.')
-  }
-
-  if (!['Darwin', 'Linux', 'Windows'].includes(state.remotePlatform)) {
-    throw new Error(`Unsupported managed SSH update platform: ${state.remotePlatform || 'unknown'}.`)
-  }
-
-  return {
-    ssh: state.ssh,
-    platform: state.remotePlatform,
-    hermesPath: state.hermesPath,
-    hermesHome: state.hermesHome,
-    ...(state.pythonPath ? { pythonPath: state.pythonPath } : {})
-  }
 }
 
 async function openManagedSshUpdateTransport(
@@ -10851,11 +10832,8 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
 
     updateBootProgress(
       {
-        error: message,
-        errorKind: sshGatewayAttachErrorKind(error),
+        ...startFailureProgress(message, sshGatewayAttachErrorKind(error)),
         ...cloudBootFailureMetadata(error),
-        message: `Desktop boot failed: ${message}`,
-        phase: 'backend.error',
         // Renderer contract for the self-heal loop (#82679): a transient
         // REMOTE failure (dropped SSH/HTTP registered connection, mint
         // timeout) is retryable — the renderer re-attempts the boot with
@@ -10868,8 +10846,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
           isHostKeyChanged: hostKeyChanged,
           isSshAuthFailed: sshAuthFailed,
           isSshClientFailed: sshClientFailed
-        }),
-        running: false
+        })
       },
       { allowDecrease: true }
     )
@@ -13418,6 +13395,9 @@ ipcMain.handle('hermes:secret-storage:set', async (_event: any, on: any) => appl
 // the registry lands separately; these handlers only manage the persisted
 // list, so they are safe to ship ahead of the switchover.
 ipcMain.handle('hermes:connections:list', async () => sanitizeConnectionsRegistry())
+ipcMain.handle('hermes:connections:update-blockers', async () =>
+  managedSshUpdateBlockers(readDesktopConnectionsRegistry().connections, sshConnections)
+)
 ipcMain.handle('hermes:connections:save', async (_event, payload) => {
   const saved = await saveRegistryConnection(payload)
 
@@ -14040,17 +14020,11 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   }
 
   // Legacy embedded-webview cookie flow.
-  await openOauthLoginWindow(baseUrl, {
-    connectionId: loginConnectionId,
-    pendingAuthMode,
-    pendingKind
-  })
-
-  const connected = await hasOauthSessionCookie(baseUrl, {
-    connectionId: loginConnectionId,
-    pendingAuthMode,
-    pendingKind
-  })
+  const identity = { connectionId: loginConnectionId, pendingAuthMode, pendingKind }
+  // A renewal leaves the refused session in the jar until the new one replaces it.
+  const login = { ...identity, refused: rawOpts?.renew ? await oauthSessionCookieValues(baseUrl, identity) : [] }
+  await openOauthLoginWindow(baseUrl, login)
+  const connected = await hasOauthSessionCookie(baseUrl, login)
 
   // Only a CONFIRMED sign-in releases the latch. A cancelled/closed login
   // window must leave it set, or the overlay's "Sign in" button starts
@@ -14860,7 +14834,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
     }
 
     if (!mutatingProfile) {
-      return await handleHermesApiRequest(request)
+      return await answerUpdateStatus(request, handleHermesApiRequest(request))
     }
 
     const releaseProfileDeletion = profileDeletionGate.acquire(mutatingProfile)
@@ -14895,7 +14869,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
 
     throw error
   }
-}))
+}, { gatewayReauth: (_event, request) => isTranscriptRead(request) }))
 
 // Speech claims outlive instant cues so throttled peer windows cannot replay a reply.
 const ownsAmbientCue: ReturnType<typeof createAmbientClaimArbiter> = createAmbientClaimArbiter()
@@ -14905,7 +14879,7 @@ ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown
 
 const nativeNotifications = registerNativeNotifications({
   getMainWindow: (): BrowserWindow | null => mainWindow,
-  focusWindow
+  focusWindow: activateWindow
 })
 
 // Data-URL file load cap (composer attach + local previews). Main owns the
@@ -14984,7 +14958,7 @@ ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFile
     scheduleDesktopLogFlush()
   },
   mimeTypeForPath, send: handleHermesApiRequest
-})))
+}), { gatewayReauth: () => false }))
 
 // Remote attachment transfer is independent of the preview / Settings path.
 // Keep a finite cap so Electron + base64 memory stays bounded while archives
@@ -15453,14 +15427,13 @@ ipcMain.handle('hermes:quick-entry:settings:get', async () => {
 
 ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
   const current = readQuickEntrySettings()
+  const next = parseQuickEntrySettingsPatch(current, patch)
 
-  const next = sanitizeQuickEntrySettings({
-    enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
-    shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
-  })
+  if (!next) {
+    return { ...quickEntryShortcut.current(), enabled: current.enabled, error: 'invalid' }
+  }
 
   writeQuickEntrySettings(next)
-
   return applyQuickEntrySettings(next)
 })
 
@@ -15512,7 +15485,7 @@ ipcMain.handle('hermes:quick-entry:submit', async (event, payload) => {
   })
 })
 
-const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage)
+const windowPicker = installQuickEntryWindowPicker(sender => !!quickEntryWindow?.isVisible() && sender === quickEntryWindow.webContents, writeComposerImage, rememberLog)
 
 // Main cannot invoke the primary renderer, so the primary returns by id. Stale
 // or duplicate acknowledgements are intentionally ignored (#85590).
@@ -16290,6 +16263,12 @@ function handleDeepLink(url) {
     return
   }
 
+  url = nativeNotifications.followLaunchLink(url)
+
+  if (url === null) {
+    return rememberLog('[deeplink] notification click handled')
+  }
+
   if (handleLaunchDeepLink(url, DEEPLINK_SCHEMES, launchTarget())) {
     return rememberLog('[deeplink] launch link handled (content ignored)')
   }
@@ -16340,17 +16319,8 @@ function handleDeepLink(url) {
   // pane from the main process.
   if (kind === 'close-preview') {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
-      }
-
-      // #130810: a tray-hidden primary reports invisible but not minimized;
-      // without an explicit show the focus below lands on a hidden window.
-      if (!mainWindow.isVisible()) {
-        mainWindow.show()
-      }
-
-      mainWindow.focus()
+      // #130810: also un-hides a tray-hidden primary.
+      activateWindow(mainWindow)
 
       if (mainWindow.isFullScreen()) {
         mainWindow.setFullScreen(false)

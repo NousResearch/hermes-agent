@@ -284,7 +284,11 @@ const mayAliasAttachedFork = (ctx: SlashActionCtx) => Boolean(ctx.attachments?.l
 
 const ATTACHMENTS_REFUSED = /does not take attachments/i
 
-function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmentsForSubmit: SlashCommandDeps['syncAttachmentsForSubmit'], copy: SlashCommandDeps['copy']) {
+function invocationFiles(
+  options: SlashCommandOptions | undefined,
+  syncAttachmentsForSubmit: SlashCommandDeps['syncAttachmentsForSubmit'],
+  copy: SlashCommandDeps['copy']
+) {
   const invocationAttachments = options?.attachments?.length ? options.attachments : undefined
 
   // One invocation's attachment bookkeeping, shared with alias re-entry through this
@@ -315,7 +319,8 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
     // The command already ran: only the attachments go back, never the text, so a restore
     // can't re-run its side effects. A rejected kickoff send returns false instead and the
     // caller's rejected-send restore owns them — never both.
-    const files = invocationAttachments && !attachmentState.consumed && !attachmentState.rejected ? invocationAttachments : []
+    const files =
+      invocationAttachments && !attachmentState.consumed && !attachmentState.rejected ? invocationAttachments : []
     const text = attachmentState.returnText
 
     if (files.length || text) {
@@ -327,7 +332,6 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
         notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
       }
     }
-
   }
 
   return { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent }
@@ -362,8 +366,14 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     async (rawCommand: string, options?: SlashCommandOptions) => {
       // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
       const submitPromptText = options?.submitSlashPrompt ?? ambientSubmitPromptText
-      const { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent } =
-        invocationFiles(options, syncAttachmentsForSubmit, copy)
+      const {
+        invocationAttachments,
+        attachmentState,
+        markAttachmentsConsumed,
+        prepareSlashMessage,
+        finish,
+        returnUnsent
+      } = invocationFiles(options, syncAttachmentsForSubmit, copy)
 
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
       const initialSelectedId = selectedStoredSessionIdRef.current
@@ -441,7 +451,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           createSession: async () => {
             const createdId = await createBackendSessionForSend(
               preview,
-              options?.onComposerScopeAssigned ? { onComposerScopeAssigned: options.onComposerScopeAssigned } : undefined
+              options?.onComposerScopeAssigned
+                ? { onComposerScopeAssigned: options.onComposerScopeAssigned }
+                : undefined
             )
 
             // As in submit.ts: the create may activate the new chat's profile, so follow its published owner.
@@ -555,7 +567,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           const fork = await prepareSlashMessage(arg, sessionId, storedSessionId, requestGateway)
           const files = 'attachments' in fork ? fork.attachments : probe ? [] : undefined
           const result = await requestGateway<{ output?: string; attachments_used?: boolean }>('slash.exec', {
-            session_id: fork.session_id, command: `${name} ${fork.text}`.trim(),
+            session_id: fork.session_id,
+            command: `${name} ${fork.text}`.trim(),
             ...(files && { attachments: files })
           })
           if (result.attachments_used) {
@@ -948,7 +961,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               initialSessionId,
               storedSessionId,
               liveId =>
-                requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, initialSessionId], 'slash')),
+                requestGateway(
+                  'session.interrupt',
+                  stopInterruptParams(liveId, [storedSessionId, initialSessionId], 'slash')
+                ),
               {
                 requestGateway,
                 onRecovered: recoveredId => {
@@ -1306,9 +1322,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             applyReasoningSlashResult(result.value)
             // Typed while a reply streams: the owner applies the level from the next turn.
             renderSlashOutput(
-              result.status === 'deferred'
-                ? translateNow('shell.modelMenu.pickDeferred', value)
-                : `reasoning: ${value}`
+              result.status === 'deferred' ? translateNow('shell.modelMenu.pickDeferred', value) : `reasoning: ${value}`
             )
           } catch (err) {
             if (isMissingRpcMethod(err)) {

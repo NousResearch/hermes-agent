@@ -31,8 +31,11 @@ function mount() {
     stdout: Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 20 }) as any
   })
 
-  return { close: () => instance.unmount(), paste: (text: string, bracketed = true, value = '') =>
-    composer.actions.handleTextPaste({ bracketed, cursor: value.length, text, value }) }
+  return {
+    close: () => instance.unmount(),
+    paste: (text: string, bracketed = true, value = '') =>
+      composer.actions.handleTextPaste({ bracketed, cursor: value.length, text, value })
+  }
 }
 
 const lines = (count: number) => Array.from({ length: count }, (_, i) => `line ${i}`).join('\n')

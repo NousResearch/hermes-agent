@@ -490,13 +490,17 @@ describe('annotate secret fields', () => {
   }
 
   it('redacts a data-secret native control', async () => {
-    const wrap = wrapped('<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>')
+    const wrap = wrapped(
+      '<input data-secret value="Made-Up-Secret-1" /><textarea data-secret>Made-Up-Secret-2</textarea>'
+    )
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
   })
 
   it('drops the options of a secret select', async () => {
-    const wrap = wrapped('<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>')
+    const wrap = wrapped(
+      '<select name="session_token"><option value="Made-Up-Secret-1">Made-Up-Secret-2</option></select>'
+    )
 
     expect(await pick(wrap)).not.toMatch(/Made-Up-Secret/)
   })
@@ -528,10 +532,22 @@ describe('annotate secret fields', () => {
   it.each([
     ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
     ['a wrapping label', '<label id="target">@ <input /><input id="pw" type="password" /></label>'],
-    ['an aria-labelledby source', '<b id="target" title="@">@</b><input id="pw" type="password" aria-labelledby="no target" />'],
-    ['an aria-describedby hint', '<p id="target">Mad<i>e-Up-Secret</i>-123</p><input id="pw" type="password" aria-describedby="target" />'],
-    ['a child of a hint', '<p id="hint"><a id="target">@</a></p><input id="pw" type="password" aria-describedby="hint" />'],
-    ['a wrapper around a hint', '<div id="target"><span id="hint">@</span></div><input id="pw" type="password" aria-describedby="hint" />'],
+    [
+      'an aria-labelledby source',
+      '<b id="target" title="@">@</b><input id="pw" type="password" aria-labelledby="no target" />'
+    ],
+    [
+      'an aria-describedby hint',
+      '<p id="target">Mad<i>e-Up-Secret</i>-123</p><input id="pw" type="password" aria-describedby="target" />'
+    ],
+    [
+      'a child of a hint',
+      '<p id="hint"><a id="target">@</a></p><input id="pw" type="password" aria-describedby="hint" />'
+    ],
+    [
+      'a wrapper around a hint',
+      '<div id="target"><span id="hint">@</span></div><input id="pw" type="password" aria-describedby="hint" />'
+    ],
     ['output[for]', '<input id="pw" type="password" /><output id="target" for="no pw">@</output>'],
     ['a legend', '<fieldset><legend><b id="target">@</b></legend><input id="pw" type="password" /></fieldset>']
   ])('redacts a copy of a password field in %s', async (_kind, html) => {

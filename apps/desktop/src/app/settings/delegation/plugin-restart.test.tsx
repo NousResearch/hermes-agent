@@ -242,7 +242,9 @@ describe('DelegationRoutingSection plugin restart-required flow (HADESK-215)', (
       </I18nProvider>
     )
 
-    await screen.findByText('Subagents will not start until Hermes loads Advanced Delegation. Restart Hermes to finish.')
+    await screen.findByText(
+      'Subagents will not start until Hermes loads Advanced Delegation. Restart Hermes to finish.'
+    )
     fireEvent.click(screen.getByRole('button', { name: 'Restart Hermes' }))
 
     await waitFor(() => expect(runGatewayRestart).toHaveBeenCalledWith('work'))

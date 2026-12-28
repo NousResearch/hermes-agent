@@ -237,11 +237,7 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 
   const maxAgeMs = options?.maxAgeMs ?? 0
 
-  if (
-    maxAgeMs > 0 &&
-    lastProfilesFetchedEpoch === profileListEpoch &&
-    Date.now() - lastProfilesFetchedAt < maxAgeMs
-  ) {
+  if (maxAgeMs > 0 && lastProfilesFetchedEpoch === profileListEpoch && Date.now() - lastProfilesFetchedAt < maxAgeMs) {
     return Promise.resolve($profiles.get())
   }
 

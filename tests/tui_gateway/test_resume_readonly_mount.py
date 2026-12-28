@@ -206,3 +206,43 @@ def test_compute_host_child_turn_reopens_a_finalized_row(tmp_path, monkeypatch):
         server._sessions.pop("child-sid", None)
         host.close()
         db.close()
+
+
+def test_deferred_agent_model_options_uses_saved_route(tmp_path, monkeypatch):
+    db, home = _finalized_db(tmp_path)
+    _mount(monkeypatch, db, home, tmp_path)
+    config = {"model": "Qwen4", "provider": "openrouter"}
+    seed_session(db, "model-options-chat", "desktop",
+                 model="Qwen4", model_config=config)
+    monkeypatch.setattr(
+        "hermes_cli.inventory.build_model_options_payload",
+        lambda ctx, **kwargs: {
+            "model": ctx.current_model,
+            "provider": ctx.current_provider,
+            "providers": [],
+        },
+    )
+    sid = None
+    try:
+        response = server.handle_request({
+            "id": "resume", "method": "session.resume", "params": {
+                "session_id": "model-options-chat",
+                "source": "desktop",
+            },
+        })
+        assert "error" not in response, response
+        sid = response["result"]["session_id"]
+        session = server._sessions[sid]
+        assert session.get("agent") is None
+        assert session.get("resume_runtime_overrides")
+        options = server.handle_request({
+            "id": "options", "method": "model.options",
+            "params": {"session_id": sid},
+        })
+        assert "error" not in options, options
+        assert options["result"]["model"] == "Qwen4"
+        assert options["result"]["provider"] == "openrouter"
+    finally:
+        if sid is not None:
+            server._sessions.pop(sid, None)
+        db.close()

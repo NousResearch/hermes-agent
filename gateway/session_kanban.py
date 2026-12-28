@@ -623,6 +623,8 @@ def _run_task_turns(agent, frame, history, context):
     def status():
         if _holds_steer(result):  # a goal turn's claim closed under its steer: stop before another turn
             return 'claim_closed'
+        if turn_exit_code(result, kanban_worker=True) != 0:  # its own exit code requeues or blocks the card
+            return 'turn_failed'
         with connect_closing() as conn:
             return kb.goal_run_status(conn, context['task_id'], context['run_id'])
     def block(reason):

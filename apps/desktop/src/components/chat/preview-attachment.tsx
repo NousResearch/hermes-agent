@@ -66,8 +66,7 @@ async function classifyLocalTarget(rawTarget: string, origin: FileOrigin): Promi
 
 /** The preview pane reads through the chat's gateway, which does not have a file its agent put on
  *  this computer: that one opens in its own app. */
-const reachedPath = (target: LocalTargetState) =>
-  target?.type === 'file' && target.reached ? target.path : null
+const reachedPath = (target: LocalTargetState) => (target?.type === 'file' && target.reached ? target.path : null)
 
 export function PreviewAttachment({ target }: { target: string }) {
   const { t } = useI18n()

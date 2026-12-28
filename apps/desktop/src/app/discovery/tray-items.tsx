@@ -122,11 +122,7 @@ export interface TrayCardData {
 }
 
 /** The card's own × when the item brings one, else the tray's clear (unless it is a live condition). */
-function resolveDismiss(
-  data: TrayCardData,
-  clearItem: null | (() => void),
-  label: string
-): TrayCardData['dismiss'] {
+function resolveDismiss(data: TrayCardData, clearItem: null | (() => void), label: string): TrayCardData['dismiss'] {
   if (data.dismiss) {
     return data.dismiss
   }
@@ -288,7 +284,15 @@ export function TrayCard({ data, onRead, unseen }: { data: TrayCardData; onRead?
   )
 }
 
-function TrayCta({ cta, emphasis, onRun }: { cta: NonNullable<TrayCardData['cta']>; emphasis: TrayCtaEmphasis; onRun: () => void }) {
+function TrayCta({
+  cta,
+  emphasis,
+  onRun
+}: {
+  cta: NonNullable<TrayCardData['cta']>
+  emphasis: TrayCtaEmphasis
+  onRun: () => void
+}) {
   const copy = useDiscoveryCopy()
   const label = (
     <>

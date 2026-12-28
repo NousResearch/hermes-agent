@@ -83,7 +83,13 @@ test.runIf(process.platform === 'linux')(
       }
     }
 
-    const waiting = (machine: string, lines: string[]) => ({ exit: null, lines, running: true, startWaits: true, updating: machine })
+    const waiting = (machine: string, lines: string[]) => ({
+      exit: null,
+      lines,
+      running: true,
+      startWaits: true,
+      updating: machine
+    })
     const failed = (lines: string[]) => ({ exit: 1, lines, running: false, startWaits: false, updating: null })
 
     try {

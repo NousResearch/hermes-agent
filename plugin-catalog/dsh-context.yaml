@@ -10,7 +10,7 @@ description: >-
   desktop/plugin.js), no credentials or API keys required.
 maintainer: tanrong928108221-boop
 tier: community
-category: tools
+category: desktop
 docs_url: https://github.com/tanrong928108221-boop/dsh-context#readme
 version: "1.0.0"
 platforms: []

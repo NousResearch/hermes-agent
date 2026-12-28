@@ -4851,7 +4851,6 @@ export const zhOverrides = {
       processingPrompt: '正在处理提示词',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回复',
-      waitingFirstToken: model => `正在等待 ${model} · 首个词元`,
       waitingSlowModel: model => `正在等待 ${model} · 耗时较平时更长`,
       waitingSlowResponse: '耗时较平时更长',
       stillThinking: '仍在思考',

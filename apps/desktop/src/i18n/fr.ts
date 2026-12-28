@@ -5460,7 +5460,6 @@ export const frOverrides = {
       processingPrompt: "Traitement de l'invite",
       waitingForModel: model => `En attente de ${model}`,
       waitingForResponse: 'En attente de réponse',
-      waitingFirstToken: model => `En attente de ${model} · premier jeton`,
       waitingSlowModel: model => `En attente de ${model} · plus long que d’habitude`,
       waitingSlowResponse: 'Plus long que d’habitude',
       stillThinking: 'Toujours en réflexion',

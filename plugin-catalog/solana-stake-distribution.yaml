@@ -1,0 +1,21 @@
+name: solana-stake-distribution
+title: Solana Stake Distribution
+repo: https://github.com/solanaleanapp/hermes-solana-tools
+sha: "3099b73d1c837ccf7523e56a27e71095403cb6a6"
+subdir: plugins/solana-stake-distribution
+version: "0.1.0"
+description: >-
+  Summarize a Solana getVoteAccounts snapshot offline. Aggregate exact lamports by node identity and measure the one-third threshold without an RPC connection.
+maintainer: solanaleanapp
+tier: community
+category: tools
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/solanaleanapp/hermes-solana-tools/tree/3099b73d1c837ccf7523e56a27e71095403cb6a6/plugins/solana-stake-distribution
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - summarize_solana_stake_distribution
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

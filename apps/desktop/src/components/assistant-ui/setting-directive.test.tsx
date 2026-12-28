@@ -9,6 +9,7 @@ import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-vi
 import { queryClient } from '@/lib/query-client'
 import { $activeGatewayProfile } from '@/store/profile'
 import { setSessions } from '@/store/session'
+import { clearAllSessionStates } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -19,6 +20,7 @@ type Scope = { connectionId: string; profile: string }
 const disk: Record<string, { display: { show_reasoning: boolean } }> = {}
 let lockedKeys: string[] = []
 let skipsWrites = false
+let slow: null | Promise<void> = null
 const notifyError = vi.hoisted(() => vi.fn())
 const saves: { patch: unknown; scope: Scope }[] = []
 
@@ -38,9 +40,12 @@ vi.mock('@/hermes', async original => ({
   }),
   saveHermesConfig: async (patch: { display: { show_reasoning: boolean } }, scope: Scope) => {
     saves.push({ patch, scope })
+    await slow
 
     if (!skipsWrites) {
-      Object.assign(disk[scope.profile].display, patch.display)
+      const { display, ...rest } = patch
+      Object.assign(disk[scope.profile].display, display)
+      Object.assign(disk[scope.profile], rest)
     }
 
     return { ok: true }
@@ -52,10 +57,17 @@ vi.mock('@/store/notifications', async original => ({ ...(await original<object>
 const row = (id: string, profile: string) =>
   ({ connection_id: 'local', id, profile, title: id }) as unknown as SessionInfo
 
-function draw(sessionId: null | string, attrs: Record<string, string>) {
+function draw(sessionId: null | string, attrs: Record<string, string>, runtimeId: null | string = null) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <SessionViewProvider value={{ ...PRIMARY_SESSION_VIEW, $busy: atom(false), $transcriptStoredId: atom(sessionId) }}>
+      <SessionViewProvider
+        value={{
+          ...PRIMARY_SESSION_VIEW,
+          $busy: atom(false),
+          $runtimeId: atom(runtimeId),
+          $transcriptStoredId: atom(sessionId)
+        }}
+      >
         <SettingDirective attrs={attrs} />
       </SessionViewProvider>
     </QueryClientProvider>
@@ -69,6 +81,8 @@ describe('::setting', () => {
     disk.work = { display: { show_reasoning: false } }
     lockedKeys = []
     skipsWrites = false
+    slow = null
+    clearAllSessionStates()
     notifyError.mockClear()
     saves.length = 0
     queryClient.clear()
@@ -106,6 +120,34 @@ describe('::setting', () => {
 
     await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false'))
+  })
+
+  it('ends on the last choice when rows change while an earlier save is still running', async () => {
+    let finish = () => {}
+    slow = new Promise(resolve => (finish = resolve))
+    Object.assign(disk.work.display, { platforms: {} })
+    const first = draw('chat-work', { key: 'display.show_reasoning' })
+    const second = draw('chat-work', { key: 'display.show_reasoning' })
+    const other = draw('chat-work', { key: 'memory.memory_char_limit' })
+    const reasoning = (view: typeof first) => view.container.querySelector('[role=switch]')!
+    await waitFor(() => expect(reasoning(first) && reasoning(second)).toBeTruthy())
+    const limit = await waitFor(() => other.container.querySelector('input')!)
+
+    fireEvent.click(reasoning(first))
+    await waitFor(() => expect(saves).toHaveLength(1))
+    // The other copy of the same setting, flipped back before the first save lands.
+    fireEvent.click(reasoning(second))
+    fireEvent.change(limit, { target: { value: '3000' } })
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(saves).toHaveLength(1)
+    finish()
+
+    await waitFor(() => expect(saves).toHaveLength(3))
+    await waitFor(() => expect(disk.work).toMatchObject({ display: { show_reasoning: false }, memory: { memory_char_limit: 3000 } }))
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0))
+    expect([first, second].map(view => reasoning(view).getAttribute('aria-checked'))).toEqual(['false', 'false'])
+    expect(limit.value).toBe('3000')
+    expect(notifyError).not.toHaveBeenCalled()
   })
 
   it('draws only a link for a safety key and for a chat whose owner is unknown', async () => {

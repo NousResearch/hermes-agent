@@ -5,7 +5,9 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { WorkspaceTabMenu } from '@/app/chat/session-tile'
 import { registry } from '@/contrib/registry'
+import { $selectedStoredSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { allPaneIds, group, split } from '../model'
@@ -22,7 +24,10 @@ const disposers: (() => void)[] = []
 class TestIntersectionObserver {
   constructor(private callback: (entries: unknown[]) => void) {}
 
+  private seen: Element[] = []
+
   observe(tab: Element) {
+    this.seen.push(tab)
     reports.push({
       fire: (shown, full) =>
         this.callback([
@@ -32,7 +37,9 @@ class TestIntersectionObserver {
     })
   }
 
-  disconnect() {}
+  disconnect() {
+    reports = reports.filter(report => !this.seen.includes(report.tab))
+  }
 }
 
 class TestResizeObserver {
@@ -75,42 +82,67 @@ afterEach(() => {
   delete document.documentElement.dataset.shell
   $layoutTree.set(null)
   $shellChoice.set(null)
+  $selectedStoredSessionId.set(null)
   vi.unstubAllGlobals()
 })
 
-it('offers a tab’s close button only while the strip shows the whole tab', () => {
-  $layoutTree.set(split('row', [group(['workspace']), group(['files', 'review'], { active: 'files', id: 'side' })]))
-  const root = $layoutTree.get()!
-  const zone = (root.type === 'split' ? root.children[1] : root) as never
+function mountZone(node: ReturnType<typeof group>) {
+  $layoutTree.set(split('row', [group(['sessions']), node]))
 
   render(
     <MemoryRouter>
-      <TreeGroup node={zone} parentAxis="row" />
+      <TreeGroup node={node} parentAxis="row" />
     </MemoryRouter>
   )
+}
 
-  const review = document.querySelector('[data-tree-tab="review"]')!
-  const closeButton = () => getComputedStyle(review.querySelector('[data-slot="pane-tab-close"]')!).visibility
-  const show = (shown: number, full: number) =>
-    act(() =>
-      reports
-        .filter(report => report.tab === review)
-        .at(-1)
-        ?.fire(shown, full)
-    )
+const tabOf = (id: string) => document.querySelector(`[data-tree-tab="${id}"]`)!
 
-  show(27, 101)
-  expect(closeButton()).toBe('hidden')
+const closeButton = (id: string) =>
+  getComputedStyle(tabOf(id).querySelector('[data-slot="pane-tab-close"]')!).visibility
+
+/** The browser reports how much of the tab now in the document shows. */
+const show = (id: string, shown: number, full: number) =>
+  act(() => reports.find(report => report.tab === tabOf(id))?.fire(shown, full))
+
+it('offers a tab’s close button only while the strip shows the whole tab', () => {
+  mountZone(group(['files', 'review'], { active: 'files', id: 'side' }))
+
+  show('review', 27, 101)
+  expect(closeButton('review')).toBe('hidden')
 
   // Scrolled into view, and a tab wider than the strip that fills it: as shown as it can be.
-  show(101, 101)
-  expect(closeButton()).toBe('visible')
-  show(STRIP, 192)
-  expect(closeButton()).toBe('visible')
+  show('review', 101, 101)
+  expect(closeButton('review')).toBe('visible')
+  show('review', STRIP, 192)
+  expect(closeButton('review')).toBe('visible')
 
   // Middle click still closes a cut-off tab.
-  show(27, 101)
-  fireEvent.pointerDown(review, { button: 1 })
-  fireEvent.pointerUp(review, { button: 1 })
+  show('review', 27, 101)
+  fireEvent.pointerDown(tabOf('review'), { button: 1 })
+  fireEvent.pointerUp(tabOf('review'), { button: 1 })
   expect(allPaneIds($layoutTree.get()!)).not.toContain('review')
+})
+
+it('keeps the rule for a chat’s tab after its first message replaces the tab’s element', () => {
+  disposers.push(
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', tabWrap: (tab: React.ReactElement) => <WorkspaceTabMenu>{tab}</WorkspaceTabMenu> },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+  )
+  mountZone(group(['workspace', 'files'], { active: 'files', id: 'main' }))
+  const draft = tabOf('workspace')
+
+  act(() => $selectedStoredSessionId.set('first-chat'))
+  expect(draft.isConnected).toBe(false)
+  expect(reports.some(report => report.tab === draft)).toBe(false)
+
+  show('workspace', 20, 127)
+  expect(closeButton('workspace')).toBe('hidden')
+  show('workspace', 127, 127)
+  expect(closeButton('workspace')).toBe('visible')
 })

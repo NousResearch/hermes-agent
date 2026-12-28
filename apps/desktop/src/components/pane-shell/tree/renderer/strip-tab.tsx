@@ -6,7 +6,7 @@
  * same object every render). A switch then draws the tab that was left and the one entered.
  */
 
-import { type FocusEvent, type KeyboardEvent, memo, type PointerEvent, type ReactNode, useRef } from 'react'
+import { type FocusEvent, type KeyboardEvent, memo, type PointerEvent, type ReactNode } from 'react'
 
 import { PaneTab, PaneTabLabel } from '@/components/ui/pane-tab'
 import type { Contribution } from '@/contrib/types'
@@ -69,8 +69,7 @@ export const StripTab = memo(
     title
   }: StripTabProps) {
     const chrome = paneChrome(pane)
-    const tabRef = useRef<HTMLDivElement>(null)
-    const clipped = useTabClipped(tabRef, portal)
+    const [clipped, tabRef] = useTabClipped(portal)
 
     const tab = (
       <PaneTab

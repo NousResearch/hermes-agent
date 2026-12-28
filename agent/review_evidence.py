@@ -1,0 +1,85 @@
+"""Cheap signs, read from the transcript alone, that a finished turn holds something worth learning.
+
+A count of tool calls fires on long smooth work and misses the short chat where the user had to ask for a redo.
+These signs read what was done, never what was said, so they work in every language and cost no model call."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+_FILE_WRITERS = frozenset({"write_file", "patch"})
+_CODE_ARGS = {"terminal": "command", "execute_code": "code"}
+_RECOVERY_FAILURES = 2  # one failed call is routine; two before a success means the way had to be found
+_NOT_WORK = frozenset({"skill_view", "skill_manage", "skills_list", "memory"})
+
+# A line of shell or code that can write a file. Broad on purpose: only a file written again in a later turn counts.
+_WRITES = re.compile(r"""(?<![<>=-])>{1,2}(?![=&>])|['"][wa]b?['"]|\.write|write_|dump\(|\btee\b|\bsed\b|\bcp\b|\bmv\b|\bto_[a-z]+\(""")
+_TOKEN = re.compile(r"[\w~./-]+")
+_FILE_NAME = re.compile(r"[\w-][\w.-]*\.[A-Za-z]\w{0,5}")
+_CODE_CHARS = 20_000  # per call: enough for any hand-written script, bounded for generated ones
+
+
+def _calls(message: Mapping[str, Any]) -> Iterable[tuple[str, str, dict[str, Any]]]:
+    if message.get("role") != "assistant":
+        return
+    for call in message.get("tool_calls") or ():
+        fn = call.get("function") or {}
+        try:
+            args = json.loads(fn.get("arguments") or "{}")
+        except (TypeError, ValueError):
+            args = {}
+        yield str(call.get("id") or ""), str(fn.get("name") or ""), args if isinstance(args, dict) else {}
+
+
+def _written_files(messages: Iterable[Mapping[str, Any]], *, code: bool) -> set[str]:
+    """Base names of the files these messages wrote with a file tool and, with ``code``, may have written by shell or script."""
+    files: set[str] = set()
+    for message in messages:
+        for _, name, args in _calls(message):
+            if name in _FILE_WRITERS:
+                files.add(str(args.get("path") or "").replace("\\", "/").rsplit("/", 1)[-1])
+            elif code and name in _CODE_ARGS:
+                source = str(args.get(_CODE_ARGS[name]) or "")[:_CODE_CHARS]
+                # Shell names what it writes on the line that writes; a script often sets the path first.
+                for part in source.splitlines() if name == "terminal" else (source,):
+                    if _WRITES.search(part):
+                        tails = (token.rsplit("/", 1)[-1] for token in _TOKEN.findall(part))
+                        files.update(tail for tail in tails if _FILE_NAME.fullmatch(tail))
+    return files - {""}
+
+
+def learnable_evidence(messages: list[dict[str, Any]], *, code_writes: bool = True) -> tuple[str, ...]:
+    """The signs the LAST user turn of ``messages`` shows: ``redo`` (it wrote a file an earlier turn also
+    wrote, so the first version was not what the user wanted), ``recovery`` (a tool failed repeatedly, then
+    worked), ``skill_trouble`` (a call failed after a skill was loaded in this turn). ``code_writes`` also counts
+    files written by shell or script: right for a short chat, too common to mean anything in a long one."""
+    from agent.display import _detect_tool_failure
+
+    start = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    if start is None:
+        return ()
+    turn = messages[start:]
+    found: set[str] = set()
+    written = _written_files(turn, code=code_writes)
+    if written and written & _written_files(messages[:start], code=code_writes):
+        found.add("redo")
+    names: dict[str, str] = {}
+    failures: dict[str, int] = {}
+    skill_loaded = False
+    for message in turn:
+        for call_id, name, _ in _calls(message):
+            names[call_id] = name
+            skill_loaded = skill_loaded or name == "skill_view"
+        name = names.get(str(message.get("tool_call_id") or ""), "") if message.get("role") == "tool" else ""
+        if not name or name in _NOT_WORK:
+            continue
+        if _detect_tool_failure(name, message.get("content"))[0]:
+            failures[name] = failures.get(name, 0) + 1
+            if skill_loaded:
+                found.add("skill_trouble")
+        elif failures.get(name, 0) >= _RECOVERY_FAILURES:
+            found.add("recovery")
+    return tuple(sorted(found))

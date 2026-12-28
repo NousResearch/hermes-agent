@@ -22,7 +22,7 @@ from agent.provider_error_resets import responses_reset_fields
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
-from agent.review_signals import restart_skill_review_count
+from agent.review_signals import restart_skill_review_count, skill_review_due
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.turn_failure_copy import CODEX_RECONNECTING_NOTICE
 from agent.usage_pricing import first_counted_usage
@@ -864,8 +864,7 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     adjudicate = _measured_thread(turn) or getattr(turn, "context_window_exceeded", False) or confirmed_usage_less
     usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
-    should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
-                            and "skill_manage" in agent.valid_tool_names)
+    should_review_skills = skill_review_due(agent, messages)
     if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
         if should_review_memory:
             agent._turns_since_memory = 0

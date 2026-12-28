@@ -1,23 +1,24 @@
 name: side-chat
 title: Side Chat
 repo: https://github.com/Bevisy/hermes-sidechat
-sha: 2d07eeb083e26376c8c480e6b79204e634856192
-version: "0.2.0"
+sha: 8c885f53544f462850c28febd7125581f0b26d30
+version: "0.3.0"
 maintainer: Bevisy
 tier: community
 category: desktop
 requires_hermes: ">=1.1.1"
 description: >-
-  Discuss live progress and ask Side Chat to steer a task. Desktop composer middleware
-  recognizes /side. The shortcut reads selected text. The configured model receives bounded
-  context. Archives stay local. Requested changes can reach the main agent automatically
-  under its existing permissions. No side tools or telemetry.
-docs_url: https://github.com/Bevisy/hermes-sidechat/blob/2d07eeb083e26376c8c480e6b79204e634856192/docs/INSTALLATION.md
-image: https://raw.githubusercontent.com/Bevisy/hermes-sidechat/2d07eeb083e26376c8c480e6b79204e634856192/assets/banner.png
+  Discuss live progress in parallel tabs. Ask a tab to steer the main task.
+  Desktop composer middleware recognizes /side. The shortcut reads selected text.
+  The configured model receives bounded context. Archives stay local. Requested changes
+  can reach the main agent automatically under its existing permissions. No side tools or telemetry.
+docs_url: https://github.com/Bevisy/hermes-sidechat/blob/8c885f53544f462850c28febd7125581f0b26d30/docs/INSTALLATION.md
+image: https://raw.githubusercontent.com/Bevisy/hermes-sidechat/8c885f53544f462850c28febd7125581f0b26d30/assets/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Bevisy/hermes-sidechat/2d07eeb083e26376c8c480e6b79204e634856192/assets/side-chat.png
+  - https://raw.githubusercontent.com/Bevisy/hermes-sidechat/8c885f53544f462850c28febd7125581f0b26d30/assets/side-chat.png
 known_issues:
   - Intent recognition and adoption depend on the model. An accepted steer may arrive too late to affect an action.
+  - Field aliases and edits from separate clients can still conflict. Check the main result.
 capabilities:
   provides_tools: []
   provides_hooks: []

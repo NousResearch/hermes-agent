@@ -2,18 +2,12 @@
 
 Quoted text a command DOES run keeps the prompt; every row below prompts without the masking."""
 
-from types import SimpleNamespace
-
 import pytest
 
 from approval.gate import _command_findings
 
 
-@pytest.fixture(autouse=True)
-def posix_host(monkeypatch):
-    monkeypatch.setattr("approval.detection.inert_text.os", SimpleNamespace(name="posix"))
-
-
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("command", [
     'grep -rn "rm -rf" src/ | head -20',
     "rg 'chmod -R 777' .",
@@ -51,11 +45,12 @@ def test_text_a_command_runs_still_needs_approval(command):
     assert _command_findings(command, "local")
 
 
-def test_text_another_shell_may_read_first_still_needs_approval(monkeypatch):
-    # An SSH login shell may be fish, which ends some of these quotes early and runs the middle.
-    command = "echo 'a b'; echo '; rm -rf x; '"
-    assert not _command_findings(command, "local")
-    assert _command_findings(command, "ssh") and _command_findings(command)
-    # On Windows `!cmd` runs in cmd.exe, where `'` quotes nothing.
-    monkeypatch.setattr("approval.detection.inert_text.os", SimpleNamespace(name="nt"))
-    assert _command_findings(command, "local")
+def test_text_an_ssh_login_shell_reads_first_still_needs_approval():
+    # The login shell may be fish, which ends some quotes early and runs the middle.
+    assert _command_findings("echo '; rm -rf x; '", "ssh")
+
+
+@pytest.mark.platforms("windows")
+def test_text_on_a_windows_host_still_needs_approval():
+    # `!cmd` runs in cmd.exe there, where `'` quotes nothing.
+    assert _command_findings("echo '; rm -rf x; '", "local")

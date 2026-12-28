@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 import logging
+import os
 from pathlib import Path
+import threading
+import time
 
 from acp.schema import (
     AvailableCommand, AvailableCommandsUpdate, SessionConfigOptionSelect, SessionConfigSelectOption,
@@ -126,20 +129,61 @@ async def session_config_options(client, session_id, models, info, mode_id):
     return options
 
 
+# Process-local model-catalog cache. The picker is global (not per-session), so within one ACP
+# worker it is built once and shared by session/new, prompt-time projections and set_config_option
+# instead of being recomputed (seconds of auth-store/.env/credential-pool I/O) on every call.
+_MODEL_STATE_CACHE_LOCK = threading.Lock()
+_MODEL_STATE_CACHE: dict[tuple[str, str], tuple[float, tuple, SessionModelState]] = {}
+# Backstop so a credential change the stamp does not track (e.g. an auth.json provider added
+# out-of-band) still refreshes; within the TTL the catalog is built once per worker.
+_MODEL_STATE_CACHE_TTL_S = 300.0
+
+
+def _model_state_stamp() -> tuple:
+    """Freshness stamp of the catalog's config inputs (``config.yaml`` + ``.env``).
+
+    ``auth.json`` is deliberately excluded: building the catalog itself heals/persists it
+    (load_pool, token refresh), so its mtime never matches a later call, while token refreshes
+    do not change which providers/models are listed. Cheap (2 stats) versus a full rebuild."""
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home()
+    stamp = []
+    for name in ("config.yaml", ".env"):
+        try:
+            st = os.stat(home / name)
+            stamp.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
+
+
 def model_state(info: dict) -> SessionModelState | None:
-    """The picker for ``session.info`` from shared inventory, with a current-model fallback. Blocking."""
+    """The picker for ``session.info`` from shared inventory, with a current-model fallback. Blocking.
+
+    Only successful builds are cached (a degraded fallback is always recomputed), and callers get a
+    deep copy so the shared cached entry can never be mutated by a consumer."""
     from acp_adapter.auth import detect_provider
     from acp_adapter.model_catalog import build_model_state, fallback_model_state
     model = str(info.get("model") or "").strip()
     provider = info.get("provider") or detect_provider() or "openrouter"
+    key = (model, provider)
+    now = time.monotonic()
+    with _MODEL_STATE_CACHE_LOCK:
+        cached = _MODEL_STATE_CACHE.get(key)
+        if cached is not None and now - cached[0] < _MODEL_STATE_CACHE_TTL_S \
+                and cached[1] == _model_state_stamp():
+            return cached[2].model_copy(deep=True)
     try:
         picker = build_model_state(model, provider, "")
-        if picker is not None:
-            return picker
     except Exception:
         # Boundary: a broken inventory must not fail session/new; the current model still shows.
         logger.debug("Could not build ACP model state", exc_info=True)
-    return fallback_model_state(model, provider)
+        return fallback_model_state(model, provider)
+    if picker is None:
+        return fallback_model_state(model, provider)
+    with _MODEL_STATE_CACHE_LOCK:
+        _MODEL_STATE_CACHE[key] = (now, _model_state_stamp(), picker)
+    return picker.model_copy(deep=True)
 
 
 def provenance_meta(home: Path, acp_session_id: str, session_id: str) -> dict | None:

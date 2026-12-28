@@ -94,9 +94,8 @@ _BROWSERS = (
         (("BraveSoftware", "Brave-Origin", "Application", "brave.exe"),
          ("BraveSoftware", "Brave-Origin", "Application", "brave-origin.exe")),
         ("BraveSoftware", "Brave-Origin", "User Data"),
-        ("brave-origin", "brave-origin-nightly"),
-        ("/usr/bin/brave-origin", "/opt/brave.com/brave-origin/brave-origin",
-         "/opt/brave.com/brave-origin-nightly/brave-origin"),
+        ("brave-origin",),
+        ("/usr/bin/brave-origin", "/opt/brave.com/brave-origin/brave-origin"),
         "BraveSoftware/Brave-Origin", linux_exec=("brave-origin",)),
     _Browser(
         "edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
@@ -207,6 +206,13 @@ def _first_present(paths) -> str | None:
     return next((p for p in paths if p and os.path.isfile(p)), None)
 
 
+def _first_linux_executable(paths) -> str | None:
+    return next((
+        p for p in paths
+        if p and os.path.isfile(p) and os.access(p, os.X_OK)
+    ), None)
+
+
 def chromium_executable(browser: str, system: str | None = None) -> str | None:
     """Return the first present executable for a Chromium ``browser``."""
     b = _BROWSER_BY_KEY.get(browser)
@@ -223,7 +229,7 @@ def chromium_executable(browser: str, system: str | None = None) -> str | None:
         return _first_present(os.path.join(base, *parts) for base in bases for parts in b.win_install)
     # Linux: a real browser install's absolute path wins over PATH aliases. PATH may contain
     # a headless Chrome-for-Testing binary, which must not replace the user's matched real browser.
-    installed = _first_present(b.linux_paths)
+    installed = _first_linux_executable(b.linux_paths)
     if installed:
         return installed
     return next(filter(None, map(shutil.which, b.linux_exec or b.linux_bins)), None)

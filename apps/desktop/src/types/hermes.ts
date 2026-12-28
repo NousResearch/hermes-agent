@@ -1743,6 +1743,14 @@ export interface UpdateReceiptSummary {
   action_id?: string | null
 }
 
+/** The parts of the full update receipt that its summary leaves out. */
+export interface UpdateReceiptDetail {
+  action_id?: string | null
+  /** Recorded when each stage ENDS (skipped ones too). */
+  stages?: { name: string; outcome: string }[]
+  stop_reason?: string | null
+}
+
 export interface ActionStatusResponse {
   exit_code: number | null
   lines: string[]

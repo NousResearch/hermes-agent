@@ -1,16 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ActionStatusResponse, UpdateReceiptSummary } from '@/types/hermes'
+import type { ActionStatusResponse, UpdateReceiptDetail, UpdateReceiptSummary } from '@/types/hermes'
 
-import {
-  decideMachineUpdate,
-  type MachineUpdateRun,
-  type MachineUpdateSeen,
-  pollDelayMs,
-  type UpdateReceiptDetail
-} from './machine-update-rules'
+import { decideMachineUpdate, type MachineUpdateRun, type MachineUpdateSeen, pollDelayMs } from './machine-update-rules'
 
 const run = (overrides: Partial<MachineUpdateRun> = {}): MachineUpdateRun => ({
+  accepted: true,
   actionId: 'a1',
   borrowedReceipt: null,
   connectionId: 'homelab',
@@ -84,14 +79,17 @@ const CASES: Case[] = [
   {
     expected: { step: 3 },
     name: 'a skipped stage counts as ended',
-    seen: answered({}, {
-      action_id: 'a1',
-      stages: [
-        { name: 'plan', outcome: 'success' },
-        { name: 'snapshot', outcome: 'skipped' },
-        { name: 'apply', outcome: 'success' }
-      ]
-    })
+    seen: answered(
+      {},
+      {
+        action_id: 'a1',
+        stages: [
+          { name: 'plan', outcome: 'success' },
+          { name: 'snapshot', outcome: 'skipped' },
+          { name: 'apply', outcome: 'success' }
+        ]
+      }
+    )
   },
   { expected: { step: 4 }, name: 'the dependencies ended', seen: answered({}, stages('plan', 'apply', 'deps')) },
   { expected: { step: 5 }, name: 'the build ended', seen: answered({}, stages('apply', 'deps', 'build')) },
@@ -109,7 +107,11 @@ const CASES: Case[] = [
     name: 'waiting for running work',
     seen: answered({ active_work: [{ kind: 'chat' }, { kind: 'cron' }, { kind: 'chat' }], waiting_for_idle: true })
   },
-  { expected: { phase: 'cancelled' }, name: 'cancelled', seen: answered({ ...stopped, cancelled: true, exit_code: 1 }) },
+  {
+    expected: { phase: 'cancelled' },
+    name: 'cancelled',
+    seen: answered({ ...stopped, cancelled: true, exit_code: 1 })
+  },
   // Our own finished receipt is the proof.
   { expected: { owed: false, phase: 'done' }, name: 'success', seen: answered({ ...stopped, receipt: receipt() }) },
   {
@@ -216,7 +218,13 @@ const CASES: Case[] = [
     seen: SILENT,
     watchedMs: 2_000
   },
-  { expected: { silentMs: 0 }, from: { silentMs: 90_000 }, name: 'back in contact', seen: answered(), watchedMs: 2_000 },
+  {
+    expected: { silentMs: 0 },
+    from: { silentMs: 90_000 },
+    name: 'back in contact',
+    seen: answered(),
+    watchedMs: 2_000
+  },
   {
     expected: { phase: 'unknown', reason: 'timeout' },
     from: { phase: 'updating', silentMs: 899_000 },

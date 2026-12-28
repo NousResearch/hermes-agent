@@ -1,10 +1,7 @@
 import type { ActionStatusResponse } from '@/types/hermes'
 
 /** The completion marker of THIS action, which outlives the dashboard restarting itself. */
-export function completedAfterRestart(
-  status: ActionStatusResponse,
-  actionId: string | undefined
-): boolean {
+export function completedAfterRestart(status: ActionStatusResponse, actionId: string | undefined): boolean {
   return !!actionId && status.lines.some(line => line === `=== hermes-update completed ${actionId} ===`)
 }
 

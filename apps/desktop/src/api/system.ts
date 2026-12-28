@@ -16,7 +16,8 @@ import type {
   PendingMemoryApproveResponse,
   PendingMemoryDiscardResponse,
   PendingMemoryResponse,
-  UpdateActiveWorkResponse
+  UpdateActiveWorkResponse,
+  UpdateReceiptDetail
 } from '@/types/hermes'
 
 import {
@@ -328,6 +329,12 @@ export function getActionStatus(
     ...capabilityScoped(profile),
     path
   })
+}
+
+/** The full receipt of the machine's latest update, for the stages the status route's summary
+ *  leaves out. It may be another run's: match `action_id` before believing it. */
+export function getUpdateReceipt(owner: ResolvedOwner): Promise<{ receipt: UpdateReceiptDetail }> {
+  return hermesApiAs(owner, { path: '/api/hermes/update/receipt' })
 }
 
 /** `owner` = the recording's owner, resolved when the mic opened: the audio is

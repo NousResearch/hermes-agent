@@ -5,7 +5,7 @@
  */
 
 import { completedAfterRestart } from '@/lib/update-proof'
-import type { ActionStatusResponse, UpdateReceiptSummary } from '@/types/hermes'
+import type { ActionStatusResponse, UpdateReceiptDetail, UpdateReceiptSummary } from '@/types/hermes'
 
 export type MachineUpdatePhase =
   | 'cancelled'
@@ -23,6 +23,8 @@ export type MachineUpdateReason = 'exit' | 'not-sent' | 'refused' | 'superseded'
 
 /** One machine's update, as saved: no address, credential, log line or machine-written text. */
 export interface MachineUpdateRun {
+  /** The machine answered the request to start: until then there is nothing to follow. */
+  accepted: boolean
   /** The machine's own id for this run; null on a Hermes that names none. */
   actionId: string | null
   /** `started_at` of another run's receipt this row follows, when that run held the machine first. */
@@ -45,14 +47,6 @@ export interface MachineUpdateRun {
   /** Where the row led when the update started (hashed). */
   targetHash: string
   waitingCount: number
-}
-
-/** The parts of the full update receipt the status route's summary leaves out. */
-export interface UpdateReceiptDetail {
-  action_id?: string | null
-  outcome?: string
-  stages?: { name: string; outcome: string }[]
-  stop_reason?: string | null
 }
 
 export type MachineUpdateSeen =
@@ -98,7 +92,10 @@ export const pollDelayMs = (silentPolls: number): number => POLL_MS[Math.min(sil
 /** The step under way, or null when the machine records no stages. */
 export function stepFromStages(stages: UpdateReceiptDetail['stages']): MachineUpdateStep | null {
   return stages
-    ? stages.reduce<MachineUpdateStep>((step, { name }) => Math.max(step, STEP_AFTER[name] ?? 1) as MachineUpdateStep, 1)
+    ? stages.reduce<MachineUpdateStep>(
+        (step, { name }) => Math.max(step, STEP_AFTER[name] ?? 1) as MachineUpdateStep,
+        1
+      )
     : null
 }
 

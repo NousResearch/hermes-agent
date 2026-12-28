@@ -61,7 +61,11 @@ function readyRemote(row: RosterRow) {
 
 // Reuse the inventory socket. A host-scoped gateway can answer for a sibling
 // by profile; a legacy peer may lack the method or know only its own sessions.
-async function readTurn(route: ProfileRoute, profile: string, chat: CanonicalSession): Promise<RosterRow['remoteTurn']> {
+async function readTurn(
+  route: ProfileRoute,
+  profile: string,
+  chat: CanonicalSession
+): Promise<RosterRow['remoteTurn']> {
   const live = await readRemote<LiveSessions>(route, 'session.active_list', { profile })
   if (!Array.isArray(live?.sessions)) {
     return 'unknown'
@@ -70,7 +74,8 @@ async function readTurn(route: ProfileRoute, profile: string, chat: CanonicalSes
   // active_list reports the logical owner across resets. Older peers can
   // report its current segment instead. Both ids come from profiles.list's
   // receipt-backed lookup; only the segment owns the transcript count.
-  const find = (id?: string) => id ? live.sessions?.find(session => (session?.session_key || session?.id) === id) : undefined
+  const find = (id?: string) =>
+    id ? live.sessions?.find(session => (session?.session_key || session?.id) === id) : undefined
   const owner = find(chat.id)
   const entry = !owner || owner.status === 'idle' ? find(chat.resolved_id) : owner
 

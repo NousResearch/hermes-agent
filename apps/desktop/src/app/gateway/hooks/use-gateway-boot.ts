@@ -126,7 +126,13 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+import {
+  isMainWindow,
+  isPeerInstanceWindow,
+  isRestartedWindow,
+  relayedWindowOwnerRoute,
+  windowProfileOverride
+} from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -495,7 +501,12 @@ export function useGatewayBoot({
 
     const wakeRecovery = createWakeRecovery({
       canProbe: () => !cancelled && bootCompleted && gatewayOpen() && !$gatewaySwitching.get(),
-      canReconnect: source => !cancelled && (source === 'manual' || !gateway.signedOut) && !primaryReauth.getError() && !gatewayOpen() && !$gatewaySwitching.get(),
+      canReconnect: source =>
+        !cancelled &&
+        (source === 'manual' || !gateway.signedOut) &&
+        !primaryReauth.getError() &&
+        !gatewayOpen() &&
+        !$gatewaySwitching.get(),
       getWorkingSessionCount: () => $workingSessionIds.get().length,
       onReprobeForceClose: () => {
         ownCloseReason = 'timeout'
@@ -711,7 +722,8 @@ export function useGatewayBoot({
     function scheduleReconnect(manual?: { profile: string; activationEpoch: number }) {
       if (
         cancelled ||
-        gateway.signedOut || primaryReauth.getError() ||
+        gateway.signedOut ||
+        primaryReauth.getError() ||
         wakeRecovery.isReconnecting() ||
         reconnectTimer !== null ||
         gatewayOpen() ||
@@ -1176,7 +1188,11 @@ export function useGatewayBoot({
     setFocusedRuntimeIdReader(() => $focusedRuntimeId.get())
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({
+          dialTarget: primaryDialTarget,
+          focusedRuntimeId: () => $focusedRuntimeId.get(),
+          workingSessionCount: () => $workingSessionIds.get().length
+        })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1708,7 +1724,10 @@ export function useGatewayBoot({
         }
 
         if (currentProfileSelectionRevision() === selectionRevision) {
-          batch(() => { $activeGatewayProfile.set(primaryProfile); publish(conn) })
+          batch(() => {
+            $activeGatewayProfile.set(primaryProfile)
+            publish(conn)
+          })
         }
 
         recordPrimaryConnection(conn, primaryProfile)
@@ -1874,7 +1893,25 @@ export function useGatewayBoot({
           bootRetryTimer = setTimeout(() => {
             bootRetryTimer = null
             // Never force SSH: that closes a tunnel other windows' terminals run on. The probe retires a dead one.
-            void (!initialDialCompleted && bootConnection?.mode === 'remote' ? withTimeout(revalidateGatewayDescriptor(desktop.revalidateConnection, { connectionId: bootConnection.connectionId ?? activeGatewayConnectionId(), force: bootConnection.remoteKind !== 'ssh', primary: isMainWindow() }), RECONNECT_ATTEMPT_TIMEOUT_MS, 'Timed out revalidating remote gateway') : Promise.resolve()).catch(() => undefined).then(() => { if (!cancelled && failureId === bootAttemptSeq) { void boot() } })
+            void (
+              !initialDialCompleted && bootConnection?.mode === 'remote'
+                ? withTimeout(
+                    revalidateGatewayDescriptor(desktop.revalidateConnection, {
+                      connectionId: bootConnection.connectionId ?? activeGatewayConnectionId(),
+                      force: bootConnection.remoteKind !== 'ssh',
+                      primary: isMainWindow()
+                    }),
+                    RECONNECT_ATTEMPT_TIMEOUT_MS,
+                    'Timed out revalidating remote gateway'
+                  )
+                : Promise.resolve()
+            )
+              .catch(() => undefined)
+              .then(() => {
+                if (!cancelled && failureId === bootAttemptSeq) {
+                  void boot()
+                }
+              })
           }, decision.delayMs)
 
           return

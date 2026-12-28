@@ -11,8 +11,8 @@ import logging
 import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
-from hermes_cli.providers import (custom_provider_aliases, custom_provider_match_rank, custom_provider_slug,
-                                  normalize_provider)
+from hermes_cli.providers import (closest_named_first, custom_provider_aliases, custom_provider_match_rank,
+                                  custom_provider_slug, normalize_provider)
 from agent.custom_entry_pool import (bare_custom_key_owner, bare_custom_withheld, custom_entry_for_endpoint,
                                      entry_declares_credential, entry_scoped_pool)
 from agent.secret_scope import get_secret_str
@@ -189,6 +189,12 @@ def _entry_url(entry: dict[str, Any]) -> str:
     return entry.get("api") or entry.get("url") or entry.get("base_url") or ""
 
 
+def _declares_address(entry: dict[str, Any]) -> bool:
+    """Whether the entry names an endpoint in any accepted field, ``baseUrl`` included."""
+    from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
+    return any(entry.get(field) for field in ENDPOINT_ADDRESS_FIELDS)
+
+
 # ── field lifting shared by ``providers:`` and legacy ``custom_providers:`` entries ────────
 
 
@@ -285,11 +291,10 @@ def selectable_entry_id(display_name: str, provider_key: str, providers: Any) ->
     """The identity that resolves back to this entry: its ``custom:`` slug, or its bare config key when
     another endpoint entry is keyed exactly that slug and so owns the name (#148352)."""
     from hermes_cli.config import is_provider_enabled
-    from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
     slug, key = custom_provider_slug(display_name, provider_key), _normalize_custom_provider_name(provider_key)
     if not key or key == slug or not isinstance(providers, dict):
         return slug
-    taken = any(isinstance(v, dict) and is_provider_enabled(v) and any(v.get(f) for f in ENDPOINT_ADDRESS_FIELDS)
+    taken = any(isinstance(v, dict) and is_provider_enabled(v) and _declares_address(v)
                 for v in builtin_named_entries(slug, providers).values())
     return key if taken else slug
 
@@ -309,6 +314,8 @@ def _match_new_style_provider(
             continue
         base_url = _entry_url(entry)
         if not base_url:
+            if custom_provider_match_rank(requested_norm, ep_name) < 2 and _declares_address(entry):
+                return None  # its own name, its address in a field only the list view reads: that lookup answers
             continue
         # Resolve credentials only after identity and endpoint validation. Merely scanning an
         # unrelated entry must not read its profile-scoped secret.
@@ -332,10 +339,7 @@ def _match_new_style_provider(
 
 def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Optional[tuple[dict[str, Any], dict]]:
     """Scan the legacy ``custom_providers:`` list for ``requested_norm``; ``(result, matched entry)``."""
-    def rank(entry: Any) -> int:
-        fields = entry if isinstance(entry, dict) else {}
-        return custom_provider_match_rank(requested_norm, fields.get("provider_key"), fields.get("name"))
-    for entry in sorted(custom_providers, key=rank):
+    for entry in closest_named_first(requested_norm, custom_providers):
         name, base_url = (entry.get("name"), entry.get("base_url")) if isinstance(entry, dict) else (None, None)
         if not isinstance(name, str) or not isinstance(base_url, str):
             continue

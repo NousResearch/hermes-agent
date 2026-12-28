@@ -582,6 +582,12 @@ def custom_provider_match_rank(requested: str, provider_key: Any, display_name: 
     return 2 if not key else 0 if wanted == key else 1 if wanted == f"custom:{key}" else 2
 
 
+def closest_named_first(requested: str, entries: list) -> list:
+    """*entries* (the ``custom_providers`` view, raw items included) in the order a name lookup tries them."""
+    return sorted(entries, key=lambda e: custom_provider_match_rank(requested, e.get("provider_key"), e.get("name"))
+                  if isinstance(e, dict) else 2)
+
+
 def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str, Any]]]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``custom_providers`` list. A stored bare
     ``"custom"`` (corrupt state from a prior model-switch bug) falls back to the first valid entry
@@ -590,10 +596,9 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     if not requested or not custom_providers or not isinstance(custom_providers, list):
         return None
     first_valid: Optional[ProviderDef] = None
-    matched: list[tuple[int, ProviderDef]] = []
     # If the stored provider is the bare string "custom" (corrupt state from a prior model-switch bug), fall
     # back to the first custom provider entry so existing configs self-heal. (GH #17478)
-    for entry in custom_providers:
+    for entry in closest_named_first(requested, custom_providers):
         if not isinstance(entry, dict):
             continue
         display_name = (entry.get("name") or "").strip()
@@ -606,9 +611,7 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
         if first_valid is None:
             first_valid = pdef
         if requested in custom_provider_aliases(display_name, provider_key):
-            matched.append((custom_provider_match_rank(requested, provider_key, display_name), pdef))
-    if matched:
-        return min(matched, key=lambda m: m[0])[1]
+            return pdef
     if requested == "custom" and first_valid:
         return first_valid
     return None

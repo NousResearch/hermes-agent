@@ -492,13 +492,12 @@ def normalize_extra_headers(extra_headers: Any) -> dict[str, str]:
 
 def _named_route_entry(entries: list[dict[str, Any]], provider_name: Optional[str]) -> Optional[dict[str, Any]]:
     """The entry among *entries* (one URL's) that the route named *provider_name* runs on, else None."""
-    from hermes_cli.providers import custom_provider_aliases, custom_provider_match_rank
+    from hermes_cli.providers import closest_named_first, custom_provider_aliases
     wanted = str(provider_name or "").strip().lower().replace(" ", "-")
     if not wanted:
         return None
-    return min((e for e in entries if wanted in custom_provider_aliases(
-        str(e.get("name") or ""), str(e.get("provider_key") or ""))),
-        key=lambda e: custom_provider_match_rank(wanted, e.get("provider_key"), e.get("name")), default=None)
+    return next((e for e in closest_named_first(wanted, entries) if wanted in custom_provider_aliases(
+        str(e.get("name") or ""), str(e.get("provider_key") or ""))), None)
 
 
 def get_custom_provider_extra_headers(

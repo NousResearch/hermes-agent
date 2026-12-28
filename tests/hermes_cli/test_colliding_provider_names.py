@@ -163,19 +163,28 @@ def test_a_config_key_wins_over_another_entrys_display_name(prefixed_first):
 
 
 @ORDERS
-def test_entries_read_through_the_compatible_list_follow_the_same_order(prefixed_first):
+@pytest.mark.parametrize("fields", [("baseUrl", "baseUrl"), ("api", "baseUrl"), ("baseUrl", "api")])
+def test_entries_read_through_the_compatible_list_follow_the_same_order(fields, prefixed_first):
     """A ``baseUrl`` entry is only visible in the ``custom_providers`` view of the config."""
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.providers import resolve_provider_full
     from hermes_cli.runtime_provider import canonical_custom_identity
 
-    config = _write([("custom:relay", {"baseUrl": A_URL, "api_key": KEYS[A_URL]}),
-                     ("relay", {"baseUrl": B_URL, "api_key": KEYS[B_URL]})], prefixed_first)
+    config = _write([("custom:relay", {fields[0]: A_URL, "api_key": KEYS[A_URL]}),
+                     ("relay", {fields[1]: B_URL, "api_key": KEYS[B_URL]})], prefixed_first)
     for selector, url in (("custom:relay", A_URL), ("relay", B_URL)):
         assert _resolved(selector) == (url, KEYS[url]), selector
         assert _resolved(canonical_custom_identity(config_provider=selector)) == (url, KEYS[url]), selector
         listed = resolve_provider_full(selector, config["providers"], get_compatible_custom_providers(config))
         assert listed is not None and listed.base_url == url, selector
+
+
+def test_a_malformed_legacy_entry_does_not_hide_a_valid_one():
+    from hermes_cli.providers import resolve_custom_provider
+
+    entries = [None, {"name": "relay", "base_url": A_URL}, {"name": True, "base_url": B_URL}]
+    for selector in ("relay", "custom:relay"):
+        assert resolve_custom_provider(selector, entries).base_url == A_URL
 
 
 def test_an_entry_without_a_collision_keeps_its_names_and_pools():

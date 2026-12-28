@@ -2,7 +2,7 @@ name: agent-galaxy
 repo: https://github.com/kurenn/agent-galaxy
 sha: 44b60e0d92720311e1964db8495671ff00bf6c11
 title: Agent Galaxy
-description: "Dashboard-only: an interactive 3D galaxy of your agent — tools, skills, memory, projects and channels as stars, with particles along the paths it actually takes. Read-only over state.db and memory_store.db; loads 3d-force-graph from jsDelivr, SRI-pinned. Disclosure — reads <HERMES_HOME>/state.db and memory_store.db read-only to build the graph, and the dashboard tab loads the 3d-force-graph library from cdn.jsdelivr.net (SRI-pinned); the optional static export also loads React from jsDelivr."
+description: "Dashboard-only: an interactive 3D galaxy of your agent — tools, skills, memory, projects and channels as stars, with particles along the paths it actually takes. Read-only over state.db and memory_store.db; loads 3d-force-graph from jsDelivr, SRI-pinned. Disclosure — reads <HERMES_HOME>/state.db and memory_store.db read-only to build the graph, and the dashboard tab loads the 3d-force-graph library from cdn.jsdelivr.net (SRI-pinned); the optional static export also loads React from jsDelivr. Inspect graph.json before publishing: names, counts and precise activity timestamps remain. Private exports include facts and full paths, also in shared project links."
 maintainer: kurenn
 tier: community
 category: general

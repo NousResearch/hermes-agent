@@ -22,6 +22,19 @@ def test_cli_stops_on_a_removed_cost_flag(monkeypatch, capsys, sub, flag):
     assert "was removed because" in capsys.readouterr().err
 
 
+def test_script_args_with_a_removed_cost_bound_are_refused():
+    from types import SimpleNamespace
+
+    from hermes_cli.session_filters import build_prune_filters
+    from hermes_cli.sessions_cmd import _any_filter_args
+    for name in ("min_cost", "max_cost"):
+        args = SimpleNamespace(**{name: 0.0})
+        assert _any_filter_args(args)
+        with pytest.raises(ValueError, match=f"{name} was removed because"):
+            build_prune_filters(args)
+    assert build_prune_filters(SimpleNamespace(source="cli", max_cost=None))["source"] == "cli"
+
+
 def test_http_prune_refuses_a_removed_cost_field():
     from hermes_cli.web_models import SessionPrune
     app, ran = FastAPI(), []

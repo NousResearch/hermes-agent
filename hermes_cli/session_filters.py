@@ -107,6 +107,9 @@ def build_prune_filters(args: Any) -> dict[str, Any]:
     ``--older-than`` / ``--newer-than`` bound last activity (freshest of ``last_activity_at`` /
     latest message / ``started_at``); ``--before`` / ``--after`` bound session start time.
     """
+    for name in REMOVED_COST_FILTERS:  # a script that builds its own args skips the parser's refusal
+        if getattr(args, name, None) is not None:
+            raise ValueError(removed_cost_filter_error(name))
     bounds: dict[str, Optional[float]] = {
         key: None if (raw := getattr(args, attr, None)) is None else parse_point_in_time(raw, flag)
         for key, attr, flag, _ in _TIME_BOUNDS

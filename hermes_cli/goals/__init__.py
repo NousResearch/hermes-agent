@@ -4,6 +4,7 @@
   ``GoalManager`` (the one object every surface drives, through ``hermes_cli.goal_command``).
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
   finishes its card), judged by ``manager``'s judge.
+- ``rotation``: a judged goal or loop write that raced a rotating compression lands on the continuation.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

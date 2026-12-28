@@ -71,12 +71,15 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() 
 vi.mock('@/store/voice-live', async () => {
   const { atom } = await import('nanostores')
 
+  const $voiceLiveStatus = atom(null)
+
   return {
-    $voiceLiveStatus: atom(null),
+    $voiceLiveStatus,
     engineStatusFor: () => null,
     liveEngineToStart: () => null,
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
-    selectedVoiceChatMode: vi.fn(() => 'chained')
+    selectedVoiceChatMode: vi.fn(() => 'chained'),
+    voiceLiveStatusFor: () => $voiceLiveStatus.get()
   }
 })
 vi.mock('@/store/voice-prefs', async () => {

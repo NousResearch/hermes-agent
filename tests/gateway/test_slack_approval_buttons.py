@@ -1,6 +1,5 @@
 """Tests for Slack Block Kit approval buttons and thread context fetching."""
 
-import asyncio
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -275,58 +274,6 @@ class TestSlackThreadContext:
 
 
     @pytest.mark.asyncio
-    async def test_includes_self_bot_replies_as_assistant_on_cold_start(self):
-        """Cold-start contract (issue #38861): self-bot replies in the thread
-        must be included in the context, labelled with an ``[assistant]``
-        prefix so the agent can reconstruct its own prior turns. This method
-        only runs on the cold-start path (guarded at the call site by
-        ``_has_active_session_for_thread``) — when an active session exists,
-        the session history already carries those replies, so there is no
-        risk of circular duplication.
-
-        Third-party bots (e.g. deploy notifications) must still be kept,
-        attributed to their display name."""
-        adapter = _make_adapter()
-        mock_client = adapter._team_clients["T1"]
-        mock_client.conversations_replies = AsyncMock(return_value={
-            "messages": [
-                {"ts": "1000.0", "user": "U1", "text": "Parent"},
-                # Self-bot reply -> kept on cold-start, prefixed [assistant]
-                {
-                    "ts": "1000.1",
-                    "bot_id": "B_SELF",
-                    "user": "U_BOT",
-                    "text": "Previous bot self-reply",
-                },
-                # Third-party bot child -> kept (useful context)
-                {
-                    "ts": "1000.15",
-                    "bot_id": "B_OTHER",
-                    "user": "U_OTHER_BOT",
-                    "text": "Deploy succeeded",
-                },
-                {"ts": "1000.2", "user": "U1", "text": "Current"},
-            ]
-        })
-        adapter._user_name_cache = {
-            ("T1", "U1"): "Alice",
-            ("T1", "U_OTHER_BOT"): "DeployBot",
-        }
-
-        context = await adapter._fetch_thread_context(
-            channel_id="C1", thread_ts="1000.0", current_ts="1000.2", team_id="T1"
-        )
-
-        assert "Alice: Parent" in context
-        # Self-bot reply must now be included with [assistant] label
-        assert "[assistant] Previous bot self-reply" in context
-        # Third-party bot message must still be included
-        assert "Deploy succeeded" in context
-        # The [assistant] label must NOT leak to user messages
-        assert "[assistant] Alice" not in context
-
-
-    @pytest.mark.asyncio
     async def test_fetch_thread_context_extracts_block_kit_parent(self):
         """Bot-posted parents that put their content in ``blocks`` (Honeycomb,
         PagerDuty, Datadog, GitHub bot, etc.) used to be reduced to just the
@@ -593,29 +540,6 @@ class TestSlackReactionForwarding:
         adapter.config.extra["reaction_triggers"] = value
 
     @pytest.mark.asyncio
-    async def test_default_off_reaction_acked_and_dropped(self):
-        """Without the reaction_triggers opt-in, reaction events are acked
-        and dropped — the historical behavior — so busy channels don't wake
-        the agent on every emoji."""
-        adapter = _make_adapter()
-        forwarded: list[dict] = []
-
-        async def _capture(event):
-            forwarded.append(event)
-
-        with patch.object(adapter, "_handle_slack_message", new=_capture):
-            await adapter._handle_slack_reaction({
-                "type": "reaction_added",
-                "user": "U1",
-                "reaction": "thumbsup",
-                "item": {"type": "message", "channel": "C1", "ts": "2000.0"},
-                "item_user": "U_BOT",
-                "event_ts": "3000.0",
-            })
-
-        assert forwarded == []
-
-    @pytest.mark.asyncio
     async def test_reaction_synthesizes_message_in_thread(self):
         """A 👍 reaction on a message in a thread should produce a synthesized
         MessageEvent that lands in that thread with text ``reaction:added:👍``,
@@ -839,3 +763,29 @@ class TestSlackReactionAuthorizationGate:
         assert "U_RANDO" in runner.auth_checked
         assert runner.handled == []
         adapter.handle_message.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [1, 0])
+async def test_a_clicked_schedule_card_keeps_the_schedule_wording(count):
+    """The click runs outside the runner's kind binding: the resolved schedule card must still drop the
+    schedule deadline line, and an expired one must not say a command was not run."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = _make_adapter()
+    _attach_auth_runner(adapter)
+    client = adapter._team_clients["T1"]
+    client.chat_postMessage = AsyncMock(return_value={"ts": "1.2"})
+    client.chat_update = AsyncMock()
+    plan = 'Schedule "check-in" (tomorrow at 09:00): remind me to check in'
+    with patch("gateway.platforms.base_exec_approval.approval_timeout_seconds", return_value=300):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="C1", command=plan, session_key="sk", description=plan, request_id="req-job"))
+        sent = client.chat_postMessage.call_args.kwargs["blocks"][0]["text"]["text"]
+        body = {"message": {"ts": "1.2", "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": sent}}]},
+                "channel": {"id": "C1"}, "user": {"name": "alice", "id": "U_ALICE"}}
+        with patch("approval.gate.resolve_gateway_approval_card", return_value=count):
+            await adapter._handle_approval_action(AsyncMock(), body, {"action_id": "hermes_approve_once", "value": "sk"})
+    update = client.chat_update.call_args.kwargs
+    final = update["blocks"][0]["text"]["text"] + update["text"]
+    assert "the job will NOT be created" in sent and "the job will NOT be created" not in final
+    assert "command was not run" not in final

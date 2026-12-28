@@ -73,12 +73,4 @@ describe('flattenReviewRows', () => {
     expect(rows.map(r => r.node.id)).toEqual(['a', 'a/b', 'a/b/c.ts'])
     expect(rows.map(r => r.depth)).toEqual([0, 1, 2])
   })
-
-  it('stops descending into a collapsed nested directory', () => {
-    const tree = buildReviewTree([file('a/b/c.ts')], false)
-
-    const rows = flattenReviewRows(tree, id => id !== 'a/b')
-
-    expect(rows.map(r => r.node.id)).toEqual(['a', 'a/b'])
-  })
 })

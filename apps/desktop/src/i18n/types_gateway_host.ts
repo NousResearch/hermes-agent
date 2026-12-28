@@ -7,6 +7,9 @@ export interface GatewayHostTranslations {
   unavailableDesc: string
   webappHostTitle: string
   webappHostDesc: string
+  /** Switches the remote form between the two ways in, when the gateway takes both. */
+  useTokenInstead: string
+  signInInstead: string
   /** Finishing a saved gateway's sign-in from the address a browser on another machine landed on. */
   webappOauthPaste: { title: string; description: string; placeholder: string; finish: string; failed: string }
   webAccess: WebAccessTranslations
@@ -25,6 +28,8 @@ export interface UserDeviceSettingsTranslations {
   noGitBash: string
   computerUseOn: string
   computerUseOff: string
+  /** Under the switch while the user has not answered for this agent (it reads Off until then). */
+  notAsked: string
   failed: string
 }
 

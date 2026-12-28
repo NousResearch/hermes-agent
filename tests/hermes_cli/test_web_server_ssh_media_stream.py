@@ -33,6 +33,9 @@ class FakeSshWorkspace:
     def normalize(self, path):
         return path
 
+    def resolve_write_target(self, path):
+        return path
+
     def write_text(self, path, text, max_bytes=None):
         self.writes.append((path, text))
         return path, len(text.encode("utf-8"))

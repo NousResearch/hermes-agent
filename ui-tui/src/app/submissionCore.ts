@@ -15,6 +15,7 @@ import { retireCanonicalControls } from './slash/canonicalSessionControls.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { getUiState, patchUiState } from './uiStore.js'
+import { describeRpcError } from './userMessages.js'
 
 const SESSION_BUSY_RE = /session busy|waiting for model response/i
 
@@ -281,7 +282,7 @@ function refreshExecutionStatus({ deps, focused, owner, sid }: AdmissionContext)
     })
     .catch((error: Error) => {
       if (focused()) {
-        deps.sys(t('canonical.submit.executionUnconfirmed', error.message))
+        deps.sys(t('canonical.submit.executionUnconfirmed', describeRpcError(error)))
       }
     })
 }
@@ -337,7 +338,7 @@ async function submitLegacy(
     item.settle?.(false)
 
     if (focused()) {
-      deps.sys(t('canonical.submit.legacyUnconfirmedWith', error instanceof Error ? error.message : String(error)))
+      deps.sys(t('canonical.submit.legacyUnconfirmedWith', describeRpcError(error)))
       patchUiState({ status: t('canonical.submit.statusDeliveryUnconfirmed') })
     }
   }
@@ -499,7 +500,7 @@ export function submitPrompt(
           item.settle?.(false)
 
           if (focused()) {
-            deps.sys(t('canonical.submit.inputRetained', e.message))
+            deps.sys(t('canonical.submit.inputRetained', describeRpcError(e)))
             patchUiState({ status: t('canonical.submit.statusAdmissionUnconfirmed') })
           }
 
@@ -526,7 +527,7 @@ export function submitPrompt(
           return
         }
 
-        deps.sys(`error: ${e.message}`)
+        deps.sys(`error: ${describeRpcError(e)}`)
         patchUiState({ busy: false, status: 'ready' })
       })
   }
@@ -562,7 +563,7 @@ export function submitPrompt(
           opts.queueItem?.settle?.(false)
 
           if (focused()) {
-            deps.sys(t('canonical.submit.imageNotSubmitted', error.message))
+            deps.sys(t('canonical.submit.imageNotSubmitted', describeRpcError(error)))
 
             if (ownsTurn()) {
               patchUiState({ busy: false, status: t('canonical.submit.statusImageNotSubmitted') })

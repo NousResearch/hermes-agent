@@ -38,6 +38,9 @@ import threading
 import time
 from typing import Any, Callable
 
+from hermes_constants import hermes_home_key
+from home_retirement import on_retire
+
 logger = logging.getLogger(__name__)
 
 # Agent attributes ``wire`` installs for one local-viewer turn (restored by ``local_viewer_events``).
@@ -84,6 +87,16 @@ _tour_bridge: dict[str, str] = {}
 _process_routes: dict[str, tuple] = {}
 # turn key (the turn's task id, ``ctx.session_id``) -> (authority, canonical session id, route session key, publish)
 _workspace_routes: dict[str, tuple] = {}
+
+
+@on_retire
+def _forget_process_routes(home_key: str) -> None:
+    """A route holds its chat's whole session owner: a removed profile's go with it."""
+    with _lock:
+        for key in [k for k, (owner, _sid) in _process_routes.items() if hermes_home_key(owner.profile_id) == home_key]:
+            del _process_routes[key]
+
+
 _emitter_installed = False
 _process_sinks_installed = False
 
@@ -146,7 +159,6 @@ def _install_connection_hook() -> None:
         return
 
     def on_change(operation, change, snapshot):
-        from hermes_constants import hermes_home_key
         with _lock:
             route = _process_routes.get(operation.session_key)
         live = route[0].sessions.get(route[1]) if route is not None else None

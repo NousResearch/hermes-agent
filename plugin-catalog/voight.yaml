@@ -1,0 +1,18 @@
+name: voight
+title: Voight
+repo: https://github.com/Voightxyz/hermes-provider-voight
+sha: 6a622b8cc35850089f54d6921c3e13517fe923b4
+version: "1.0.0"
+description: "Voight as a Hermes model provider (`--provider voight` or Voight in `hermes model`): Qwen, GLM and Gemini with one API key and one balance, on an OpenAI-compatible API at https://gateway.voight.xyz/v1. The /model picker reads the live public model list and leaves out models under Hermes's 64K context minimum. Disclosure — Hermes sends prompts, conversation history, tool definitions and tool results to https://gateway.voight.xyz/v1 (or the VOIGHT_BASE_URL you set) with your VOIGHT_API_KEY, and Voight passes each request to the provider serving the chosen model, which can be an independent third party. Voight says it keeps the numbers of each call (model, tokens, cost, timing) and not the content of prompts or answers. The plugin's only network call of its own reads the public model list without the key. Usage is billed per token from your Voight balance. No telemetry and no self-updates."
+maintainer: Voight
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://docs.voight.xyz/gateway/introduction
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - VOIGHT_API_KEY

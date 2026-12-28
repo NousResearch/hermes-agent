@@ -114,6 +114,25 @@ afterEach(() => {
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
+it('logs the dial scope and profile as data and rethrows the original error', async () => {
+  const error = new Error('Dial failed')
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+  installDesktop({ getConnectionFor: vi.fn().mockResolvedValue(descriptorFor('cloud', 'bot-%s')) })
+  gatewayMocks.connect.mockRejectedValueOnce(error)
+
+  try {
+    await expect(requestGatewayForAgent('cloud', 'bot-%s', 'session.list')).rejects.toBe(error)
+    expect(log).toHaveBeenCalledWith(
+      '[gateway] dial failed for',
+      'scope="conn:cloud::bot-%s"',
+      'profile="bot-%s":',
+      error
+    )
+  } finally {
+    log.mockRestore()
+  }
+})
+
 describe('a redial of the active route', () => {
   it('is not cancelled by a prune that runs while it is dialing', async () => {
     // Editing the connection you are viewing defers the redial until its lease drops, then

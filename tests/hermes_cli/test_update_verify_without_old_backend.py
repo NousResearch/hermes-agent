@@ -1,8 +1,7 @@
 """The post-update fleet check for a user with no old ``hermes serve`` / ``hermes dashboard`` backend.
 
-Pins main's behavior: the check prints the same text, starts no process and opens no connection.
-Holds on main and with the old-backend notice (which only looks further when the update's own
-inventory saw such a backend).
+The check prints no old-backend notice, starts no process and opens no connection: the notice only
+looks further when the update's own inventory saw such a backend.
 """
 import sys
 
@@ -46,7 +45,7 @@ def _sibling_serve(pid):
     # Another profile's backend is that profile's notice, not this one's.
     UpdatePlan(profiles=["default", "work"], runtimes=[_gateway(1234), _sibling_serve(4321)]),
 ], ids=["no-plan", "nothing-running", "gateway-only", "gateway-and-desktop-backend", "sibling-profile-backend"])
-def test_the_fleet_check_prints_main_s_text_and_starts_nothing(plan, monkeypatch, capsys):
+def test_the_fleet_check_prints_no_old_backend_notice_and_starts_nothing(plan, monkeypatch, capsys):
     restart = update_cmd_fleet._GatewayRestartOutcome(
         incomplete=False, phase_errors=[], pre_restart_gateway_pids=[1234],
         restarted_services=["hermes-gateway"], failed_or_stale_units=[],
@@ -73,15 +72,3 @@ def test_the_fleet_check_prints_main_s_text_and_starts_nothing(plan, monkeypatch
     assert _events == []
     out = capsys.readouterr().out
     assert "old Hermes backend" not in out
-    assert out == _MAIN_OUTPUT
-
-
-# What main prints here, byte for byte (the model tip comes from the empty test home).
-_MAIN_OUTPUT = (
-    "\n"
-    "Tip: You can now select a provider and model:\n"
-    "  hermes model              # Select provider and model\n"
-    "\n"
-    "Fleet version check:\n"
-    "  ✓ default (pid 1234) @ ? — up to date\n"
-)

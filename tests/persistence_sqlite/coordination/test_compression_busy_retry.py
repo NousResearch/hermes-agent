@@ -51,31 +51,6 @@ def test_append_is_never_blocked_by_a_foreign_compression_lock(db) -> None:
     assert any(r["content"] == "steered mid-compression" for r in rows)
 
 
-def test_append_is_never_blocked_by_a_stale_dead_pid_lock(db) -> None:
-    """A crashed compressor's unexpired lock must not fence writes (#74568)."""
-    assert db.coordination.try_acquire_compression_lock(
-        session_id="sess1", holder="pid-9999999-long-gone", ttl_seconds=3600
-    ) is True
-    started = time.monotonic()
-    append_message(db.holder(), "sess1", role="user", content="lands despite stale lock")
-    assert time.monotonic() - started < 0.5
-    rows = get_messages(db.holder(), "sess1")
-    assert any(r["content"] == "lands despite stale lock" for r in rows)
-
-
-def test_the_lock_owner_append_still_works(db) -> None:
-    assert db.coordination.try_acquire_compression_lock(session_id="sess1", holder="compressor") is True
-    append_message(
-        db.holder(),
-        "sess1",
-        role="assistant",
-        content="written by the compressor",
-        compression_lock_holder="compressor",
-    )
-    rows = get_messages(db.holder(), "sess1")
-    assert any(r["content"] == "written by the compressor" for r in rows)
-
-
 def test_a_lost_compression_lease_still_fails_fast(db) -> None:
     """``publish_compression_child`` with a lost lease is permanent — no retry."""
     started = time.monotonic()

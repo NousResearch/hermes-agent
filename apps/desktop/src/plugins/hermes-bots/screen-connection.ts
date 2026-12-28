@@ -15,6 +15,7 @@ import type { DisplayLease, DisplayStatus, PluginProfileRoute, RpcEvent } from '
 
 import { retainRouteSocket } from './route-lease'
 import { resolveBotConnectionRoute } from './routing'
+import { sha256Hex } from './sha256-hex'
 import type { RosterRow } from './types'
 
 // Wire shapes come from the generated contract (Python is the source: `tui_gateway/contracts/display.py`).
@@ -34,12 +35,8 @@ export interface ScreenViewer {
 const VIEWER_HASH_HEX = 12
 
 /** `viewer_hash` as the lease broadcasts it: first 12 hex of sha256(viewer_id). */
-export async function viewerHash(viewerId: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(viewerId))
-
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'))
-    .join('')
-    .slice(0, VIEWER_HASH_HEX)
+export function viewerHash(viewerId: string): Promise<string> {
+  return sha256Hex(viewerId, VIEWER_HASH_HEX)
 }
 
 /** Does `viewer` (this window's attach) hold `lease`? The gateway names the holder by hash only

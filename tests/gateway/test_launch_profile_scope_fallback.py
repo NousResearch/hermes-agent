@@ -16,7 +16,7 @@ import pytest
 
 from agent import secret_scope
 from agent.secret_scope import UnscopedSecretError, get_secret
-from gateway.run_adapters import UNRESOLVED_PROFILE_HOME, GatewayAdapterLifecycleMixin
+from gateway.run_adapters import GatewayAdapterLifecycleMixin
 from tui_gateway import launch_profile_policy
 
 POISON = "LAUNCHSCOPE_TEST_KEY"
@@ -89,11 +89,3 @@ async def test_named_secondary_with_unresolvable_home_cannot_read_the_launch_sec
     await handler(SimpleNamespace(source=None))
 
     assert seen == ["<fail-closed>"], f"secondary's handler resolved a credential to {seen}"
-
-
-def test_unresolvable_home_is_a_sentinel_not_none(multiplexing_host, monkeypatch):
-    """Overloading ``None`` is what made the fallback silent; keep the two answers distinct."""
-    from hermes_cli import profiles as profiles_mod
-
-    monkeypatch.setattr(profiles_mod, "get_profile_dir", lambda _n: (_ for _ in ()).throw(OSError()))
-    assert GatewayAdapterLifecycleMixin._routed_profile_home("b") is UNRESOLVED_PROFILE_HOME

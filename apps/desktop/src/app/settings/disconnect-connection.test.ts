@@ -113,6 +113,20 @@ describe('disconnectSavedConnection', () => {
     expect($newChatConnectionId.get()).toBeNull()
   })
 
+  it('never opens This device on Light, which has none', async () => {
+    const registry = { connections: [{ id: 'local', kind: 'local', label: 'This device' }], primary: 'local', version: 2 }
+    const remove = vi.fn().mockResolvedValue({ ok: true, registry })
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { connections: { remove }, remoteOnlyBackend: true }
+    })
+
+    await disconnectSavedConnection('conn-a', { activeConnectionId: 'conn-a' })
+
+    expect(setConnectionsRegistry).toHaveBeenCalledExactlyOnceWith(registry)
+    expect(selectConnection).not.toHaveBeenCalled()
+  })
+
   it("removing a machine ends its terminals' shells there before its credential goes", async () => {
     const order: string[] = []
     remoteCloseSaved.mockImplementation(async (id: string) => (order.push(`close ${id}`), true))

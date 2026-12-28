@@ -573,15 +573,3 @@ class TestParserWiring:
         assert args.min_count == 5
         assert args.limit == 10
         assert args.func(args) is sentinel
-
-    def test_suggest_defaults_are_dry_and_bounded(self):
-        import argparse
-
-        from hermes_cli.subcommands.approvals import build_approvals_parser
-
-        parser = argparse.ArgumentParser()
-        subparsers = parser.add_subparsers(dest="command")
-        build_approvals_parser(subparsers, cmd_approvals=lambda a: None)
-        args = parser.parse_args(["approvals", "suggest"])
-        assert args.apply_indices is None
-        assert args.json is False

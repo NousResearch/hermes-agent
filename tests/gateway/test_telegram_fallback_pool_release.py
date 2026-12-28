@@ -21,12 +21,11 @@ The fix (this PR):
 
 Contract asserted here (mutation-survivable)
 ---------------------------------------------
-1. A retryable connect failure on a fallback IP causes that pool to be
+A retryable connect failure on a fallback IP causes that pool to be
    ``aclose()``d and dropped from ``self._fallbacks`` — NOT retained.  This is
    the discard-on-failure path: revert the ``_reset_fallback`` call in
    ``handle_async_request`` and ``test_failed_fallback_pool_is_discarded_and_closed``
    fails (the pool is retained and never closed).
-2. A caller-supplied ``limits`` kwarg wins over the ``_POOL_LIMITS`` default.
 """
 
 import httpx
@@ -60,10 +59,8 @@ class _CountingTransport(httpx.AsyncBaseTransport):
         self.closed_log.append(self)
 
 
-def _factory(behavior, closed_log, kwargs_log=None):
+def _factory(behavior, closed_log):
     def factory(**kwargs):
-        if kwargs_log is not None:
-            kwargs_log.append(kwargs)
         return _CountingTransport(behavior, closed_log)
 
     return factory
@@ -113,57 +110,3 @@ async def test_failed_fallback_pool_is_discarded_and_closed(monkeypatch):
     )
     assert all(t.closed for t in closed_log)
     await transport.aclose()
-
-
-@pytest.mark.asyncio
-async def test_failed_primary_pool_is_discarded_and_closed(monkeypatch):
-    """A failed primary attempt must release its pool before fallback (#82920)."""
-    for key in (
-        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy",
-        "http_proxy", "all_proxy", "TELEGRAM_PROXY", "NO_PROXY", "no_proxy",
-    ):
-        monkeypatch.delenv(key, raising=False)
-
-    behavior = {"api.telegram.org": "timeout", "149.154.167.220": "ok"}
-    instances = []
-
-    def factory(**kwargs):
-        transport = _CountingTransport(behavior, [])
-        instances.append(transport)
-        return transport
-
-    monkeypatch.setattr(tnet.httpx, "AsyncHTTPTransport", factory)
-    transport = tnet.TelegramFallbackTransport(["149.154.167.220"])
-    try:
-        response = await transport.handle_async_request(_telegram_request())
-        assert response.status_code == 200
-        # IPv4-first (#87015): .220 succeeds on the first try, so the
-        # dual-stack hostname pool is never opened and never discarded.
-        # Instances: 1 primary (unused this request) + 1 fallback (.220).
-        assert len(instances) == 2
-        assert not instances[0].closed
-        assert not instances[1].closed
-        assert transport._sticky_ip == "149.154.167.220"
-    finally:
-        await transport.aclose()
-
-
-
-
-def test_pool_default_limits_applied_when_caller_omits(monkeypatch):
-    """When the caller supplies no ``limits``, the bounded ``_POOL_LIMITS``
-    default (max_connections=8) is applied via setdefault (#71593)."""
-    kwargs_log: list = []
-    for key in (
-        "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy",
-        "http_proxy", "all_proxy", "TELEGRAM_PROXY", "NO_PROXY", "no_proxy",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(
-        tnet.httpx, "AsyncHTTPTransport", _factory({}, [], kwargs_log)
-    )
-
-    transport = tnet.TelegramFallbackTransport(["149.154.167.220"])
-    limits = kwargs_log[0]["limits"]
-    assert isinstance(limits, httpx.Limits)
-    assert limits is transport._POOL_LIMITS

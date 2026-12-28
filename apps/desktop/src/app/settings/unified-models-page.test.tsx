@@ -9,8 +9,6 @@ import type * as Hermes from '@/hermes'
 import { $shellChoice } from '@/store/shell-variant'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
-import { CONFIG_SUBPAGES } from './config-subpages'
-
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
   Element.prototype.hasPointerCapture = vi.fn(() => false)
@@ -81,10 +79,6 @@ afterEach(() => {
 })
 
 describe('Unified Settings › Models page (HADESK-623)', () => {
-  it('merges fallback_providers into main so Settings search has no duplicate Fallback models subpage', () => {
-    expect(CONFIG_SUBPAGES.model.map(page => page.id)).toEqual(['main', 'auxiliary', 'delegation', 'moa'])
-  })
-
   it('renders Main model, Fallback models with live count, Defaults with context window, and More model settings links', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 

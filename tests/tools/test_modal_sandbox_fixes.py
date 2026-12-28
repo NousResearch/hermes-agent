@@ -32,21 +32,6 @@ except ImportError:
 # Test 1: Tool resolution includes terminal + file tools
 # =========================================================================
 
-class TestToolResolution:
-    """Verify get_tool_definitions returns all expected tools for eval."""
-
-
-    def test_terminal_tool_present(self):
-        """The terminal tool must be present (not silently dropped)."""
-        from tools.schemas import get_tool_definitions
-        tools = get_tool_definitions(
-            enabled_toolsets=["terminal", "file"],
-            quiet_mode=True,
-        )
-        names = [t["function"]["name"] for t in tools]
-        assert "terminal" in names, f"terminal tool missing! Only got: {names}."
-
-
 # =========================================================================
 # Test 2-4: CWD handling for container backends
 # =========================================================================

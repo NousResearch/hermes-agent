@@ -1,7 +1,8 @@
+import { USER_STOP } from '@/api/pending-stops'
 import type { ClientSessionState } from '@/app/types'
 import { clearClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
-import { isQueueParked, ownerHoldsQueueOf } from '@/store/composer-queue'
+import { ownerHoldsQueueOf } from '@/store/composer-queue'
 import { clearAllPrompts } from '@/store/prompts'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
@@ -162,12 +163,38 @@ export function clearStoppedTurnPanels(sessionId: string): void {
  * `session.interrupt` params for a Stop. A Stop / Esc halt parks the session's queue first (send-now
  * unparks it, since that interrupt exists to reach the queue); an owner that holds its own queue is
  * asked to (`hold_queue`) so it does not run the next queued message the panel shows paused.
+ * `USER_STOP` lets the gateway client fence it to the run that was clicked (api/pending-stops.ts).
+ * An `advance` interrupt (Send now) is not a person's Stop: it is never held, bound or replayed.
  */
-export function stopInterruptParams(liveId: string, queueKeys: (null | string | undefined)[]): Record<string, unknown> {
+export function stopInterruptParams(
+  liveId: string,
+  queueKeys: (null | string | undefined)[],
+  intent?: 'advance' | 'slash'
+): Record<string, unknown> {
+  if (intent === 'advance') {
+    return { session_id: liveId }
+  }
+
   // The composer parks a queue under its lineage root: after compression the selected id is the tip.
   const sessions = $sessions.get()
   const keys = queueKeys.flatMap(key => [key, resolveComposerSessionKey(key, sessions)])
-  const hold = keys.some(key => isQueueParked(key) && ownerHoldsQueueOf(key))
+  // An explicit false still identifies a person's Stop to an owner that supports holds. Older
+  // owners reject the field. /stop neither parks the queue nor replays its process cleanup.
+  // A transferred card disappears before the agent reads it. Only the owner knows what is left.
+  const capable = keys.some(ownerHoldsQueueOf)
+  const params = {
+    session_id: liveId,
+    ...(capable ? { hold_queue: intent !== 'slash' } : {})
+  }
 
-  return hold ? { session_id: liveId, hold_queue: true } : { session_id: liveId }
+  return intent === 'slash' ? params : { ...params, [USER_STOP]: true }
+}
+
+/**
+ * A Stop the owner served but whose queue hold it could not store (`session.interrupt` answered
+ * `hold_stored: false`): the turn stopped and this owner keeps the queue paused, but an owner restart
+ * would run the queued messages. Not a failed Stop: the busy state stays cleared.
+ */
+export function stopHoldNotStored(reply: unknown): boolean {
+  return (reply as null | { hold_stored?: unknown })?.hold_stored === false
 }

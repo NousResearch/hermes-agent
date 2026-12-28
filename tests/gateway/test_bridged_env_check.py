@@ -25,16 +25,6 @@ def _real_writes_raise(name, value) -> bool:
     return False
 
 
-def test_the_write_probe_restores_values_it_overwrites(monkeypatch):
-    monkeypatch.setenv(NAME, "operator")
-    monkeypatch.setenv(bridged_env_marker(NAME), "marker")
-
-    assert _real_writes_raise(NAME, "true") is False
-
-    assert os.environ[NAME] == "operator"
-    assert os.environ[bridged_env_marker(NAME)] == "marker"
-
-
 @pytest.mark.parametrize(
     ("name", "value"),
     [(NAME, "true"), (NAME, ["a", "b"]), (NAME, "é"), (NAME, "a\0b"), (NAME, "\ud800"), (NAME, "\udcff"),

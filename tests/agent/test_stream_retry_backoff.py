@@ -45,7 +45,7 @@ def test_transient_drops_retry_with_capped_exponential_backoff():
     req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
     errors = [anthropic.APIConnectionError(request=req), httpx.ConnectError("reset"),
               httpx.ReadError("reset"), httpx.RemoteProtocolError("closed")]
-    with patch.object(cch, "_wait_stream_retry_backoff", lambda agent, delay: waits.append(delay) or True):
+    with patch.object(cch, "_wait_stream_retry_backoff", lambda agent, delay, **kw: waits.append(delay) or True):
         for attempt, err in enumerate(errors):
             assert call._handle_stream_error(err, attempt, max_retries=10) is True
     assert waits == [1.0, 2.0, 4.0, 4.0]
@@ -54,10 +54,14 @@ def test_transient_drops_retry_with_capped_exponential_backoff():
 
 
 @pytest.mark.real_retry_backoff
-def test_backoff_wait_returns_immediately_on_interrupt():
+@pytest.mark.parametrize("stop", ["interrupt", "request_cancelled"])
+def test_backoff_wait_returns_immediately_on_interrupt(stop):
+    """/stop and a cancelled request (a failed monitor aborts it) both end the backoff."""
     agent = _agent()
     call = _bare_call(agent)
-    threading.Timer(0.2, lambda: setattr(agent, "_interrupt_requested", True)).start()
+    fire = ((lambda: setattr(agent, "_interrupt_requested", True)) if stop == "interrupt"
+            else (lambda: call._request_cancelled.__setitem__("value", True)))
+    threading.Timer(0.2, fire).start()
     start = time.monotonic()
     call._retry_after_drop(httpx.ConnectError("x"), 5, 10, mid_tool_call=False, reason="t")
     assert time.monotonic() - start < 1.0

@@ -9,6 +9,12 @@ interface SocketReport {
   state: ConnectionSocketState
 }
 
+/** Connection ids are label slugs (`constructor`, `tostring`), so the record has no prototype:
+ *  every id reads and writes its own entry. */
+function socketRecord(): Record<string, ConnectionSocketState> {
+  return Object.create(null) as Record<string, ConnectionSocketState>
+}
+
 /**
  * Per saved connection, the live state of the pooled (secondary) sockets this window holds to it,
  * as the sockets themselves report it: open while any of them is open, connecting while one dials,
@@ -20,7 +26,7 @@ interface SocketReport {
  * answers again (`noteRosterAnswered`), so pruning an idle socket to a stopped gateway does not
  * hand the machine back to the roster's older "reachable".
  */
-export const $connectionSockets = atom<Readonly<Record<string, ConnectionSocketState>>>({})
+export const $connectionSockets = atom<Readonly<Record<string, ConnectionSocketState>>>(socketRecord())
 
 // Keyed by the socket's own gateway object, never its scope: a redial replaces a scope's entry, and
 // tearing the old one down must not erase the new one's report.
@@ -38,9 +44,11 @@ const RANK: Record<ConnectionSocketState, number> = { closed: 0, connecting: 1, 
 
 function publish(): void {
   // `settled` only ever holds connections with no live socket (a report clears it).
-  const next: Record<string, ConnectionSocketState> = Object.fromEntries(
-    [...settled].map(([connectionId, { state }]) => [connectionId, state])
-  )
+  const next = socketRecord()
+
+  for (const [connectionId, { state }] of settled) {
+    next[connectionId] = state
+  }
 
   for (const { connectionId, state } of live.values()) {
     const seen = next[connectionId]
@@ -119,5 +127,5 @@ export function noteRosterAnswered(
 export function _resetConnectionSocketsForTests(): void {
   live.clear()
   settled.clear()
-  $connectionSockets.set({})
+  $connectionSockets.set(socketRecord())
 }

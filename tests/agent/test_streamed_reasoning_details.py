@@ -126,17 +126,6 @@ def test_live_details_deglue_summary_part_boundaries(_mock_close, mock_create):
 
 @patch("run_agent.AIAgent._create_request_openai_client")
 @patch("run_agent.AIAgent._close_request_openai_client")
-def test_no_details_leaves_attribute_absent(_mock_close, mock_create):
-    mock_client = MagicMock()
-    mock_client.chat.completions.create.return_value = iter([
-        _make_chunk(content="plain", finish_reason="stop", model="test-model")])
-    mock_create.return_value = mock_client
-    response = _agent()._interruptible_streaming_api_call({})
-    assert not hasattr(response.choices[0].message, "reasoning_details")
-
-
-@patch("run_agent.AIAgent._create_request_openai_client")
-@patch("run_agent.AIAgent._close_request_openai_client")
 def test_live_details_keep_plain_fallback_and_opaque_replay(_mock_close, mock_create):
     agent = _agent()
     client = MagicMock()

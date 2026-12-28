@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
+from hermes_cli.config_read_errors import EmptyConfigRead
 
 if TYPE_CHECKING:
     from hermes_cli.home_layout import HomeLayout
@@ -223,6 +224,32 @@ def check_key_write_locks(
                     f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config "
                     "and cannot be changed from this agent.",
                 )
+
+
+_CONFIG_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+_NO_CONFIG_SIG = (0, 0, 0, 0, "") * 2
+
+
+def private_default_read(hit: Any, cache_sig: Any) -> bool:
+    """Readonly callers share a cached result, except defaults built with no file at all: rebuilt per
+    call before they were cached (#133709), so they keep handing out private copies."""
+    return cache_sig == _NO_CONFIG_SIG and type(hit) is EmptyConfigRead
+
+
+def copy_config(value: Any) -> Any:
+    """``copy.deepcopy`` for a loaded config, ~3x faster: a parsed config is plain dicts, lists and scalars, so
+    it needs no memo table. One new chat reads the config ~60 times. The ``EmptyConfigRead`` marker keeps its
+    type and ``_empty`` flag; anything else (``FailedConfigRead``, YAML dates) still goes through ``deepcopy``."""
+    kind = type(value)
+    if kind is dict:
+        return {k: v if type(v) in _CONFIG_SCALARS else copy_config(v) for k, v in value.items()}
+    if kind is list:
+        return [v if type(v) in _CONFIG_SCALARS else copy_config(v) for v in value]
+    if kind is EmptyConfigRead:
+        return EmptyConfigRead(copy_config(dict(value)), empty=value._empty)
+    return value if kind in _CONFIG_SCALARS else copy.deepcopy(value)
 
 
 class ConfigStore:

@@ -20,6 +20,9 @@ export interface RouteRequest {
 
 export const $routeRequest = atom<RouteRequest | null>(null)
 
+/** Settings → Safety, where approval mode, timeout and saved approvals are managed. */
+export const SAFETY_SETTINGS_ROUTE = '/settings?tab=config:safety'
+
 let routeSeq = 0
 
 export function requestRoute(path: string): void {

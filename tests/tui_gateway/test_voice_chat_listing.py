@@ -84,6 +84,13 @@ def test_a_later_auto_title_still_replaces_it(db, holder):
     assert db.sessions.get_title("voice-chat-1") == "Mount Fuji facts"
 
 
+def test_a_chat_already_named_after_its_opener_keeps_that_name(db, holder):
+    db.sessions.set_auto_title("voice-chat-1", "Mount Fuji", source=TitleSource.DERIVED)
+    _rename(holder, "voice-chat-1", {"title": "Hey there", "voice_chat": True})
+
+    assert db.sessions.get_title("voice-chat-1") == "Mount Fuji"
+
+
 def test_voice_chat_is_only_a_true_flag_on_a_rename():
     for payload in (
         {"title": "x", "voice_chat": False},

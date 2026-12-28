@@ -96,8 +96,13 @@ sign-in click opens at most one window.
 - **Terminal expiry**: if the refresh token is dead (expired / revoked /
   reuse-detected), the app clears its stored tokens and prompts a fresh
   sign-in.
-- **Sign out**: clears both the stored native tokens and any legacy session
-  cookie for that machine.
+- **Sign out** closes the selected login’s chats in this Desktop window and prevents
+  reconnects until you sign in again here. It removes the saved native login only if it
+  still matches, or clears the session cookie for a cookie-only login. Desktop does not
+  close chats in other windows. The updated gateway ends the named native login,
+  including renewed tokens and open connections. Other logins stay active. If the gateway is offline,
+  older, or lacks a login record from before the update, Desktop reports that it could not
+  confirm remote sign-out. You don't need to sign in again just to upgrade.
 
 ## Hermes Cloud
 
@@ -134,7 +139,9 @@ held by **Hermes itself**, not by the app window:
 
 - **Saved automatically.** Every machine on the account that has a dashboard is
   saved as a connection, so its agents appear in the sidebar. A machine that is
-  no longer listed is shown as missing, never deleted for you.
+  no longer listed is shown as missing, never deleted for you. Hovering a Hermes
+  Cloud machine's name in the sidebar shows **Hermes Cloud Machine**, including
+  a connection you saved by hand that the account linked to a Cloud machine.
 - **Sleeping machines** look and work like any connection: they show as
   available in the sidebar, and opening one, sending it a message or choosing
   **Use machine** wakes it (the first answer can take a little longer). Only

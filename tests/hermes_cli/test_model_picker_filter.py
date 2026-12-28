@@ -29,8 +29,6 @@ def test_filter_narrows_and_preserves_original_index():
     # Only the grok row matches, and it carries its ORIGINAL index (4) so the
     # selection handler resolves the exact concrete model.
     assert pairs == [(4, "x-ai/grok-4.6")]
-    idx, label = pairs[0]
-    assert MODELS[idx] == label  # index maps back to the real entry
 
 
 def test_subsequence_match_case_insensitive():

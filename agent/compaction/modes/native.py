@@ -374,6 +374,31 @@ def _standalone_handoff(text: str) -> Optional[str]:
     return parts[-1].lstrip()
 
 
+def _bound_handoff_archive(handoff: str) -> str:
+    """Bound only an intact historical archive list in its generated position."""
+    from agent.compaction.attempt import SKILL_SAFETY_RULE
+    from agent.compaction.skills import _LEAN_RECOVERY_HEADING
+    from session_rules.turns import _SUMMARY_END_MARKER
+    from tools.results import ARCHIVE_LIST_HEADING, bounded_archive_list
+
+    body, end, _ = handoff.partition("\n\n" + _SUMMARY_END_MARKER)
+    body = body.removesuffix("\n\n" + SKILL_SAFETY_RULE)
+    before, heading, listing = body.partition("\n\n" + ARCHIVE_LIST_HEADING + "\n")
+    if not end or not heading or "\n" + ARCHIVE_LIST_HEADING + "\n" in before:
+        return handoff
+    # The generated list follows the single-line recovery footer. A quote,
+    # mixed block or existing overflow count must never be rewritten.
+    _, recovery, footer = before.rpartition("\n\n" + _LEAN_RECOVERY_HEADING + "\n")
+    if not recovery or "\n" in footer or "session_search(" not in footer:
+        return handoff
+    rows = listing.split("\n")
+    path = re.compile(r"- (?:~/|/|[A-Za-z]:/)(?:[^\r\n]*/)?cache/pruned/[A-Za-z0-9_.-]+\.(?:json|txt)")
+    if not all(path.fullmatch(row) for row in rows):
+        return handoff
+    bounded = bounded_archive_list([row[2:] for row in rows])
+    return before + bounded + handoff[len(body):] if bounded else handoff
+
+
 def _fit_handoff(text: str, budget: int) -> Optional[str]:
     """Elide prose only. The entire suffix from the first protected
     appendix through the end marker and any live request is indivisible.
@@ -389,12 +414,21 @@ def _fit_handoff(text: str, budget: int) -> Optional[str]:
     handoff = _standalone_handoff(text)
     if handoff is None or _approx_tokens(handoff) <= budget:
         return handoff
+    if ARCHIVE_LIST_HEADING in handoff:
+        handoff = _bound_handoff_archive(handoff)
+        if _approx_tokens(handoff) <= budget:
+            return handoff
     prefixes = (turns.SUMMARY_PREFIX, turns.LEGACY_SUMMARY_PREFIX, *turns._HISTORICAL_SUMMARY_PREFIXES)
     prefix = next(p for p in prefixes if handoff.startswith(p))
-    markers = (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING, ARCHIVE_LIST_HEADING,
-               _PRUNED_SKILLS_SECTION_HEADING, SKILL_PRUNED_MARKER_PREFIX, SKILL_SAFETY_HEADING,
-               turns._SUMMARY_END_MARKER)
+    # A snapshot can mention a heading inline. Only skill placeholders
+    # need protection wherever they appear, not just on their own line.
+    headings = (_LEAN_USER_MESSAGES_HEADING, _LEAN_RECOVERY_HEADING, ARCHIVE_LIST_HEADING,
+                _PRUNED_SKILLS_SECTION_HEADING, SKILL_SAFETY_HEADING)
+    markers = (turns._SUMMARY_END_MARKER, SKILL_PRUNED_MARKER_PREFIX)
     stop = min(handoff.index(m) for m in markers if m in handoff)
+    for heading in headings:
+        if (at := handoff.find("\n" + heading + "\n")) >= 0:
+            stop = min(stop, at + 1)
     # Keep the grounded user snapshot and sections that quote prohibitions
     # and corrections. Never parse a heading inside the verbatim appendix.
     sections = re.split(r"(?m)^(?=## )", handoff[len(prefix):stop].lstrip("\n"))

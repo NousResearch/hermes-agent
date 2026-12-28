@@ -155,6 +155,8 @@ class TestPrunePreCheckpointItemsSummaryBudget:
         from agent.transports.codex import ResponsesApiTransport
         from tools.results import ARCHIVE_LIST_HEADING
 
+        snapshot = ("## Historical Task Snapshot\nUser asked: Explain ## Context Recovery, "
+                    f"## Skill Safety Rule and {ARCHIVE_LIST_HEADING}")
         constraints = "## Constraints & Preferences\nNever publish."
         correction = "## Errors & Fixes\nCorrection: only verify."
         quotes = format_user_quotes(_LEAN_USER_MESSAGES_HEADING, [
@@ -162,7 +164,7 @@ class TestPrunePreCheckpointItemsSummaryBudget:
         ])
         protected = (quotes + _build_recovery_footer("session_example", 35)
                      + "\n\n" + SKILL_SAFETY_RULE + "\n\n" + ARCHIVE_LIST_HEADING + "\n/example/output")
-        body = (constraints + "\n\n## Completed Actions\n" + "history " * 30000
+        body = (snapshot + "\n\n" + constraints + "\n\n## Completed Actions\n" + "history " * 30000
                 + "\n\n" + correction + "\n\n## Detailed Session Log (oldest first)\n"
                 + "log " * 40000 + protected)
         summary = {"role": role, "content": _standalone_summary_content(body)}
@@ -189,9 +191,46 @@ class TestPrunePreCheckpointItemsSummaryBudget:
         kind = "input_text" if role == "user" else "output_text"
         assert retained["content"] == ([{"type": kind, "text": kept}] if codex else kept)
         assert kept.startswith(SUMMARY_PREFIX) and "chars omitted here" in kept
-        assert constraints in kept and correction in kept
+        assert snapshot in kept and constraints in kept and correction in kept
         assert kept.endswith(protected + "\n\n" + _SUMMARY_END_MARKER)
         assert _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
+    @pytest.mark.parametrize("codex", [False, True])
+    @pytest.mark.parametrize("count", [1243, 1380, 1428])
+    def test_only_terminal_archive_list_is_rebounded_on_replay(self, codex, count):
+        from agent.compaction.attempt import SKILL_SAFETY_RULE
+        from agent.compaction.skills import _LEAN_USER_MESSAGES_HEADING, _build_recovery_footer
+        from agent.transports.codex import ResponsesApiTransport
+        from tools.results import bounded_archive_list
+
+        paths = [f"~/example/cache/pruned/20260101T010101Z_terminal_{i:06d}_abcdefghijklmnopqrstuvwx012.json"
+                 for i in range(count)]
+        archive = bounded_archive_list(paths, max_chars=999999)
+        front = (f"{SUMMARY_PREFIX}\n{_LEAN_USER_MESSAGES_HEADING}\n> NEVER_PUBLISH; ONLY_INSPECT\n> "
+                 + "abc " * 7500 + _build_recovery_footer("session_example", 35))
+        tail = f"\n\n{SKILL_SAFETY_RULE}\n\n{_SUMMARY_END_MARKER}\n\nLIVE ASK  \n"
+        original = front + archive + tail
+        assert _approx_tokens(original) > RETAINED_SUMMARY_TOKEN_BUDGET
+        transport = ResponsesApiTransport()
+        kwargs = transport.build_kwargs(
+            model="gpt-5.5", tools=[], is_codex_backend=codex,
+            messages=[{"role": "user", "content": original}, _checkpoint_message(),
+                      {"role": "user", "content": "NEW ASK"}],
+            context_management=[{"type": "compaction", "compact_threshold": 100000}],
+        )
+        wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)["input"]
+        checkpoint, retained, _, new = wire
+        assert checkpoint["type"] == "compaction" and _extract_item_text(new) == "NEW ASK"
+        expected = front + bounded_archive_list(paths) + tail
+        assert paths[-1] in expected and "older archived output(s) not listed" in expected
+        assert retained["content"] == ([{"type": "input_text", "text": expected}] if codex else expected)
+        assert _approx_tokens(expected) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
+        # A quoted, repeated, already bounded or mixed list is not our appendix.
+        for invalid in ("\n\n> " + archive.lstrip(), archive + archive, archive + "\n- not a path",
+                        archive + "\nNOT_ARCHIVE", bounded_archive_list(paths, max_chars=len(archive) - 1)):
+            row = {"role": "user", "content": front + invalid + tail}
+            assert prune_pre_checkpoint_items([row, checkpoint]) == [checkpoint]
 
     def test_nested_handoff_exact_fit_and_unsafe_boundaries(self, caplog):
         from session_rules.turns import LEGACY_SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES

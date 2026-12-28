@@ -189,10 +189,10 @@ export async function readWithLegacyResumeFallback(
   }
 }
 
-/** The complete transcript, read page by page, with tool outputs cut to nothing: `/history` prints none, and
- *  they put a very long chat past the safe-load limit. */
+/** The complete transcript, read page by page, without tool outputs: `/history` prints none, and they put a very
+ *  long chat past the safe-load limit. */
 export async function readFullStoredRows(storedSessionId: string, owner: SessionOwnerScope): Promise<SessionMessage[]> {
-  return (await getAllSessionMessages(storedSessionId, ownerRestScope(owner), { toolPreviewChars: 1 })).messages ?? []
+  return (await getAllSessionMessages(storedSessionId, ownerRestScope(owner), { omitToolOutputs: true })).messages ?? []
 }
 
 /** The newest page, for repainting a view. */

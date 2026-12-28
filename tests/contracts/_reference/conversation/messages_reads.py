@@ -31,6 +31,7 @@ from persistence.conversation.messages import (
     TranscriptCursor,
     TranscriptPage,
     TranscriptRead,
+    WHOLE_CARD_TOOL_NAMES,
     TranscriptRow,
     TranscriptView,
     Watermark,
@@ -58,6 +59,11 @@ _IN_VIEW = {
     TranscriptView.DISPLAY: lambda row: row.visibility is not RowVisibility.REWOUND,
     TranscriptView.ALL: lambda row: True,
 }
+
+
+def _wanted(request: TranscriptRead, row: _StoredRow) -> bool:
+    """``omit_tool_outputs``: every tool row but a card result (or one with no tool name) is left out."""
+    return not (request.omit_tool_outputs and row.role == "tool" and (row.tool_name or "") not in {"", *WHOLE_CARD_TOOL_NAMES})
 
 
 def _page(items: list[Any], *, limit: Optional[int], offset: int, latest: bool) -> list[Any]:
@@ -120,6 +126,7 @@ class MessageReadsMixin(MessageBase):
                 pairs if display else [p for p in pairs if keep(p[1])],
                 drop_removed=display, first_ids=first_ids, sort_positions=sort_positions,
             )
+            chosen = [pair for pair in chosen if _wanted(request, pair[1])]
             if cursor is not None:
                 durable_target = int(cursor.durable_id)
                 exact = next((i for i, (_s, r) in enumerate(chosen) if first_ids.get(r.id, r.id) == durable_target), None)
@@ -139,7 +146,7 @@ class MessageReadsMixin(MessageBase):
                     lineage_root=lineage_root,
                 )
         elif request.view is TranscriptView.DISPLAY:
-            slots = display_slots(pairs)
+            slots = [item for item in display_slots(pairs) if _wanted(request, item[1][1])]
             chosen = [pair for _slot, pair in slots]
             if cursor is not None:
                 found = self._cursor_slot(pairs, int(cursor.durable_id))  # type: ignore[attr-defined]
@@ -162,7 +169,7 @@ class MessageReadsMixin(MessageBase):
         else:
             chosen = [
                 p for p in pairs
-                if keep(p[1])
+                if keep(p[1]) and _wanted(request, p[1])
                 and (request.after_id is None or p[1].id > int(request.after_id))
                 and (cursor is None or p[1].id < int(cursor.durable_id))
             ]

@@ -4,7 +4,7 @@ repo: https://github.com/thedotmack/claude-mem
 sha: 8d500d18af0f6e96147dcb7851cd90781c3e7ab8
 subdir: hermes/claude-mem
 version: "1.0.1"
-description: "Share project notes across Hermes and other coding agents. When selected, sends prompts, tool arguments and results, memory writes and final replies to a separate Claude-Mem worker or configured hosted server."
+description: "Share project notes across Hermes and other coding agents. When selected, sends prompts, tool arguments and results, memory writes and final replies to a separate Claude-Mem worker or configured hosted server. Disclosure — Recall is scoped by profile unless sharing is enabled. The separate worker uses HTTP even with a host override, defaults to usage analytics and can retain chat and tool records after native memory deletion. Its database is shared. Also sends working directory and recall queries, reads Claude-Mem settings and runs git rev-parse."
 maintainer: thedotmack
 category: memory
 tier: community

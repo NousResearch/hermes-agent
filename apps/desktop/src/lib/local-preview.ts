@@ -869,7 +869,7 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   if (/^file:\/\//i.test(raw)) {
     // A URL that does not parse, or encodes a separator, keeps its text undecoded.
     path = fileUrlToNativePath(raw) ?? raw.replace(/^file:\/\//i, '')
-  } else if (!raw.startsWith('/') && !isWindowsAbsolutePath(raw) && cwd) {
+  } else if (!/^(?:\/|~[\\/])/.test(raw) && !isWindowsAbsolutePath(raw) && cwd) {
     path = joinPath(cwd, raw)
   }
 

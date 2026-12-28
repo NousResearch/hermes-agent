@@ -19,8 +19,6 @@ import {
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { agentDisplayName, connectionMachineName, isMachineDisplayName, qualifiedAgentLabel } from '@/lib/machine-label'
-import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { dismissNotification, notify } from '@/store/notifications'
 
 export const $providerAuthHealth = atom<ProviderAuthHealthState>(EMPTY_PROVIDER_AUTH_HEALTH_STATE)
@@ -69,18 +67,6 @@ function withdrawToast(id: string): void {
   }
 }
 
-function authOwnerLabel(entry: ProviderAuthHealthEntry): string {
-  const machine = connectionMachineName({
-    connectionId: entry.connectionId ?? null,
-    connections: $connectionsRegistry.get()?.connections,
-    isActiveConnection: false
-  })
-
-  const name = agentDisplayName(entry.profile?.trim() || 'default', machine)
-
-  return qualifiedAgentLabel(name, isMachineDisplayName(machine) ? machine : null)
-}
-
 function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = false): void {
   const label = entry.provider_label || entry.provider
   const profile = entry.profile ?? undefined
@@ -109,7 +95,6 @@ function showStaleNotification(entry: ProviderAuthHealthEntry, refreshing = fals
     id,
     kind: unreachable ? 'info' : 'warning',
     message,
-    meta: authOwnerLabel(entry),
     onDismiss: () => {
       if (!programmaticWithdrawals.has(id)) {
         $providerAuthHealth.set(dismissProviderAuthBanner($providerAuthHealth.get(), entry))
@@ -151,7 +136,6 @@ export function handleProviderAuthChanged(payload: unknown, connectionId?: null 
       id: `${id}:restored`,
       kind: 'success',
       message: `${restored.provider_label || restored.provider} reconnected.`,
-      meta: authOwnerLabel(restored),
       placement: 'bottom-right'
     })
 

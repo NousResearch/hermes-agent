@@ -4,7 +4,6 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { NotificationStack } from '@/components/notifications'
 import { stubResizeObserver } from '@/test/jsdom'
 
-import { $connectionsRegistry } from './connection-registry-state'
 import { clearNotifications } from './notifications'
 import {
   handleProviderAuthChanged,
@@ -24,26 +23,20 @@ vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth: signIn }))
 const stale = {
   checked_at: 1,
   cli_command: '',
+  detail: 'Session expired. Please log in again.',
   profile: 'work',
   provider: 'openai-codex',
   provider_label: 'Codex',
   reason: 'refresh_rejected',
   status: 'stale'
 }
-const healthy = { ...stale, checked_at: 2, reason: null, status: 'healthy' }
-const registry = $connectionsRegistry.get()
+const healthy = { ...stale, checked_at: 2, detail: '', reason: null, status: 'healthy' }
 
 beforeAll(stubResizeObserver)
 
-async function showWarning(label = 'Studio', profile = 'work') {
-  $connectionsRegistry.set({
-    connections: [{ id: 'lab', kind: 'remote', label, tokenPreview: null, tokenSet: false }],
-    primary: 'lab',
-    secureTokenStorage: true,
-    version: 2
-  })
-  status.mockResolvedValueOnce({ providers: [{ ...stale, profile }] })
-  await hydrateProviderAuthHealth(profile, 'lab')
+async function showWarning() {
+  status.mockResolvedValueOnce({ providers: [stale] })
+  await hydrateProviderAuthHealth('work', 'lab')
   render(<NotificationStack />)
 }
 
@@ -51,7 +44,6 @@ afterEach(() => {
   cleanup()
   resetProviderAuthHealthForTests()
   clearNotifications()
-  $connectionsRegistry.set(registry)
   vi.resetAllMocks()
 })
 
@@ -62,26 +54,26 @@ it.each([
   await showWarning()
   fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
   await waitFor(() => expect(signIn).toHaveBeenCalledWith('openai-codex', { connectionId: 'lab', profile: 'work' }))
-  await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
+  await waitFor(() => expect(screen.queryByText(stale.detail)).toBeNull())
 
   status.mockResolvedValue({ providers: [{ ...healthy, profile }] })
   await act(() => hydrateProviderAuthHealth(profile, connection))
-  expect(screen.queryByText('Codex sign-in expired')).toBeNull()
+  expect(screen.queryByText(stale.detail)).toBeNull()
 
   // The owning gateway can still report a real rejection. Only an explicit dismissal silences it.
   status.mockResolvedValue({ providers: [{ ...stale, checked_at: 3 }] })
   await act(() => hydrateProviderAuthHealth('work', 'lab'))
-  expect(screen.getByText('Codex sign-in expired')).toBeTruthy()
+  expect(screen.getByText(stale.detail)).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }))
-  await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
+  await waitFor(() => expect(screen.queryByText(stale.detail)).toBeNull())
   await act(() => hydrateProviderAuthHealth('work', 'lab'))
-  expect(screen.queryByText('Codex sign-in expired')).toBeNull()
+  expect(screen.queryByText(stale.detail)).toBeNull()
 })
 
 it.each(['event', 'snapshot'])('withdraws a superseded 401 when a dismissed warning returns by %s', async source => {
   await showWarning()
   fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }))
-  await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
+  await waitFor(() => expect(screen.queryByText(stale.detail)).toBeNull())
 
   const denied = { ...stale, checked_at: 2, reason: 'api_rejected_401', detail: 'HTTP 401' }
   act(() => handleProviderAuthChanged(denied, 'lab'))
@@ -104,12 +96,11 @@ it.each(['event', 'snapshot'])('withdraws a superseded 401 when a dismissed warn
   expect(screen.getByText('HTTP 401')).toBeTruthy()
 })
 
-it('identifies and refreshes the affected profile on its own connection', async () => {
+it('refreshes the affected profile on its own connection', async () => {
   await showWarning()
   status.mockResolvedValue({ providers: [{ ...healthy, profile: null }] })
   await act(() => hydrateProviderAuthHealth(undefined, 'lab'))
   await act(() => hydrateProviderAuthHealth(undefined, 'lab'))
-  expect(screen.getByText('work · Studio')).toBeTruthy()
   refresh.mockResolvedValue({ health: healthy })
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
   await waitFor(() =>
@@ -118,13 +109,6 @@ it('identifies and refreshes the affected profile on its own connection', async 
       provider: 'openai-codex'
     })
   )
-  await waitFor(() => expect(screen.queryByText('Codex sign-in expired')).toBeNull())
-  expect(screen.getByText('Codex reconnected.')).toBeTruthy()
-  expect(screen.getByText('work · Studio')).toBeTruthy()
-})
-
-it('uses the default agent name without exposing a raw host as the machine name', async () => {
-  await showWarning('192.0.2.1', 'default')
-  expect(screen.getByText('Hermes')).toBeTruthy()
-  expect(screen.queryByText(/192\.0\.2\.1/)).toBeNull()
+  await waitFor(() => expect(screen.queryByText(stale.detail)).toBeNull())
+  expect(screen.getByText(/Codex reconnected/)).toBeTruthy()
 })

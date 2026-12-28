@@ -95,6 +95,8 @@ interface CatalogBrowserProps {
   /** Feed rows the caller drops from the list entirely (e.g. a community
    *  lookalike whose name is taken by an installed skill). */
   isSuperseded?: (entry: CatalogEntry) => boolean
+  /** Installed rows hidden from discovery but still eligible for Updates. */
+  hideFromBrowse?: (entry: CatalogEntry) => boolean
   installedEntries?: CatalogEntry[]
   matchInstalled?: (entry: CatalogEntry) => CatalogEntry | undefined
   actions?: ReactNode
@@ -228,9 +230,9 @@ const catalogRows = memoArgs(
     sources: Record<string, string> | undefined
   ) => {
     const entries = leadWithProviders(mergeInstalled(data, installedEntries, matchInstalled), sources)
-    const visible = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
+    const available = isSuperseded ? entries.filter(entry => !isSuperseded(entry)) : entries
 
-    return { entries, visible, updateCount: visible.filter(entry => entry.updateAvailable).length }
+    return { entries, available, updateCount: available.filter(entry => entry.updateAvailable).length }
   }
 )
 
@@ -258,6 +260,9 @@ const catalogResults = memoArgs(
   }
 )
 
+const memoBrowseRows = memoArgs((available: CatalogEntry[], hideFromBrowse: CatalogBrowserProps['hideFromBrowse']) =>
+  hideFromBrowse ? available.filter(entry => !hideFromBrowse(entry)) : available
+)
 const memoCatalogById = memoArgs((visible: CatalogEntry[]) => new Map(visible.map(entry => [entry.id, entry])))
 const memoCatalogCategories = memoArgs((visible: CatalogEntry[]) => catalogCategories(visible))
 const memoCatalogSources = memoArgs(
@@ -1378,6 +1383,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   onInstall,
   isInstalling,
   isSuperseded,
+  hideFromBrowse,
   installedEntries,
   matchInstalled,
   actions,
@@ -1500,9 +1506,10 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   // the shell's header hidden.
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
 
-  const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
-
-  const installedCount = useMemo(() => visible.filter(isInstalled).length, [visible, isInstalled])
+  const { entries, available, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
+  const browse = memoBrowseRows(available, hideFromBrowse)
+  const visible = facets.updatesOnly ? available : browse
+  const installedCount = useMemo(() => browse.filter(isInstalled).length, [browse, isInstalled])
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)

@@ -36,6 +36,16 @@ PROVIDER_STREAM_PARSE_MARKERS = (
 )
 
 
+class ReportedCauseError(RuntimeError):
+    """A failure whose cause is free text from the other side. ``str()`` leaves that text out, because error
+    classification matches words in ``str()`` and a backtrace naming ``max_tokens`` is not a full context.
+    ``display_text`` carries it, with secrets already masked, for people to read."""
+
+    def __init__(self, message: str, *, display_text: str):
+        super().__init__(message)
+        self.display_text = display_text
+
+
 def is_provider_stream_parse_error(error: BaseException) -> bool:
     """True for a provider stream-parse ``ValueError`` (see ``PROVIDER_STREAM_PARSE_MARKERS``)."""
     return (isinstance(error, ValueError) and not isinstance(error, (UnicodeEncodeError, json.JSONDecodeError))
@@ -237,6 +247,8 @@ class ApiErrorSummaryMixin:
         Cloudflare HTML pages → ``<title>``; connect failures (even SDK-wrapped) → what failed and where;
         transport timeouts → connect/read phase plus the setting to raise; else truncated str(error).
         """
+        if isinstance(error, ReportedCauseError):
+            return error.display_text
         raw = str(error)
 
         connect_failure = _connect_failure_summary(error)

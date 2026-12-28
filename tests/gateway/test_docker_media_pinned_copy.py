@@ -216,6 +216,27 @@ async def test_attachment_the_gateway_cannot_read_is_reported_not_sent(workspace
     warning.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver", [_streamed_reply, _background_task])
+@pytest.mark.parametrize("is_bot, notices", [(False, 1), (True, 0)])
+async def test_skipped_attachment_notice_is_the_only_message_and_not_for_a_bot(
+        workspace, monkeypatch, deliver, is_bot, notices):
+    """A task that answered with only an attachment did respond, and a bot peer would answer the notice."""
+    validate = BasePlatformAdapter.filter_media_delivery_paths
+
+    def remove_after_validation(*args, **kwargs):
+        kept = validate(*args, **kwargs)
+        Path(kept[0][0]).unlink()
+        return kept
+    monkeypatch.setattr(BasePlatformAdapter, "filter_media_delivery_paths", staticmethod(remove_after_validation))
+    adapter = _Adapter()
+    send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "send", send)
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c", is_bot=is_bot)
+    await deliver(adapter, MessageEvent(text="send it", source=source), "MEDIA:/workspace/out/report.txt")
+    assert send.await_count == notices
+
+
 def _approved(path="/workspace/out/report.txt"):
     [(host_path, _voice)] = BasePlatformAdapter.filter_media_delivery_paths([(path, False)])
     return host_path

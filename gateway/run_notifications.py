@@ -314,7 +314,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                         await adapter.send_document(chat_id=chat_id, file_path=media_path, metadata=_thread_meta)
                 except Exception as e:
                     logger.warning("[%s] Post-stream media delivery failed: %s", adapter.name, e)
-            await notify_staging_losses(adapter, chat_id, media_files, staged, _thread_meta)
+            await notify_staging_losses(adapter, chat_id, media_files, staged, _thread_meta, event.source)
         return captioned
 
     async def _deliver_queued_first_response(

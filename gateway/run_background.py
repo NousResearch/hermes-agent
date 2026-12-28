@@ -140,7 +140,7 @@ class GatewayBackgroundMixin:
                 images, text_content = adapter.extract_images(response)
             if text_content:
                 await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
-            elif not images and not staged:
+            elif not images and not media_files:
                 await adapter.send(
                     chat_id=source.chat_id, content=header + t("gateway.background.no_response"), metadata=_thread_metadata,
                 )
@@ -168,7 +168,7 @@ class GatewayBackgroundMixin:
                             else (adapter.send_document, "file_path")
                         )
                         await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
-            await notify_staging_losses(adapter, source.chat_id, media_files, staged, _thread_metadata)
+            await notify_staging_losses(adapter, source.chat_id, media_files, staged, _thread_metadata, source)
 
         except Exception:
             logger.exception("Background task %s failed", task_id)

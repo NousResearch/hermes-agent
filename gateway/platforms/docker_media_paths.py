@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gateway.bot_peer_notices import automatic_notices_allowed
 from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
@@ -300,10 +301,12 @@ async def stage_docker_media(
             [staged.get(p, p) for p in local_files if p not in unpinned])
 
 
-async def notify_staging_losses(adapter, chat_id: str, requested: list, staged: list, metadata: dict | None) -> None:
+async def notify_staging_losses(
+    adapter, chat_id: str, requested: list, staged: list, metadata: dict | None, source=None,
+) -> None:
     """One generic notice for attachments staging dropped: the transport, which reports its own
-    failures to the chat, never saw them."""
-    if len(staged) < len(requested):
+    failures to the chat, never saw them. ``source`` is the author being answered, if any."""
+    if len(staged) < len(requested) and automatic_notices_allowed(source):
         await adapter._notify_media_delivery_failure(chat_id, "", metadata=metadata)
 
 

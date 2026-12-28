@@ -1380,7 +1380,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
-        post_tool_latency_first=cfg.get("post_tool_compaction") == "latency-first",
     )
 
 
@@ -1797,7 +1796,6 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
-    agent.post_tool_latency_first = cs.post_tool_latency_first
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
         from agent.compaction.prepared_compaction import PreparedCompaction

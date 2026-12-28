@@ -4,7 +4,7 @@ Hermes Agent uses a dual compression system and Anthropic prompt caching to
 manage context window usage efficiently across long conversations.
 
 Source files: `agent/context_engine.py` (ABC), `agent/context_compressor.py` (default engine),
-`agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/turn/facade.py` (search for `_compress_context`)
+`agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/turn/runtime_bridge.py` (search for `_compress_context`)
 
 
 ## Bedrock context window cache
@@ -225,8 +225,10 @@ attempt anyway:
   consecutive overload aborts in one session the overload stops counting as
   terminal and compress() commits the deterministic fallback
   (`failure_class=summary_overload_degraded`) — a bounded middle-window loss
-  instead of letting the transcript grow into `compression_exhausted` and a
-  gateway auto-reset that discards the whole session. A successful summary
+  instead of letting the transcript grow into `compression_exhausted`, which
+  resets a messaging chat to a fresh session (a Desktop, TUI, CLI or API chat
+  is kept: its user can pick a bigger model, `/compress` or `/new`; only a
+  bot's DM still resets its Bot Chat). A successful summary
   resets the budget; `abort_on_summary_failure: true` still hard-aborts every
   attempt.
 - **Provider-proven overflow** — when the provider itself rejects the request
@@ -306,7 +308,6 @@ compression:
   codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
   codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   prepare_ahead: true        # Prepare the next summary in the background (default: true)
-  post_tool_compaction: cost-aware  # Or latency-first for large tool results
 
 # Summarization model/provider configured under auxiliary:
 auxiliary:
@@ -727,7 +728,7 @@ in memory, so a rebuilt agent starts unpaused (`agent/compaction/attempt.py`).
 A turn can need more tool output visible at once than fits under the threshold, such as six
 8K-token files in a 64K window. Each summary then drops some of them, the model reads them again,
 and the refill triggers the next summary, so the turn never answers. Every summary clears plenty of
-room, so the rapid-refill pause does not see it. `agent/compaction/turn/compaction_guard.py` judges progress by
+room, so the rapid-refill pause does not see it. `agent/compaction/turn/preflight_flow.py` judges progress by
 tool output instead: it fingerprints each normalized line of tool output seen this turn (a bounded
 set), and an elective (pre-API or post-tool) compaction after a cycle whose output was almost all
 already-seen content is a strike. Re-reads with identical or slightly different arguments return the
@@ -744,17 +745,11 @@ working set larger than the whole window is not solved by the pause.
 
 When a tool result jumps from below the preparation band across the trigger and local offload
 cannot make the request fit below the trigger, Hermes can start the summary immediately and
-continue with the original context while it runs. `compression.post_tool_compaction` controls
-**new passes on these jumps**, not summaries already running:
-
-- `cost-aware` (default): require a warm cache window and a reported cache read covering at
-  least 75% of the estimated next input. This limits likely extra prefill, not the bill.
-- `latency-first`: allow the same overlap even on a cold or unknown cache. This can send
-  substantially more input tokens before the summary is ready.
-
-Neither mode changes the trigger or bypasses the model window. The request must fit with
-output reserved, and Hermes checks the assembled request again before sending. Set
-`compression.prepare_ahead: false` to keep summaries inline. Restart the agent after changing settings.
+continue with the original context while it runs. To start a new background pass, Hermes
+requires a warm cache and a reported cache read covering at least 75% of the estimated next
+input. Otherwise it compacts inline. This check limits extra input processing, but does not
+guarantee a cache hit. The request must fit with room for output, and Hermes checks the
+assembled request again before sending.
 
 With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
 session or gateway agent rebuild), `agent/compaction/prepared_compaction.py` writes the next summary before

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
@@ -16,6 +17,7 @@ import { $projectTree } from '@/store/projects'
 type SidebarProjectTree = ReturnType<typeof $projectTree.get>[number]
 import { $cronSessions, $messagingSessions, $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
 const getSessionMock = vi.fn()
@@ -161,6 +163,33 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
 
     expect($sessions.get().map(r => r.id)).toEqual(['voice'])
+  })
+
+  it('keeps a first send listed when the row is read before its message is stored', async ({ onTestFinished }) => {
+    onTestFinished(clearAllSessionStates)
+    const sent = makeSession({ id: 'new-chat', message_count: 0, preview: 'Review my notes', title: null })
+    const refresh = async (stored: Partial<SessionInfo>) => {
+      getSessionMock.mockResolvedValueOnce({ ...sent, preview: null, ...stored })
+      await applySessionsChangeDelta(
+        [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set([sent.id]), treeChanged: false }],
+        'local'
+      )
+
+      return $sessions.get()
+    }
+
+    publishSessionState('runtime', { ...createClientSessionState(sent.id), busy: true })
+    expect(await refresh({ title: 'Not listed yet' })).toEqual([])
+
+    setSessions([sent])
+    expect(await refresh({})).toEqual([sent])
+
+    publishSessionState('runtime', createClientSessionState(sent.id))
+    expect(await refresh({})).toEqual([sent])
+    expect(await refresh({ message_count: 1, title: 'Notes' })).toMatchObject([{ message_count: 1, title: 'Notes' }])
+
+    clearAllSessionStates()
+    expect(await refresh({})).toEqual([])
   })
 
   it('removes deletedIds everywhere without calling getSession', async () => {

@@ -30,10 +30,12 @@ import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaPromptCache } from './ja_prompt_cache'
 import { jaReportExport } from './ja_report_export'
+import { jaReviewContext } from './ja_review_context'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
+import { jaVersionHistory } from './ja_version_history'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -3171,6 +3173,7 @@ export const jaOverrides = {
       pinnedTo: title => `${title} に固定`,
       pinnedToOtherChat: '別のチャットに固定',
       readOnlyScope: '読み取り専用ビュー — ステージ・復元・コミットは「未コミット」のみ対象です',
+      ...jaReviewContext,
       commit: 'コミット',
       commitAndPush: 'コミットしてプッシュ',
       commitPlaceholder: shortcut => `メッセージ（${shortcut} でコミット）`,
@@ -3782,7 +3785,8 @@ export const jaOverrides = {
       sentMessage: count => `${count} 件のログエントリーがコンポーザーに追加されました`
     },
     web: jaPreviewWeb,
-    reportExport: jaReportExport
+    reportExport: jaReportExport,
+    versionHistory: jaVersionHistory
   },
 
   interfaceMode: {

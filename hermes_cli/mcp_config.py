@@ -285,14 +285,21 @@ def _remove_mcp_server(name: str) -> bool:
     return True
 
 
+def changed_mcp_servers(servers: dict[str, dict]) -> dict[str, dict]:
+    """The entries of *servers* that differ from what config.yaml already holds."""
+    saved = _get_mcp_servers()
+    return {name: cfg for name, cfg in servers.items() if name not in saved or saved[name] != cfg}
+
+
 def _replace_mcp_servers(servers: dict[str, dict]) -> tuple[bool, list[str]]:
     """Replace the WHOLE ``mcp_servers`` map in config.yaml.
 
-    Every entry is validated up front; any suspicious entry rejects the whole save (``(False,
-    issues)``) so a bad paste can't be partially applied. An empty map removes the key entirely.
+    Every new or changed entry is validated up front; any suspicious one rejects the whole save
+    (``(False, issues)``) so a bad paste can't be partially applied. An entry saved as it already is
+    must not block a change to another. An empty map removes the key entirely.
     """
     issues: list[str] = []
-    for name, cfg in servers.items():
+    for name, cfg in changed_mcp_servers(servers).items():
         if not isinstance(cfg, dict):
             issues.append(f"Server '{name}': expected an object")
             continue
@@ -444,9 +451,8 @@ def _probe_single_server(
         rejected.failure_class = "config_rejected"
         raise rejected
 
-    from tools.mcp.runtime import _ensure_mcp_loop, _run_on_mcp_loop
+    from tools.mcp.runtime import _run_on_mcp_loop, borrowed_mcp_loop
     from tools.mcp.manager import _connect_server
-    from tools.mcp.runtime import _stop_mcp_loop_if_idle
     from tools.mcp.models import _parse_boolish
 
     config = _resolve_mcp_server_config(config)
@@ -454,7 +460,6 @@ def _probe_single_server(
         connect_timeout = probe_connect_timeout(config)
     config["connect_timeout"] = connect_timeout
 
-    _ensure_mcp_loop()
     tools_found: list[tuple[str, str]] = []
 
     async def _probe():
@@ -521,14 +526,13 @@ def _probe_single_server(
             await server.shutdown()
 
     try:
-        _run_on_mcp_loop(_probe(), timeout=connect_timeout + PROBE_GRACE_SECONDS)
+        with borrowed_mcp_loop():
+            _run_on_mcp_loop(_probe, timeout=connect_timeout + PROBE_GRACE_SECONDS)
     except BaseException as exc:
         redacted = _redact_probe_exception(exc)
         with contextlib.suppress(Exception):
             redacted.failure_class = probe_failure_class(exc)
         raise redacted from None
-    finally:
-        _stop_mcp_loop_if_idle()
     return tools_found
 
 

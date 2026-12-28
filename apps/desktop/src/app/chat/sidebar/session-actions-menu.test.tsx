@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openSession } from '@/app/open-session'
 import { ConfirmHost } from '@/components/confirm-host'
-import { $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $narrowViewport, treeTabCloseTargets } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { $confirmRequest } from '@/store/confirm'
 import { notify } from '@/store/notifications'
@@ -267,6 +267,26 @@ describe('SessionActionsMenu', () => {
     })
     expect(contextItem.getAttribute('aria-disabled')).toBe('true')
     expect(within(contextItem).getByText('Already open')).toBeTruthy()
+  })
+
+  it('counts the strip’s tabs when a tab menu opens, never while tabs render', async () => {
+    vi.mocked(treeTabCloseTargets).mockClear()
+
+    const strip = (title: string) =>
+      ['a', 'b', 'c'].map(id => (
+        <SessionContextMenu key={id} sessionId={id} surface="tab" tabPaneId={`session-tile:${id}`} title={title}>
+          <button type="button">{id}</button>
+        </SessionContextMenu>
+      ))
+
+    const { rerender } = render(<>{strip('One')}</>)
+    rerender(<>{strip('Two')}</>)
+    expect(treeTabCloseTargets).not.toHaveBeenCalled()
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'b' }))
+    await screen.findByRole('menu')
+    expect(vi.mocked(treeTabCloseTargets).mock.calls.every(([paneId]) => paneId === 'session-tile:b')).toBe(true)
+    expect(treeTabCloseTargets).toHaveBeenCalled()
   })
 
   it('omits Open in new tab entirely from a tab surface menu', async () => {

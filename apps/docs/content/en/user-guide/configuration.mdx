@@ -1839,6 +1839,12 @@ If you do not want Hermes to auto-generate titles after the first exchange, set
 `auxiliary.title_generation.enabled: false`. Manual titles still work through
 `/title` and `hermes sessions rename`.
 
+When the opening message only points at something, such as "investigate this" with a link or a
+screenshot, there is no topic to name yet. Hermes gives the chat a temporary title and renames it
+from what the agent says during that turn: up to three of its progress updates, then its answer,
+which sets the final title. Those requests send the start of that text to the title model. A chat
+with a clear opening message makes one title request, and a title you set yourself is never replaced.
+
 To keep the instant derived title (the first line of your opening message) but never
 spend a model call upgrading it, set `auxiliary.title_generation.model_upgrade_enabled: false`.
 No background `auto-title` thread starts and no automatic title-model request is sent; the
@@ -2552,10 +2558,11 @@ tts:
     model: "voxtral-mini-tts-2603"
     voice_id: "c69964a6-ab8b-4f8a-9465-ec0925096ec8"  # Paul - Neutral (default)
   gemini:
-    model: "gemini-2.5-flash-preview-tts"   # or gemini-3.1-flash-tts-preview
+    model: "gemini-3.8-flash-tts"   # or gemini-3.8-flash-lite-tts
     voice: "Kore"               # 30 prebuilt voices: Zephyr, Puck, Kore, Enceladus, etc.
     audio_tags: false           # Hidden Gemini 3.1 TTS audio-tag insertion
     persona_prompt_file: ""      # Optional Markdown/text file with Gemini voice direction
+    style: ""                    # Gemini 3.8: optional speech_metadata.style; overrides persona file
   xai:
     voice_id: "eve"             # xAI TTS voice
     language: "en"              # ISO 639-1

@@ -55,11 +55,6 @@ def _acp_launch(runner, source) -> bool:
         return False
 
 
-def _interactive_local_turn(source, event) -> bool:
-    # A Bot Chat's unattended deliveries also use LOCAL. They keep their FIFO reset.
-    return getattr(source, "platform", None) == Platform.LOCAL and not getattr(event, "internal", False)
-
-
 class GatewayTurnPersistenceMixin:
     @staticmethod
     def _is_intentional_silence(agent_result, response) -> bool:
@@ -372,7 +367,7 @@ class GatewayTurnPersistenceMixin:
             return failed_turn_notice(messages[start:])
         return failed_turn_notice(_current_turn_messages(messages, agent_result.get("history_offset", 0)))
 
-    async def _hmwa_close_failed_turn(self, session_id, notice, *, display_metadata=None):
+    async def _hmwa_close_failed_turn(self, session_id, notice):
         """Append the gateway-owned assistant boundary iff the durable tail is open (a user row, or the
         tool row of a call that ran before the failure).
 
@@ -384,31 +379,33 @@ class GatewayTurnPersistenceMixin:
             return
         await self.async_session_store.append_to_transcript(session_id, {
             "role": "assistant", "content": notice, "timestamp": time.time(), "display_kind": FAILED_TURN_DISPLAY_KIND,
-            **({"display_metadata": display_metadata} if display_metadata else {}),
         })
 
+    def _interactive_local_turn(self, source, event) -> bool:
+        # Bot DMs also arrive on LOCAL. Follow the reset policy for their bot: identity.
+        return (getattr(source, "platform", None) == Platform.LOCAL
+                and not getattr(event, "internal", False) and self._keeps_exhausted_session(source, event))
+
     async def _hmwa_close_local_overflow(self, prepared):
-        """Restore the error card on reconnect without re-appending the rejected payload."""
+        """A viewer can miss the live error. Close a flushed input without copying the rejected payload."""
         from agent.error_surface import build_error_surface_from_result
         from gateway.run import _context_overflow_reply
         from persistence.core.errors import PersistenceError
 
-        # The agent may have flushed a user row, possibly followed by a completed tool.
-        # A pre-flush rejection must not close an older turn, even on a compression child.
-        if not prepared.persistence_owner:
+        if not prepared.persistence_owner or not prepared.persistence_session_id:
             return
-        try:
-            owned = await cast("GatewayRunner", self).async_session_store.live_input_row(
-                prepared.persistence_session_id, prepared.persistence_owner, latest_only=True)
-        except PersistenceError:
-            logger.warning("Could not verify the local overflow turn's owner", exc_info=True)
-            return
-        if owned is None:
-            return
-        # Use bounded, localized copy. Provider errors can echo the entire request.
+        # Provider errors can echo the entire request. Only keep bounded, localized guidance.
         notice = _context_overflow_reply()
         surface = build_error_surface_from_result({"failure_reason": "context_overflow", "failure_retryable": False})
-        await self._hmwa_close_failed_turn(owned[0], notice, display_metadata={"error": notice, "error_surface": surface})
+        try:
+            await cast("GatewayRunner", self).async_session_store.close_owned_turn(
+                prepared.persistence_session_id, prepared.persistence_owner, {
+                    "role": "assistant", "content": notice, "timestamp": time.time(),
+                    "display_kind": FAILED_TURN_DISPLAY_KIND,
+                    "display_metadata": {"error": notice, "error_surface": surface},
+                })
+        except PersistenceError:
+            logger.warning("Could not verify or close a local overflow turn", exc_info=True)
 
     def _hmwa_classify_turn_failure(self, agent_result, history, session_entry):
         """Classify a finished turn for transcript persistence. Returns
@@ -464,18 +461,10 @@ class GatewayTurnPersistenceMixin:
                 "session intact; the next message retries normally.",
                 session_entry.session_id if session_entry else "?",
             )
-        elif agent_result.get("compression_exhausted") and _interactive_local_turn(source, event):
-            # The app reopens this exact conversation. Rotating after settlement would
-            # strand its history on the old id and may silently replay the request.
-            from gateway.run import _context_overflow_reply
-            response = response or _context_overflow_reply()
-        elif agent_result.get("compression_exhausted") and (
-                getattr(source, "platform", None) == Platform.API_SERVER or detached_route_of(source)):
-            # The caller addresses an API conversation by its id and every API door re-validates that
-            # binding (``restore_api_session``): a rotated entry would refuse each later request to it
-            # (``admission_conflict``). A conversation its chat moved past has no route of its own to
-            # reset (gateway/session_detached.py): its app viewer gets the start-fresh guidance a
-            # failed overflow turn gives. Never a reset that did not happen.
+        elif agent_result.get("compression_exhausted") and self._keeps_exhausted_session(source, event):
+            # Never announce a reset that did not happen: a detached conversation's app viewer gets the
+            # start-fresh guidance a failed overflow turn gives, a local turn's own failure copy already
+            # says how to go on.
             logger.info("Keeping session %s after compression exhaustion.",
                         session_entry.session_id if session_entry else "?")
             from gateway.run import _context_overflow_reply
@@ -491,6 +480,21 @@ class GatewayTurnPersistenceMixin:
                     session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
+
+    @staticmethod
+    def _keeps_exhausted_session(source, event) -> bool:
+        """Whether a turn that exhausted compression leaves its conversation in place.
+
+        An API caller addresses its conversation by id and every API door re-validates that binding
+        (``restore_api_session``): a rotated entry would refuse each later request to it
+        (``admission_conflict``). A conversation its chat moved past has no route of its own to reset
+        (gateway/session_detached.py). A local chat (Desktop, TUI, CLI) is one its user can carry on with
+        a bigger model, /compress or /new; a reset emptied it under them and dropped its project
+        (#173654, #172717). A bot's DM (``bot:`` identity) lands in a Bot Chat nobody may be watching,
+        so that turn still resets."""
+        if getattr(source, "platform", None) == Platform.LOCAL and not detached_route_of(source):
+            return not str(getattr(event, "message_id", None) or "").startswith("bot:")
+        return getattr(source, "platform", None) == Platform.API_SERVER or bool(detached_route_of(source))
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
         """Re-run the request whose turn exhausted the context on the fresh session, once (#137565).
@@ -633,12 +637,32 @@ class GatewayTurnPersistenceMixin:
             _user_entry["message_id"] = str(event.message_id)
         return _user_entry
 
+    async def _hmwa_persist_refused_follow_up(self, turn_ctx, result):
+        """Store a queued follow-up that ended before its agent was built (signed out meanwhile).
+
+        Its result travels back to the handler of the message that opened the chain, which would write
+        THAT message again. A refused turn drains nothing, so it is always the last one of its chain."""
+        if not (turn_ctx._interrupt_depth and isinstance(result, dict) and result.get("failed")
+                and result.get("agent_persisted") is False):
+            return
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        sid, message_id = turn_ctx.session_id, turn_ctx.inbound_message_id
+        text = turn_ctx.persist_user_message if turn_ctx.persist_user_message is not None else turn_ctx.message
+        result["agent_persisted"] = True  # nothing is left for the opening message's handler
+        if not text or (message_id and await store.has_platform_message_id(sid, message_id)):
+            return
+        row = {"role": "user", "content": text, "timestamp": turn_ctx.persist_user_timestamp or time.time(),
+               "display_kind": turn_ctx.persist_user_display_kind, "message_id": message_id,
+               "display_metadata": turn_ctx.persist_user_display_metadata}
+        await store.append_to_transcript(sid, {key: value for key, value in row.items() if value})
+        await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(result))
+
     async def _hmwa_persist_turn_transcript(
         self, *, event, source, session_entry, session_key, agent_result, agent_messages,
         prepared, response, agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure,
     ):
         """Persist this turn to the transcript (session_meta on first turn, user-only on transient
-        failure, only an owned local boundary on overflow), update last_prompt_tokens, and re-baseline the
+        failure, only a local failure notice on overflow), update last_prompt_tokens, and re-baseline the
         cached agent's message count."""
         from gateway.run import _resolve_gateway_model
         ts = time.time()  # Unix epoch float — consistent with DB storage
@@ -659,10 +683,13 @@ class GatewayTurnPersistenceMixin:
         _user_row = self._hmwa_user_transcript_entry(event, prepared, ts)
 
         if is_context_overflow_failure:
-            if (_interactive_local_turn(source, event) and not agent_result.get("compression_deferred")
+            # Never append the rejected input (#1630). A deferred compression is still in progress.
+            if (not agent_result.get("compression_deferred") and self._interactive_local_turn(source, event)
                     and (agent_result.get("compression_exhausted")
                          or agent_result.get("failure_reason") == "context_overflow")):
                 await self._hmwa_close_local_overflow(prepared)
+        elif agent_failed_early and not agent_persisted and not _user_row["content"]:
+            pass  # Restart recovery sends a blank event; refused before an agent, it said nothing.
         elif agent_result.get("failure_reason") == "content_policy_blocked":
             # A safety refusal is deterministic for the unchanged conversation (the filter judges the
             # whole thread), so a persisted refused turn re-trips the filter on every later message and
@@ -953,10 +980,10 @@ class GatewayTurnPersistenceMixin:
         last_prompt_tokens = getattr(session_entry, "last_prompt_tokens", 0)
         if is_context_overflow_exception(e, prepared.history, last_prompt_tokens):
             # Context overflow / payload too large: a deterministic rejection (#107567), and the same
-            # no-grow rule as the persist path (#1630) — never copy the input into the transcript.
+            # no-grow rule as the persist path (#1630) — never append the rejected input.
             from gateway.run import _context_overflow_reply
             from gateway.session_results import record_unexecuted_failure
-            if _interactive_local_turn(source, event):
+            if self._interactive_local_turn(source, event):
                 await self._hmwa_close_local_overflow(prepared)
                 return record_unexecuted_failure(_context_overflow_reply(), reason="context_overflow")
             return record_unexecuted_failure(_context_overflow_reply())

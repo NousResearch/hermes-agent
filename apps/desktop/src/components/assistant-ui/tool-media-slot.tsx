@@ -7,6 +7,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { type Contribution, useContributions } from '@/contrib'
 import { $pluginRecords } from '@/contrib/plugins-store'
+import { useLocalFile, useTranscriptOrigin } from '@/hooks/use-local-file'
 import { mediaKind, mediaMime, mediaName, resolveMediaDisplaySrc, resolveMediaPlaybackSrc } from '@/lib/media'
 import {
   claimPatternMatches,
@@ -20,6 +21,7 @@ import {
   type ToolMediaRendererContribution,
   type ToolMediaRendererProps
 } from '@/lib/tool-media-renderers'
+import { revealFile } from '@/store/file-actions'
 import { $gateway } from '@/store/gateway'
 import { $connection } from '@/store/session'
 import {
@@ -156,6 +158,7 @@ const ToolMediaLeaf: FC<{
 }> = ({ contribution, fallback, path, producer, sessionId }) => {
   const render = (contribution.data as ToolMediaRendererContribution).render
   const owner = useMediaOwner()
+  const local = useLocalFile(path, useTranscriptOrigin())
 
   const file = useMemo<ToolMediaFile>(
     () => ({
@@ -168,9 +171,10 @@ const ToolMediaLeaf: FC<{
       resolveUrl: () =>
         ['audio', 'video'].includes(mediaKind(path))
           ? resolveMediaPlaybackSrc(path, owner, sessionId ?? undefined)
-          : resolveMediaDisplaySrc(path, owner, sessionId ?? undefined)
+          : resolveMediaDisplaySrc(path, owner, sessionId ?? undefined),
+      showInFolder: local && (() => revealFile(local.path))
     }),
-    [owner, path, sessionId]
+    [local, owner, path, sessionId]
   )
 
   const args = useMemo(

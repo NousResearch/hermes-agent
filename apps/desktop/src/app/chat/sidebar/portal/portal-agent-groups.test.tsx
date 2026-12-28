@@ -53,10 +53,21 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
   return { ...sdk, host: { ...sdk.host, requestProfile: async () => ({ profiles: [] }) } }
 })
-vi.mock('../simplified-bot-chat-row', async original => ({
-  ...(await original<typeof BotChatRow>()),
-  useBotModeLoaded: () => botMode.loaded
-}))
+const drawnHeadings = vi.hoisted(() => [] as string[])
+vi.mock('../simplified-bot-chat-row', async original => {
+  const real = await original<typeof BotChatRow>()
+
+  return {
+    ...real,
+    // A plain wrapper, so it draws exactly when the heading around it does.
+    SimplifiedBotChatRow: (props: Parameters<typeof real.SimplifiedBotChatRow>[0]) => {
+      drawnHeadings.push(props.agent.profile)
+
+      return <real.SimplifiedBotChatRow {...props} />
+    },
+    useBotModeLoaded: () => botMode.loaded
+  }
+})
 // Opening a device dropdown reads the statusbar's live status; here the machine is simply up.
 vi.mock('@/app/shell/hooks/use-status-snapshot', () => ({
   useStatusSnapshot: () => ({
@@ -1440,4 +1451,25 @@ it('HADESK-439: gives distinct React keys to sibling rows sharing a targetProfil
   } finally {
     errorSpy.mockRestore()
   }
+})
+
+it('redraws only the heading of the agent whose chats changed when the list is rebuilt', () => {
+  const names = ['atlas', 'juno', 'orion', 'vega']
+  // The sidebar rebuilds every agent and chat list whenever any chat starts, as a new chat does.
+  const rebuilt = () => names.map(name => agent('studio', name, 'Studio'))
+  const chat = (id: string) => ({ id, profile: 'x' }) as SessionInfo
+  const kept = new Map(names.map(name => [name, chat(name)]))
+  const chats = (extra?: string) =>
+    new Map(
+      rebuilt().map(one => [
+        agentKey(one),
+        [kept.get(one.profile)!, ...(one.profile === extra ? [chat(`${extra}-new`)] : [])]
+      ])
+    )
+  const view = mount(rebuilt(), {}, () => {}, '', chats())
+
+  drawnHeadings.length = 0
+  view.rerender(groupsTree(rebuilt(), {}, () => {}, '', chats('juno')))
+
+  expect([...new Set(drawnHeadings)]).toEqual(['juno'])
 })

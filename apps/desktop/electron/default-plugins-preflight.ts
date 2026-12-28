@@ -412,10 +412,7 @@ export async function runDefaultPluginsPreflight(
             safeKill(child, 'SIGKILL')
           }
 
-          const message =
-            reason === 'timeout'
-              ? `timed out after ${boundSeconds}s (killed)`
-              : 'aborted while starting'
+          const message = reason === 'timeout' ? `timed out after ${boundSeconds}s (killed)` : 'aborted while starting'
 
           finish({
             exitCode: null,
@@ -534,8 +531,7 @@ export async function runDefaultPluginsPreflight(
         return
       }
 
-      const exitLabel =
-        typeof code === 'number' ? String(code) : signalCode ? `signal:${signalCode}` : 'error'
+      const exitLabel = typeof code === 'number' ? String(code) : signalCode ? `signal:${signalCode}` : 'error'
 
       if (parsed) {
         finish({
@@ -680,7 +676,9 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
    * precedes: install whatever defaults are still owed once the window has loaded. */
   function settleLater(backend: PreflightBackend, profile: string, delayMs = DEFAULT_PLUGINS_SETTLE_DELAY_MS): void {
     setTimeout(() => {
-      void prepare(backend, profile).catch(error => deps.log(`${DEFAULT_PLUGINS_LOG_PREFIX} ${sanitizeOneLine(String(error))}`))
+      void prepare(backend, profile).catch(error =>
+        deps.log(`${DEFAULT_PLUGINS_LOG_PREFIX} ${sanitizeOneLine(String(error))}`)
+      )
     }, delayMs).unref()
   }
 

@@ -1448,56 +1448,59 @@ export function useVoiceConversation({
     [ackGate, awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, settleAfterSpeech, timing]
   )
 
-  const start = useCallback(async (pinned: false | null | OwnerScope = null) => {
-    if (!onTranscribeAudio) {
-      notify({
-        kind: 'warning',
-        title: voiceCopy.unavailable,
-        message: voiceCopy.configureSpeechToText
-      })
-      onFatalError?.()
+  const start = useCallback(
+    async (pinned: false | null | OwnerScope = null) => {
+      if (!onTranscribeAudio) {
+        notify({
+          kind: 'warning',
+          title: voiceCopy.unavailable,
+          message: voiceCopy.configureSpeechToText
+        })
+        onFatalError?.()
 
-      return
-    }
+        return
+      }
 
-    // `pinned` is the call's owner (`callOwner`). False: the composer already left that agent (in
-    // the same tick), the call is ending, and nothing of it, not even the warm-up, may reach the
-    // agent shown now.
-    if (pinned === false) {
-      return
-    }
+      // `pinned` is the call's owner (`callOwner`). False: the composer already left that agent (in
+      // the same tick), the call is ending, and nothing of it, not even the warm-up, may reach the
+      // agent shown now.
+      if (pinned === false) {
+        return
+      }
 
-    setMuted(false)
-    awaitingSpokenResponseRef.current = false
-    owedRef.current = owedNothing()
-    dropSpeechSession()
-    consumePendingResponse()
-    ackGate.reset()
-    clearVoiceSpeechFailure()
-    // A fresh conversation: its owner is resolved now and kept to the end.
-    // Replacing the ref also fences any continuation of a previous one.
-    const owner = resolveOwnerNow(pinned ?? ownerRef.current)
-    conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
-    stopPendingRef.current = false
-    listener.probeStreaming(owner)
-    whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
+      setMuted(false)
+      awaitingSpokenResponseRef.current = false
+      owedRef.current = owedNothing()
+      dropSpeechSession()
+      consumePendingResponse()
+      ackGate.reset()
+      clearVoiceSpeechFailure()
+      // A fresh conversation: its owner is resolved now and kept to the end.
+      // Replacing the ref also fences any continuation of a previous one.
+      const owner = resolveOwnerNow(pinned ?? ownerRef.current)
+      conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
+      stopPendingRef.current = false
+      listener.probeStreaming(owner)
+      whenCallCannotSpeak(conversationRef)
+      void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
 
-    pendingStartRef.current = true
-    await startListening()
-  }, [
-    ackGate,
-    consumePendingResponse,
-    listener,
-    onFatalError,
-    onTranscribeAudio,
-    startListening,
-    voiceCopy.ackCode,
-    voiceCopy.ackDefault,
-    voiceCopy.ackWeb,
-    voiceCopy.configureSpeechToText,
-    voiceCopy.unavailable
-  ])
+      pendingStartRef.current = true
+      await startListening()
+    },
+    [
+      ackGate,
+      consumePendingResponse,
+      listener,
+      onFatalError,
+      onTranscribeAudio,
+      startListening,
+      voiceCopy.ackCode,
+      voiceCopy.ackDefault,
+      voiceCopy.ackWeb,
+      voiceCopy.configureSpeechToText,
+      voiceCopy.unavailable
+    ]
+  )
 
   const end = useCallback(async () => {
     pendingStartRef.current = false

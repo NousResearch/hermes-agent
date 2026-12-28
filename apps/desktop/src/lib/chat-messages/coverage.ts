@@ -147,18 +147,28 @@ function snapshotSlots(parts: ChatMessagePart[], projectedText: boolean) {
       // Reordered parallel calls must not rewind the interval.
       anchored = index >= 0
       cursor.reasoning = Math.max(cursor.reasoning, index + 1)
-      if (!projectedText) { cursor.text = Math.max(cursor.text, index + 1) }
+      if (!projectedText) {
+        cursor.text = Math.max(cursor.text, index + 1)
+      }
       return parts[index]
     }
     const kind = part.type
-    if (kind !== 'reasoning' && kind !== 'text') { return }
+    if (kind !== 'reasoning' && kind !== 'text') {
+      return
+    }
     const projected = projectedText && kind === 'text'
-    if (!anchored && !projected) { return }
+    if (!anchored && !projected) {
+      return
+    }
     while (cursor[kind] < parts.length) {
       const candidate: ChatMessagePart = parts[cursor[kind]]
-      if (candidate.type === 'tool-call' && !projected) { break }
+      if (candidate.type === 'tool-call' && !projected) {
+        break
+      }
       cursor[kind]++
-      if (candidate.type === kind) { return candidate }
+      if (candidate.type === kind) {
+        return candidate
+      }
     }
     return undefined
   }
@@ -167,14 +177,26 @@ function snapshotSlots(parts: ChatMessagePart[], projectedText: boolean) {
 // Only grow a thought at its own slot. History and the journal can each
 // be the newer side; keep the durable occurrence and its metadata.
 function mergeSnapshotSlot(part: ChatMessagePart, candidate: ChatMessagePart): ChatMessagePart | undefined {
-  if (part.type === 'tool-call' && candidate.type === 'tool-call') { return mergeToolCall(candidate, part) }
-  if ((part.type !== 'text' && part.type !== 'reasoning') || candidate.type !== part.type) { return }
-  if (part.type === 'reasoning' && candidate.type === 'reasoning' && part.parentId !== candidate.parentId) { return }
-  if (part.sourceRowId != null && candidate.sourceRowId != null && part.sourceRowId !== candidate.sourceRowId) { return }
+  if (part.type === 'tool-call' && candidate.type === 'tool-call') {
+    return mergeToolCall(candidate, part)
+  }
+  if ((part.type !== 'text' && part.type !== 'reasoning') || candidate.type !== part.type) {
+    return
+  }
+  if (part.type === 'reasoning' && candidate.type === 'reasoning' && part.parentId !== candidate.parentId) {
+    return
+  }
+  if (part.sourceRowId != null && candidate.sourceRowId != null && part.sourceRowId !== candidate.sourceRowId) {
+    return
+  }
   const current = normalizedText(part.text)
   const saved = normalizedText(candidate.text)
-  if (current.startsWith(saved)) { return part }
-  if (part.type === 'reasoning' && saved.startsWith(current)) { return { ...part, text: candidate.text } }
+  if (current.startsWith(saved)) {
+    return part
+  }
+  if (part.type === 'reasoning' && saved.startsWith(current)) {
+    return { ...part, text: candidate.text }
+  }
 }
 
 // Compare the whole prefix without rewriting the snapshot. When history
@@ -189,9 +211,13 @@ function projectedRemainder(
 ) {
   const saved = parts.filter(part => part.type === 'text')
   const source = answer.sourceRowId
-  if (source != null && saved.some(part => part.sourceRowId != null && part.sourceRowId !== source)) { return }
+  if (source != null && saved.some(part => part.sourceRowId != null && part.sourceRowId !== source)) {
+    return
+  }
   const prefix = partsText(saved)
-  if (!prefix.trim() || !answer.text.startsWith(prefix)) { return }
+  if (!prefix.trim() || !answer.text.startsWith(prefix)) {
+    return
+  }
 
   const first = parts.indexOf(saved[0])
   // A live buffer can extend past a trailing tool even if the journal
@@ -224,12 +250,16 @@ export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
     ...row,
     parts: row.parts.flatMap(part => {
       const candidate = slot(part)
-      if (!candidate) { return part }
+      if (!candidate) {
+        return part
+      }
       const anchor = mergeSnapshotSlot(part, candidate)
       if (!anchor) {
         // Preserve incompatible thoughts separately. The journal occurrence
         // occupies its own slot so the next replay finds it there.
-        if (i === last || part.type !== 'reasoning') { return part }
+        if (i === last || part.type !== 'reasoning') {
+          return part
+        }
         covered.set(candidate, { row: i, anchor: candidate })
         return [candidate, part]
       }
@@ -244,7 +274,9 @@ export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
   let target: { row: number; anchor: ChatMessagePart } | undefined
   for (const part of parts.toReversed()) {
     const match = covered.get(part)
-    if (match || part.type !== 'reasoning') { target = match }
+    if (match || part.type !== 'reasoning') {
+      target = match
+    }
     if (!target || target.row === last) {
       remainder.push(part)
     } else if (!match) {
@@ -257,7 +289,9 @@ export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
   const flat = single ? projectedRemainder(remainder, stored[last], prose[0], covered) : undefined
   return {
     stored,
-    complete: parts.every(part => covered.has(part) || (flat !== undefined && part.type === 'text')) && !saved.some(row => row.error),
+    complete:
+      parts.every(part => covered.has(part) || (flat !== undefined && part.type === 'text')) &&
+      !saved.some(row => row.error),
     remainder: flat ?? remainder
   }
 }
@@ -271,7 +305,9 @@ export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessag
     if (part.type === 'tool-call') {
       const index = part.toolCallId
         ? parts.findIndex(p => sameToolCall(p, part))
-        : parts.findIndex((p, i) => i >= cursor && p.type === 'tool-call' && !p.toolCallId && p.toolName === part.toolName)
+        : parts.findIndex(
+            (p, i) => i >= cursor && p.type === 'tool-call' && !p.toolCallId && p.toolName === part.toolName
+          )
       const stub = parts[index]
       if (stub?.type === 'tool-call') {
         parts[index] = mergeToolCall(stub, part)
@@ -286,7 +322,11 @@ export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessag
   return { ...saved, parts }
 }
 
-function mergeReasoning(parts: ChatMessagePart[], cursor: number, part: Extract<ChatMessagePart, { type: 'reasoning' }>) {
+function mergeReasoning(
+  parts: ChatMessagePart[],
+  cursor: number,
+  part: Extract<ChatMessagePart, { type: 'reasoning' }>
+) {
   const incoming = normalizedText(part.text)
   let insert = cursor
   for (let i = cursor; i < parts.length && parts[i].type !== 'tool-call'; i++) {
@@ -309,13 +349,19 @@ function storedTailCoversPart(storedTail: ChatMessagePart[], part: ChatMessagePa
   if (part.type === 'text') {
     const text = normalizedText(part.text)
 
-    return Boolean(text) && storedTail.some(candidate => candidate.type === 'text' && normalizedText(candidate.text).startsWith(text))
+    return (
+      Boolean(text) &&
+      storedTail.some(candidate => candidate.type === 'text' && normalizedText(candidate.text).startsWith(text))
+    )
   }
 
   if (part.type === 'reasoning') {
     const text = normalizedText(part.text)
 
-    return Boolean(text) && storedTail.some(candidate => candidate.type === 'reasoning' && normalizedText(candidate.text) === text)
+    return (
+      Boolean(text) &&
+      storedTail.some(candidate => candidate.type === 'reasoning' && normalizedText(candidate.text) === text)
+    )
   }
 
   return false

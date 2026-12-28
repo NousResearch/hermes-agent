@@ -95,7 +95,9 @@ export function runningAnswer(answers: UnspokenAnswer[], toolsOpen: boolean): Un
 
 /** A tool call in these parts that has not returned yet. */
 export function toolOpen(parts: ChatMessagePart[]): boolean {
-  return parts.some(part => part.type === 'tool-call' && part.result === undefined && !('completedAt' in part && part.completedAt))
+  return parts.some(
+    part => part.type === 'tool-call' && part.result === undefined && !('completedAt' in part && part.completedAt)
+  )
 }
 
 /** The parts' text for speech: a tool call or a different stored row between two text parts is a

@@ -31,11 +31,7 @@ function Harness({
             Talk
           </button>
         )}
-        {showPortalMenu &&
-          createPortal(
-            <button type="button">Portaled menu item</button>,
-            globalThis.document.body
-          )}
+        {showPortalMenu && createPortal(<button type="button">Portaled menu item</button>, globalThis.document.body)}
       </div>
       <button type="button">Outside</button>
     </div>

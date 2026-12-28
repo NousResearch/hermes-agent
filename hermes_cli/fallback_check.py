@@ -57,6 +57,7 @@ class EntryCheck:
     model_returned: str = ""
     error_class: str = ""
     error: str = ""
+    warning: str = ""  # the entry works, but not on the base_url it names
 
     @property
     def ready(self) -> bool:
@@ -144,10 +145,12 @@ def _without_sdk_retries(client: Any) -> Any:
 def check_entry_static(entry: dict[str, Any]) -> EntryCheck:
     """Resolve ``entry`` the way the fallback switch does; never sends an inference request."""
     from hermes_cli.auth import AuthError
+    from hermes_cli.fallback import own_endpoint_entry
     from hermes_cli.fallback_config import fallback_entry_runtime_kwargs
     from hermes_cli.runtime_provider import resolve_runtime_provider
     from hermes_cli.runtime_readiness import missing_credentials_suffix, runtime_has_credentials
 
+    entry = own_endpoint_entry(entry)
     # Lowercased as the swap's callers pass it, so ``provider: MoA`` is ``moa`` everywhere below.
     result = EntryCheck(provider=str(entry.get("provider") or "").strip().lower(), model=str(entry.get("model") or ""))
     try:
@@ -179,11 +182,13 @@ def check_entry_static(entry: dict[str, Any]) -> EntryCheck:
 def check_entry_live(entry: dict[str, Any], result: EntryCheck) -> EntryCheck:
     """Send one minimal completion for ``entry`` (already statically ready) and record the verdict."""
     from agent.auxiliary_client import _build_call_kwargs, _create_with_progress_once, _elapsed_ms, _provider_requires_stream
+    from hermes_cli.fallback import own_endpoint_entry
     from hermes_cli.fallback_config import resolve_entry_api_key
     from hermes_cli.timeouts import get_provider_request_timeout
     from agent.error_classifier import classify_api_error
     from agent.route_binding import resolve_route_entry_client
 
+    entry = own_endpoint_entry(entry)
     provider, secrets, started = result.provider, _secret_values(resolve_entry_api_key(entry)), None
     try:
         # raw_codex=False: the chat-completions adapter, so one create() call fits every wire.
@@ -277,9 +282,12 @@ def _judge_answer(result: EntryCheck, raw: Any, model: str, client: Any, secrets
 
 def run_checks(chain: list[dict[str, Any]], *, live: bool) -> list[EntryCheck]:
     """Static checks in chain order; with ``live``, probe the statically ready entries in parallel."""
+    from hermes_cli.fallback import describe_other_provider_endpoints
     from hermes_cli.left_core_migration import installs_held
     with installs_held():  # a diagnostic: resolving a provider whose plugin left core must not install it
         results = [check_entry_static(entry) for entry in chain]
+        for index, warning in describe_other_provider_endpoints(chain).items():
+            results[index].warning = warning
     if live:
         from hermes_cli.doctor_connectivity import run_probes
         # Not one fixed route, so one request proves nothing: ``auto`` picks its backend per call (and can
@@ -304,6 +312,8 @@ def _print_table(results: list[EntryCheck], *, live: bool) -> None:
               f"{mark(r.inference_ready):<8}{latency:<10}{r.status}")
         if r.error:
             print(f"     {r.error}")
+        if r.warning:
+            print(f"     Warning: {r.warning}")
     print()
     if not live:
         print("  Static check only (no inference request sent). Use --live to send one minimal request per entry.")

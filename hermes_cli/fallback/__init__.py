@@ -5,6 +5,10 @@
 A new package, not names in ``fallback_config``: a process that outlives ``hermes update`` holds the old
 ``fallback_config`` while its first fallback imports the modules that need these names.
 """
-from hermes_cli.fallback.endpoint import own_endpoint_chain, own_endpoint_entry
+from hermes_cli.fallback.endpoint import (
+    describe_other_provider_endpoints,
+    own_endpoint_chain,
+    own_endpoint_entry,
+)
 
-__all__ = ["own_endpoint_chain", "own_endpoint_entry"]
+__all__ = ["describe_other_provider_endpoints", "own_endpoint_chain", "own_endpoint_entry"]

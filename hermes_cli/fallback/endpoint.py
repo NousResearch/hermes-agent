@@ -74,3 +74,9 @@ def own_endpoint_entry(entry: dict[str, Any]) -> dict[str, Any]:
 def own_endpoint_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     """:func:`get_fallback_chain` with every entry as a switch uses it."""
     return [own_endpoint_entry(entry) for entry in get_fallback_chain(config)]
+
+
+def describe_other_provider_endpoints(chain: list[dict[str, Any]]) -> dict[int, str]:
+    """``{chain index: text}`` for the entries whose ``base_url`` a switch ignores. Names the host only."""
+    hosts = {index: _other_provider_host(entry) for index, entry in enumerate(chain)}
+    return {index: f"base_url on {host} is ignored: {_ADVICE}" for index, host in hosts.items() if host}

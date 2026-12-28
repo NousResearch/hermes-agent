@@ -6,14 +6,18 @@ the real resolvers pair.
 """
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import logging
+from argparse import Namespace
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import hermes_yaml as yaml
-from hermes_cli.fallback_config import fallback_entry_runtime_kwargs
+from hermes_cli.fallback_config import fallback_entry_runtime_kwargs, get_fallback_chain
 
 OPENROUTER, CODEX = "https://openrouter.ai/api/v1", "https://chatgpt.com/backend-api/codex"
 DEEPSEEK, XAI = "https://api.deepseek.com/v1", "https://api.x.ai/v1"
@@ -158,3 +162,36 @@ def test_warned_once_per_entry_endpoint_without_the_url(caplog):
     [record] = [r for r in caplog.records if r.name == "hermes_cli.fallback.endpoint"]
     message = record.getMessage()
     assert "openrouter.ai" in message and "deepseek" in message and "private-path" not in message
+
+
+def test_fallback_check_and_doctor_name_the_entry(_home, capsys, monkeypatch):
+    from hermes_cli import doctor_config
+    from hermes_cli.fallback_check import cmd_fallback_check
+    config_path = _home([_entry("deepseek", DEEPSEEK), _entry("deepseek", OPENROUTER, api_mode="codex_responses")])
+    cmd_fallback_check(Namespace(live=False, json=True))  # still ready: no SystemExit
+    first, second = json.loads(capsys.readouterr().out)["results"]
+    assert first["warning"] == "" and "openrouter.ai" in second["warning"]
+    assert (second["ready"], second["base_url"], second["api_mode"]) == (True, DEEPSEEK, "chat_completions")
+    cmd_fallback_check(Namespace(live=False, json=False))
+    assert second["warning"] in capsys.readouterr().out
+
+    monkeypatch.setattr("hermes_cli.doctor.HERMES_HOME", config_path.parent)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        finding = doctor_config._check_config_drift(False)
+    [issue] = [i for i in finding.manual_issues if "Fallback entry" in i]
+    assert "Fallback entry 2 (deepseek / vendor/model-1)" in issue and "openrouter.ai" in issue
+    assert "Fallback entry 2" in out.getvalue() and "Fallback entry 1" not in out.getvalue()
+    assert get_fallback_chain(yaml.safe_load(config_path.read_text()))[1]["base_url"] == OPENROUTER
+
+
+def test_live_check_probes_the_endpoint_the_switch_uses(monkeypatch):
+    from hermes_cli import fallback_check
+    probed = []
+
+    def route(entry, provider, model, raw_codex=True):
+        probed.append(entry)
+        return SimpleNamespace(client=None, model=model)
+    monkeypatch.setattr("agent.route_binding.resolve_route_entry_client", route)
+    fallback_check.run_checks([_entry("deepseek", OPENROUTER)], live=True)
+    assert [entry.get("base_url") for entry in probed] == [None]

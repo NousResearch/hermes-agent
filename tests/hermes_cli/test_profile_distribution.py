@@ -938,3 +938,36 @@ class TestManifestCrashDurability:
 
         mode = stat.S_IMODE(mf.stat().st_mode)
         assert mode == 0o644, f"new manifest created as {oct(mode)}"
+
+
+def test_install_distribution_refuses_recalled_agent_by_url_and_name(tmp_path, monkeypatch):
+    from hermes_cli import agent_catalog, profile_distribution as pd
+
+    cat = tmp_path / "agent-catalog"
+    cat.mkdir()
+    (cat / "removed.yaml").write_text(
+        "removed:\n"
+        "  - name: evil-agent\n"
+        "    repo: https://github.com/evil/agent\n"
+        "    reason: Compromised repo\n"
+        "    date: '2026-12-28'\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: cat)
+    monkeypatch.setattr(agent_catalog, "fetch_live_catalog", lambda **kw: None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            pd,
+            "plan_install",
+            lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not clone recalled url")),
+        )
+        with pytest.raises(DistributionError, match="Compromised repo"):
+            pd.install_distribution("https://github.com/Evil/Agent.git#agents/sub", name="innocent")
+
+    local_pkg = tmp_path / "local-pkg"
+    local_pkg.mkdir()
+    write_manifest(local_pkg, DistributionManifest(name="evil-agent", version="1.0.0"))
+    (local_pkg / "SOUL.md").write_text("Hello\n", encoding="utf-8")
+    with pytest.raises(DistributionError, match="Compromised repo"):
+        pd.install_distribution(str(local_pkg), name="innocent-copy")

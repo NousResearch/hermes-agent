@@ -1,0 +1,19 @@
+{
+  "jobs": [
+    {
+      "id": "morning-edition",
+      "name": "Morning edition",
+      "prompt": "Use daily-newspaper with the agreed sections, sources, cutoff and reading time. Compare with the last edition. Include only new public stories and corrections, with dates and links. Save the edition in the agreed workspace if requested. Keep personal notes out. Flag gaps in coverage. If nothing merits an edition, return exactly [SILENT].",
+      "skills": [
+        "daily-newspaper"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 7 * * *",
+        "display": "0 7 * * *"
+      },
+      "schedule_display": "0 7 * * *",
+      "deliver": "local"
+    }
+  ]
+}

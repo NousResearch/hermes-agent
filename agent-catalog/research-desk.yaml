@@ -1,0 +1,8 @@
+name: research-desk
+title: Research Desk
+description: "Get a sourced answer and see what evidence would change it."
+maintainer: NousResearch
+tier: official
+category: research
+bundled: true
+version: "1.0.0"

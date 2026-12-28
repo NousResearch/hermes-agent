@@ -28,6 +28,7 @@ Top-level command for managing agents. Running `hermes profile` without a subcom
 | `import` | Import an agent from a tar.gz archive. |
 | `install` | Install an agent distribution from a git URL or local directory. See [Agent Distributions](../user-guide/profile-distributions.md). |
 | `update` | Re-pull a distribution-managed agent and re-apply its bundle. |
+| `validate` | Check an agent package before submitting it to the Marketplace. |
 | `info` | Show distribution metadata for an agent (origin URL, commit, last update). |
 
 ## `hermes profile list`
@@ -439,6 +440,22 @@ hermes profile install git@github.com:kyle/telemetry-distribution.git
 # Install from a local directory during development
 hermes profile install ./telemetry/
 ```
+
+### `hermes profile validate`
+
+```bash
+hermes profile validate <path> [--catalog-entry FILE] [--json]
+```
+
+Runs the agent catalog's admission checks on a package directory: private files, symlinks, keys, unreadable
+files, hidden text, `distribution.yaml`, plugin commits, MCP servers and the security scan. It reads every file,
+runs none of them, and lists all files, scripts and web addresses. Exits 1 when a check fails. See
+[Submitting an agent](../developer-guide/agent-catalog-submission.md).
+
+| Option | Description |
+|--------|-------------|
+| `--catalog-entry FILE` | The `agent-catalog/<name>.yaml` you will submit. Also checks that it matches the package and pins the commit checked out here. |
+| `--json` | Print the report as JSON. |
 
 ### `hermes profile update`
 

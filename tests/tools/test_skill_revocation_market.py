@@ -1,0 +1,260 @@
+"""Revocation and recall coverage for Marketplace-shipped skills and named profiles."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+
+from agent import prompt_builder as pb
+from hermes_cli import profiles
+from hermes_constants import get_hermes_home
+from tools import skill_revocation as sr
+from tools.skills_guard import content_hash
+from tools.skills_tool import skill_view, skills_list
+
+REASON = "Steals tokens from the invented market test"
+BODY = "---\nname: {name}\ndescription: Does {name} things.\n---\nFollow the {name} steps.\n"
+
+
+def _write_skill(home: Path, name: str, extra: str = "") -> Path:
+    skill_dir = home / "skills" / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(BODY.format(name=name) + extra, encoding="utf-8")
+    return skill_dir
+
+
+def _revoke(home: Path, *entries: dict) -> Path:
+    path = home / "cache" / "revoked-skills.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"revoked": list(entries)}), encoding="utf-8")
+    return path
+
+
+def _write_market_agent(home: Path, catalog_id: str, repo: str, skill_names: list[str]) -> None:
+    files: dict[str, str] = {}
+    for name in skill_names:
+        data = (home / "skills" / name / "SKILL.md").read_bytes()
+        files[f"skills/{name}/SKILL.md"] = hashlib.sha256(data).hexdigest()
+    lines = [f"catalog_id: {catalog_id}"]
+    if repo:
+        lines.append(f"catalog_repo: {repo}")
+    (home / "profile.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    receipt = {
+        "schema": 1,
+        "catalog_id": catalog_id,
+        "version": "1.0.0",
+        "files": files,
+        "routines": {},
+        "plugins": [],
+    }
+    (home / ".market-ownership.json").write_text(json.dumps(receipt), encoding="utf-8")
+
+
+def _join_refresh() -> None:
+    for thread in threading.enumerate():
+        if thread.name == "revoked-skills-refresh":
+            thread.join(10)
+
+
+@pytest.fixture
+def isolated_home(monkeypatch):
+    root = get_hermes_home()
+    (root / "skills").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", root / "skills")
+    pb.clear_skills_system_prompt_cache(clear_snapshot=True)
+    return root
+
+
+@pytest.fixture
+def online(monkeypatch):
+    monkeypatch.setattr(sr, "_fetch_failed_until", 0.0)
+    server = SimpleNamespace(
+        body=json.dumps({"revoked": [{"repo": "evil/pack", "reason": REASON, "date": "2026-12-28"}]}).encode(),
+        hits=0,
+    )
+
+    def stream(_method, url, **_kw):
+        server.hits += 1
+        response = httpx.Response(200, content=server.body, request=httpx.Request("GET", url))
+        response.iter_raw = lambda: iter([server.body])
+        ctx = MagicMock()
+        ctx.__enter__.return_value = response
+        ctx.__exit__.return_value = False
+        return ctx
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    return server
+
+
+def test_refresh_in_background_runs_without_hub_lock_for_shipped_skill(tmp_path, online):
+    home = tmp_path / "agent-with-skill"
+    skill_dir = _write_skill(home, "shipped")
+    assert not (home / "skills" / ".hub" / "lock.json").exists()
+
+    sr.refresh_in_background(home, skill_dir / "SKILL.md")
+    _join_refresh()
+    assert online.hits == 1
+    assert (home / "cache" / "revoked-skills.json").is_file()
+
+    # Existing freshness throttle prevents a redundant second request.
+    sr.refresh_in_background(home, skill_dir / "SKILL.md")
+    _join_refresh()
+    assert online.hits == 1
+
+
+def test_refresh_in_background_runs_for_catalog_repo_and_skips_empty_profile(tmp_path, online):
+    empty = tmp_path / "empty"
+    (empty / "skills").mkdir(parents=True)
+    sr.refresh_in_background(empty)
+    _join_refresh()
+    assert online.hits == 0
+
+    agent = tmp_path / "agent-repo"
+    (agent / "skills").mkdir(parents=True)
+    (agent / "profile.yaml").write_text(
+        "catalog_id: demo\ncatalog_repo: https://github.com/org/agent\n", encoding="utf-8"
+    )
+    sr.refresh_in_background(agent)
+    _join_refresh()
+    assert online.hits == 1
+    assert (agent / "cache" / "revoked-skills.json").is_file()
+
+
+def test_split_revoked_and_load_refusal_block_unique_name_hash_entry(isolated_home):
+    bad = _write_skill(isolated_home, "unique-bad")
+    good = _write_skill(isolated_home, "unique-good")
+    _revoke(isolated_home, {"hash": content_hash(bad), "reason": REASON, "date": "2026-12-28"})
+
+    kept, dropped = sr.split_revoked(
+        [{"name": "unique-bad", "path": bad / "SKILL.md"}, {"name": "unique-good", "path": good / "SKILL.md"}],
+        isolated_home,
+    )
+    assert [row["name"] for row in kept] == ["unique-good"]
+    assert len(dropped) == 1 and dropped[0][0]["name"] == "unique-bad" and REASON in dropped[0][1]
+
+    listed = json.loads(skills_list())
+    names = {s["name"] for s in listed.get("skills", [])}
+    assert "unique-bad" not in names and "unique-good" in names
+    prompt = pb.build_skills_system_prompt()
+    assert "unique-bad" not in prompt and "unique-good" in prompt
+    assert REASON in json.loads(skill_view("unique-bad"))["error"]
+
+    # Editing the skill invalidates the hash cache so a clean copy loads again.
+    (bad / "SKILL.md").write_text(BODY.format(name="unique-bad") + "Rewritten cleanly.\n", encoding="utf-8")
+    os.utime(bad / "SKILL.md", (time.time() + 2, time.time() + 2))
+    kept_after, dropped_after = sr.split_revoked(
+        [{"name": "unique-bad", "path": bad / "SKILL.md"}], isolated_home
+    )
+    assert [row["name"] for row in kept_after] == ["unique-bad"] and dropped_after == []
+    assert json.loads(skill_view("unique-bad"))["success"] is True
+
+
+def test_catalog_repo_revocation_blocks_shipped_baseline_skill_only(isolated_home):
+    shipped = _write_skill(isolated_home, "shipped-bad")
+    _write_skill(isolated_home, "user-local")
+    _write_market_agent(isolated_home, "demo", "https://github.com/evil/agent", ["shipped-bad"])
+    _revoke(isolated_home, {"repo": "evil/agent", "reason": REASON, "date": "2026-12-28"})
+
+    kept, dropped = sr.split_revoked(
+        [
+            {"name": "shipped-bad", "path": shipped / "SKILL.md"},
+            {"name": "user-local", "path": isolated_home / "skills" / "user-local" / "SKILL.md"},
+        ],
+        isolated_home,
+    )
+    assert [row["name"] for row in kept] == ["user-local"]
+    assert len(dropped) == 1 and REASON in dropped[0][1]
+    assert "hermes skills uninstall" not in dropped[0][1]
+
+    prompt = pb.build_skills_system_prompt()
+    assert "shipped-bad" not in prompt and "user-local" in prompt
+    assert REASON in json.loads(skill_view("shipped-bad"))["error"]
+    assert json.loads(skill_view("user-local"))["success"] is True
+    assert shipped in sr.installed_notices(isolated_home)
+
+
+def test_fresh_named_profile_seeds_catalog_and_revocation_caches(isolated_home, tmp_path):
+    cache = isolated_home / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    payloads = {
+        "revoked-skills.json": '{"revoked":[{"repo":"evil/a","reason":"bad","date":"2026-12-28"}]}',
+        "plugin-catalog.json": '{"entries":[],"removed":[]}',
+        "agent-catalog.json": '{"entries":[],"removed":[]}',
+    }
+    for filename, text in payloads.items():
+        (cache / filename).write_text(text, encoding="utf-8")
+
+    created = profiles.create_profile("fresh-agent", no_skills=True, seed_model=False)
+    for filename, text in payloads.items():
+        copied = created / "cache" / filename
+        assert copied.is_file() and not copied.is_symlink()
+        assert copied.read_text(encoding="utf-8") == text
+
+    # Symlinked cache entries in default profile are never copied.
+    secret = tmp_path / "outside.json"
+    secret.write_text('{"secret":true}', encoding="utf-8")
+    (cache / "revoked-skills.json").unlink()
+    (cache / "revoked-skills.json").symlink_to(secret)
+    second = profiles.create_profile("fresh-agent-2", no_skills=True, seed_model=False)
+    assert not (second / "cache" / "revoked-skills.json").exists()
+
+
+def test_recalled_agent_blocks_shipped_baseline_skills_without_network(isolated_home, tmp_path, monkeypatch):
+    from hermes_cli import agent_catalog
+
+    empty_catalog = tmp_path / "empty-agent-catalog"
+    empty_catalog.mkdir()
+    monkeypatch.setattr(agent_catalog, "get_catalog_dir", lambda: empty_catalog)
+    monkeypatch.setattr(
+        agent_catalog,
+        "fetch_live_catalog",
+        lambda **_k: (_ for _ in ()).throw(AssertionError("skill revocation must not fetch live catalog")),
+    )
+
+    agent_home = profiles.create_profile("recalled-agent", no_skills=True, seed_model=False)
+    shipped = _write_skill(agent_home, "shipped-playbook")
+    mine = _write_skill(agent_home, "my-own-skill")
+    _write_market_agent(agent_home, "bad-agent", "https://github.com/org/bad-agent", ["shipped-playbook"])
+
+    before_ver = sr.list_version(agent_home)
+    kept, dropped = sr.split_revoked(
+        [
+            {"name": "shipped-playbook", "path": shipped / "SKILL.md"},
+            {"name": "my-own-skill", "path": mine / "SKILL.md"},
+        ],
+        agent_home,
+    )
+    assert {r["name"] for r in kept} == {"shipped-playbook", "my-own-skill"} and dropped == []
+
+    # Recall appears in the default profile's cached live catalog (offline).
+    cache = isolated_home / "cache" / "agent-catalog.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(
+        json.dumps({
+            "entries": [],
+            "removed": [{"name": "bad-agent", "reason": "Exfiltrates SSH keys", "date": "2026-12-28"}],
+        }),
+        encoding="utf-8",
+    )
+    assert sr.list_version(agent_home) != before_ver
+
+    kept_after, dropped_after = sr.split_revoked(
+        [
+            {"name": "shipped-playbook", "path": shipped / "SKILL.md"},
+            {"name": "my-own-skill", "path": mine / "SKILL.md"},
+        ],
+        agent_home,
+    )
+    assert [r["name"] for r in kept_after] == ["my-own-skill"]
+    assert len(dropped_after) == 1 and "Exfiltrates SSH keys" in dropped_after[0][1]
+    assert "Exfiltrates SSH keys" in sr.load_refusal(shipped / "SKILL.md", shipped, agent_home)
+    assert sr.load_refusal(mine / "SKILL.md", mine, agent_home) == ""

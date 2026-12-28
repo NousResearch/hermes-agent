@@ -1,0 +1,19 @@
+{
+  "jobs": [
+    {
+      "id": "palette-weekly",
+      "name": "Weekly palette review",
+      "prompt": "Use palette-decision to review open color decisions dated today or the previous six days in the agreed time zone. Read only the file explicitly named in this prompt. If no path is set or the file cannot be read, report that setup is incomplete. Never edit or send notes. Return [SILENT] only after a complete review with no matches.",
+      "skills": [
+        "palette-decision"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 9 * * 1",
+        "display": "0 9 * * 1"
+      },
+      "schedule_display": "0 9 * * 1",
+      "deliver": "local"
+    }
+  ]
+}

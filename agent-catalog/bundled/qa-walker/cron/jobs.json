@@ -1,0 +1,22 @@
+{
+  "jobs": [
+    {
+      "id": "weekday-smoke-walk",
+      "name": "Weekday smoke walk",
+      "prompt": "Use qa-setup to verify the saved test environment and disposable fixtures. Run only approved critical flows with walkthrough and compare them to the last good baselines with regression-diff. Never touch production or customer data. Report only new regressions with steps, expected and actual results, and screenshot paths. Do not file tickets or replace baselines. Flag a blocked run separately. If green or unchanged, return exactly [SILENT].",
+      "skills": [
+        "bug-report",
+        "qa-setup",
+        "regression-diff",
+        "walkthrough"
+      ],
+      "schedule": {
+        "kind": "cron",
+        "expr": "0 8 * * 1-5",
+        "display": "0 8 * * 1-5"
+      },
+      "schedule_display": "0 8 * * 1-5",
+      "deliver": "local"
+    }
+  ]
+}

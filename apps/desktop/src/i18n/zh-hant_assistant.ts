@@ -113,8 +113,8 @@ export const zhHantAssistant = {
       },
       errorCodes: {
         compression_deferred: {
-          title: '等待上下文壓縮完成',
-          body: 'Hermes 需要先完成對話壓縮。請稍後再試。',
+          title: '需要先為此對話產生摘要',
+          body: '對話較長時，Hermes 需要先縮短內容才能回覆。內容不會遺失。請稍後再傳送一次訊息。',
           bodyNoRetry: '部分工具可能已執行。請先檢查執行結果，再繼續。'
         },
         auth: {

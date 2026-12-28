@@ -540,6 +540,3 @@ def test_compression_deferred_survives_worker_framing_and_maps_to_gateway_surfac
     assert after_tools["retryable"] is False
     assert after_tools["tools_may_have_run"] is True
     assert after_tools["message"] == deferred_msg
-
-
-

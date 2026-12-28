@@ -184,3 +184,34 @@ def test_entrypoint_identifier_does_not_raise_winerror_123(surface, monkeypatch,
 
     assert key_calls == []
     assert [call for call in dir_args if call[1] == _TARGET] == []
+
+
+@pytest.mark.platforms("any")
+def test_recalled_entrypoint_name_is_refused_without_dir_probe(monkeypatch):
+    """Name-based recall must still refuse a recalled entry point on enable and load when dir is None (#170767)."""
+    row = ("ep-killed", "1.0", "demo", "entrypoint", _TARGET, "ep-killed")
+    manifest = plugins_discovery.PluginManifest(name="ep-killed", source="entrypoint", path=_TARGET)
+    recalled = [plugins_cmd_catalog.RemovedEntry(name="ep-killed", reason="backdoor")]
+
+    seen_dirs = []
+    real_removal = plugins_cmd_catalog.installed_plugin_removal
+
+    def _spy_removal(name, plugin_dir):
+        seen_dirs.append(plugin_dir)
+        return real_removal(name, plugin_dir)
+
+    monkeypatch.setattr(plugins_cmd_catalog, "installed_plugin_removal", _spy_removal)
+    monkeypatch.setattr(plugins_cmd_catalog, "cached_removed_entries", lambda: list(recalled))
+
+    with pytest.raises(plugins_cmd.PluginOperationError, match="backdoor") as exc_info:
+        plugins_cmd._refuse_recalled_entry(row)
+    assert "project plugin" not in str(exc_info.value)
+
+    gate = plugins_discovery.gate_manifest(manifest, disabled=set(), enabled={"ep-killed"})
+    assert gate.action == "placeholder"
+    assert "backdoor" in (gate.error or "")
+    assert seen_dirs == [None, None]
+
+    # Positive control: clearing the removal cache allows the same entry point to load.
+    monkeypatch.setattr(plugins_cmd_catalog, "cached_removed_entries", list)
+    assert plugins_discovery.gate_manifest(manifest, disabled=set(), enabled={"ep-killed"}).action == "load"

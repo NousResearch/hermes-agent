@@ -29,7 +29,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { forgetCanonicalGroup } from './canonical-group-registry'
-import { readCanonicalGroupSend } from './canonical-group-send'
+import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const originalDesktop = window.hermesDesktop
@@ -160,4 +160,21 @@ it('clears the saved draft after sending and after the room is forgotten', async
   view.rerender(<CanonicalGroupWorkspace binding={roomDisband} />)
   await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false))
   expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+})
+
+it('keeps edits made to words a refused send handed back', async () => {
+  const room = { connectionId: 'local', profile: 'team', roomId: 'draft-handed-back', roomName: 'Room' }
+  mockRoom(room.roomId)
+  const entry = await prepareCanonicalGroupSend(room, { text: 'refused words' })
+  await attemptCanonicalGroupSend(room, entry.params.event_id)
+  await withdrawCanonicalGroupSend(room, entry.params.event_id)
+
+  const view = render(<CanonicalGroupWorkspace binding={room} />)
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('refused words'))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'refused words, reworded' } })
+
+  view.rerender(<CanonicalGroupWorkspace binding={{ ...room, roomId: 'draft-handed-back-other' }} />)
+  view.rerender(<CanonicalGroupWorkspace binding={room} />)
+  await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(false))
+  expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('refused words, reworded')
 })

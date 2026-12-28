@@ -1,11 +1,12 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, type SetStateAction, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue, withoutOfflineWaits } from './canonical-group-activity'
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
 import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
 import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
+import { type CanonicalGroupDraft, useCanonicalGroupDraft } from './canonical-group-draft'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -21,7 +22,6 @@ import type { PreparedCanonicalGroupSend } from './canonical-group-send'
 import { actCanonicalGroup, canonicalGroupProfileRoute, canonicalGroupRequest, disbandCanonicalGroup } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalPendingAction, CanonicalRoom, CanonicalRoomContext, CanonicalRoomMember } from './canonical-groups'
 import { focusComposerEnd, GroupMentionInput } from './group-chat-parts'
-import { type CanonicalGroupDraft, type CanonicalGroupDraftReply, canonicalGroupDraftSnapshot, updateCanonicalGroupDraft } from './group-panes'
 import { RoomBotAvatar } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
 import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
@@ -31,7 +31,6 @@ import { retainRouteSocket } from './route-lease'
 
 type RoomEvent = CanonicalGroupEvent
 type Attachment = CanonicalGroupAttachment
-type RoomReply = CanonicalGroupDraftReply
 interface RoomDriverStatus extends CanonicalDriverStatus<CanonicalPendingAction> {
   /** Continues a paused discussion may get; absent on runtimes without `groups.continue`. */
   max_continues?: number
@@ -70,11 +69,9 @@ const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean;
 const admittedNothing = (error: unknown) =>
   (error as { data?: { admitted?: unknown } } | null)?.data?.admitted === false
 
-interface HeldDraft { text: string; attachments: Attachment[]; reply: RoomReply | null }
-
 /** Words already held (from an earlier converged Send) are this window's own and never replaced:
  *  newer words join them, so both come back once the room's intent is finished with. */
-function holdDraft(held: HeldDraft | null, next: HeldDraft): HeldDraft {
+function holdDraft(held: CanonicalGroupDraft | null, next: CanonicalGroupDraft): CanonicalGroupDraft {
   if (!held) {return next}
   const ids = new Set(held.attachments.map(attachment => attachment.attachment_id))
 
@@ -247,9 +244,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
-  const [initialDraft] = useState(() => canonicalGroupDraftSnapshot(roomKey))
-  const [draft, setDraftState] = useState(initialDraft.text)
-  const [attachments, setAttachmentsState] = useState<Attachment[]>(initialDraft.attachments)
+  const { draft, attachments, reply, setDraft, setAttachments, setReply, replaceDraft, storedDraft } = useCanonicalGroupDraft(roomKey)
   const [uploading, setUploading] = useState(false)
   const [restored, setRestored] = useState(false)
   const [journalError, setJournalError] = useState('')
@@ -270,49 +265,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [sendHint, setSendHint] = useState('')
   const revision = useRef(0)
   // This window's typed draft while it sends the room's one pending intent another window prepared.
-  const heldDraft = useRef<HeldDraft | null>(null)
-  const [reply, setReplyState] = useState<RoomReply | null>(initialDraft.reply)
+  const heldDraft = useRef<CanonicalGroupDraft | null>(null)
   // A handed-back journal entry keeps its thread even without a visible reply chip.
   const draftThread = useRef<string | undefined>(undefined)
-
-  const applyDraft = (next: CanonicalGroupDraft) => {
-    setDraftState(next.text)
-    setAttachmentsState(next.attachments)
-    setReplyState(next.reply)
-  }
-
-  const updateStoredDraft = (mutate: (current: CanonicalGroupDraft) => CanonicalGroupDraft) => {
-    const next = updateCanonicalGroupDraft(roomKey, mutate)
-    applyDraft(next)
-
-    return next
-  }
-
-  const setDraft = (next: SetStateAction<string>) => {
-    updateStoredDraft(current => ({
-      ...current,
-      text: typeof next === 'function' ? next(current.text) : next
-    }))
-  }
-
-  const setAttachments = (next: SetStateAction<Attachment[]>) => {
-    updateStoredDraft(current => ({
-      ...current,
-      attachments: typeof next === 'function' ? next(current.attachments) : next
-    }))
-  }
-
-  const setReply = (next: SetStateAction<RoomReply | null>) => {
-    updateStoredDraft(current => ({
-      ...current,
-      reply: typeof next === 'function' ? next(current.reply) : next
-    }))
-  }
-
-  const commitStoredDraft = (next: HeldDraft | null) =>
-    updateCanonicalGroupDraft(roomKey, () => next
-      ? { text: next.text, attachments: next.attachments, reply: next.reply }
-      : { text: '', attachments: [], reply: null })
   const composerInput = useRef<HTMLTextAreaElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const startRename = useRef<() => void>(null)
@@ -376,20 +331,19 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       if (entry) {
         draftThread.current = entry.params.payload.thread_id as string | undefined
-        const next = updateCanonicalGroupDraft(canonicalGroupKey(binding, binding.roomId), current => ({
-          ...current,
-          text: String(entry.params.payload.text ?? ''),
-          attachments: (entry.params.payload.attachments as Attachment[] | undefined) ?? []
-        }))
-        setDraftState(next.text)
-        setAttachmentsState(next.attachments)
+
+        // Words handed back for editing may have been edited here since: the kept draft is newer.
+        if (!entry.handedBack || !storedDraft().text.trim()) {
+          setDraft(String(entry.params.payload.text ?? ''))
+          setAttachments((entry.params.payload.attachments as Attachment[] | undefined) ?? [])
+        }
       }
 
       setRestored(true)
     }).catch(e => { if (!cancelled) {setJournalError(e instanceof Error ? e.message : String(e))} })
 
     return () => { cancelled = true }
-  }, [binding, journalAttempt])
+  }, [binding, journalAttempt, setAttachments, setDraft, storedDraft])
 
   const readFailure = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
@@ -612,7 +566,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     draftThread.current = undefined
     setPending(null)
     setRestoredPending(false)
-    applyDraft(commitStoredDraft(next))
+    replaceDraft(next)
+  }
+
+  // The same for a Send that ends after its view closed. The reopened room may hold a newer draft by then,
+  // so only the words that were sent go.
+  const releaseClosedView = (words: Words) => {
+    const kept = storedDraft()
+
+    if (kept.text === words.text && JSON.stringify(kept.attachments) === JSON.stringify(words.attachments)) {replaceDraft(heldDraft.current)}
   }
 
   // Another window finished with this intent: resending it could post it twice, and so could
@@ -690,7 +652,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
     if (await attemptCanonicalGroupSend(exact.binding, exact.params.event_id) === null) {
       if (alive.current) {finishedElsewhere()}
-      else {commitStoredDraft(heldDraft.current)}
+      else {releaseClosedView(words)}
 
       return
     }
@@ -719,7 +681,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     })
 
     if (alive.current) {releaseComposer()}
-    else {commitStoredDraft(heldDraft.current)}
+    else {releaseClosedView(words)}
   }
 
   const send = () => {
@@ -872,7 +834,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     return <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={downloads}
       events={events} members={members} onReply={replyTo}
       pause={{ busy, maxContinues, onContinue: id => historyActions.current.continueDiscussion(id), onStop: () => historyActions.current.stop(), stopping }} scroller={scroller} />
-  }, [avatarFor, binding, busy, downloads, events, maxContinues, members, scroller, stopping, visible])
+  }, [avatarFor, binding, busy, downloads, events, maxContinues, members, scroller, setDraft, setReply, stopping, visible])
 
   // Text pastes stay in the composer; only files go through the picker's upload.
   const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {

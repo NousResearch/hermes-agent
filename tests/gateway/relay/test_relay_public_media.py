@@ -237,8 +237,9 @@ async def test_a_lookup_that_fails_only_at_connect_is_a_failure_too(internal, mo
 
 
 @contextmanager
-def _socks_proxy(body: bytes):
-    """A SOCKS5 server that answers the tunnelled request itself; yields ``(port, hosts asked for)``."""
+def _socks_proxy(body: bytes, *, greeting: bytes = b"\x05\x00"):
+    """A SOCKS5 server that answers the tunnelled request itself; yields ``(port, hosts asked for)``.
+    Another *greeting* is all it says: a port where something else listens."""
     listener, hosts = socket.create_server(("127.0.0.1", 0)), []
 
     def serve():
@@ -249,7 +250,9 @@ def _socks_proxy(body: bytes):
                 return
             with conn, conn.makefile("rb") as stream:
                 stream.read(stream.read(2)[1])  # version, method count, methods
-                conn.sendall(b"\x05\x00")
+                conn.sendall(greeting)
+                if greeting != b"\x05\x00":
+                    continue
                 kind = stream.read(4)[3]
                 hosts.append(stream.read(stream.read(1)[0] if kind == 3 else 4))
                 stream.read(2)
@@ -291,6 +294,31 @@ async def test_a_host_excluded_from_the_proxy_is_dialed_directly(internal, proxy
     path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
     Path(path).unlink()
     assert len(internal.seen) == 1 and proxy.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_proxy_that_does_not_speak_socks_is_a_failed_download(internal, public_dns, monkeypatch, tmp_path):
+    with _socks_proxy(PNG, greeting=b"HTTP/1.1 400 Bad Request\r\n\r\n") as (port, _hosts):
+        monkeypatch.setenv("ALL_PROXY", f"socks5://127.0.0.1:{port}")
+        assert await _client().download("http://cdn.example/a.png") is None
+        event = await _localized("http://cdn.example/a.png", str(tmp_path), "http://169.254.169.254/latest/meta-data/")
+    assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], f"look\n{NOTE}\n{NOTE}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [True, False])
+async def test_an_unexpected_error_costs_only_its_own_attachment(proxy, monkeypatch, tmp_path, caplog, client):
+    def check(url):
+        if "bad" in url:
+            raise RuntimeError(url)
+        return url_safety.UrlVerdict.SAFE
+
+    monkeypatch.setattr("gateway.relay.media.check_url", check)
+    monkeypatch.setattr(url_safety, "check_url", check)
+    proxy.routes["http://cdn.example/a.png"] = (404, {}, b"gone")
+    event = await _localized("http://bad.example/?sig=s3cret", str(tmp_path), "http://cdn.example/a.png", client=client)
+    assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], f"look\n{NOTE}\n{NOTE}")
+    assert "RuntimeError" in caplog.text and "s3cret" not in caplog.text
 
 
 @pytest.fixture

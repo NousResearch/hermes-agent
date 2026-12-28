@@ -80,16 +80,19 @@ async def localize_inbound_media(event, get_media_client) -> None:
         for url, mime, name, inlined in zip(urls, types, names, flags):
             if not isinstance(url, str) or not url:
                 continue
-            if client is None:
-                # No connector origin to classify against: drop anything that could be
-                # a re-host (it would 401 downstream) rather than guess.
-                if "/relay/media/" not in url and await _may_stay_a_url(url):
-                    localized.append((url, mime, name, inlined))
-                continue
-            # The path is a random temp name; the original name rides beside it.
             try:
+                if client is None:
+                    # No connector origin to classify against: drop anything that could be
+                    # a re-host (it would 401 downstream) rather than guess.
+                    if "/relay/media/" not in url and await _may_stay_a_url(url):
+                        localized.append((url, mime, name, inlined))
+                    continue
+                # The path is a random temp name; the original name rides beside it.
                 got = await client.download_with_name(url, suggested_name=name or None)
             except ValueError:  # MediaAddressRefused: the turn must not be pointed at it either
+                continue
+            except Exception as exc:  # health: allow BLE001 -- costs this entry only: the rest must still be filtered
+                logger.warning("relay attachment dropped, its download raised %s", type(exc).__name__)
                 continue
             if got:
                 localized.append((got[0], mime, got[1], inlined))

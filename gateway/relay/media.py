@@ -146,6 +146,7 @@ def _open_public_url(url: str, *, headers: dict[str, str], timeout: float) -> It
     (``create_ssrf_safe_client``). ``security.allow_private_urls`` applies, as in native adapters.
     """
     import httpx
+    from socksio import SOCKSError
 
     _require_public(url)
     try:
@@ -160,7 +161,7 @@ def _open_public_url(url: str, *, headers: dict[str, str], timeout: float) -> It
         if isinstance(exc.__context__, socket.gaierror):  # not __cause__: httpcore re-raises "from None"
             raise OSError(str(exc)) from exc
         raise MediaAddressRefused(str(exc)) from exc
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, SOCKSError) as exc:  # httpx lets socksio's own errors through
         raise OSError(f"{type(exc).__name__}: {exc}") from exc
 
 

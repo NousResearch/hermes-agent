@@ -31,6 +31,8 @@ logger = logging.getLogger("gateway.stream_consumer")
 class StreamCeilingMixin:
     """Counts the messages one reply opens and hands an over-cap reply off as a file."""
 
+    chat_id: str
+
     def _reset_ceiling(self) -> None:
         """Per-reply state; one reply is one stream segment."""
         self._ceiling_ids: set[str] = set()

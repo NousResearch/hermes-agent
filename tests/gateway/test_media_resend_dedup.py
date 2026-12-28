@@ -17,8 +17,9 @@ sibling):
 * Streaming (``GatewayRunner._deliver_media_from_response``): same filter
   removed — that rescan is explicit-only by design (#20834), so anything
   it finds is a deliberate attachment request.
-* Bare local file paths (auto-detected, not explicit) KEEP the history
-  dedup on the non-streaming path, and the suppression is now logged.
+* Bare local file paths (auto-detected, not explicit) are NEVER delivered on the
+  non-streaming path — prose mention is not a delivery intent; use explicit
+  ``MEDIA:`` tags instead.
 """
 
 import asyncio
@@ -189,22 +190,19 @@ async def test_first_delivery_not_poisoned_by_current_turn_tool_output(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_bare_local_path_history_dedup_survives_and_logs(tmp_path, monkeypatch, caplog):
-    """Bare-path auto-detect (non-explicit) KEEPS the history dedup — and the
-    suppression is now observable in the logs instead of silent."""
+async def test_bare_local_path_in_prose_is_never_attached(tmp_path, monkeypatch, caplog):
+    """A bare local path mentioned in prose (evidence, examples) must never be
+    delivered as an attachment — delivery requires an explicit ``MEDIA:`` tag."""
     png = _allowed_file(tmp_path, monkeypatch, "chart.png")
     monkeypatch.setattr("gateway.platforms.base.LOCAL_DELIVERY_SAFE_ROOTS", (png.parent,), raising=False)
     adapter = _DummyAdapter()
     adapter._keep_typing = _hold_typing
+    # Even if the path was delivered earlier in the session, a prose mention
+    # must not trigger a re-upload (and must not touch session history at all).
     adapter.set_session_store(_StubStore([str(png)]))
-    # Bypass the local-path safety filter so the test pins ONLY the history
-    # dedup behavior, not the safe-root policy.
-    monkeypatch.setattr(
-        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, session_key="": list(paths))
-    )
 
     async def handler(_event):
-        # Bare path, no MEDIA: directive — the auto-detect lane.
+        # Bare path, no MEDIA: directive — must stay prose only.
         return f"The chart is at {png} by the way."
 
     adapter.set_message_handler(handler)
@@ -213,10 +211,10 @@ async def test_bare_local_path_history_dedup_survives_and_logs(tmp_path, monkeyp
         await adapter._process_message_background(event, build_session_key(event.source))
 
     assert adapter.images_sent == [] and adapter.documents == [], (
-        "bare-path history dedup regressed — stale path re-uploaded"
+        "bare local path in prose was auto-attached — unexpected file delivery"
     )
-    assert any("Suppressing" in r.getMessage() for r in caplog.records), (
-        "suppression must be logged (#73771 observability)"
+    assert any(str(png) in item["content"] for item in adapter.sent), (
+        "the path must remain visible in the reply text as plain prose"
     )
 
 
@@ -272,93 +270,6 @@ async def test_explicit_media_response_does_not_load_transcript(tmp_path, monkey
     await adapter._process_message_background(event, build_session_key(event.source))
 
     assert store.calls == 0
-    assert adapter.documents == [str(pdf)]
-
-
-@pytest.mark.asyncio
-async def test_bare_path_history_lookup_does_not_block_event_loop(tmp_path, monkeypatch):
-    """A slow transcript read must run outside the platform event loop."""
-    pdf = _allowed_file(tmp_path, monkeypatch, "slow-history.pdf")
-    monkeypatch.setattr("gateway.platforms.base.LOCAL_DELIVERY_SAFE_ROOTS", (pdf.parent,), raising=False)
-    adapter = _DummyAdapter()
-    adapter._keep_typing = _hold_typing
-    monkeypatch.setattr(
-        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, session_key="": list(paths))
-    )
-
-    class _GatedStore:
-        def __init__(self):
-            self.release = threading.Event()
-
-        def peek_session_id(self, _session_key):
-            return "sess-slow"
-
-        def load_transcript(self, _session_id):
-            # Block until the test has proven the event loop stayed
-            # responsive. An Event gate (instead of a fixed sleep) makes the
-            # assertion deterministic on slow/loaded CI hosts.
-            self.release.wait(timeout=5)
-            return [{"role": "user", "content": "current"}]
-
-    store = _GatedStore()
-    adapter.set_session_store(store)
-
-    async def handler(_event):
-        return f"Generated file: {pdf}"
-
-    adapter.set_message_handler(handler)
-    event = _make_event()
-    delivery = asyncio.create_task(
-        adapter._process_message_background(event, build_session_key(event.source))
-    )
-    await asyncio.sleep(0.02)
-    # The transcript read is still parked on the gate. If load_transcript ran
-    # on the event-loop thread, the sleep above could never have resumed
-    # while the read was in progress — reaching this point with the delivery
-    # still pending proves the read happened off-loop.
-    assert not delivery.done()
-    assert not adapter.documents
-    store.release.set()
-    await delivery
-    assert adapter.documents == [str(pdf)]
-
-
-@pytest.mark.asyncio
-async def test_bare_path_history_lookup_timeout_fails_open(tmp_path, monkeypatch):
-    """A wedged transcript read must not hold response delivery indefinitely."""
-    pdf = _allowed_file(tmp_path, monkeypatch, "timeout-history.pdf")
-    monkeypatch.setattr("gateway.platforms.base.LOCAL_DELIVERY_SAFE_ROOTS", (pdf.parent,), raising=False)
-    monkeypatch.setattr("gateway.platforms.base._HISTORY_MEDIA_LOOKUP_TIMEOUT_SECONDS", 0.02)
-    adapter = _DummyAdapter()
-    adapter._keep_typing = _hold_typing
-    monkeypatch.setattr(
-        type(adapter), "filter_local_delivery_paths", staticmethod(lambda paths, session_key="": list(paths))
-    )
-
-    class _WedgedStore:
-        def peek_session_id(self, _session_key):
-            return "sess-wedged"
-
-        def load_transcript(self, _session_id):
-            time.sleep(0.2)
-            return []
-
-    adapter.set_session_store(_WedgedStore())
-
-    async def handler(_event):
-        return f"Generated file: {pdf}"
-
-    adapter.set_message_handler(handler)
-    event = _make_event()
-    started = time.monotonic()
-    await adapter._process_message_background(event, build_session_key(event.source))
-
-    # The lookup times out after 0.02s and fails open; the bound only guards
-    # against delivery hanging on the wedged read indefinitely. 1.0s still
-    # flaked on loaded CI runners (observed 1.55s on main run 33455779041),
-    # so keep it >= 5s per the flake policy. Delivery of the document below
-    # is the real fail-open assertion.
-    assert time.monotonic() - started < 5.0
     assert adapter.documents == [str(pdf)]
 
 

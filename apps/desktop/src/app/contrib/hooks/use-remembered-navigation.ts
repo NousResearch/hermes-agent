@@ -653,6 +653,31 @@ function forgetRememberedChat(id: string, activeProfile: string): void {
   }
 }
 
+/** The rows navigation may trust, a verified hidden Bot Chat included; null while nothing can be decided. */
+function navigationRows(
+  bot: ReturnType<typeof useHiddenBotChat>,
+  restoring: boolean,
+  sessions: readonly RememberedSession[],
+  activeProfile: string
+): null | readonly RememberedSession[] {
+  if (bot === null || (bot && restoring && liveRoutePath() !== NEW_CHAT_ROUTE)) {
+    return null
+  }
+
+  if (!bot || bot.row) {
+    return bot?.row ? [bot.row, ...sessions] : sessions
+  }
+
+  if (!restoring) {
+    return null
+  }
+
+  // A stale marker must never fall through to a same-id row on a peer.
+  forgetRememberedChat(bot.lookup.id, activeProfile)
+
+  return sessions
+}
+
 export function useRememberedNavigation({
   activeProfile,
   creatingSessionRef,
@@ -737,20 +762,11 @@ export function useRememberedNavigation({
       return
     }
 
-    if (bot === null || (bot && restoring && liveRoutePath() !== NEW_CHAT_ROUTE)) {
+    const rows = navigationRows(bot, Boolean(restoring), sessions, activeProfile)
+
+    if (!rows) {
       return
     }
-
-    // A stale marker must never fall through to a same-id row on a peer.
-    if (bot && !bot.row) {
-      if (!restoring) {
-        return
-      }
-
-      forgetRememberedChat(bot.lookup.id, activeProfile)
-    }
-
-    const rows = bot?.row ? [bot.row, ...sessions] : sessions
 
     if (!restoredRef.current) {
       const settled = runColdStartRestore({

@@ -574,13 +574,15 @@ def _canonical_form_retry(content: str, old_string: str, new_string: str, replac
     Models emit composed (NFC) text, but files saved on macOS or by some editors hold
     decomposed (NFD) text: Hangul, Vietnamese and accented Latin then never compare equal
     and the edit misses or lands on the similarity tier. Converting ``new_string`` the same
-    way keeps the file in the form it already uses.
+    way keeps the file in the form it already uses. Only text wholly in the other form converts
+    without loss: normalizing also replaces some characters for good (U+212A KELVIN SIGN with K, a
+    CJK compatibility ideograph with its unified one), so anything else is written as sent.
     """
-    for form in ("NFC", "NFD"):
+    for form, other in (("NFC", "NFD"), ("NFD", "NFC")):
         old = unicodedata.normalize(form, old_string)
         if old != old_string:
-            result = _run_strategy_chain(content, old, unicodedata.normalize(form, new_string),
-                                         replace_all, _PRECISE_STRATEGIES, keep_line_endings)
+            new = unicodedata.normalize(form, new_string) if unicodedata.is_normalized(other, new_string) else new_string
+            result = _run_strategy_chain(content, old, new, replace_all, _PRECISE_STRATEGIES, keep_line_endings)
             if result is not None:
                 return result
     return None

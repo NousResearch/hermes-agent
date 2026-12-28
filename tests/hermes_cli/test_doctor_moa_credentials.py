@@ -7,7 +7,8 @@ import io
 import json
 
 import pytest
-import yaml
+
+import hermes_yaml as yaml
 
 from hermes_cli import auth as auth_mod
 from hermes_cli import doctor as doctor_mod

@@ -34,7 +34,7 @@ from gateway.response_filters import (
     ends_with_partial_silence_marker as _ends_with_partial_silence_marker,
     strip_trailing_silence_marker as _strip_trailing_silence_marker)
 from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display
-from gateway.stream_consumer_fences import ensure_closed_code_fences
+from gateway.stream_consumer_fences import ensure_closed_code_fences, open_code_fence_span
 from gateway.stream_consumer_redact import redact_settled, redact_to_fixpoint
 from gateway.stream_consumer_transport import StreamTransportMixin
 from gateway.stream_consumer_fallback import StreamFallbackMixin
@@ -656,7 +656,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                         return
                     # Overflow split.  Native streaming bypasses this: the adapter
                     # truncates against the stream protocol's own limit.
-                    if not self._use_native_streaming and self._first_send_overflows():
+                    if not self._use_native_streaming and self._first_send_overflows(tick):
                         if await self._split_first_send(tick):
                             return
                         sent_heads = True
@@ -664,7 +664,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     if sent_heads and self._turn_reset():
                         await self._abandon_native_stream()
                         return
-                    if not self._use_native_streaming and self._first_send_overflows():
+                    if not self._use_native_streaming and self._first_send_overflows(tick):
                         # A head send failed: keep the full text for the fallback final, and
                         # skip the boundary reset below that would clear it. Still yield: the
                         # buffer stays over the debounce threshold, so `continue` alone re-enters
@@ -878,6 +878,35 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                 and not _ends_with_partial_silence_marker(self._accumulated)
                 and not has_pending_media_directive(cleaned) and not has_pending_media_directive(frame))
 
+    def _split_draft(self, text: str, limit: int) -> list[str]:
+        """Keep every acknowledged character in the first head; the last chunk stays live."""
+        chunks = []
+        floor = len(self._last_sent_text)
+        while len(text) > limit:
+            start = max(floor, limit // 2)
+            cut = limit
+            for sep in ("\n\n", "\n", " "):
+                pos = text.rfind(sep, start, limit)
+                if pos >= 0:
+                    cut = pos + len(sep)
+                    break
+            span = open_code_fence_span(text, cut)
+            if span and span[0] >= start:
+                cut, span = span[0], None
+            # Slack ignores a whitespace-only stop delta. Keep that separator
+            # on the live side instead of losing it between the two messages.
+            if floor and not text[floor:cut].strip() and not span:
+                cut = floor
+            head, text = text[:cut], text[cut:]
+            if span and span[1] < cut:
+                # Balance only at a permanent boundary, never on a preview.
+                opener = head[span[0]:span[1]]
+                head += "\n```"
+                text = (opener if len(opener) <= 80 else "```") + "\n" + text
+            chunks.append(head)
+            floor = 0
+        return [*chunks, text]
+
     async def _split_first_send(self, tick: _Tick) -> bool:
         """No message to edit yet and the buffer overflows: seal only the head chunks; the
         tail stays in _accumulated as the active preview later deltas edit in place.
@@ -890,7 +919,10 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         head, held = self._accumulated[:settled], self._accumulated[settled:]
         if not head.strip():
             return False  # nothing settled yet: wait for the held text to complete
-        if self._len_fn(head) > self._safe_limit:
+        draft_limit = self._draft_limit()
+        if draft_limit:
+            chunks = self._split_draft(self._display_text(head), draft_limit)
+        elif self._len_fn(head) > self._safe_limit:
             chunks = self._truncate_for_stream(head, self._safe_limit, self._len_fn)
             if len(chunks) <= 1:
                 # Malformed/legacy adapter result must still be splittable.
@@ -902,14 +934,20 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         for index, chunk in enumerate(chunks[:-1]):
             if index and self._turn_reset():
                 return False  # /stop or /new landed during the previous head's send: run() exits
-            new_id = await self._send_new_chunk(chunk, reply_to, final=tick.got_done, first=index == 0)
+            # A persistent draft must be sealed before another can start in its thread.
+            new_id = await self._send_new_chunk(
+                chunk, reply_to, final=tick.got_done or bool(draft_limit), first=index == 0)
             if new_id == "__partial__":
                 # The first head landed in part: edits are over, got_done sends only the unseen tail.
                 if tick.got_done:
                     await self._send_fallback_final(self._accumulated)
                 return tick.got_done
             if new_id is None or new_id == reply_to:
-                heads_delivered = False  # keep the full text intact for the gateway fallback
+                # A previous draft head is already permanent. Retry only what remains.
+                if draft_limit and index:
+                    self._accumulated = "".join(chunks[index:]) + held
+                    self._turn_split_delivery = True
+                heads_delivered = False
                 break
             # An ack-lost head has no id to thread against; it is still shown.
             reply_to = None if new_id == "__no_edit__" else new_id
@@ -919,7 +957,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
             # preview later deltas extend, so a kept indicator ends up embedded mid-reply.
             tail = chunks[-1]
             indicator = f" ({len(chunks)}/{len(chunks)})"
-            self._accumulated = tail.removesuffix(indicator) + held
+            self._accumulated = (tail if draft_limit else tail.removesuffix(indicator)) + held
             # Flag BEFORE the tail send: fresh-final replaces every tracked preview
             # with one message, which is only valid while the active message holds
             # the whole answer — deleting sealed heads drops delivered text.
@@ -969,8 +1007,25 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     def _overflows(self) -> bool:
         return self._len_fn(self._accumulated) > self._safe_limit
 
-    def _first_send_overflows(self) -> bool:
-        return self._message_id is None and self._overflows()
+    def _draft_limit(self) -> int | None:
+        """Opt-in codepoint budget for drafts sealed by send(), never for ordinary edits."""
+        if not self._use_draft_streaming:
+            return None
+        limit = getattr(type(self.adapter), "DRAFT_STREAM_LIMIT", None)
+        # Even a reopened fence (up to 80 characters plus newline) must make progress.
+        return limit if type(limit) is int and limit >= 200 else None
+
+    def _first_send_overflows(self, tick: _Tick | None = None) -> bool:
+        if self._message_id is not None:
+            return False
+        if limit := self._draft_limit():
+            # The adapter owns final-only overflow (it knows the accepted prefix).
+            # During generation only the settled, visible frame consumes the budget.
+            if tick is None or tick.got_done:
+                return False
+            settled = self._redact_settled_text(done=self._tick_ends_text(tick))
+            return len(self._display_text(self._accumulated[:settled])) > limit
+        return self._overflows()
 
     async def _seal_overflow_heads(self, *, final: bool = False, done: bool = False) -> bool:
         """Existing message overflowing: seal it with the head, start a new message for the rest.

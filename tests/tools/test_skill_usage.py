@@ -783,3 +783,20 @@ def test_library_scans_look_up_external_roots_once_and_walk_once(skills_home, mo
     assert (small["unmanaged"][0], large["unmanaged"][0]) == (3, 12)
     assert (small["graph"][0], large["graph"][0]) == (3, 12)
     assert {k: v[1] for k, v in small.items()} == {k: v[1] for k, v in large.items()}
+
+
+def test_reports_over_local_skills_never_read_external_dirs(skills_home, monkeypatch):
+    """A stale ``skills.external_dirs`` mount must not break (or slow) a report whose rows are all local."""
+    from tools import skill_usage as mod
+
+    for name in ("managed", "loose"):
+        _write_skill(skills_home / "skills", name)
+    mod.adopt_skill("managed")
+
+    def stale_mount():
+        raise OSError(116, "Stale file handle")
+
+    monkeypatch.setattr(mod, "_external_skill_names", stale_mount)
+    assert [r["name"] for r in mod.curated_report()] == ["managed"]
+    assert mod.list_unmanaged_skill_names() == ["loose"]
+    assert {r["name"]: r["provenance"] for r in mod.usage_report()} == {"managed": "agent", "loose": "agent"}

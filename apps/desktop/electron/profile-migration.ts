@@ -279,6 +279,87 @@ function tryWriteDecision(
   }
 }
 
+export interface AsyncMigrationDeps extends Omit<MigrationDeps, 'isHermesProcess'> {
+  isHermesProcessAsync: (pid: number) => Promise<boolean>
+}
+
+export async function findRunningGatewayProfilesAsync(
+  profilesRoot: string,
+  allProfiles: string[],
+  deps: Pick<AsyncMigrationDeps, 'existsSync' | 'isHermesProcessAsync' | 'readFileSync'> & { hermesHome?: string }
+): Promise<string[]> {
+  const hermesHome = resolveHermesHome(profilesRoot, deps.hermesHome)
+  const checks = await Promise.all(
+    allProfiles.map(async name => {
+      const pidFile = profileGatewayPidPath(name, hermesHome, profilesRoot)
+
+      if (!deps.existsSync(pidFile)) {
+        return null
+      }
+
+      let parsed: { pid?: unknown } | null = null
+
+      try {
+        parsed = JSON.parse(deps.readFileSync(pidFile, 'utf8'))
+      } catch {
+        return null
+      }
+
+      const pid = Number(parsed?.pid)
+
+      if (!Number.isInteger(pid) || pid < 1) {
+        return null
+      }
+
+      return (await deps.isHermesProcessAsync(pid)) ? name : null
+    })
+  )
+
+  return checks.filter((name): name is string => name !== null)
+}
+
+/**
+ * Non-blocking counterpart to `migrateActiveProfileIfMissing` that probes live
+ * gateway PIDs asynchronously via `isHermesProcessAsync` (#173868).
+ */
+export async function migrateActiveProfileIfMissingAsync(
+  desktopProfileConfigPath: string,
+  deps: AsyncMigrationDeps
+): Promise<boolean> {
+  const exists: boolean = deps.existsSync(desktopProfileConfigPath)
+
+  const existing = exists ? readExistingPreference(desktopProfileConfigPath, deps.readFileSync) : null
+
+  if (exists && (!existing || !existing.migrated)) {
+    return false
+  }
+
+  const legacyActive = readLegacyActiveProfile(deps.legacyActivePath, deps.readFileSync, deps.isValidProfileName)
+
+  const syncView: MigrationDeps = { ...deps, isHermesProcess: () => false }
+  const allProfiles = withDefaultCandidate(listProfileDirs(syncView))
+  const running = await findRunningGatewayProfilesAsync(deps.profilesRoot, allProfiles, deps)
+  const candidates = running.length > 1 ? running : allProfiles
+
+  const decision = decideMigration(legacyActive, running, candidates, syncView, dbPath =>
+    scoreStateDb(dbPath, deps.now(), deps.statSync)
+  )
+
+  if (!decision || decision.profile === 'default') {
+    if (existing?.migrated) {
+      return tryWriteDecision(deps, desktopProfileConfigPath, { profile: null })
+    }
+
+    return false
+  }
+
+  if (existing?.migrated && existing.profile === decision.profile) {
+    return false
+  }
+
+  return tryWriteDecision(deps, desktopProfileConfigPath, decision)
+}
+
 /**
  * First-boot seed, plus repair of heuristic-owned files (`_migrated: true`).
  * User-selected files (no `_migrated`) are never overwritten. When a repaired

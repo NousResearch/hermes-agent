@@ -1,5 +1,6 @@
-import { execSync } from 'node:child_process'
+import * as childProcess from 'node:child_process'
 import fs from 'node:fs'
+import { promisify } from 'node:util'
 
 /**
  * The Hermes runtime executable, matched as a whole argv TOKEN's basename — never an
@@ -92,9 +93,48 @@ export function isHermesProcess(pid: number): boolean {
     // the full command line, not just the process name.  -o comm= would return
     // "python3" for any Python process, creating false positives.
     try {
-      const out = execSync(`ps -p ${pid} -o args=`, { encoding: 'utf8', timeout: 2000 })
+      const out = childProcess.execSync(`ps -p ${pid} -o args=`, { encoding: 'utf8', timeout: 2000 })
 
       return commandLineIsHermesRuntime(out)
+    } catch {
+      return false
+    }
+  }
+}
+
+/**
+ * Non-blocking counterpart to `isHermesProcess`. Uses `fs.promises.readFile`
+ * on Linux `/proc/<pid>/cmdline` and `execFile('ps', ...)` (no shell spawn) on
+ * macOS so Electron's main-process event loop never stalls waiting on `ps`.
+ */
+export async function isHermesProcessAsync(pid: number): Promise<boolean> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false
+  }
+
+  try {
+    process.kill(pid, 0)
+  } catch {
+    return false
+  }
+
+  try {
+    const cmdline = await fs.promises.readFile(`/proc/${pid}/cmdline`, 'utf8')
+
+    return commandLineIsHermesRuntime(cmdline)
+  } catch {
+    try {
+      if (typeof childProcess.execFile !== 'function') {
+        return false
+      }
+
+      const execFileAsync = promisify(childProcess.execFile)
+      const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'args='], {
+        encoding: 'utf8',
+        timeout: 2000
+      })
+
+      return commandLineIsHermesRuntime(stdout)
     } catch {
       return false
     }

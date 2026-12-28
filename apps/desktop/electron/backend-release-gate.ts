@@ -32,7 +32,7 @@ export interface ReleaseGateDeps {
    * Re-collect PIDs that may have (re)spawned since the initial sweep —
    * the supervised primary backend and pool entries. Called every pass.
    */
-  collectStragglerPids: () => number[]
+  collectStragglerPids: () => number[] | Promise<number[]>
   /** Tree-kill (real: taskkill /PID n /T /F). */
   killProcessTree: (pid: number) => void
   /** Async sleep; injectable so tests run on a fake clock. */
@@ -82,7 +82,7 @@ export async function waitForBackendRelease(
     // A supervised backend can respawn between kill and check (grandchildren,
     // pool entries registered mid-teardown). Re-collect and re-kill each pass
     // instead of trusting the initial sweep.
-    for (const pid of deps.collectStragglerPids()) {
+    for (const pid of await deps.collectStragglerPids()) {
       if (Number.isInteger(pid) && pid > 0) {
         killedPids.add(pid)
         deps.killProcessTree(pid)

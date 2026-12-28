@@ -5,6 +5,7 @@ import hashlib
 
 import pytest
 
+from agent.checkpoints.pruning import store_lock
 from tests.gateway.fixtures.local_recovery_probe import rpc, websocket
 from tests.gateway.test_session_busy_controls import owner
 from tests.gateway.test_session_tui_ops import _checkpoint, _git_rpc
@@ -124,8 +125,13 @@ def test_a_file_that_cannot_be_served_or_backed_up_is_refused_untouched(tmp_path
                 # Over the checkpoint size limit: the safety snapshot leaves it out, so it is not replaced.
                 work_in_progress = b'x' * (11 * 1024 * 1024)
                 big.write_bytes(work_in_progress)
-                refused = (await _git_rpc(ws, 'rollback.file_restore', session_id=sid, path='big.txt', hash=version,
-                                          current_hash=_sha(work_in_progress)))['result']
+                # Sent while the store is in use (the gateway's own prune takes this lock): it waits its turn.
+                with store_lock(home / 'checkpoints', timeout=30):
+                    restoring = asyncio.create_task(_git_rpc(
+                        ws, 'rollback.file_restore', session_id=sid, path='big.txt', hash=version,
+                        current_hash=_sha(work_in_progress)))
+                    await asyncio.wait({restoring}, timeout=2)
+                refused = (await restoring)['result']
                 assert refused['ok'] is False and 'could not be backed up' in refused['error'], refused
                 assert big.read_bytes() == work_in_progress
 

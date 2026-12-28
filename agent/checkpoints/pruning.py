@@ -21,15 +21,16 @@ def store_lock_path(base: Path) -> Path:
 
 
 @contextmanager
-def store_lock(base: Path):
-    """Serialize whole operations, including GC and clear, across processes."""
+def store_lock(base: Path, *, timeout: float = 0):
+    """Serialize whole operations, including GC and clear, across processes. Waits up to ``timeout``
+    seconds for the current holder; by default it refuses at once."""
     from hermes_cli.runtime_state import _lock
 
     base.parent.mkdir(parents=True, exist_ok=True)
     # Outside base so clear_all and legacy migration cannot replace its inode.
     fd = os.open(store_lock_path(base), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        if not _lock(fd, wait=False):
+        if not _lock(fd, wait=True, timeout=timeout):
             raise PruneError(f"checkpoint store is busy: {base}")
         yield
     finally:

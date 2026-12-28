@@ -70,6 +70,10 @@ def _recover_stale_codex_reasoning(
     _retry.invalid_encrypted_content_retry_visit = route_visit(agent)
     keep_replay = not getattr(agent, "_codex_reasoning_replay_rejected", False)
     agent._codex_reasoning_replay_rejected = True
+    from agent.codex_responses_adapter import has_replayable_native_compaction_checkpoint
+    from agent.session_persistence import retire_rejected_checkpoints
+    if has_replayable_native_compaction_checkpoint(agent, api_messages):
+        retire_rejected_checkpoints(agent, messages)
     replay_stats = agent._disable_codex_reasoning_replay(messages, keep_replay=keep_replay)
     # The retry is rebuilt from the request copy; with replay kept on it would resend the stale blob.
     for _m in api_messages if isinstance(api_messages, list) else []:

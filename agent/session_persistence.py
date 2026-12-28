@@ -286,18 +286,55 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
     spill file. A store without the in-place writer, or a row another writer moved, keeps
     today's row.
     """
+    changed = [
+        (msg, {**msg, "content": before}) for msg, before in zip(batch, contents_before)
+        if msg.get(_DB_PERSISTED_MARKER) and msg.get("role") == "tool" and msg.get("content") != before]
+    return _sync_rewrites(agent, changed)
+
+
+def retire_rejected_checkpoints(agent, messages: list[dict]) -> None:
+    """Retire the rejected replay on disk too, even when the plaintext retry succeeds.
+
+    A raw resume can lack the row version. Obtain the live CAS stamp by uid,
+    never by matching answer text, and refuse to clear a newer sidecar.
+    """
     from agent.agent_init_session import agent_interface
+    from agent.codex_responses_adapter import has_replayable_native_compaction_checkpoint
+    from persistence.conversation.messages import ConversationRequest
+
+    rejected = {uid: row for row in messages if isinstance(row, dict) and row.get("role") == "assistant"
+                and row.get(_DB_PERSISTED_MARKER) and (uid := message_uid_or_none(row))
+                and has_replayable_native_compaction_checkpoint(agent, [row])}
+    if not rejected or getattr(agent, "_persist_disabled", False) or (store := agent_interface(agent)) is None:
+        return
+    try:
+        rows = store.messages.read_conversation(agent.session_id, ConversationRequest(repair_alternation=True))
+    except Exception as exc:  # health: allow BLE001 -- store failure must not break the in-memory recovery
+        logger.warning("Cannot read rejected checkpoint rows: %s", exc)
+        return
+    changed = []
+    for saved in rows:
+        row = rejected.get(saved.message_uid)
+        if row and saved.db_row_snapshot and saved.codex_reasoning_items == row["codex_reasoning_items"]:
+            before = saved.as_openai_message()
+            changed.append(({**before, "codex_reasoning_items": None}, before))
+    _sync_rewrites(agent, changed)
+    for replacement, before in changed:
+        live = rejected[before[MESSAGE_UID]]
+        if DB_ROW_SNAPSHOT in live and replacement.get(DB_ROW_SNAPSHOT) != before.get(DB_ROW_SNAPSHOT):
+            live[DB_ROW_SNAPSHOT] = replacement[DB_ROW_SNAPSHOT]
+
+
+def _sync_rewrites(agent, changed: list[tuple[dict, dict]]) -> int:
+    from agent.agent_init_session import agent_interface
+    if not changed:
+        return 0
     session_db, session_id = getattr(agent, "_session_db", None), getattr(agent, "session_id", None)
     store = agent_interface(agent)
     rewrite = getattr(session_db, "rewrite_pruned_rows", None)
     if getattr(agent, "_persist_disabled", False) or not session_id or (store is None and not callable(rewrite)):
         return 0
-    changed = [
-        (msg, before) for msg, before in zip(batch, contents_before)
-        if msg.get(_DB_PERSISTED_MARKER) and msg.get("role") == "tool" and msg.get("content") != before]
-    if not changed:
-        return 0
-    rows = [(_db_flush_row(agent, {**msg, "content": before}, False), _db_flush_row(agent, msg, False))
+    rows = [(_db_flush_row(agent, before, False), _db_flush_row(agent, msg, False))
             for msg, before in changed]
     from persistence.core.errors import PruneRowUnresolved, TurnLeaseLost
     lease = dict(turn_lease_holder=getattr(agent, "_active_session_turn_lease_holder", None),
@@ -319,10 +356,10 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
                 assert callable(rewrite)
                 written = rewrite(session_id, rows, **lease)
     except (PruneRowUnresolved, TurnLeaseLost) as exc:  # another writer owns the row or turn
-        logger.info("Tool-result rewrite not persisted; the stored row keeps the full body: %s", exc)
+        logger.info("Transcript rewrite not persisted; the stored row keeps the full body: %s", exc)
         return 0
     except Exception as exc:  # health: allow BLE001 -- a store failure must not fail the turn; the row keeps its body
-        logger.warning("Tool-result rewrite not persisted: %s", exc)
+        logger.warning("Transcript rewrite not persisted: %s", exc)
         return 0
     for (msg, _before), (_original, replacement) in zip(changed, rows):
         if isinstance(replacement.get(DB_ROW_SNAPSHOT), str):

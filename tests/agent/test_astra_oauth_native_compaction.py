@@ -77,7 +77,7 @@ def test_codex_capability_and_request_gate_agree(model, provider, base_url, elig
         assert (payload is not None) is eligible
 
 
-def _native_codex_agent(model, tmp_path, monkeypatch, *, mode=None):
+def _native_codex_agent(model, tmp_path, monkeypatch, *, mode=None, **options):
     from run_agent import AIAgent
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -88,7 +88,7 @@ def _native_codex_agent(model, tmp_path, monkeypatch, *, mode=None):
     return AIAgent(
         model=model, provider="openai-codex", api_mode="codex_responses",
         base_url=_CODEX, api_key="test-key", quiet_mode=True, skip_context_files=True,
-        skip_memory=True, enabled_toolsets=[],
+        skip_memory=True, enabled_toolsets=[], **options,
     )
 
 
@@ -299,12 +299,14 @@ def test_offline_blocked_projection_reuses_intact_history(tmp_path, monkeypatch,
     assert history[-1]["codex_reasoning_items"][0]["encrypted_content"] == "sealed"
 
 
-@pytest.mark.parametrize("cause", ["reject", "encrypted", "foreign", "disabled"])
+@pytest.mark.parametrize("cause", ["reject", "encrypted", "foreign", "disabled", "empty", "blank"])
 def test_offline_plaintext_pressure_rechecks_before_send(tmp_path, monkeypatch, cause):
     agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
     agent.context_compressor.context_length = 32000
     requests = _offline_responses(monkeypatch, reject=cause if cause in ("reject", "encrypted") else False)
     history = _checkpoint_history("other" if cause == "foreign" else agent.model)
+    if cause in ("empty", "blank"):
+        history[-1]["codex_reasoning_items"][0]["encrypted_content"] = "" if cause == "empty" else "  "
     if cause == "disabled":
         agent.codex_responses_native_compaction = False
     history[1]["content"] = "discardable " * 16000
@@ -673,3 +675,73 @@ def test_admitted_wake_with_checkpoint(tmp_path, monkeypatch, kind, local):
         assert str(requests[0]["input"]).count("CURRENT_EVENT") == 1
     else:
         assert answer["api_calls"] == 0 and not requests
+
+
+@pytest.mark.parametrize("inflate", ["input", "cap", "neither"])
+def test_checkpoint_prices_the_post_middleware_body(tmp_path, monkeypatch, inflate):
+    from hermes_cli import middleware
+
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    agent.context_compressor.context_length = 32000
+    requests = _offline_responses(monkeypatch)
+    attempts = []
+
+    def extend(body, **kwargs):
+        attempts.append(body)
+        item = {"type": "message", "role": "developer", "content": [
+            {"type": "input_text", "text": "system " * (23000 if inflate == "input" else 1000)}]}
+        payload = {**body, "input": [body["input"][0], item, *body["input"][1:]]}
+        if inflate == "cap":
+            payload["extra_body"] = {**payload.get("extra_body", {}), "max_output_tokens": 31000}
+        return SimpleNamespace(payload=payload, original_payload=body, trace=[])
+
+    monkeypatch.setattr(middleware, "apply_llm_request_middleware", extend)
+    result = agent.run_conversation("CURRENT", conversation_history=_checkpoint_history(agent.model))
+    assert attempts[0]["input"][0]["type"] == "compaction"
+    if inflate == "neither":
+        assert result["final_response"] == "OK" and len(requests) == 1
+        assert requests[0]["input"][1]["role"] == "developer"
+    else:
+        assert not requests and result["failure_reason"] == "context_recovery"
+        assert result["failure_retryable"] is False
+
+
+@pytest.mark.parametrize("newer", [False, True])
+def test_rejected_checkpoint_does_not_return_after_successful_retry(tmp_path, monkeypatch, newer):
+    from contextlib import closing
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    session = "rejected-replay"
+    scope = profile_scope(home=tmp_path)
+    requests = _offline_responses(monkeypatch, reject="encrypted")
+    for turn in range(2):
+        with closing(open_persistence(scope)) as db:
+            agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch, persistence=db, session_id=session)
+            if not turn:
+                seed_session(db, session, "cli")
+                initial = _checkpoint_history(agent.model)
+                if newer:
+                    initial[-1]["codex_reasoning_items"][0]["encrypted_content"] = "replacement"
+                seed_messages(db, session, *initial)
+            history = conversation(db, session)
+            if newer and not turn:  # stale reader: the durable row already holds another checkpoint
+                history[-1]["codex_reasoning_items"][0]["encrypted_content"] = "sealed"
+            result = agent.run_conversation(f"new-{turn}", conversation_history=history)
+            assert result["final_response"] == "OK"
+    assert len(requests) == 3 and "sealed" in str(requests[0]["input"])
+    assert "sealed" not in str(requests[1:])
+    assert "new-1" in str(requests[-1]["input"][-1])
+    assert ("replacement" in str(requests[-1]["input"])) is newer
+
+
+def test_blank_checkpoint_does_not_activate_a_notice(tmp_path, monkeypatch):
+    agent = _native_codex_agent("gpt-6.3-astra", tmp_path, monkeypatch)
+    requests = _offline_responses(monkeypatch)
+    history = _checkpoint_history(agent.model)
+    history[-1]["codex_reasoning_items"][0]["encrypted_content"] = "  "
+    result = agent.run_conversation("CURRENT_EVENT", conversation_history=history,
+                                    persist_user_display_kind="internal_notification")
+    assert not requests and result["api_calls"] == 0
+    assert "awaiting" in result["final_response"]

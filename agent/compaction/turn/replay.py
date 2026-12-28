@@ -11,7 +11,7 @@ from agent.compaction.context_accounting import set_usage_anchor
 from agent.compaction.persistence.locks import request_exceeds_model_window
 from session_rules.turns import FAILED_TURN_DISPLAY_KIND, STEER_DISPLAY_KIND, turn_row_index
 from session_rules.user_provenance import row_provenance_tag
-from session_rules.checkpoints import has_compaction_checkpoint, without_checkpoints
+from session_rules.checkpoints import has_compaction_checkpoint, is_compaction_item, without_checkpoints
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -77,7 +77,14 @@ class ReplayGuard:
 
     def track(self, agent, history) -> None:
         if not self.tracked and isinstance(history, list) and getattr(agent, "api_mode", None) != "codex_app_server":
-            self.tracked = replay.has_checkpoint(history)
+            # A damaged checkpoint is not replayable, but its plaintext fallback
+            # still needs the same source and size guards as a foreign one.
+            self.tracked = any(
+                isinstance(row, dict) and row.get("role") == "assistant"
+                and isinstance(items := row.get("codex_reasoning_items"), list)
+                and any(is_compaction_item(item) for item in items)
+                for row in history
+            )
             self.recovery_only = not self.tracked and any(_recovery_boundary(row) for row in history)
             self.tracked = self.tracked or self.recovery_only
 
@@ -115,7 +122,17 @@ class ReplayGuard:
         from agent.model_metadata import estimate_request_tokens_rough, estimate_tokens_rough
 
         if has_compaction_checkpoint(body.get("input")):
+            from agent.compaction.turn.grace import wire_tokens
+
+            # Retain ReplayBudget's opaque-state allowance when middleware
+            # grows the projected request or changes the output reservation.
             self.plaintext = False
+            window = agent.context_compressor.context_length
+            if type(window) is not int or window <= 0:
+                raise replay.ReplayBlocked("unknown checkpoint window")
+            total = wire_tokens(body) + window // 4 + max(4096, reserve) + 1024
+            if total > window:
+                raise PlaintextPressure(total)
             return
         if not self.recovery_only and not self.plaintext and not self.attempted:
             self.plaintext = True

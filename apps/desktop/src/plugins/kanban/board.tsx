@@ -21,6 +21,7 @@ import {
   ContextMenuTrigger,
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -56,6 +57,7 @@ import {
   type CSSProperties,
   type DragEvent as ReactDragEvent,
   type ReactNode,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -86,7 +88,13 @@ import {
 import { BoardSwitcher } from './board-switcher'
 import { useBoard, useCardFilter } from './card-filter'
 import { TaskDrawer } from './drawer'
-import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
+import {
+  EMPTY_OVERRIDE,
+  isInherited,
+  ModelOverrideField,
+  overrideCreateFields,
+  type TaskModelOverride
+} from './model-override'
 import { OrchestrationPanel } from './orchestration'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
@@ -634,6 +642,15 @@ function NewTaskDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<null | string>(null)
   const [estimate, setEstimate] = useState<null | TaskEstimate>(null)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const titleRef = useRef<HTMLInputElement>(null)
+  const keepEditingRef = useRef<HTMLButtonElement>(null)
+  // The control that held focus when the confirmation opened, so Keep editing
+  // / Escape give it straight back (Title when it is gone).
+  const openerRef = useRef<HTMLElement | null>(null)
+  // Set while a discard closes both dialogs, so the confirmation's own
+  // close-autofocus does not pull focus back into the unmounting form.
+  const discardRef = useRef(false)
 
   // Rough effort estimate from the typed title/body (before the task exists),
   // via the auto-routed auxiliary model. Makes a model call — explicit action.
@@ -649,26 +666,80 @@ function NewTaskDialog({
     }
   })
 
+  const resetForm = useCallback(() => {
+    setTitle('')
+    setBodyText('')
+    setAssignee('')
+    setPriority('0')
+    setSkills('')
+    setWorkspaceKind(boardDefaultKind)
+    setWorkspacePath('')
+    setParent('')
+    setModelOverride(EMPTY_OVERRIDE)
+    setGoalMode(false)
+    setError(null)
+    setEstimate(null)
+    setBusy(false)
+    setConfirmOpen(false)
+  }, [boardDefaultKind])
+
   // Reset per open — the dialog is externally controlled (open = target set),
   // so onOpenChange(true) never fires; key the reset off `target` (and the
   // resolved board default, which may arrive after the first open).
   useEffect(() => {
     if (target) {
-      setTitle('')
-      setBodyText('')
-      setAssignee('')
-      setPriority('0')
-      setSkills('')
-      setWorkspaceKind(boardDefaultKind)
-      setWorkspacePath('')
-      setParent('')
-      setModelOverride(EMPTY_OVERRIDE)
-      setGoalMode(false)
-      setError(null)
-      setBusy(false)
-      setEstimate(null)
+      resetForm()
     }
-  }, [target, boardDefaultKind])
+  }, [resetForm, target])
+
+  // A field counts as dirty when it differs from its initial value; whitespace
+  // alone is empty, and returning a field to its initial value makes it clean.
+  const textDirty = (value: string) => value.trim().length > 0
+  const isDirty =
+    textDirty(title) ||
+    textDirty(bodyText) ||
+    (priority.trim() !== '' && Number(priority) !== 0) ||
+    workspaceKind !== boardDefaultKind ||
+    (workspaceKind !== 'scratch' && textDirty(workspacePath)) ||
+    assignee !== '' ||
+    textDirty(skills) ||
+    !isInherited(modelOverride) ||
+    parent !== '' ||
+    goalMode
+
+  const closeNow = () => {
+    resetForm()
+    onClose()
+  }
+
+  // Backdrop, Escape, X and Cancel all funnel here. A dismissal during an
+  // in-flight create is ignored: the request cannot be cancelled. A dirty form
+  // asks before discarding; a clean one closes as before.
+  const requestDismiss = () => {
+    if (busy) {
+      return
+    }
+
+    if (!isDirty) {
+      closeNow()
+
+      return
+    }
+
+    discardRef.current = false
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setConfirmOpen(true)
+  }
+
+  const keepEditing = () => {
+    discardRef.current = false
+    setConfirmOpen(false)
+  }
+
+  const discard = () => {
+    discardRef.current = true
+    closeNow()
+  }
 
   const submit = async () => {
     const trimmed = title.trim()
@@ -714,7 +785,7 @@ function NewTaskDialog({
       }
 
       await rereadBoards(scope)
-      onClose()
+      closeNow()
     } catch (err) {
       setError(errText(err))
       setBusy(false)
@@ -722,7 +793,7 @@ function NewTaskDialog({
   }
 
   return (
-    <Dialog onOpenChange={open => !open && onClose()} open={Boolean(target)}>
+    <Dialog onOpenChange={open => !open && requestDismiss()} open={Boolean(target)}>
       {/* `overflow-visible`: DialogContent publishes ITSELF as the portal
           container for popovers opened inside it (dialog-portal-context), and
           its default `overflow-y-auto` then crops them at the dialog's edge —
@@ -746,6 +817,7 @@ function NewTaskDialog({
               }
             }}
             placeholder={isTriage ? k.titlePlaceholderTriage : k.titlePlaceholder}
+            ref={titleRef}
             value={title}
           />
           <Textarea
@@ -866,13 +938,59 @@ function NewTaskDialog({
               </Tip>
             )}
           </div>
-          <Button onClick={onClose} variant="text">
+          <Button onClick={requestDismiss} variant="text">
             {k.cancel}
           </Button>
           <Button disabled={!title.trim() || busy} onClick={() => void submit()}>
             {busy ? k.creating : k.createTask}
           </Button>
         </DialogFooter>
+        {confirmOpen && (
+          // Nested inside this DialogContent, so the portal context lifts its
+          // overlay/content above the New task dialog. It is its own modal
+          // Radix layer: focus is trapped in it, the form behind is hidden from
+          // assistive technology, and Escape closes only this layer.
+          <Dialog onOpenChange={open => !open && keepEditing()} open>
+            <DialogContent
+              aria-modal="true"
+              className="max-w-md"
+              onCloseAutoFocus={event => {
+                event.preventDefault()
+
+                if (discardRef.current) {
+                  return
+                }
+
+                const opener = openerRef.current
+
+                if (opener?.isConnected) {
+                  opener.focus({ preventScroll: true })
+                } else {
+                  titleRef.current?.focus()
+                }
+              }}
+              onOpenAutoFocus={event => {
+                event.preventDefault()
+                keepEditingRef.current?.focus()
+              }}
+              role="alertdialog"
+              showCloseButton={false}
+            >
+              <DialogHeader>
+                <DialogTitle>{k.discardTitle}</DialogTitle>
+                <DialogDescription>{k.discardBody}</DialogDescription>
+              </DialogHeader>
+              <DialogFooter>
+                <Button onClick={keepEditing} ref={keepEditingRef} type="button" variant="secondary">
+                  {k.keepEditing}
+                </Button>
+                <Button onClick={discard} type="button" variant="destructive">
+                  {k.discard}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+        )}
       </DialogContent>
     </Dialog>
   )

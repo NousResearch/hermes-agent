@@ -82,8 +82,9 @@ export function fitsChat(key: string, field: ConfigFieldSchema, value: unknown):
     return false
   }
 
+  // A quoted value ("off") is text to the switch, which would draw it as on.
   if (field.type === 'boolean' || field.type === 'number') {
-    return true
+    return typeof value !== 'string'
   }
 
   // Time zone names are a fixed list too, sent by the machine because it is too long to ship here.

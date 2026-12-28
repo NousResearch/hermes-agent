@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { chatMayChangeSetting, settingHref, settingPlace } from './chat-setting-policy'
+import { chatMayChangeSetting, fitsChat, settingHref, settingPlace } from './chat-setting-policy'
 import { FREE_INPUT_KEYS, SECTIONS } from './constants'
 
 const allKeys = SECTIONS.flatMap(section => section.keys)
@@ -41,6 +41,11 @@ describe('chat setting policy', () => {
     ]) {
       expect(chatMayChangeSetting(key), key).toBe(false)
     }
+  })
+
+  it('links a switch whose value is quoted text, which would draw "off" as on', () => {
+    expect(fitsChat('memory.memory_enabled', { type: 'boolean' }, 'off')).toBe(false)
+    expect(fitsChat('memory.memory_enabled', { type: 'boolean' }, false)).toBe(true)
   })
 
   it('links a key to its own row, on the page of the agent that owns the chat', () => {

@@ -263,7 +263,7 @@ _VERIFIER_FOOTER_RE = re.compile(r"^\s*⚠️?\s*File-mutation verifier:.*(?:\n[
 # Mirrored by apps/desktop/src/lib/speech-text.ts (``DIRECTIVE_LINE_RE``).
 _DIRECTIVE_LINE_RE = re.compile(
     r"(^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\2|\Z))"
-    r"|^ {0,3}(?:::[a-z][a-z0-9-]{0,63}\{[^{}]{0,2048}\}[ \t]*)+$", flags=re.MULTILINE)
+    r"|^ {0,3}(?:::[a-z][a-z0-9-]{0,63}\{[^{}]{0,2048}\}[ \t]*)+\r?$", flags=re.MULTILINE)
 
 
 def strip_nonspoken_blocks(text: str) -> str:

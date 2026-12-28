@@ -245,6 +245,41 @@ def release_package(module_name: str) -> None:
         _evict_modules(module_name)
 
 
+def _bind_framework_plugins_package() -> None:
+    """Bundled absolute imports must not resolve through a cached user namespace.
+
+    User plugins are loaded by path as hermes_plugins.*, not as plugins.*. A
+    launcher started inside HERMES_HOME may already have cached its plugins
+    directory (and child namespaces) before the framework root enters sys.path.
+    """
+    from hermes_cli.plugins import get_bundled_plugins_dir
+
+    root = Path(get_bundled_plugins_dir()).resolve()
+    init_file = root / "__init__.py"
+    if not init_file.is_file():
+        return
+    existing = sys.modules.get("plugins")
+    origin = getattr(existing, "__file__", None)
+    if origin and Path(origin).resolve() == init_file:
+        return
+    spec = importlib.util.spec_from_file_location(
+        "plugins", init_file, submodule_search_locations=[str(root)])
+    if spec is None or spec.loader is None:
+        return
+    module = importlib.util.module_from_spec(spec)
+    # A stale plugins.image_gen namespace can outlive its parent.
+    previous = {name: member for name, member in sys.modules.copy().items()
+                if name == "plugins" or name.startswith("plugins.")}
+    _evict_modules("plugins")
+    sys.modules["plugins"] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        _evict_modules("plugins")
+        sys.modules.update(previous)
+        raise
+
+
 def load_package(plugin_dir: Path, module_name: str) -> types.ModuleType:
     """Import one directory package. Registration and setup still run on every activation."""
     from hermes_cli.plugin_sdk import _declaration
@@ -843,7 +878,9 @@ class PluginLoaderMixin:
             # Declared language packs register before any plugin code runs, inside the same ledger slice
             # so a failing register() unwinds them too.
             self._register_declared_locales(manifest, ctx)
-            if in_host and not self._is_manifest_only_language_pack(manifest):
+            manifest_only = (self._is_manifest_only_language_pack(manifest)
+                             or self._is_dashboard_only_plugin(manifest))
+            if in_host and not manifest_only:
                 self._plugin_host().load(manifest, ctx, module_name=module_name,
                                          entrypoint=manifest.source not in {"user", "project"})
                 return True
@@ -851,8 +888,8 @@ class PluginLoaderMixin:
             # See #78050.
             module = self._predeclared_modules.pop(plugin_key, None)
             if module is None and manifest.source in {"user", "project", "bundled"}:
-                if self._is_manifest_only_language_pack(manifest):
-                    return True  # pure pack: locales/ is the whole plugin, no register() to run
+                if manifest_only:
+                    return True  # locale/dashboard-only package has no Python to register
                 module = self._load_directory_module(manifest, module_name=module_name)
             elif module is None:
                 module = self._load_entrypoint_module(manifest)
@@ -917,6 +954,14 @@ class PluginLoaderMixin:
         manifest-only desktop plugin, it loads from its declared files alone."""
         return bool(manifest.provides_locales and manifest.path
                     and not (Path(manifest.path) / "__init__.py").is_file())
+
+    @staticmethod
+    def _is_dashboard_only_plugin(manifest: PluginManifest) -> bool:
+        """A dashboard manifest is mounted by the dashboard, not the Python plugin host."""
+        if manifest.source not in {"user", "project", "bundled"} or not manifest.path:
+            return False
+        root = Path(manifest.path)
+        return not (root / "__init__.py").is_file() and (root / "dashboard" / "manifest.json").is_file()
 
     def _register_declared_locales(self, manifest: PluginManifest, ctx) -> None:
         """``provides_locales`` -> ``ctx.register_locale_dir(<plugin>/locales)``; a declared id with no file
@@ -1078,6 +1123,8 @@ class PluginLoaderMixin:
         ``image_gen/openai`` cannot collide with ``tts/openai``)."""
         if manifest.path is None:
             raise ValueError("A directory plugin requires a path")
+        if manifest.source == "bundled":
+            _bind_framework_plugins_package()
         return load_package(Path(manifest.path), module_name or self._directory_module_name(manifest))
 
     def _load_entrypoint_module(self, manifest: PluginManifest) -> types.ModuleType | Callable[..., Any]:

@@ -37,15 +37,15 @@ const TIMED_OUT = {
   user_summary: 'No answer within 20 seconds — the command did not run.'
 }
 
-const trailFor = (command: string, result: unknown): string => {
+const trailFor = (command: string, result: unknown, name = 'terminal'): string => {
   const appended: Msg[] = []
   const onEvent = createGatewayEventHandler(buildCtx(appended))
   const emit = (type: string, payload: any) => onEvent({ type, payload, session_id: 'focused' } as any)
 
   patchUiState({ sid: 'focused', info: { model: 'test', skills: {}, tools: {} } as any })
   emit('message.start', {})
-  emit('tool.start', { tool_id: 'c1', name: 'terminal', context: command })
-  emit('tool.complete', { tool_id: 'c1', name: 'terminal', duration_s: 0.1, result })
+  emit('tool.start', { tool_id: 'c1', name, context: command })
+  emit('tool.complete', { tool_id: 'c1', name, duration_s: 0.1, result })
   emit('message.complete', { text: 'done' })
 
   return appended.find(m => m.kind === 'trail')?.tools?.find(line => line.includes(command)) ?? ''
@@ -89,6 +89,23 @@ describe('a refused command in the tool trail', () => {
 
     expect(line).toContain('cannot restart')
     expect(line.endsWith(' ✗')).toBe(true)
+  })
+
+  it('marks a retried refusal and a missing workdir ✗', () => {
+    const again = trailFor('rm -rf /srv/data', `${JSON.stringify(TIMED_OUT)}\n\n[Tool loop warning: 2 failures]`)
+
+    expect(again).toContain('did not run')
+    expect(again.endsWith(' ✗')).toBe(true)
+
+    const workdir = JSON.stringify({ exit_code: 126, error: 'workdir /gone does not exist', executed: false })
+
+    expect(trailFor('pwd', workdir).endsWith(' ✗')).toBe(true)
+  })
+
+  it('leaves other tools alone: a Kanban task the agent blocked is a success', () => {
+    const done = JSON.stringify({ ok: true, task_id: 't1', status: 'blocked' })
+
+    expect(trailFor('t1', done, 'kanban_block').endsWith(' ✓')).toBe(true)
   })
 
   it('leaves a command that ran marked ✓', () => {

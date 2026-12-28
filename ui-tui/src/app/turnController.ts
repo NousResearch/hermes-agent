@@ -991,7 +991,7 @@ class TurnController {
 
     this.recordTodos(payload.todos ?? undefined)
     // A refused call never ran: say why and mark it ✗ instead of a ✓ that reads as done.
-    const refusal = toolRefusalNote(payload.result)
+    const refusal = toolRefusalNote(payload.name, payload.result)
 
     const lines = this.completeTool(
       payload.tool_id,

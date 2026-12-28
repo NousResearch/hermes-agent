@@ -24,7 +24,8 @@ import {
   numberValue,
   parseMaybeObject,
   toolCallBlocked,
-  unwrapToolPayload
+  unwrapToolPayload,
+  withRefusalFields
 } from './format'
 import { findFirstUrl, hostnameOf, looksLikePath, looksLikeUrl } from './targets'
 import type {
@@ -1632,7 +1633,8 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
   }
 }
 
-export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
+export function buildToolView(call: ToolPart, inlineDiff: string): ToolView {
+  const part = withRefusalFields(call)
   const argsRecord = parseMaybeObject(part.args)
   const resultRecord = toolResultRecord(part)
   const meta = toolMeta(canonicalTool(part.toolName))

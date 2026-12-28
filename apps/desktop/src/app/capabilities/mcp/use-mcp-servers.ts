@@ -24,7 +24,7 @@ import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
 import { type McpToolsFilter, readToolsFilter, setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
 import { queryClient } from '@/lib/query-client'
-import { notify, notifyError } from '@/store/notifications'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $activeSessionId } from '@/store/session'
 import type { HermesConfigRecord } from '@/types/hermes'
@@ -170,6 +170,9 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   const authenticate = async (serverName: string) => {
     const epoch = profileEpoch.current
     const scope = capabilityScoped(profile)
+    const keptNotice = `mcp-sign-in-kept:${scopeProfileKey}:${serverName}`
+    // Its Sign out is about the sign-in before this attempt; left up, it would delete the new one.
+    dismissNotification(keptNotice)
     setAuthing(serverName)
     fleet.setProbe(serverName, 'probing')
 
@@ -228,6 +231,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
         void fleet.runProbe(serverName)
         notifyError(err, serverName, {
           action: { label: m.keepSignIn, onClick: () => undefined },
+          id: keptNotice,
           note: m.signInKept(serverName),
           secondaryAction: { label: t.settings.gateway.signOut, onClick: () => void signOut(serverName, scope) }
         })

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { McpServers } from '@/lib/mcp-servers'
 import { queryClient } from '@/lib/query-client'
@@ -11,7 +11,13 @@ import { useMcpServers } from './use-mcp-servers'
 const runProbe = vi.fn()
 
 vi.mock('./use-mcp-probes', () => ({ useMcpProbes: () => ({ probes: {}, runProbe, setProbe: vi.fn() }) }))
-vi.mock('@/lib/mcp-oauth-host', () => ({ completeMcpOAuth: () => Promise.reject(new Error('access_denied')) }))
+const completeMcpOAuth = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/mcp-oauth-host', () => ({ completeMcpOAuth }))
+
+beforeEach(() => {
+  completeMcpOAuth.mockReset().mockRejectedValue(new Error('access_denied'))
+})
 
 afterEach(() => {
   cleanup()
@@ -180,4 +186,22 @@ it.each([
     await waitFor(() => expect($notifications.get()[0].message).toBe('Signed out of srv.'))
     expect(api).toHaveBeenCalledWith(signOut)
   }
+})
+
+it('a retry takes down the earlier notice, whose Sign out would delete the new sign-in', async () => {
+  const { api, result } = await openPage({ srv: { auth: 'oauth', url: 'https://mcp.example' } })
+  const plain = api.getMockImplementation()!
+
+  api.mockImplementation(async request =>
+    request.path === '/api/mcp/servers/srv/auth' ? { ok: true, stored: true, tools: [] } : plain(request)
+  )
+
+  const offers = () => $notifications.get().filter(toast => toast.secondaryAction?.label === 'Sign out')
+
+  await act(() => result.current.authenticate('srv'))
+  expect(offers()).toHaveLength(1)
+
+  completeMcpOAuth.mockResolvedValue({ tools: [] })
+  await act(() => result.current.authenticate('srv'))
+  expect(offers()).toHaveLength(0)
 })

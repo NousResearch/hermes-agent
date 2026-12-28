@@ -297,10 +297,17 @@ def test_a_plan_before_the_first_tool_result_is_not_an_update(chat, fake_llm):
     assert len(fake_llm.aux_requests()) == 1
 
 
-def test_the_flag_is_read_beside_the_title_not_from_the_models_reasoning(chat, fake_llm):
-    fake_llm.push_aux(Text(json.dumps({"title": "Flaky auth test", "needs_context": False}),
-                           reasoning='I considered "needs_context": true, but the topic is clear.'))
+@pytest.mark.parametrize("result", [
+    Text(json.dumps({"title": "Flaky auth test", "needs_context": False}),
+         reasoning='I considered "needs_context": true, but the topic is clear.'),
+    Text("", reasoning='I considered "needs_context": true, but the topic is clear. {"title": "Flaky auth test"}'),
+    Text('{"title": "Flaky auth test", "needs_context": false}\nI ruled out "needs_context": true.'),
+])
+def test_the_flag_is_read_beside_the_title_not_from_the_models_reasoning(chat, fake_llm, result):
+    fake_llm.push_aux(result, reply("Extra title request"))
     chat.user("fix the flaky auth test in login")
+    chat.answer("The login test now waits for the callback.")
+    assert len(fake_llm.aux_requests()) == 1
     assert chat.stored() == ("Flaky auth test", TitleSource.LLM)
 
 

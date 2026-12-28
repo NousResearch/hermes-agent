@@ -405,26 +405,21 @@ def _first_line(text: str) -> str:
     return next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
 
 
-def _extract_json_title(raw: str) -> Optional[str]:
-    """Title from a ``{"title": ...}`` payload — strict parse, then a loose ``"title": "..."`` scan; None when absent."""
-    try:
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict) and isinstance(parsed.get("title"), str):
-            return parsed["title"].strip()
-    except (ValueError, TypeError):
-        pass
+def _extract_json_title(raw: str) -> tuple[Optional[str], bool]:
+    """Read both fields from one object, even when a provider wraps it in prose."""
+    decoder = json.JSONDecoder()
+    for start in re.finditer(r"{", raw):
+        with suppress(ValueError):
+            parsed, _ = decoder.raw_decode(raw, start.start())
+            if isinstance(parsed.get("title"), str):
+                return parsed["title"].strip(), parsed.get("needs_context") is True
+    # A loose title can still name the chat, but prose cannot opt it into follow-up requests.
     match = re.search(r'"title\"\s*:\s*"((?:[^"\\]|\\.)*)"', raw)
     if match:
         with suppress(ValueError):
-            return json.loads(f'"{match.group(1)}"').strip()
-        return match.group(1).strip()
-    return None
-
-
-def _says_needs_context(text: str) -> bool:
-    """The ``needs_context`` flag beside the title in ``text``; False when a provider ignored the schema."""
-    flags = re.findall(r'"needs_context"\s*:\s*(true|false)\b', text)
-    return bool(flags) and flags[-1] == "true"
+            return json.loads(f'"{match.group(1)}"').strip(), False
+        return match.group(1).strip(), False
+    return None, False
 
 
 def _is_truncated_structured_output(raw: str) -> bool:
@@ -436,42 +431,42 @@ def _is_truncated_structured_output(raw: str) -> bool:
     return raw.startswith(('{"', '["', "[{")) or (raw.startswith("```") and raw.count("```") % 2 == 1)
 
 
-def _extract_title_text(content: str) -> str:
+def _extract_title_text(content: str) -> tuple[str, bool]:
     """Strict JSON, then a loose JSON scan, then first-line prose (a provider ignoring ``response_format`` still titles).
 
     A truncated structured payload is dropped rather than handed to the prose fallback: the fragment
     would otherwise be persisted as the session title."""
     if not content:
-        return ""
+        return "", False
     raw = content.strip()
     fenced = re.match(r"^```(?:json)?\s*(.*?)\s*```$", raw, re.DOTALL)
     if fenced:
         raw = fenced.group(1).strip()
-    title = _extract_json_title(raw)
+    title, needs_context = _extract_json_title(raw)
     if title is not None:
-        return title
+        return title, needs_context
     if _is_truncated_structured_output(raw):
-        return ""
+        return "", False
     # Prose fallback: scrub <think> blocks so reasoning can't leak into a title.
     try:
         from agent.agent_runtime_helpers import strip_think_blocks
         raw = strip_think_blocks(None, raw).strip()
     except Exception:
         logger.debug("strip_think_blocks unavailable for title output", exc_info=True)
-    return _strip_title_prefix(_first_line(raw)).strip("\"'").strip()
+    return _strip_title_prefix(_first_line(raw)).strip("\"'").strip(), False
 
 
-def _title_from_reasoning(message: Any) -> tuple[str, str]:
-    """(title, the text that held it): the ``{"title": ...}`` payload when a reasoning model put it in ``reasoning_content`` / ``reasoning``
+def _title_from_reasoning(message: Any) -> tuple[str, bool]:
+    """(title, needs_context): the ``{"title": ...}`` payload when a reasoning model put it in ``reasoning_content`` / ``reasoning``
     and left ``content`` empty (glm-5 / minimax under ``json_schema``, #82291). Structured extraction only:
     chain-of-thought prose is never a title, so there is no prose fallback here."""
     for field in ("reasoning_content", "reasoning"):
         text = getattr(message, field, None)
         if isinstance(text, str) and text.strip():
-            title = _extract_json_title(text.strip())
-            if title or (title is not None and _says_needs_context(text)):
-                return title, text
-    return "", ""
+            title, needs_context = _extract_json_title(text.strip())
+            if title is not None and (title or needs_context):
+                return title, needs_context
+    return "", False
 
 
 # Code pages a model's UTF-8 bytes have come back through (``à`` = C3 A0 read as cp1250 gives ``Ă`` plus
@@ -717,11 +712,9 @@ def request_title(
             reasoning_config={"enabled": False},
         )
         message = response.choices[0].message
-        payload = message.content or ""
-        raw_title = _extract_title_text(payload)
-        if not raw_title:
-            raw_title, held_in = _title_from_reasoning(message)
-            payload = held_in or payload
+        raw_title, needs_context = _extract_title_text(message.content or "")
+        if not raw_title and not needs_context:
+            raw_title, needs_context = _title_from_reasoning(message)
         title = _clean_title(raw_title, user_snippet)
         if title is None and getattr(response.choices[0], "finish_reason", None) == "length":
             # e.g. thinking spent the output budget, or the cut left only text cleanup drops ("...");
@@ -749,7 +742,7 @@ def request_title(
         if title is not None and _is_prompt_example_echo(title):
             logger.debug("Rejecting prompt-example echo title: %r", title)
             title = None
-        return TitleReply(title, _says_needs_context(payload))
+        return TitleReply(title, needs_context)
     except Exception as e:
         # WARNING so it shows in agent.log without debug mode; stack at debug.
         logger.warning("Title generation failed: %s", e)

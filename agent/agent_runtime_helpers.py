@@ -31,6 +31,7 @@ from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
+from agent.dsml_markup import strip_dsml_markup
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
 from agent.credential_pool import (
@@ -60,35 +61,6 @@ _TOOL_CALL_BLOCK_PATTERNS = tuple(
     for name in _TOOL_CALL_TAG_NAMES
 )
 
-# DeepSeek native DSML tool-call serialization leaks into visible text via
-# OpenRouter and other OpenAI-compatible hosts (fullwidth pipes U+FF5C, sometimes
-# ASCII |) — #119261, #54283. Same fail-soft as ASCII tool-call XML: closed blocks,
-# orphan closers, cut tails. Stripping (not parsing) is deliberate: tool-call
-# extraction is the endpoint's job (#15453 ruling); this only keeps the markup off
-# the user's screen and out of replayed history, where it teaches the model to keep
-# writing calls as text (can1357/oh-my-pi#10556). ``function_calls`` is the
-# chat-template spelling Bedrock's deepseek.v3.2 leaks beside a valid toolUse block.
-# DeepSeek V4.1 writes a space between the prefix and the tag name, names its wrapper ``calls``
-# (``<｜DSML｜ calls>``, #167626) and some routes double the bars (``<｜｜DSML｜｜ calls>``, #119261).
-_DSML_PIPE = r'[|\uFF5C]{1,2}'
-_DSML_KINDS = r'(?:calls|tool_calls|function_calls|invoke|parameter)'
-_DSML_BLOCK_PATTERN = re.compile(
-    rf'<{_DSML_PIPE}DSML{_DSML_PIPE}[ \t]*(calls|tool_calls|function_calls|invoke|parameter)\b[^>]*>'
-    rf'(?:(?!</?{_DSML_PIPE}DSML{_DSML_PIPE}[ \t]*\1>).)*'
-    rf'</{_DSML_PIPE}DSML{_DSML_PIPE}[ \t]*\1>',
-    re.DOTALL | re.IGNORECASE,
-)
-_DSML_ORPHAN_CLOSER_PATTERN = re.compile(
-    rf'</{_DSML_PIPE}DSML{_DSML_PIPE}[ \t]*{_DSML_KINDS}>\s*', re.IGNORECASE
-)
-# A DSML opener with no closer means the stream was cut mid-serialization
-# (#101899 analog). The call can't be recovered; strip to end of text. The
-# opener may itself be cut before its ``>`` (Bedrock: ``<｜DSML｜function_calls``
-# as the last bytes of the text channel), so only the tag name is required.
-_DSML_UNTERMINATED_PATTERN = re.compile(
-    rf'(?:^|\n)[ \t]*<{_DSML_PIPE}DSML{_DSML_PIPE}[ \t]*{_DSML_KINDS}\b.*$',
-    re.DOTALL | re.IGNORECASE,
-)
 # Named <function name=...> blocks; boundary- and name-gated (see _THINK_STRIP_PATTERNS note).
 _NAMED_FUNCTION_BLOCK_PATTERN = re.compile(
     r'(?:(?<=^)|(?<=[\n\r.!?:]))[ \t]*'
@@ -466,24 +438,20 @@ def _flatten_content_text(content: Any) -> str:
 # tool-call CLOSERS only (bare/unterminated <function> is kept: a truncated streaming tail may still
 # be valuable, matching OpenClaw's asymmetry).
 _THINK_STRIP_PATTERNS = (
-    *_REASONING_BLOCK_PATTERNS, *_TOOL_CALL_BLOCK_PATTERNS, _DSML_BLOCK_PATTERN,
-    _NAMED_FUNCTION_BLOCK_PATTERN,
+    *_REASONING_BLOCK_PATTERNS, *_TOOL_CALL_BLOCK_PATTERNS, _NAMED_FUNCTION_BLOCK_PATTERN,
     _UNTERMINATED_REASONING_BLOCK_PATTERN, _ORPHAN_REASONING_TAG_PATTERN,
-    _STRAY_TOOL_CALL_CLOSER_PATTERN, _DSML_ORPHAN_CLOSER_PATTERN,
-    _UNTERMINATED_TOOL_CALL_PATTERN, _DSML_UNTERMINATED_PATTERN,
+    _STRAY_TOOL_CALL_CLOSER_PATTERN, _UNTERMINATED_TOOL_CALL_PATTERN,
 )
 
 
 def strip_think_blocks(agent, content: str) -> str:
     """Remove reasoning/thinking blocks from content, returning only visible text: closed tag
     pairs, unterminated open tags at a block boundary (mirrors ``gateway/stream_consumer.py``),
-    stray orphan tags (all case-insensitive variants), standalone tool-call XML blocks some
-    open models emit, and DeepSeek native DSML blocks (``<｜DSML｜invoke>``) leaked via
-    OpenRouter (#119261); ``<function>`` is boundary- and ``name=``-gated so prose mentions survive."""
+    stray orphan tags, tool-call XML blocks and DeepSeek DSML calls (prose mentions survive)."""
     content = _flatten_content_text(content) if content else ""
     for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
-    return content
+    return strip_dsml_markup(content)
 
 
 def sync_credential_pool_entry_id(agent) -> None:

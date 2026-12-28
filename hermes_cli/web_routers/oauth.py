@@ -700,7 +700,7 @@ async def list_oauth_providers(profile: Optional[str] = None):
             disconnect_hint = _oauth_provider_disconnect_hint(p, status)
             providers.append({
                 "id": p["id"], "name": p["name"], "flow": p["flow"],
-                "cli_command": _profile_cli_command(_external_process_cli_command(p["id"], p["cli_command"])),
+                "cli_command": _profile_cli_command(p["id"], _external_process_cli_command(p["id"], p["cli_command"])),
                 "docs_url": p["docs_url"], "disconnect_hint": disconnect_hint,
                 "disconnect_command": _oauth_provider_disconnect_command(p),
                 "disconnectable": disconnect_hint is None, "status": status, **p.get("card_extras", {}),

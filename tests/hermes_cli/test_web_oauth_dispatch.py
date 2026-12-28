@@ -870,8 +870,18 @@ def test_unreadable_login_is_reported_as_a_failed_check_not_a_sign_out(tmp_path,
 
 
 def test_sign_in_command_names_the_profile_whose_login_it_renews(tmp_path, monkeypatch):
-    """#177252: a bare ``hermes auth add`` signs in the sticky profile, not the agent that expired."""
-    _make_profile_home(tmp_path, monkeypatch, "coder")
+    """#177252: the expired agent is named only when the dead login is its own. One it inherits is
+    renewed on the default profile, or the agent would get a second grant shadowing root's."""
+    coder_home = _make_profile_home(tmp_path, monkeypatch, "coder")
+    dead = json.dumps({"version": 1, "credential_pool": {"anthropic": [
+        {"id": "a", "auth_type": "oauth", "source": "manual:hermes_pkce", "last_status": "dead"}]}})
+
+    (tmp_path / "auth.json").write_text(dead)
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes auth add anthropic"
+    (tmp_path / "active_profile").write_text("coder")  # a bare ``hermes`` would now sign in coder
+    assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p default auth add anthropic"
+
+    (tmp_path / "auth.json").unlink()
+    (coder_home / "auth.json").write_text(dead)
     assert _oauth_cards("coder")["anthropic"]["cli_command"] == "hermes -p coder auth add anthropic"
-    assert _oauth_cards()["anthropic"]["cli_command"] == "hermes auth add anthropic"
     assert _oauth_cards("coder")["qwen-oauth"]["cli_command"].count("-p coder") == 1

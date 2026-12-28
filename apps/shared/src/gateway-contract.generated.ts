@@ -3870,7 +3870,7 @@ export interface SessionListParams {
 export interface SessionListResult {
   sessions: SessionListRow[]
 }
-/** ``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
+/** ``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
 export interface SessionListRow {
   id: string
   resolved_id?: string | null

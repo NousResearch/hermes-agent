@@ -117,22 +117,23 @@ export async function wheelBy(input: PreviewInputHandle, down: number): Promise<
 }
 
 /** Electron's names for the keys the DOM calls something else. It takes a name
- *  it does not know as text, so 'ArrowDown' used to type "Arr" into a field. */
+ *  it does not know as text, so 'ArrowDown' used to type "Arr" into a field.
+ *  Looked up in lower case: Electron ignores the case of a key's name. */
 const ELECTRON_KEYS = new Map([
-  ['ArrowDown', 'Down'],
-  ['ArrowLeft', 'Left'],
-  ['ArrowRight', 'Right'],
-  ['ArrowUp', 'Up']
+  ['arrowdown', 'Down'],
+  ['arrowleft', 'Left'],
+  ['arrowright', 'Right'],
+  ['arrowup', 'Up']
 ])
 
-/** The named keys that also enter a character. */
-const CHARACTER_KEYS: readonly string[] = ['Enter', 'Return', 'Space']
+/** Electron's named keys that also enter a character, in any case. */
+const CHARACTER_KEY = /^(enter|return|space|plus|num(\d|dec|add|sub|mult|div))$/i
 
 /** Send one key the way a keyboard does: only a key that enters a character has
  *  a `char` phase. */
 export async function pressKey(input: PreviewInputHandle, key: string): Promise<void> {
-  if ([...key].length > 1 && !CHARACTER_KEYS.includes(key)) {
-    await pressControlKey(input, ELECTRON_KEYS.get(key) ?? key)
+  if ([...key].length > 1 && !CHARACTER_KEY.test(key)) {
+    await pressControlKey(input, ELECTRON_KEYS.get(key.toLowerCase()) ?? key)
 
     return
   }

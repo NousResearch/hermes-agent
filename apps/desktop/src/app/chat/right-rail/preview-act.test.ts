@@ -868,10 +868,12 @@ describe('actOnActivePreview (drive_preview tool)', () => {
       { keyCode: 'Down', type: 'keyUp' }
     ])
 
-    // Enter does enter a character: a form submits on it.
-    send.mockClear()
-    await actOnActivePreview({ key: 'Enter', kind: 'press', ref: 'inp-name' })
-    expect(keyEvents(send).map(event => event.type)).toEqual(['keyDown', 'char', 'keyUp'])
+    // These do enter a character (a form submits on Enter), in any case.
+    for (const key of ['Enter', 'enter', 'space', 'Plus', 'num1', 'numdec']) {
+      send.mockClear()
+      await actOnActivePreview({ key, kind: 'press', ref: 'inp-name' })
+      expect(keyEvents(send)).toEqual(['keyDown', 'char', 'keyUp'].map(type => ({ keyCode: key, type })))
+    }
   })
 
   it('chooses a dropdown option without clicking or typing at its menu', async () => {

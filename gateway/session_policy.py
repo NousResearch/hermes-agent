@@ -472,6 +472,27 @@ def present_sections(config):
     return config
 
 
+def _normalize_create_aliases(params):
+    """Map legacy create aliases (`reasoning_effort`, `fast`) to canonical fields (`reasoning`, `service_tier`), letting canonical fields win."""
+    if 'reasoning_effort' not in params and 'fast' not in params:
+        return params
+    out = dict(params)
+    if 'reasoning_effort' in out:
+        effort = out.pop('reasoning_effort')
+        if effort is not None:
+            from hermes_constants import parse_reasoning_effort
+            if not isinstance(effort, str) or parse_reasoning_effort(effort) is None:
+                _refuse('reasoning_effort', f'not a known effort level: {effort!r}')
+            out.setdefault('reasoning', effort)
+    if 'fast' in out:
+        fast = out.pop('fast')
+        if fast is not None:
+            if type(fast) is not bool:
+                _refuse('fast', 'must be a boolean')
+            out.setdefault('service_tier', 'fast' if fast else 'normal')
+    return out
+
+
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False, inferred_provider=None):
     from agent.runtime_cwd import resolve_agent_cwd
@@ -482,6 +503,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     if source == 'a2a':
         from gateway.session_a2a import build_forward_policy
         return build_forward_policy(params, config, private_secrets=private_secrets)
+    params = _normalize_create_aliases(params)
     unknown = sorted(set(params) - CREATE_FIELDS)
     if unknown or not isinstance(source, str) or source not in SURFACES:
         _refuse(f'params.{unknown[0]}' if unknown else 'source',

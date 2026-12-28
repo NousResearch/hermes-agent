@@ -808,7 +808,7 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
     # writer must not read a different key than the one it checks.
     if not session.get("session_key") or not isinstance(text, str) or not text.strip():
         return None
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     from agent.message_metadata import stamp_message_timestamp
     from session_rules.turns import stamp_message_uid
     from persistence.conversation.messages import NewMessage

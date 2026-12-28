@@ -35,7 +35,7 @@ def session(tmp_path, monkeypatch):
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     monkeypatch.setattr("agent.title_generator.call_llm", _aux_llm)
     db = open_persistence(profile_scope(home=tmp_path))
     with patch("agent.process_bootstrap.OpenAI"):

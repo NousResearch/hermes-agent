@@ -3114,7 +3114,7 @@ export const deOverrides = {
       },
       usage: {
         title: 'Nutzungs-Bereich',
-        detail: 'Token-, Kosten- und Skill-Aktivität'
+        detail: 'Token- und Skill-Aktivität'
       }
     },
     providerNavigate: 'Navigieren',
@@ -3151,8 +3151,6 @@ export const deOverrides = {
     statSessions: 'Sessions',
     statApiCalls: 'API-Aufrufe',
     statTokens: 'Token ein/aus',
-    statCost: 'Gesch. Kosten',
-    actualCost: cost => `tatsächlich ${cost}`,
     loadingUsage: 'Nutzung wird geladen...',
     noUsage: period => `In den letzten ${period} Tagen keine Nutzung.`,
     retry: 'Erneut versuchen',
@@ -3991,7 +3989,6 @@ export const deOverrides = {
       updated: 'Aktualisiert',
       created: 'Erstellt',
       tokens: 'Tokens',
-      cost: 'Kosten',
       manual: 'Manuell',
       preview: 'Vorschau',
       pr: 'PR',

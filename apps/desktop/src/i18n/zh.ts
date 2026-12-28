@@ -2649,7 +2649,7 @@ export const zhOverrides = {
     sectionEntries: {
       sessions: { title: '会话面板', detail: '搜索、置顶与管理会话' },
       system: { title: '系统面板', detail: '网关状态、日志和诊断' },
-      usage: { title: '用量面板', detail: '词元、成本与技能活动' }
+      usage: { title: '用量面板', detail: '词元与技能活动' }
     },
     providerNavigate: '导航',
     providerSessions: '会话',
@@ -2685,8 +2685,6 @@ export const zhOverrides = {
     statSessions: '会话',
     statApiCalls: 'API 调用',
     statTokens: '输入/输出词元',
-    statCost: '预估成本',
-    actualCost: cost => `实际 ${cost}`,
     loadingUsage: '正在加载用量…',
     noUsage: period => `最近 ${period} 天暂无用量。`,
     retry: '重试',
@@ -3450,7 +3448,6 @@ export const zhOverrides = {
       updated: '更新时间',
       created: '创建时间',
       tokens: '词元数',
-      cost: '费用',
       manual: '手动',
       preview: '预览',
       pr: 'PR',

@@ -1898,7 +1898,7 @@ export const jaOverrides = {
     sectionEntries: {
       sessions: { title: 'セッションパネル', detail: 'セッションの検索、ピン留め、管理' },
       system: { title: 'システムパネル', detail: 'ゲートウェイのステータス、ログ、診断' },
-      usage: { title: '使用状況パネル', detail: 'トークン、コスト、スキルの活動' }
+      usage: { title: '使用状況パネル', detail: 'トークンとスキルの活動' }
     },
     providerNavigate: 'ナビゲート',
     providerSessions: 'セッション',
@@ -1934,8 +1934,6 @@ export const jaOverrides = {
     statSessions: 'セッション',
     statApiCalls: 'API コール',
     statTokens: 'トークン入力/出力',
-    statCost: '推定コスト',
-    actualCost: cost => `実際 ${cost}`,
     loadingUsage: '使用状況を読み込み中...',
     noUsage: period => `過去 ${period} 日間に使用履歴がありません。`,
     retry: '再試行',
@@ -2592,7 +2590,6 @@ export const jaOverrides = {
       updated: '更新',
       created: '作成',
       tokens: 'トークン',
-      cost: 'コスト',
       manual: '手動',
       preview: 'プレビュー',
       pr: 'PR',

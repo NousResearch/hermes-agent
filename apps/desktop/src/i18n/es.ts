@@ -3107,7 +3107,7 @@ export const esOverrides = {
       },
       usage: {
         title: 'Panel de uso',
-        detail: 'Actividad de tokens, coste y skills'
+        detail: 'Actividad de tokens y skills'
       }
     },
     providerNavigate: 'Navegar',
@@ -3145,8 +3145,6 @@ export const esOverrides = {
     statSessions: 'Sesiones',
     statApiCalls: 'Llamadas API',
     statTokens: 'Tokens entrada/salida',
-    statCost: 'Coste est.',
-    actualCost: cost => `real ${cost}`,
     loadingUsage: 'Cargando uso...',
     noUsage: period => `Sin uso en los últimos ${period} días.`,
     retry: 'Reintentar',
@@ -3982,7 +3980,6 @@ export const esOverrides = {
       updated: 'Actualizado',
       created: 'Creado',
       tokens: 'Tokens',
-      cost: 'Coste',
       manual: 'Manual',
       preview: 'Vista previa',
       pr: 'PR',

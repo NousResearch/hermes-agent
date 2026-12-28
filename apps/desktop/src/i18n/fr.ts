@@ -3123,7 +3123,7 @@ export const frOverrides = {
       },
       usage: {
         title: "Panneau d'utilisation",
-        detail: 'Activité des jetons, coûts et skills'
+        detail: 'Activité des jetons et skills'
       }
     },
     providerNavigate: 'Naviguer',
@@ -3160,8 +3160,6 @@ export const frOverrides = {
     statSessions: 'Sessions',
     statApiCalls: 'Appels API',
     statTokens: 'Jetons entrants/sortants',
-    statCost: 'Coût estim.',
-    actualCost: cost => `réel ${cost}`,
     loadingUsage: "Chargement de l'utilisation...",
     noUsage: period => `Aucune utilisation au cours des ${period} derniers jours.`,
     retry: 'Réessayer',
@@ -3998,7 +3996,6 @@ export const frOverrides = {
       updated: 'Mise à jour',
       created: 'Création',
       tokens: 'Jetons',
-      cost: 'Coût',
       manual: 'Manuel',
       preview: 'Aperçu',
       pr: 'PR',

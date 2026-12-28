@@ -48,7 +48,10 @@ describe('installLogin', () => {
     const failing = (message: string) =>
       ({ snapshot: async () => Promise.reject(new Error(message)) }) as unknown as CloudMachinesBridge
 
-    expect(await installLogin(failing('502: gateway restarting'))).toEqual({ kind: 'error', message: '502: gateway restarting' })
+    expect(await installLogin(failing('502: gateway restarting'))).toEqual({
+      kind: 'error',
+      message: '502: gateway restarting'
+    })
     expect(await installLogin(failing('404: not found'))).toEqual({ kind: 'none' })
   })
 

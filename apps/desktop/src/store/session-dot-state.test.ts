@@ -239,14 +239,18 @@ describe('summarizeLiveDotStates dominant state', () => {
     expect(summarizeLiveDotStates(sessions, { a: 'unread', b: 'background', c: 'idle' }).dominant).toBe('background')
     expect(summarizeLiveDotStates(sessions, { a: 'background', b: 'stalled', c: 'idle' }).dominant).toBe('stalled')
     expect(summarizeLiveDotStates(sessions, { a: 'stalled', b: 'working', c: 'background' }).dominant).toBe('working')
-    expect(summarizeLiveDotStates(sessions, { a: 'working', b: 'needs-input', c: 'stalled' }).dominant).toBe('needs-input')
+    expect(summarizeLiveDotStates(sessions, { a: 'working', b: 'needs-input', c: 'stalled' }).dominant).toBe(
+      'needs-input'
+    )
   })
 
   it('surfaces subagent work above a background process and below a live turn (HADESK-249)', () => {
     const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
 
     expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'delegating', c: 'unread' }).dominant).toBe('delegating')
-    expect(summarizeLiveDotStates(sessions, { a: 'background', b: 'delegating', c: 'idle' }).dominant).toBe('delegating')
+    expect(summarizeLiveDotStates(sessions, { a: 'background', b: 'delegating', c: 'idle' }).dominant).toBe(
+      'delegating'
+    )
     expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread', c: 'draft' }).dominant).toBeNull()
   })
 })

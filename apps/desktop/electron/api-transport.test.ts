@@ -579,7 +579,9 @@ describe('wantsCompressedJson', () => {
 })
 
 describe('decodeResponseBody', () => {
-  const sample = JSON.stringify({ sessions: Array.from({ length: 40 }, (_, i) => ({ id: `s-${i}`, title: 'hello world' })) })
+  const sample = JSON.stringify({
+    sessions: Array.from({ length: 40 }, (_, i) => ({ id: `s-${i}`, title: 'hello world' }))
+  })
   const sampleBuf = Buffer.from(sample, 'utf8')
 
   it('decompresses gzip, br, deflate and passes identity through', () => {
@@ -746,7 +748,9 @@ describe('ConditionalJsonCache and conditional headers', () => {
   })
 
   it('round-trips gzipped 200 and conditional 304 against a real HTTP server', async () => {
-    const payload = JSON.stringify({ sessions: Array.from({ length: 50 }, (_, i) => ({ id: `s-${i}`, body: 'x'.repeat(40) })) })
+    const payload = JSON.stringify({
+      sessions: Array.from({ length: 50 }, (_, i) => ({ id: `s-${i}`, body: 'x'.repeat(40) }))
+    })
     const etag = '"srv-etag-1"'
     let sentBytes = 0
 

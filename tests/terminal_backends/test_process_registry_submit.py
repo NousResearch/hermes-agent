@@ -52,7 +52,7 @@ def test_submit_stdin_pipe_mode_sends_newline(registry):
 
 
 # What a line holds besides its newline: Linux n_tty's 4,096-byte buffer, macOS's MAX_CANON of 1,024.
-LINE_LIMIT = 4095 if sys.platform == "linux" else 1023
+LINE_LIMIT = 4095 if sys.platform in ("linux", "android") else 1023
 
 
 @pytest.fixture()
@@ -116,3 +116,18 @@ def test_a_long_paste_of_short_lines_and_a_raw_terminal_take_any_length(terminal
 
     tty.setraw(slave)
     assert arrives("r" * (LINE_LIMIT + 500)) == b"r" * (LINE_LIMIT + 500)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("system, answer", [("android", 255), ("freebsd15", None), ("freebsd15", -1)])
+def test_a_misleading_or_missing_answer_for_the_line_limit_refuses_nothing_that_fits(terminal, monkeypatch, system, answer):
+    def fpathconf(fd, name):
+        if answer is None:
+            raise OSError("not supported")
+        return answer
+
+    registry, sid, got, _ = terminal
+    monkeypatch.setattr("tools.process_registry_stdin.os_family", lambda: system)
+    monkeypatch.setattr(os, "fpathconf", fpathconf)
+    assert registry.submit_stdin(sid, "x" * 300)["status"] == "ok"
+    assert got() == b"x" * 300 + b"\n"

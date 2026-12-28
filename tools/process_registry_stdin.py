@@ -120,7 +120,7 @@ def _refuse_cut_line(state: _PtyInput, pty, raw: bytes) -> None:
     if termios is None or attrs is None or not attrs[3] & termios.ICANON or state.line is None:
         return
     limit = _line_limit(pty.fd)
-    if len(state.line) + len(raw) <= limit:
+    if limit <= 0 or len(state.line) + len(raw) <= limit:
         return
     _, longest = _canonical_feed(bytearray(state.line), raw, attrs, state.lnext)
     if longest > limit:
@@ -133,9 +133,15 @@ def _refuse_cut_line(state: _PtyInput, pty, raw: bytes) -> None:
 
 
 def _line_limit(fd: int) -> int:
-    """Bytes one canonical-mode line holds besides its newline. Linux answers ``PC_MAX_CANON`` with 255, the POSIX
-    minimum, while n_tty keeps 4,096; macOS answers with its real 1,024."""
-    return (4096 if os_family().startswith("linux") else os.fpathconf(fd, "PC_MAX_CANON")) - 1
+    """Bytes one canonical-mode line holds besides its newline, 0 or less when the system does not say. Linux and
+    Android answer ``PC_MAX_CANON`` with 255, the POSIX minimum, while n_tty keeps 4,096; macOS answers with its real
+    1,024."""
+    if os_family().startswith(("linux", "android")):
+        return 4095
+    try:
+        return os.fpathconf(fd, "PC_MAX_CANON") - 1
+    except (OSError, ValueError):  # FreeBSD has no answer for a PTY
+        return 0
 
 
 def _record_write(state: _PtyInput, pty, raw: bytes) -> None:
@@ -256,7 +262,7 @@ _EDITS = {
     "kill": lambda line, _c, _utf8: line.clear(),
     "skip": lambda _line, _c, _utf8: None,
     "erase": _erase_char,
-    "werase": lambda line, c, utf8: (_erase_word_linux if os_family().startswith("linux") else _erase_word_bsd)(
+    "werase": lambda line, c, utf8: (_erase_word_linux if os_family().startswith(("linux", "android")) else _erase_word_bsd)(
         line, c, utf8),
 }
 

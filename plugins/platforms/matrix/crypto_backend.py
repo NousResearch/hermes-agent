@@ -3,7 +3,7 @@
 ``MATRIX_E2EE_BACKEND`` selects it:
 
 * ``auto`` (default): vodozemac (the ``vodozemac`` package, via ``olm_vodozemac``) whenever it
-  is installed; the ``matrix`` extra always installs it. Legacy python-olm/libolm, which the
+  is installed; the ``matrix-e2ee`` extra installs it. Legacy python-olm/libolm, which the
   Matrix.org Foundation deprecated in July 2024, is used only when vodozemac is missing but
   python-olm is present, and logs a warning.
 * ``vodozemac``: vodozemac or nothing. Never falls back to libolm.
@@ -17,7 +17,7 @@ to connect). The choice is process-wide by construction -- the backend is regist
 The selection must happen before anything imports ``mautrix.crypto`` (including
 ``mautrix.crypto.attachments``), because mautrix binds ``import olm`` at import time.
 :func:`select_backend` is idempotent and cheap; the adapter calls it at import time and again
-before every E2EE entry point (the ``matrix`` extra may be lazily installed in between).
+before every E2EE entry point (the ``matrix-e2ee`` extra may be lazily installed in between).
 
 Rollback after a crypto store was migrated to vodozemac (``crypto_migration``): libolm can no
 longer read it, so switching to ``libolm`` also means restoring the
@@ -77,7 +77,7 @@ def select_backend() -> str:
     """Register the requested backend as ``olm``; return ``vodozemac``, ``libolm`` or ``none``.
 
     A successful selection is sticky for the process. ``none`` is not cached, so a later call
-    (after the ``matrix`` extra was installed on first use) can still pick a backend.
+    (after the ``matrix-e2ee`` extra was installed on first use) can still pick a backend.
     """
     global _selected
     if _selected is not None:
@@ -105,7 +105,7 @@ def select_backend() -> str:
             logger.warning(
                 "Matrix: vodozemac is not installed, so E2EE falls back to python-olm/libolm, "
                 "which the Matrix.org Foundation deprecated in July 2024 and no longer "
-                "maintains. Re-sync the matrix extra to switch to vodozemac; the crypto store "
+                "maintains. Install the matrix-e2ee extra to switch to vodozemac; the crypto store "
                 "is migrated automatically.")
         return _selected
     return NONE

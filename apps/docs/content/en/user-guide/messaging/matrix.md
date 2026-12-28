@@ -409,7 +409,7 @@ Any other value selects no backend, so `MATRIX_E2EE_MODE=required` refuses to co
 :::info Upgrading an existing E2EE bot from libolm
 The first start on vodozemac migrates `crypto.db` in place: the Olm account (same identity keys and device), Olm sessions and every inbound Megolm session are kept, so existing rooms keep decrypting. Outbound Megolm sessions written by libolm cannot be imported and are rotated: the bot simply shares a fresh room key on its next encrypted message. Before migrating, Hermes copies the store to `crypto.db.libolm-backup-<timestamp>` (mode `0600`; it holds the bot's private keys). If that copy cannot be written, E2EE setup stops and the store is left untouched.
 
-The migration is one-way. To go back to libolm, stop the gateway, restore the backup as `crypto.db`, and start with `MATRIX_E2EE_BACKEND=libolm`. Starting `libolm` on a migrated store without restoring refuses to connect and names the backup to restore. Messages received after the migration are only in the migrated store, so a rollback loses their keys.
+The migration is one-way. To go back to libolm, stop the gateway, restore the backup as `crypto.db`, and start with `MATRIX_E2EE_BACKEND=libolm`. Starting `libolm` on a migrated store without restoring refuses to connect and names the backup to restore. A rollback loses the keys of messages received after the migration. The backup leaves out per-device and outgoing sessions, because reusing them would send messages nobody can read; the bot opens new ones instead, so the first message after a rollback may take a moment longer. Delete the backup once you no longer need it.
 :::
 
 ### Enable E2EE

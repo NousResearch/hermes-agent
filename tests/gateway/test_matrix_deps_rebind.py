@@ -133,8 +133,8 @@ def _locked_closure(extras) -> set[str]:
     return {name for name, _ in seen}
 
 
-def test_e2ee_off_first_start_installs_a_closure_without_python_olm(fresh_dependency_boundary, monkeypatch):
-    """#139398: an E2EE-off first start syncs only what plain Matrix needs; libolm stays with E2EE."""
+def test_e2ee_off_first_start_installs_a_closure_without_crypto(fresh_dependency_boundary, monkeypatch):
+    """#139398: an E2EE-off first start syncs only what plain Matrix needs; the crypto library stays with E2EE."""
     present = {"markdown"}
     requested: list[str] = []
     monkeypatch.setattr(pm_extras, "_importable", lambda anchor: anchor in present)
@@ -142,8 +142,11 @@ def test_e2ee_off_first_start_installs_a_closure_without_python_olm(fresh_depend
                         lambda extra: (requested.append(extra), present.update(pm_extras._anchors(extra))))
     assert matrix_adapter.ensure_matrix_deps() is True
     assert requested == ["matrix"]
-    assert "mautrix" in _locked_closure(requested) and "python-olm" not in _locked_closure(requested)
-    assert "python-olm" in _locked_closure(["matrix-e2ee"])
+    crypto = {"vodozemac", "python-olm"}
+    assert "mautrix" in _locked_closure(requested) and not crypto & _locked_closure(requested)
+    # E2EE installs from wheels: python-olm, which compiles libolm, is the opt-in fallback's alone.
+    assert crypto & _locked_closure(["matrix-e2ee"]) == {"vodozemac"}
+    assert "python-olm" in _locked_closure(["matrix-libolm"])
 
 
 @pytest.mark.parametrize(("mode", "connects"), [("optional", True), ("required", False)])

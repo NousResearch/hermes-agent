@@ -341,12 +341,17 @@ _E2EE_PIP_FALLBACK = ("a venv Hermes does not manage: pip install mautrix vodoze
                       "pycryptodome base58 asyncpg aiosqlite")
 
 
+def _e2ee_extra() -> str:
+    """The pm extra holding the E2EE backend this process asks for."""
+    return "matrix-libolm" if _crypto_backend.requested_backend() == _crypto_backend.LIBOLM else "matrix-e2ee"
+
+
 def _e2ee_installable() -> bool:
-    """Can pm install the ``matrix-e2ee`` part on this host? The gate alone decides, as in
-    pm's own install policy: a package hand-installed into this environment is gone after the next sync."""
+    """Can pm install the E2EE extra on this host? The gate alone decides, as in pm's own install
+    policy: a package hand-installed into this environment is gone after the next sync."""
     from pm import extra_supported
 
-    return extra_supported("matrix-e2ee", importable=lambda _anchor: False)
+    return extra_supported(_e2ee_extra(), importable=lambda _anchor: False)
 
 
 def _e2ee_install_hint(installable: Optional[bool] = None) -> str:
@@ -354,7 +359,7 @@ def _e2ee_install_hint(installable: Optional[bool] = None) -> str:
     if _e2ee_installable() if installable is None else installable:
         from pm import install_hint
 
-        return f"Install them with `{install_hint('matrix-e2ee')}` ({_E2EE_PIP_FALLBACK}), or {_E2EE_OFF}"
+        return f"Install them with `{install_hint(_e2ee_extra())}` ({_E2EE_PIP_FALLBACK}), or {_E2EE_OFF}"
     return f"{_E2EE_UNSUPPORTED}; {_E2EE_OFF} to run Matrix unencrypted here, or use Proxy Mode"
 
 
@@ -604,7 +609,7 @@ def check_matrix_requirements() -> bool:
     if not ensure_matrix_deps():
         return False
     # The E2EE mode is judged HERE, not in ensure_matrix_deps(): the registry short-circuits
-    # create_adapter() when the installer returns False, so a required mode with python-olm missing
+    # create_adapter() when the installer returns False, so a required mode with vodozemac missing
     # would stop the adapter from ever connecting — the point where [matrix-e2ee] is installed and,
     # where it can never install, Matrix is parked with the remedy (#139398).
     e2ee_mode = _resolve_e2ee_mode()
@@ -622,7 +627,7 @@ def _extra_names(config: Any) -> list[str]:
     """``extra_names_fn``: ``[matrix-e2ee]`` joins ``[matrix]`` only with E2EE on (#139398), resolved
     from the platform config the adapter connects with, so install and connect agree on the mode.
     Where pm refuses it, naming it would make every update recommend an install that cannot work."""
-    return ["matrix", "matrix-e2ee"] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
+    return ["matrix", _e2ee_extra()] if _resolve_e2ee_mode(config.extra) != "off" and _e2ee_installable() else ["matrix"]
 
 
 def ensure_matrix_deps() -> bool:
@@ -631,7 +636,7 @@ def ensure_matrix_deps() -> bool:
     left asyncpg/aiosqlite uninstalled forever, #31116). It sees no platform config, so ``[matrix-e2ee]``
     installs at connect (``_connect_setup_e2ee``) under the adapter's own E2EE mode — and it does NOT
     judge that mode: returning False here makes the registry skip adapter creation entirely, which
-    would leave a required mode with python-olm missing with no adapter to install it or to park
+    would leave a required mode with vodozemac missing with no adapter to install it or to park
     with a remedy. ``check_matrix_requirements`` judges the mode for setup/status callers.
     """
     from pm import extras
@@ -924,9 +929,6 @@ class MatrixAdapter(BasePlatformAdapter):
                 try:
                     session = session_cls.from_pickle(pickled, legacy_key)
                 except Exception as exc:
-                    if (table == "crypto_megolm_outbound_session"
-                            and _crypto_backend.selected_backend() == _crypto_backend.VODOZEMAC):
-                        continue  # libolm outbound pickle: rotated by crypto_migration, not lost
                     # Readable under neither key: leave it inert rather than delete crypto material.
                     logger.warning(
                         "Matrix: %s row %s cannot be unpickled with the current or legacy key; leaving "
@@ -1050,10 +1052,10 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _connect_setup_e2ee(self, client: Any, api: Any, state_store: Any) -> bool:
         """Set up the Olm machine + crypto store. Returns False when connect must abort."""
-        # E2EE off never reaches here: python-olm's libolm build needs cmake + a C++ compiler (#139398).
+        # E2EE off never reaches here, so it installs no crypto dependency (#139398).
         if not _check_e2ee_deps():
             from pm import extras
-            await asyncio.to_thread(extras.ensure_and_bind, "matrix-e2ee", dict, {})
+            await asyncio.to_thread(extras.ensure_and_bind, _e2ee_extra(), dict, {})
         if not _check_e2ee_deps():
             hint = _e2ee_install_hint()
             if self._e2ee_mode == "optional":
@@ -1085,13 +1087,15 @@ class MatrixAdapter(BasePlatformAdapter):
             # one, or the Olm account is stored under a key that can never be looked up.
             _pickle_key = f"{_acct_id}:{client.device_id or self._device_id or 'default'}"
             _on_vodozemac = _crypto_backend.selected_backend() == _crypto_backend.VODOZEMAC
+            _pickle_keys = tuple(dict.fromkeys((_pickle_key, f"{_acct_id}:default", _acct_id)))
+            _backup = None
             if _on_vodozemac:  # one-way libolm -> vodozemac migration below: keep a rollback copy
                 from plugins.platforms.matrix.crypto_migration import backup_if_libolm_store
                 # Raises CryptoStoreBackupError when the copy is needed but failed: the store is
                 # then never opened, because the first vodozemac save would make it unreadable
                 # to libolm with no way back.
                 phase = "back up the crypto store for the"
-                backup_if_libolm_store(self._crypto_db_path, (_pickle_key, f"{_acct_id}:default", _acct_id))
+                _backup = backup_if_libolm_store(self._crypto_db_path, _acct_id, _pickle_keys)
                 phase = "create"
             crypto_db = Database.create(
                 f"sqlite:///{self._crypto_db_path}", upgrade_table=PgCryptoStore.upgrade_table)
@@ -1103,19 +1107,22 @@ class MatrixAdapter(BasePlatformAdapter):
             if client.device_id:
                 _store_was_reset = await self._reset_crypto_store_if_device_changed(crypto_store, client.device_id)
                 await crypto_store.put_device_id(client.device_id)
+            if _backup and not _store_was_reset:  # before anything loads (and could save) the libolm account
+                from plugins.platforms.matrix.crypto_migration import migrate_store_to_vodozemac
+                phase = "migrate the crypto store for the"
+                try:
+                    await migrate_store_to_vodozemac(crypto_db, _acct_id, _pickle_keys)
+                except Exception:  # rolled back, so the copy is redundant: a retry must not pile them up
+                    _backup.unlink(missing_ok=True)
+                    await crypto_db.stop()
+                    self._crypto_db = None
+                    raise
+                phase = "create"
             # A just-deleted store has no account to migrate.
             if not _store_was_reset and not await self._migrate_legacy_crypto_pickle(
                     crypto_store, crypto_db, _acct_id, _pickle_key):
                 logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
-            if _on_vodozemac and not _store_was_reset:
-                from plugins.platforms.matrix.crypto_migration import migrate_store_to_vodozemac
-                try:
-                    await migrate_store_to_vodozemac(crypto_db, _acct_id, _pickle_key)
-                except Exception as exc:  # libolm rows stay readable on demand; retried next start
-                    logger.warning("Matrix: libolm -> vodozemac crypto store migration did not "
-                                   "complete (%s); it will be retried on the next start", exc,
-                                   exc_info=True)
-            elif _crypto_backend.selected_backend() == _crypto_backend.LIBOLM and not _store_was_reset:
+            if _crypto_backend.selected_backend() == _crypto_backend.LIBOLM and not _store_was_reset:
                 from plugins.platforms.matrix.crypto_migration import libolm_store_problem
                 problem = await libolm_store_problem(crypto_db, _acct_id, _pickle_key, self._crypto_db_path)
                 if problem:  # fail closed with the remedy, before mautrix touches the store
@@ -1232,7 +1239,7 @@ class MatrixAdapter(BasePlatformAdapter):
             logger.error("Matrix: homeserver URL not configured")
             return False
         if self._e2ee_mode == "required" and not _check_e2ee_deps() and not _e2ee_installable():
-            # Before any request: a failed login is retried forever, and no retry can install python-olm here.
+            # Before any request: a failed login is retried forever, and no retry can install vodozemac here.
             message = f"Matrix E2EE is required. {_e2ee_install_hint(False)}."
             logger.error("Matrix: %s Refusing to connect.", message)
             self._set_fatal_error("matrix_e2ee_unavailable", message, retryable=False)
@@ -1837,7 +1844,7 @@ class MatrixAdapter(BasePlatformAdapter):
                     cause = (f"Install the E2EE dependencies with `{install_hint('matrix-e2ee')}` "
                              f"({_E2EE_PIP_FALLBACK}), then set MATRIX_E2EE_MODE=optional (or required)")
                 elif self._e2ee_mode == "off":
-                    # Enabling E2EE here would only park Matrix: python-olm can never install.
+                    # Enabling E2EE here would only park Matrix: vodozemac can never install.
                     cause = f"{_E2EE_UNSUPPORTED}; use Proxy Mode for encrypted rooms"
                 else:
                     cause = (f"E2EE mode is {self._e2ee_mode} but the decryptor was not set up at connect; "
@@ -3153,7 +3160,7 @@ def interactive_setup() -> None:
             print_info(f"{_E2EE_UNSUPPORTED}. Matrix runs unencrypted here. If E2EE is already set to required, "
                        f"Matrix refuses to connect until you {_E2EE_OFF}.")
         # The extras the sync asks for are the ones whose hint matters: a failed [matrix-e2ee]
-        # install (python-olm builds libolm from source) is not fixed by reinstalling [matrix].
+        # install is not fixed by reinstalling [matrix].
         wanted = ["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"]
         try:
             from pm import sync_venv

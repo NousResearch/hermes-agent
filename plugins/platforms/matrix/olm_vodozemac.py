@@ -181,6 +181,20 @@ def _unpickle(vz_cls: Any, pickle: _BytesLike, passphrase: _BytesLike, error: ty
             raise error(f"BAD_PICKLE_KEY: {olm_exc}") from olm_exc
 
 
+def _pre_key_sender(raw: bytes) -> str:
+    """The sender's Curve25519 identity key carried in an Olm v1 pre-key message.
+
+    The Python bindings do not expose it. Layout: a version byte, then protobuf fields one-time
+    key (0x0A), base key (0x12) and identity key (0x1A), each 32 bytes, before the inner message.
+    """
+    pos = 1
+    while pos + 34 <= len(raw) and raw[pos] in (0x0A, 0x12, 0x1A) and raw[pos + 1] == 32:
+        if raw[pos] == 0x1A:
+            return _b64encode(raw[pos + 2:pos + 34])
+        pos += 34
+    raise OlmSessionError("BAD_MESSAGE_FORMAT: no sender key in pre-key message")
+
+
 def _curve25519(key: _BytesLike) -> Any:
     try:
         return _vz.Curve25519PublicKey.from_base64(_to_text(key).rstrip("="))
@@ -404,7 +418,12 @@ class Session:
         if not isinstance(message, OlmPreKeyMessage):
             raise TypeError("Matches can only be called with prekey messages.")
         try:
-            pre_key = _vz.AnyOlmMessage.pre_key(_b64decode(message.ciphertext)).to_pre_key()
+            raw = _b64decode(message.ciphertext)
+            pre_key = _vz.AnyOlmMessage.pre_key(raw).to_pre_key()
+            # session_matches() ignores who sent it: without this check a device could have its
+            # message accepted under another device's key.
+            if identity_key and _pre_key_sender(raw) != _to_text(identity_key).rstrip("="):
+                return False
         except _VZ_ERRORS as exc:
             raise OlmSessionError(str(exc)) from exc
         return pre_key is not None and bool(self._vz.session_matches(pre_key))
@@ -425,12 +444,10 @@ class InboundSession(Session):
         if not message.ciphertext:
             raise ValueError("Ciphertext can't be empty")
         super().__init__()
-        if not identity_key:
-            # libolm could create a session without checking the sender key; vodozemac needs
-            # the sender's Curve25519 key. mautrix always passes it.
-            raise OlmSessionError("identity_key (sender Curve25519 key) is required")
         try:
             raw = _b64decode(message.ciphertext)
+            # mautrix 0.21.2 creates the session without a key, then checks the sender in matches().
+            identity_key = identity_key or _pre_key_sender(raw)
             pre_key = _vz.AnyOlmMessage.pre_key(raw).to_pre_key()
             if pre_key is None:
                 raise OlmSessionError("BAD_MESSAGE_FORMAT: not a pre-key message")

@@ -326,7 +326,7 @@ matrix-e2ee = [
   "vodozemac==0.10.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
   "unpaddedbase64==2.1.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
   "pycryptodome==3.24.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
-  "base58==2.1.1; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
+  "base58==2.2.0; sys_platform == 'linux' or sys_platform == 'darwin' or sys_platform == 'win32'",
 ]
 
 # Opt-in OS-keychain storage for the local credential vault key (vault.key_storage: keychain).

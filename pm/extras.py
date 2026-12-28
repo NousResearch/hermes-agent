@@ -471,6 +471,11 @@ def _built_by_pm(venv: Path) -> bool:
     return False
 
 
+# Umbrellas share an anchor with one member, and every E2EE venv older than vodozemac looks like the
+# libolm fallback: carrying that would compile python-olm on each update. Recorded selections keep it.
+_NEVER_CARRIED = frozenset({"messaging", "voice", "wake", "matrix-libolm"})
+
+
 def legacy_selection(project_root: Path) -> list[str]:
     """The extras PM's first generation selects when it replaces a main-era venv.
 
@@ -488,7 +493,7 @@ def legacy_selection(project_root: Path) -> list[str]:
     carried = sorted(
         # An umbrella extra shares its anchor with one member; carrying it
         # would install every sibling the user never chose.
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and extra not in refused
+        extra for extra in ANCHORS if extra not in _NEVER_CARRIED and extra not in refused
         # PM refuses a gated extra outside its platform even if a hand-synced venv carried it.
         # Installed first: judging a gate may cost a PM-runtime subprocess.
         if any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
@@ -585,7 +590,7 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     held = _covered_extras(root, fact["extras"])
     refused = declined_extras(root)
     return sorted(
-        extra for extra in ANCHORS if extra not in {"messaging", "voice", "wake"} and _canonical(extra) not in held
+        extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused
         and any(all(_installed_in(tree, anchor) for anchor in _anchors(extra)) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False))

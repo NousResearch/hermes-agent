@@ -14,6 +14,7 @@ import os
 import stat
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -73,11 +74,24 @@ def test_olm_round_trip_and_first_prekey_plaintext():
         vz.Session()
 
 
-def test_inbound_session_requires_sender_key():
-    alice, bob = vz.Account(), vz.Account()
-    first = vz.OutboundSession(alice, bob.identity_keys["curve25519"], _otk(bob)).encrypt("x")
-    with pytest.raises(vz.OlmSessionError):
-        vz.InboundSession(bob, vz.OlmPreKeyMessage(first.ciphertext))
+def test_new_contact_session_checks_who_sent_it():
+    """mautrix 0.21.2 opens a new contact's session without naming the sender, then asks matches().
+
+    Both halves matter: refusing the first loses every new contact's room keys, and a matches()
+    that ignores the sender accepts one device's message under another device's identity.
+    """
+    pytest.importorskip("mautrix")
+    vz.install()  # what crypto_backend.select_backend() does before mautrix.crypto is imported
+    from mautrix.crypto.account import OlmAccount
+
+    bot, alice, mallory = OlmAccount(), OlmAccount(), OlmAccount()
+    for claimed, accepted in ((alice, True), (mallory, False)):
+        message = alice.new_outbound_session(bot.identity_key, _otk(bot)).encrypt("room key")
+        if accepted:
+            assert bot.new_inbound_session(claimed.identity_key, message.body).decrypt(message) == "room key"
+        else:
+            with pytest.raises(vz.OlmSessionError):
+                bot.new_inbound_session(claimed.identity_key, message.body)
 
 
 def test_megolm_round_trip_padding_and_tamper():
@@ -173,46 +187,62 @@ def _seed_libolm_store(db_path: Path, account_id: str) -> None:
                      (account_id, outbound["session_id"], outbound["pickle"].encode(), _TS, _TS))
 
 
-def test_crypto_store_migration_backs_up_and_preserves_keys(tmp_path):
+def _with_store(db_path: Path, use):
+    """Run ``use(db)`` on the store through mautrix's own database layer."""
+    async def run():
+        from mautrix.crypto.store.asyncpg import PgCryptoStore
+        from mautrix.util.async_db import Database
+        db = Database.create(f"sqlite:///{db_path}", upgrade_table=PgCryptoStore.upgrade_table)
+        await db.start()
+        try:
+            return await use(db)
+        finally:
+            await db.stop()
+    return asyncio.run(run())
+
+
+def _rows(db_path: Path) -> dict:
+    import sqlite3
+    from contextlib import closing
+    with closing(sqlite3.connect(db_path)) as conn:
+        return {table: conn.execute(f"SELECT {column} FROM {table}").fetchall() for table, column in (
+            ("crypto_account", "account"), ("crypto_olm_session", "session"),
+            ("crypto_megolm_inbound_session", "session"), ("crypto_megolm_outbound_session", "session"))}
+
+
+@pytest.mark.parametrize("keys", [(PASS,), ("current-key", PASS)], ids=["current-key", "older-key"])
+def test_crypto_store_migration_backs_up_and_preserves_keys(tmp_path, keys):
     pytest.importorskip("mautrix")
     pytest.importorskip("aiosqlite")
     from plugins.platforms.matrix import crypto_migration
 
-    vz.install()  # what crypto_backend.select_backend() does before mautrix.crypto is imported
+    vz.install()
     from mautrix.crypto.store.asyncpg import PgCryptoStore
     from mautrix.types import IdentityKey, RoomID, SessionID
-    from mautrix.util.async_db import Database
 
     account_id = "@hermes:example.org"
-    db_path = tmp_path / "crypto.db"
+    db_path = tmp_path / "crypto #1.db"  # a home may hold characters a file: URI must escape
     _seed_libolm_store(db_path, account_id)
+    before = _rows(db_path)
 
-    backup = crypto_migration.backup_if_libolm_store(db_path, (PASS,))
-    assert backup is not None and backup.exists()
-    assert stat.S_IMODE(os.stat(backup).st_mode) == 0o600
-    assert backup.read_bytes()[:16] == b"SQLite format 3\x00"
+    backup = crypto_migration.backup_if_libolm_store(db_path, account_id, keys)
+    assert backup is not None
+    # Restoring message-by-message keys would encrypt with ones the recipients already used.
+    assert _rows(backup) == {**before, "crypto_olm_session": [], "crypto_megolm_outbound_session": []}
+    assert _rows(db_path) == before
 
-    async def migrate_and_use():
-        db = Database.create(f"sqlite:///{db_path}", upgrade_table=PgCryptoStore.upgrade_table)
-        await db.start()
-        try:
-            report = await crypto_migration.migrate_store_to_vodozemac(db, account_id, PASS)
-            again = await crypto_migration.migrate_store_to_vodozemac(db, account_id, PASS)
-            store = PgCryptoStore(account_id=account_id, pickle_key=PASS, db=db)
-            await store.open()
-            account = await store.get_account()
-            inbound = await store.get_group_session(
-                RoomID("!room:example.org"), SessionID(FIXTURES["megolm_inbound"]["session_id"]))
-            sessions = await store.get_sessions(IdentityKey(FIXTURES["olm_session"]["peer_curve25519"]))
-            outbound = await store.get_outbound_group_session(RoomID("!room:example.org"))
-            return report, again, account, inbound, sessions, outbound
-        finally:
-            await db.stop()
+    async def migrate_and_use(db):
+        report = await crypto_migration.migrate_store_to_vodozemac(db, account_id, keys)
+        store = PgCryptoStore(account_id=account_id, pickle_key=keys[0], db=db)
+        await store.open()
+        return (report, await store.get_account(),
+                await store.get_group_session(
+                    RoomID("!room:example.org"), SessionID(FIXTURES["megolm_inbound"]["session_id"])),
+                await store.get_sessions(IdentityKey(FIXTURES["olm_session"]["peer_curve25519"])),
+                await store.get_outbound_group_session(RoomID("!room:example.org")))
 
-    report, again, account, inbound, sessions, outbound = asyncio.run(migrate_and_use())
-    assert (report.account, report.olm_sessions, report.inbound_group_sessions,
-            report.outbound_group_sessions_dropped, report.unreadable) == (True, 1, 1, 1, 0)
-    assert not again.changed  # idempotent
+    report, account, inbound, sessions, outbound = _with_store(db_path, migrate_and_use)
+    assert report == crypto_migration.MigrationReport(True, 1, 1, 1, 0)
     assert account.identity_keys == FIXTURES["account"]["identity_keys"]
     for key in ("before", "after"):
         data = FIXTURES["megolm_inbound"][key]
@@ -220,7 +250,44 @@ def test_crypto_store_migration_backs_up_and_preserves_keys(tmp_path):
     assert len(sessions) == 1 and sessions[0].id == FIXTURES["olm_session"]["session_id"]
     assert outbound is None  # rotated: mautrix creates and shares a new one on the next send
     # Second start: nothing left to back up.
-    assert crypto_migration.backup_if_libolm_store(db_path, (PASS,)) is None
+    assert crypto_migration.backup_if_libolm_store(db_path, account_id, keys) is None
+
+
+def test_failed_migration_leaves_the_libolm_store_untouched(tmp_path, monkeypatch):
+    """A half-converted store is readable by neither library as a whole."""
+    pytest.importorskip("mautrix")
+    pytest.importorskip("aiosqlite")
+    import vodozemac
+    from plugins.platforms.matrix import crypto_migration
+
+    db_path = tmp_path / "crypto.db"
+    _seed_libolm_store(db_path, "@hermes:example.org")
+    before = _rows(db_path)
+
+    class _Account:  # the account is saved last: everything before it is already written
+        @staticmethod
+        def from_libolm_pickle(*args):
+            vodozemac.Account.from_libolm_pickle(*args)
+            return types.SimpleNamespace(pickle=lambda _key: 1 / 0)
+
+    monkeypatch.setattr(vodozemac, "Account", _Account)
+    with pytest.raises(ZeroDivisionError):
+        _with_store(db_path, lambda db: crypto_migration.migrate_store_to_vodozemac(
+            db, "@hermes:example.org", (PASS,)))
+    assert _rows(db_path) == before
+
+
+def test_accounts_that_cannot_migrate_write_no_backup(tmp_path):
+    """Another user's leftover account, or one no key opens, made every start write a new key copy."""
+    pytest.importorskip("mautrix")
+    pytest.importorskip("aiosqlite")
+    from plugins.platforms.matrix import crypto_migration
+
+    db_path = tmp_path / "crypto.db"
+    _seed_libolm_store(db_path, "@old-bot:example.org")
+    assert crypto_migration.backup_if_libolm_store(db_path, "@hermes:example.org", (PASS,)) is None
+    assert crypto_migration.backup_if_libolm_store(db_path, "@old-bot:example.org", ("wrong",)) is None
+    assert crypto_migration.latest_backup(db_path) is None
 
 
 # ------------------------------------------------------------------ backend selection
@@ -265,6 +332,8 @@ def test_explicit_vodozemac_never_falls_back_to_libolm(monkeypatch):
 def test_explicit_libolm_never_installs_the_vodozemac_layer(monkeypatch):
     backend = _fresh_backend(monkeypatch, "libolm", vodozemac=True, python_olm=True)
     assert backend.select_backend() == backend.LIBOLM
+    from plugins.platforms.matrix import adapter
+    assert adapter._e2ee_extra() == "matrix-libolm"  # what connect, setup hints and update install
     assert "olm" not in sys.modules  # the real python-olm is imported by mautrix later, not us
 
 
@@ -293,7 +362,6 @@ def test_backup_failure_raises_and_leaves_no_partial_copy(tmp_path, monkeypatch)
     _seed_libolm_store(db_path, "@hermes:example.org")
 
     import sqlite3
-    import types
 
     class _FailingBackup:  # a connection whose copy fails mid-way (disk full, I/O error)
         def __init__(self, conn):
@@ -308,7 +376,7 @@ def test_backup_failure_raises_and_leaves_no_partial_copy(tmp_path, monkeypatch)
     monkeypatch.setattr(crypto_migration, "sqlite3", types.SimpleNamespace(
         connect=lambda *a, **k: _FailingBackup(sqlite3.connect(*a, **k)), Error=sqlite3.Error))
     with pytest.raises(crypto_migration.CryptoStoreBackupError):
-        crypto_migration.backup_if_libolm_store(db_path, (PASS,))
+        crypto_migration.backup_if_libolm_store(db_path, "@hermes:example.org", (PASS,))
     assert crypto_migration.latest_backup(db_path) is None
 
 
@@ -321,8 +389,8 @@ def test_backup_is_never_world_readable_even_with_open_umask(tmp_path):
     _seed_libolm_store(db_path, "@hermes:example.org")
     old = os.umask(0)
     try:
-        first = crypto_migration.backup_if_libolm_store(db_path, (PASS,))
-        second = crypto_migration.backup_if_libolm_store(db_path, (PASS,))  # same second: no clobber
+        first = crypto_migration.backup_if_libolm_store(db_path, "@hermes:example.org", (PASS,))
+        second = crypto_migration.backup_if_libolm_store(db_path, "@hermes:example.org", (PASS,))  # same second: no clobber
     finally:
         os.umask(old)
     assert first is not None and second is not None and first != second
@@ -331,6 +399,7 @@ def test_backup_is_never_world_readable_even_with_open_umask(tmp_path):
 
 
 def test_first_prekey_plaintext_expires(monkeypatch):
+    monkeypatch.setattr(vz, "_first_plaintext", type(vz._first_plaintext)())
     clock = [1000.0]
     monkeypatch.setattr(vz.time, "monotonic", lambda: clock[0])
     vz._remember_first_plaintext("sid", b"ct", b"room key")

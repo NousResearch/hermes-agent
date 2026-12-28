@@ -211,7 +211,7 @@ jobs:
           # scripts/build/node-deps.mjs and source builds need it on PATH.
           packages: ${{ matrix.marker == 'windows' && 'git,ripgrep,pnpm' || 'ripgrep,pnpm' }}
           # keychain: the vault-key tests run against the host's real Keychain / Credential Manager.
-          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain", "matrix", "matrix-e2ee"]'
           test-environment: 'true'
           prune-python-cache: true
 
@@ -376,7 +376,7 @@ jobs:
         uses: ./.github/actions/setup-pm
         with:
           packages: git,ripgrep,pnpm
-          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          extras: '["all", "telegram", "anthropic", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain", "matrix", "matrix-e2ee"]'
           test-environment: 'true'
           prune-python-cache: true
           # Keep only the wheels built from source (the few locked packages with no

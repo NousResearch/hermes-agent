@@ -12,6 +12,7 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
@@ -25,6 +26,14 @@ _LIST_CAP = 12  # /agents shows at most this many rows per section
 # A ``/bg`` run's id (its task's name) -> the session key of the chat that started it.
 _BG_CHATS: dict[str, str] = {}
 
+# An async job -> the session key of the chat that started it; an entry goes away with its task.
+_JOB_CHATS: WeakKeyDictionary[asyncio.Task, str] = WeakKeyDictionary()
+
+
+def record_job(task: asyncio.Task, session_key: str) -> None:
+    """Remember which chat started the async job *task*, so that chat's ``/agents`` counts it."""
+    _JOB_CHATS[task] = session_key
+
 
 def record_bg_run(runner, task: asyncio.Task, run_id: str, session_key: str) -> None:
     """Remember which chat started the ``/bg`` run *task*: nothing else links the two. A run is forgotten
@@ -35,6 +44,7 @@ def record_bg_run(runner, task: asyncio.Task, run_id: str, session_key: str) -> 
     for ended in _BG_CHATS.keys() - live:
         del _BG_CHATS[ended]
     _BG_CHATS[run_id] = session_key
+    record_job(task, session_key)
 
 
 def _process_keys() -> list[str]:
@@ -112,10 +122,12 @@ def _delegations(scope: _Scope) -> list[dict]:
 
 
 def _async_jobs(runner, scope: _Scope) -> int:
-    """The gateway's unfinished async jobs *scope* covers; only a ``/bg`` run records its chat."""
+    """The gateway's unfinished async jobs *scope* covers. A chat's are its ``/bg`` runs, ``/btw`` questions,
+    ``/login`` and idle compaction; the others are the gateway's own or over in moments, and count as ownerless."""
     jobs = [task for task in (getattr(runner, "_background_tasks", None) or ())
             if hasattr(task, "done") and not task.done()]
-    owners = [_BG_CHATS.get(task.get_name()) if isinstance(task, asyncio.Task) else None for task in jobs]
+    chats = {task: key for key, task in (getattr(runner, "_cache_expiry_jobs", None) or {}).items()}
+    owners = [chats.get(task) or _JOB_CHATS.get(task) if isinstance(task, asyncio.Task) else None for task in jobs]
     return sum(scope.ownerless if owner is None else scope.lists(owner) for owner in owners)
 
 

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
-from gateway.agents_listing import record_bg_run
+from gateway.agents_listing import record_bg_run, record_job
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
@@ -1202,7 +1202,8 @@ class GatewaySlashCommandsMixin(
             if adapter is not None:
                 await adapter.send(source.chat_id, reply, metadata=_thread_metadata)
 
-        self._track_background_task(_run_side_question())
+        task = self._track_background_task(_run_side_question())
+        record_job(task, session_entry.session_key)
         return t("gateway.btw.started", preview=preview)
 
     async def _handle_memory_command(self, event: MessageEvent) -> str:

@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -20,6 +21,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource, build_session_key
 from gateway.session_identity import RoutingIdentity
+from hermes_cli import anon_auth
 from terminal_backends.process_registry import ProcessSession, process_registry
 from tests.gateway.test_detached_conversation_lifecycle import _moved_on
 
@@ -226,6 +228,58 @@ async def test_agents_lists_a_bg_run_and_its_processes_in_the_chat_that_started_
     assert "proc-left" in after and t("gateway.agents.async_jobs", count=1) not in after
     assert "proc-bg" in own and t("gateway.agents.async_jobs", count=1) in own
     assert "proc-bg" not in other and t("gateway.agents.async_jobs", count=1) not in other
+
+
+async def _start_btw(runner, source, monkeypatch, release):
+    store = AsyncMock(_store=runner.session_store)
+    store.get_or_create_session.return_value = SimpleNamespace(
+        session_id="sid-asker", session_key=runner._session_key_for_source(source))
+    store.load_transcript.return_value = [{"role": "user", "content": "hi"}]
+    monkeypatch.setattr(runner, "_async_session_store", store, raising=False)
+    monkeypatch.setattr(runner, "_resolve_session_agent_runtime", lambda **_kwargs: ("m", {"api_key": "tok-TEST"}))
+    monkeypatch.setattr(runner, "_reply_metadata", lambda _event: None)
+    monkeypatch.setattr(runner, "_delivery_adapter_for", lambda _source: None)
+    monkeypatch.setattr("agent.side_question.answer_side_question", lambda *_args, **_kwargs: release.wait(30) and "")
+    await runner._handle_btw_command(MessageEvent(text="/btw why?", source=source))
+
+
+async def _start_login(runner, source, monkeypatch, release):
+    monkeypatch.setattr(anon_auth, "current_nous_state", lambda: None)
+    monkeypatch.setattr(anon_auth, "run_sign_in", lambda **_kwargs: (None for _ in [release.wait(30)]))
+    monkeypatch.setattr(runner, "_run_login_blocking", asyncio.to_thread)
+    policy = SimpleNamespace(enabled=False)
+    monkeypatch.setattr("gateway.slash_commands_login.policy_for_runner_source", lambda *_args: policy)
+    await runner._handle_login_command(MessageEvent(text="/login", source=source))
+
+
+async def _start_idle_compaction(runner, source, monkeypatch, release):
+    monkeypatch.setattr(runner, "_cache_expiry_due_keys", lambda _busy: [
+        (runner._session_key_for_source(source), None, "compact")])
+    monkeypatch.setattr(runner, "_compact_before_cache_expiry", lambda *_args: asyncio.to_thread(release.wait, 30))
+    await runner._compact_idle_sessions_before_cache_expiry()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("start", [_start_btw, _start_login, _start_idle_compaction])
+async def test_agents_counts_a_chats_async_job_for_that_chat_and_its_profiles_admin(busy_runner, monkeypatch, start):
+    _multiplexed(busy_runner, monkeypatch, primary="default", admins={"beta"})
+    busy_runner.session_store = MagicMock()
+    busy_runner._background_tasks = set()
+    release = threading.Event()
+
+    async def jobs(user, command="/agents"):
+        text = await busy_runner._handle_agents_command(
+            MessageEvent(text=command, source=_via(_source(user), "beta", "beta")))
+        return next((n for n in (0, 1, 2) if t("gateway.agents.async_jobs", count=n) in text), None)
+    try:
+        await start(busy_runner, _via(_source("333"), "beta", "beta"), monkeypatch, release)
+        assert await jobs("333") == 1
+        assert await jobs("444") is None  # another chat of the same profile
+        assert await jobs(_ADMIN, "/agents --all") == 1
+    finally:
+        release.set()
+        await asyncio.gather(*busy_runner._background_tasks)
+    assert await jobs("333") is None
 
 
 @pytest.mark.asyncio

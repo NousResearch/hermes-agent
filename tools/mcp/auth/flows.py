@@ -809,7 +809,7 @@ def _configure_callback_port(cfg: dict, storage: HermesTokenStorage | None = Non
     # A pre-registered client with a pinned ``redirect_port`` (no DCR; the vendor matches the registered
     # loopback URI exactly) keeps its loopback listener even under the dashboard/Desktop flow: the
     # dashboard's own callback URL was never registered with the vendor, so that flow could not complete.
-    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+    pinned_loopback = bool(cfg.get("client_id") and cfg.get("redirect_port")) or cfg.get("_pinned_loopback", False)
     if dashboard_flow is not None and not pinned_loopback:
         cfg["_resolved_port"] = 0
         cfg["redirect_uri"] = cfg.get("redirect_uri") or dashboard_flow.redirect_uri
@@ -902,12 +902,39 @@ def _client_identity_changed(existing: Any, new_client_id: str, new_client_secre
     return existing["client_id"] != new_client_id or (existing.get("client_secret") or None) != (new_client_secret or None)
 
 
+def unset_client_refs(cfg: dict) -> list[str]:
+    """The ``${VAR}`` references in ``client_id`` / ``client_secret`` that name no set variable. A rendered
+    value says itself whether it resolved: a set variable may hold text that looks like a reference."""
+    from tools.mcp.transport import _ENV_VAR_PATTERN, _RenderedStr  # health: allow PLC0415 -- transport loads the MCP runtime
+    values = [value for key in ("client_id", "client_secret") if isinstance(value := cfg.get(key), str)
+              and not (isinstance(value, _RenderedStr) and not value.missed)]
+    return sorted({match.group(0) for value in values for match in _ENV_VAR_PATTERN.finditer(value)})
+
+
+def drop_unset_client(cfg: dict, server_name: str) -> dict:
+    """Drop the configured client from *cfg* when its id or secret references an unset variable.
+
+    A process that never loaded the profile's ``.env`` still sees the literal ``${VAR}``. That is not a
+    client: storing it would replace the registered one and discard its sign-in, and a login would send it
+    to the authorization server (#108253). Both keys go, because an id without its secret reads as a
+    changed client. A stored client keeps working; a new login takes the unconfigured path."""
+    if refs := unset_client_refs(cfg):
+        logger.warning("MCP OAuth '%s': oauth.client_id/client_secret reference %s, which is not set in this profile's "
+                       ".env or secret source; ignoring the configured client. A stored sign-in is kept.",
+                       server_name, ", ".join(refs))
+        # A card sign-in chose its callback receiver from the written config, before variables resolved.
+        cfg["_pinned_loopback"] = bool(cfg.get("client_id") and cfg.get("redirect_port"))
+        cfg.pop("client_id", None)
+        cfg.pop("client_secret", None)
+    return cfg
+
+
 def configured_client_drops_sign_in(storage: HermesTokenStorage, cfg: dict) -> bool:
     """True when the next connection discards *storage*'s tokens because the config now names another OAuth
     client (``_maybe_preregister_client``), so the stored sign-in is not one the user can keep using."""
     client_id = cfg.get("client_id")
     existing = _read_json(storage._client_info_path())
-    if not client_id or existing is None or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
+    if not client_id or existing is None or unset_client_refs(cfg) or not _client_identity_changed(existing, client_id, cfg.get("client_secret")):
         return False
     from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     issuer = existing.get("issuer") if existing.get("client_id") != client_id else None

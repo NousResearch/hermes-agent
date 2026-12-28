@@ -1037,7 +1037,8 @@ For platforms with tight response deadlines (e.g., WeCom's 5-second limit), alwa
 An adapter with `SUPPORTS_NATIVE_STREAMING` gets every frame through `send_stream_frame()`. If the platform refuses a
 frame that does not start with the previous one (QQ private chats), also set the class attribute
 `NATIVE_STREAM_PREFIX_STABLE = True`. Frames then carry no cursor, no tool lines and no temporary closing code fence,
-and the final frame keeps the text shown before the last tool call. The default is `False`.
+and the final frame keeps the text shown before the last tool call. A final that does not continue the shown text is
+sent as its own message after the bubble was closed. The default is `False`.
 
 ### Inbound Deduplication
 

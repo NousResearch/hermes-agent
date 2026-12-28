@@ -55,20 +55,3 @@ def ensure_closed_code_fences(text: str) -> str:
         text = text + "`"
 
     return text
-
-
-def grow_shown_text(shown: str, text: str) -> str | None:
-    """``text`` as a continuation of ``shown``, or None if it is another text. Whitespace may differ (removing a
-    MEDIA line collapses blank lines above it); the part already shown keeps its own."""
-    if text.startswith(shown):
-        return text
-    at = 0
-    for char in shown:
-        if char.isspace():
-            continue
-        while at < len(text) and text[at].isspace():
-            at += 1
-        if at == len(text) or text[at] != char:
-            return None
-        at += 1
-    return shown.rstrip() + text[at:] if text[at:].strip() else shown

@@ -10,6 +10,7 @@ import { $floatingComposerOwner } from '@/app/chat/composer/floating-state'
 import { $workspaceIsPage } from '@/app/routes'
 import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import { $expandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { keyboardPane } from '@/components/pane-shell/tree/keyboard-pane'
 import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import { switcherActive } from '@/store/session-switcher'
 
@@ -184,6 +185,7 @@ export function composerFocusKeysAllowed(event: KeyboardEvent, combo: string): b
     event.defaultPrevented ||
     event.isComposing ||
     isEditableTarget(event.target) ||
+    keyboardPane() !== null ||
     // A letter typed while a dropdown menu fades out is the message's: the pick is made. Enter waits for the
     // menu to be gone, so a doubled Enter does not reach past it.
     (combo === 'enter' ? composerFocusBlockedBySurface() : surfaceOwnsKeys() || overlayIsOpen()) ||

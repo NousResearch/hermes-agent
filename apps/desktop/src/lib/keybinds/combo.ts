@@ -333,6 +333,11 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   )
 }
 
+/** A radio or checkbox: an input, but one that takes no text. */
+export function isChoiceInput(target: EventTarget | null): target is HTMLInputElement {
+  return target instanceof HTMLInputElement && (target.type === 'radio' || target.type === 'checkbox')
+}
+
 // Chords a focused CodeMirror editor keeps from the app-wide listener, which runs first. A chord
 // the editor then has no use for (a comment in a plain .txt) does nothing: it is not handed back.
 const CODE_EDITOR_COMBOS = new Set(['mod+/'])

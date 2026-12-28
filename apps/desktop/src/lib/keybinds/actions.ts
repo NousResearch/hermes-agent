@@ -143,10 +143,11 @@ function browserTabUnboundAction(
   id: string,
   category: KeybindCategory,
   native: readonly string[],
-  options: { macBrowserTabKeepsNative?: boolean; passthrough?: true } = {}
+  options: { macBrowserTabKeepsNative?: boolean; otherBrowserTabKeepsNative?: boolean; passthrough?: true } = {}
 ): KeybindActionMeta {
   const yieldsToBrowserTab =
-    hostHas('browserShortcutDefaults') && !(options.macBrowserTabKeepsNative && isMacPlatform())
+    hostHas('browserShortcutDefaults') &&
+    !(isMacPlatform() ? options.macBrowserTabKeepsNative : options.otherBrowserTabKeepsNative)
 
   return {
     id,
@@ -332,6 +333,20 @@ export const KEYBIND_ACTIONS: readonly KeybindActionMeta[] = [
   hostAction('view.closeTerminal', 'view', ['ctrl+shift+w'], { other: 'alt+shift+w' }),
   // ⌘\ — the backslash reads like a mirror line flipping the layout.
   { id: 'view.flipPanes', category: 'view', defaults: ['mod+\\'] },
+  // ⌥⌘ + arrows move focus to the pane on that side. Not Control + H/J/K/L: off macOS those are the
+  // command palette (K), the right sidebar (J) and the composer (L), and on macOS they edit text. On
+  // macOS ⌥⌘←/→ switch the browser's own tabs, so a browser tab keeps those two.
+  browserTabUnboundAction('view.focusPaneLeft', 'view', ['mod+alt+left'], { otherBrowserTabKeepsNative: true }),
+  browserTabUnboundAction('view.focusPaneRight', 'view', ['mod+alt+right'], { otherBrowserTabKeepsNative: true }),
+  { id: 'view.focusPaneUp', category: 'view', defaults: ['mod+alt+up'] },
+  { id: 'view.focusPaneDown', category: 'view', defaults: ['mod+alt+down'] },
+  // Bare keys, but only for a pane the keys above moved to, or a menu opened from it; anywhere else
+  // they decline, and the key types into the chat or does what the focused control does with it.
+  { id: 'view.focusItemUp', category: 'view', defaults: ['up', 'k'], passthrough: true },
+  { id: 'view.focusItemDown', category: 'view', defaults: ['down', 'j'], passthrough: true },
+  { id: 'view.focusItemLeft', category: 'view', defaults: ['left', 'h'], passthrough: true },
+  { id: 'view.focusItemRight', category: 'view', defaults: ['right', 'l'], passthrough: true },
+  { id: 'view.openItemMenu', category: 'view', defaults: ['m'], passthrough: true },
   // ⌘W closes the focused zone's active tab — its own tab strip (preview) or
   // the tree tab (session tiles, files, terminal). The uncloseable workspace
   // is a no-op. ⌘⇧T reopens the last closed tab where it was.

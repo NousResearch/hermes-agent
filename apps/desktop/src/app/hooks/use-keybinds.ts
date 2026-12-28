@@ -18,6 +18,8 @@ import { goBack, historyForward } from '@/app/shell/history-position'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { restoreExpandedPane } from '@/components/pane-shell/tree/expanded-pane'
+import { focusNeighborPane, movePaneItem, openItemMenu, openLayer } from '@/components/pane-shell/tree/focus-neighbor'
+import { trackKeyboardPane } from '@/components/pane-shell/tree/keyboard-pane'
 import { findGroupOfPane } from '@/components/pane-shell/tree/model'
 import {
   $dismissedPanes,
@@ -46,6 +48,7 @@ import {
   codeEditorClaimsCombo,
   comboFromEvent,
   IS_MAC,
+  isChoiceInput,
   isEditableTarget,
   isFocusWithin,
   typedCombo
@@ -235,6 +238,34 @@ function offeredActionsFor(combo: string, target: EventTarget | null): string[] 
     ?.filter(id => keybindActionAvailable(id) && !(id === 'view.editPreview' && isEditableTarget(target)))
 
   return offered?.length ? offered : undefined
+}
+
+const BARE_ARROWS: ReadonlySet<string> = new Set(['up', 'down', 'left', 'right'])
+
+/** Whether the focused control keeps this key from the action bound to it. */
+function focusKeepsKey(target: EventTarget | null, actionId: string, combo: string): boolean {
+  if (actionId.startsWith('view.focusItem')) {
+    // A menu or dialog has arrow keys of its own; the item actions only add other keys to it.
+    if (BARE_ARROWS.has(combo) && openLayer()) {
+      return true
+    }
+
+    // A radio or checkbox takes no text, so moving on from one works.
+    if (isChoiceInput(target)) {
+      return false
+    }
+  }
+
+  return isEditableTarget(target) && !actionAllowedInInput(actionId, combo, isMessageBoxInput(target))
+}
+
+function typeIntoComposer(event: KeyboardEvent): void {
+  const typeChar = typeToFocusChar(event)
+
+  if (typeChar && composerFocusKeysAllowed(event, 'type')) {
+    event.preventDefault()
+    requestComposerFocus('active', { typeChar })
+  }
 }
 
 // Mount once near the top of the app. Owns the single global keydown listener
@@ -488,6 +519,16 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'view.prevTerminal': () => $terminalOnScreen.get() && cycleTerminal(-1),
     'view.closeTerminal': () => $terminalOnScreen.get() && closeActiveTerminal(),
     'view.flipPanes': togglePanesFlipped,
+    'view.focusPaneLeft': () => focusNeighborPane('left'),
+    'view.focusPaneRight': () => focusNeighborPane('right'),
+    // With no pane above or below, the same keys walk the one in use.
+    'view.focusPaneUp': () => focusNeighborPane('up') || movePaneItem('up'),
+    'view.focusPaneDown': () => focusNeighborPane('down') || movePaneItem('down'),
+    'view.focusItemUp': () => movePaneItem('up'),
+    'view.focusItemDown': () => movePaneItem('down'),
+    'view.focusItemLeft': () => movePaneItem('left'),
+    'view.focusItemRight': () => movePaneItem('right'),
+    'view.openItemMenu': openItemMenu,
     // ⌘W: close the focused tab (terminal / preview target / zone tree tab).
     // On the main tab with session tabs stacked, it shifts the next one in —
     // the loader navigates to that session's route (loads it into main). On
@@ -579,6 +620,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       ),
     []
   )
+
+  useEffect(trackKeyboardPane, [])
 
   useEffect(() => {
     const updateF12Ownership = () => {
@@ -814,25 +857,10 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       const actionIds = offeredActionsFor(combo, event.target)
 
-      // Unbound printable → type-to-focus. Bound chords (shift+n, …) win above.
-      if (!actionIds) {
-        const typeChar = typeToFocusChar(event)
-
-        if (typeChar && composerFocusKeysAllowed(event, 'type')) {
-          event.preventDefault()
-          requestComposerFocus('active', { typeChar })
-        }
-
-        return
-      }
-
       // Actions bound to the chord, in registration order. The first runs; a
       // `passthrough` action that declines hands the chord to the next.
-      for (const actionId of actionIds) {
-        if (
-          isEditableTarget(event.target) &&
-          !actionAllowedInInput(actionId, combo, isMessageBoxInput(event.target))
-        ) {
+      for (const actionId of actionIds ?? []) {
+        if (focusKeepsKey(event.target, actionId, combo)) {
           return
         }
 
@@ -888,6 +916,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
         return
       }
+
+      // A printable no action took → type-to-focus. Bound chords (shift+n, …) win above.
+      typeIntoComposer(event)
     }
 
     // Mac-app-switcher commit: lifting Ctrl with the overlay open lands on the

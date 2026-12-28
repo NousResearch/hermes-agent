@@ -63,6 +63,15 @@ export const zhHantOverrides = {
       'nav.back': '上一頁',
       'nav.forward': '下一頁',
       'view.editPreview': '編輯預覽中的檔案',
+      'view.focusPaneLeft': '聚焦左側窗格',
+      'view.focusPaneRight': '聚焦右側窗格',
+      'view.focusPaneUp': '聚焦上方窗格',
+      'view.focusPaneDown': '聚焦下方窗格',
+      'view.focusItemUp': '窗格中的上一個項目',
+      'view.focusItemDown': '窗格中的下一個項目',
+      'view.focusItemLeft': '窗格中左側的項目',
+      'view.focusItemRight': '窗格中右側的項目',
+      'view.openItemMenu': '開啟目前焦點項目的選單',
       'composer.voice': '開始 / 停止語音對話',
       'composer.dictate': '開始 / 停止語音聽寫'
     }

@@ -56,8 +56,11 @@ export function bindTerminalActivity(term: Terminal, host: HTMLElement, markActi
 // A handled chord that switches the tab or session on screen consumes its key:
 // the terminal may no longer be visible, so ⌃Tab must not also send Tab (or
 // ⌃⇧Tab Backtab) to the shell, nor a Ctrl+digit tab/session jump its control
-// byte (Ctrl+3 is ESC). Keyed to the action, so a rebound chord follows.
-const SWITCHING_ACTION = /^(?:session\.(?:next|prev|slot\.\d+)|view\.tabSlot\.\d+)$/
+// byte (Ctrl+3 is ESC). Moving focus to another pane leaves the terminal the
+// same way: bound to Ctrl+H it must not also send Backspace. Keyed to the
+// action, so a rebound chord follows.
+const SWITCHING_ACTION =
+  /^(?:session\.(?:next|prev|slot\.\d+)|view\.tabSlot\.\d+|view\.focusPane(?:Left|Right|Up|Down))$/
 
 function handledAsSwitch(event: KeyboardEvent): boolean {
   const actionId = keybindHandledAction(event)

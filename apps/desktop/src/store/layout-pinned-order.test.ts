@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { $pinnedSessionIds, setPinnedSessionOrder } from './layout'
+import { $pinnedSessionIds, bumpPinnedSessionToTop, setPinnedSessionOrder } from './layout'
 
 beforeEach(() => {
   $pinnedSessionIds.set([])
@@ -35,6 +35,31 @@ describe('setPinnedSessionOrder', () => {
     const before = ['a', 'b']
     $pinnedSessionIds.set(before)
     setPinnedSessionOrder(['ghost'])
+
+    expect($pinnedSessionIds.get()).toBe(before)
+  })
+})
+
+describe('bumpPinnedSessionToTop', () => {
+  it('moves a replied pin to the front, keeping the rest in order', () => {
+    $pinnedSessionIds.set(['a', 'b', 'c', 'd'])
+    bumpPinnedSessionToTop(['c'])
+
+    expect($pinnedSessionIds.get()).toEqual(['c', 'a', 'b', 'd'])
+  })
+
+  it('matches a pin stored under any identity of the chat', () => {
+    $pinnedSessionIds.set(['a', 'root', 'c'])
+    bumpPinnedSessionToTop(['tip', 'tip', 'root'])
+
+    expect($pinnedSessionIds.get()).toEqual(['root', 'a', 'c'])
+  })
+
+  it('leaves the list alone for an unpinned chat or a pin already first', () => {
+    const before = ['a', 'b']
+    $pinnedSessionIds.set(before)
+    bumpPinnedSessionToTop(['ghost', undefined, null])
+    bumpPinnedSessionToTop(['a'])
 
     expect($pinnedSessionIds.get()).toBe(before)
   })

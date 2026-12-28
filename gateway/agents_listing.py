@@ -12,7 +12,6 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
-from weakref import WeakKeyDictionary
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
@@ -23,13 +22,26 @@ from gateway.slash_access import authorizing_profile, primary_profile
 
 _LIST_CAP = 12  # /agents shows at most this many rows per section
 
-# A ``/bg`` run's task -> (its run id, the session key of the chat that started it).
-_BG_RUNS: WeakKeyDictionary[asyncio.Task, tuple[str, str]] = WeakKeyDictionary()
+# A ``/bg`` run's id (its task's name) -> the session key of the chat that started it.
+_BG_CHATS: dict[str, str] = {}
 
 
-def record_bg_run(task: asyncio.Task, run_id: str, session_key: str) -> None:
-    """Remember which chat started the ``/bg`` run *task*: nothing else links the two."""
-    _BG_RUNS[task] = (run_id, session_key)
+def record_bg_run(runner, task: asyncio.Task, run_id: str, session_key: str) -> None:
+    """Remember which chat started the ``/bg`` run *task*: nothing else links the two. A run is forgotten
+    once it is over and no process carries its id (a ``persist_on_release`` one outlives the run)."""
+    task.set_name(run_id)
+    live = {job.get_name() for job in runner._background_tasks if isinstance(job, asyncio.Task)}
+    live |= set(_process_keys())
+    for ended in _BG_CHATS.keys() - live:
+        del _BG_CHATS[ended]
+    _BG_CHATS[run_id] = session_key
+
+
+def _process_keys() -> list[str]:
+    """The distinct session keys running processes are stored under."""
+    from terminal_backends.process_registry import process_registry
+    with process_registry._lock:
+        return list(dict.fromkeys(p.session_key for p in process_registry._running.values()))
 
 
 @dataclass(frozen=True)
@@ -69,7 +81,7 @@ def _own_keys(runner, route: str) -> frozenset[str]:
 def _scope(runner, source, *, show_all: bool) -> _Scope:
     aliases = {sid: key for key, agent in (getattr(runner, "_running_agents", None) or {}).items()
                if isinstance(sid := getattr(agent, "session_id", None), str) and sid}
-    aliases.update(_BG_RUNS.values())
+    aliases.update(_BG_CHATS)
     prefix, ownerless = ("" if show_all else None), show_all
     if show_all and getattr(getattr(runner, "config", None), "multiplex_profiles", False):
         # The admin check read this profile's config, so ``--all`` reaches this profile's sessions only,
@@ -83,10 +95,10 @@ def _scope(runner, source, *, show_all: bool) -> _Scope:
 def _running_processes(scope: _Scope) -> list[dict]:
     from terminal_backends.process_registry import process_registry
     with suppress(Exception):
-        with process_registry._lock:  # list_sessions() rows reach the model, so they carry no session key
-            keys = {p.id: p.session_key for p in process_registry._running.values()}
-        return [p for p in process_registry.list_sessions()
-                if p.get("status") == "running" and p["session_id"] in keys and scope.lists(keys[p["session_id"]])]
+        # By key: list_sessions() may wait on each process it returns to observe its exit.
+        rows = process_registry.list_sessions() if scope.prefix == "" else [
+            row for key in _process_keys() if scope.lists(key) for row in process_registry.list_sessions(session_key=key)]
+        return [row for row in rows if row.get("status") == "running"]
     return []
 
 
@@ -103,8 +115,8 @@ def _async_jobs(runner, scope: _Scope) -> int:
     """The gateway's unfinished async jobs *scope* covers; only a ``/bg`` run records its chat."""
     jobs = [task for task in (getattr(runner, "_background_tasks", None) or ())
             if hasattr(task, "done") and not task.done()]
-    owners = [_BG_RUNS.get(task) if isinstance(task, asyncio.Task) else None for task in jobs]
-    return sum(scope.ownerless if owner is None else scope.lists(owner[1]) for owner in owners)
+    owners = [_BG_CHATS.get(task.get_name()) if isinstance(task, asyncio.Task) else None for task in jobs]
+    return sum(scope.ownerless if owner is None else scope.lists(owner) for owner in owners)
 
 
 def _clip(text: str, limit: int) -> str:

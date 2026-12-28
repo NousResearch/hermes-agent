@@ -5,6 +5,7 @@ check is the real slash-access policy of the caller's platform.
 """
 
 import asyncio
+import gc
 import threading
 import time
 from pathlib import Path
@@ -14,6 +15,7 @@ import pytest
 
 from agent.i18n import t
 from agent.subagents import background as delegations
+from gateway import agents_listing
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource, build_session_key
@@ -106,9 +108,12 @@ async def test_agents_in_an_idle_chat_says_nothing_is_running(busy_runner):
 @pytest.mark.parametrize("command", ["/agents --all", "/tasks \u2014all"], ids=["plain", "alias-ios-dash"])
 async def test_agents_all_shows_every_chat_to_a_configured_admin(busy_runner, command):
     _set_admins(busy_runner, [_ADMIN])
+    process_registry._running["proc-keyless"] = ProcessSession(id="proc-keyless", command="x", started_at=time.time())
     text = await busy_runner._handle_agents_command(MessageEvent(text=command, source=_source(_ADMIN)))
 
     assert all(len(_shown(text, name)) == 3 for name in ("admin", "member", "matrix"))
+    # Each once, the process no session is recorded for included.
+    assert "proc-keyless" in text and t("gateway.agents.running_processes", count=4) in text
     assert t("gateway.agents.async_jobs", count=1) in text
     assert t("gateway.resume.all_requires_admin") not in text
     # A Matrix key names the room, so it is fingerprinted even in a Telegram reply.
@@ -166,6 +171,15 @@ async def test_agents_all_for_an_admin_of_the_primary_profile(busy_runner, monke
 
 
 @pytest.mark.asyncio
+async def test_agents_leaves_other_chats_processes_unexamined(busy_runner, monkeypatch):
+    """Observing an exit can wait on a reader, so a chat's /agents does it for its own processes only."""
+    examined = []
+    monkeypatch.setattr(process_registry, "_reconcile_local_exit", lambda session: examined.append(session.id))
+    await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source(_ADMIN)))
+    assert examined == ["proc-admin"]
+
+
+@pytest.mark.asyncio
 async def test_agents_lists_a_process_a_subagent_handed_to_the_chats_agent(busy_runner):
     """A handoff keys the process by the parent's session id, not by the chat's route."""
     assert process_registry.transfer_ownership(
@@ -191,12 +205,25 @@ async def test_agents_lists_a_bg_run_and_its_processes_in_the_chat_that_started_
     monkeypatch.setattr(busy_runner, "_reply_anchor_for_event", lambda _event: None, raising=False)
     await busy_runner._handle_background_command(MessageEvent(text="/bg build it", source=_source("333")))
     await asyncio.sleep(0)
-    assert started
+    first = started["id"]
     own = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source("333")))
     other = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source(_MEMBER)))
     release.set()
     await asyncio.gather(*busy_runner._background_tasks)
+    # A persist_on_release process outlives the run, whatever other chats start meanwhile.
+    await busy_runner._handle_background_command(MessageEvent(text="/bg more", source=_source(_MEMBER)))
+    monkeypatch.delitem(process_registry._running, "proc-bg")
+    monkeypatch.setitem(process_registry._running, "proc-left", ProcessSession(
+        id="proc-left", command="serve", session_key=first, started_at=time.time()))
+    await asyncio.gather(*busy_runner._background_tasks)
+    gc.collect()
+    after = await busy_runner._handle_agents_command(MessageEvent(text="/agents", source=_source("333")))
+    monkeypatch.delitem(process_registry._running, "proc-left")
+    await busy_runner._handle_background_command(MessageEvent(text="/bg last", source=_source(_MEMBER)))
+    await asyncio.gather(*busy_runner._background_tasks)
+    assert first not in agents_listing._BG_CHATS  # an ended run without a process is forgotten
 
+    assert "proc-left" in after and t("gateway.agents.async_jobs", count=1) not in after
     assert "proc-bg" in own and t("gateway.agents.async_jobs", count=1) in own
     assert "proc-bg" not in other and t("gateway.agents.async_jobs", count=1) not in other
 

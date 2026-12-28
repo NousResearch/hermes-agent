@@ -95,8 +95,7 @@ const TONE_STYLES: Record<EmptyStateTone, { cube: string; primary: string }> = {
   },
   warning: {
     cube: 'text-ds-warning/70',
-    primary:
-      'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
+    primary: 'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
   }
 }
 
@@ -431,7 +430,11 @@ const PreviewNoteContext = createContext<{ filePath?: string; sessionId?: string
 const MARKDOWN_LINK_CLASS = 'text-foreground underline underline-offset-2 hover:text-primary'
 
 async function openLinkedNote(target: string, filePath?: string, sessionId?: string) {
-  const preview = await normalizeOrLocalPreviewTarget(target, noteDirectory(filePath), sessionId ? { sessionId } : undefined)
+  const preview = await normalizeOrLocalPreviewTarget(
+    target,
+    noteDirectory(filePath),
+    sessionId ? { sessionId } : undefined
+  )
 
   if (!preview) {
     return
@@ -519,7 +522,15 @@ const MARKDOWN_COMPONENTS = {
 const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPreviewFileLinks]
 const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
 
-export function MarkdownPreview({ filePath, sessionId, text }: { filePath?: string; sessionId?: string; text: string }) {
+export function MarkdownPreview({
+  filePath,
+  sessionId,
+  text
+}: {
+  filePath?: string
+  sessionId?: string
+  text: string
+}) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
 
   const note = useMemo(() => ({ filePath, sessionId }), [filePath, sessionId])
@@ -846,8 +857,18 @@ async function runCoordinatedFileSave(options: {
   sessionId?: string
   source?: TextFileSource
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
-  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId, source } =
-    options
+  const {
+    baseline,
+    draftRef,
+    filePath,
+    filePathRef,
+    force,
+    saveScope,
+    saveScopeChangedMessage,
+    saveTarget,
+    sessionId,
+    source
+  } = options
   const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
   const startFileRenameSeq = getFileRenameSeq()
 
@@ -967,10 +988,21 @@ export function PreviewFileActions(file: PreviewFileRef) {
 
 /** A PDF's own toolbar owns its corners, so the file's buttons sit in a header. */
 function PdfHeader(file: PreviewFileRef) {
-  return <PreviewModeSwitcher active="rendered" modes={[]} onSelect={() => {}} trailing={<PreviewFileActions {...file} />} />
+  return (
+    <PreviewModeSwitcher active="rendered" modes={[]} onSelect={() => {}} trailing={<PreviewFileActions {...file} />} />
+  )
 }
 
-function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+function PreviewTrailingActions({
+  canEdit,
+  filePath,
+  isMarkdown,
+  mode,
+  onEdit,
+  sessionId,
+  text,
+  truncated
+}: {
   canEdit: boolean
   filePath: string
   isMarkdown: boolean
@@ -1004,7 +1036,13 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   )
 }
 
-function FilePreviewWarning({ target, state, onSelectRendered, showHistory, showSource }: {
+function FilePreviewWarning({
+  target,
+  state,
+  onSelectRendered,
+  showHistory,
+  showSource
+}: {
   target: PreviewTarget
   state: LocalPreviewState
   onSelectRendered?: () => void
@@ -1060,7 +1098,13 @@ function PreviewNotice({ lossy, truncated }: Pick<LocalPreviewState, 'lossy' | '
 
 // Editing is only offered for whole, readable text within the save cap (8 MB) —
 // never images, binaries, files whose tail was truncated, or files that are not UTF-8.
-function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState, writing: boolean) {
+function canEditTextPreview(
+  isText: boolean,
+  isImage: boolean,
+  blockedByTarget: boolean | undefined,
+  state: LocalPreviewState,
+  writing: boolean
+) {
   return (
     !writing &&
     isText &&
@@ -1108,7 +1152,16 @@ async function loadOptionalFileDiff(filePath: string, sessionId?: string): Promi
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
+export function LocalFilePreview({
+  autoReloadKey = 0,
+  initialSource = false,
+  onClose,
+  onSelectRendered,
+  reloadKey,
+  sessionId,
+  tabId = '',
+  target
+}: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
@@ -1163,7 +1216,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(
+    autoReloadKey,
+    filePath,
+    sessionId,
+    editingRef,
+    baselineRef,
+    setConflict,
+    setSelfReload,
+    readTextPreview
+  )
 
   useInPlaceRenameReset(
     filePath,
@@ -1338,7 +1400,10 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const parkDraft = useCallback(() => {
     const { current: draft } = draftRef
     const { current: baseline } = baselineRef
-    setPreviewDraft(tabId, draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current })
+    setPreviewDraft(
+      tabId,
+      draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current }
+    )
   }, [tabId])
 
   const handleEditorChange = useCallback(
@@ -1704,11 +1769,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
                 showLineNumbers
               />
             ) : (
-              <SourceView
-                filePath={filePath}
-                language={sourceLanguage}
-                text={state.text}
-              />
+              <SourceView filePath={filePath} language={sourceLanguage} text={state.text} />
             )}
           </div>
         )}

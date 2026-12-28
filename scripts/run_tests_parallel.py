@@ -39,9 +39,8 @@ Environment:
                          takes a slot from the machine-wide pool that all
                          runs, vitest too, share (scripts/run_tests/slots.py), so an
                          explicit count is still bounded by the pool.
-                         Absent an explicit count, the default is further
-                         clamped to fit a detected cgroup memory.max cap —
-                         see _default_job_count().
+                         The default is also clamped to a cgroup memory.max
+                         cap; see _default_job_count().
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -188,8 +187,7 @@ _PROGRESS_LINE = re.compile(r"[✓✗] (tests[/\\].+?\.py) \((?:[^()]*, )?(\d+(?
 
 # Conservative per-worker memory budget: one ``python -m pytest <file>``
 # subprocess commonly peaks at 150-250MB RSS. Used only to clamp the default
-# job count when this process runs inside a cgroup with a finite memory.max
-# (a container memory limit, a CI job limit, a systemd MemoryMax= scope).
+# job count inside a finite memory.max (container, CI job, MemoryMax= scope).
 # Without the clamp, cpu_count workers on a many-core host can overrun the
 # cap and the kernel OOM-kills the cgroup's top-level process: the caller,
 # not a test.

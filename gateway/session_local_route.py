@@ -127,5 +127,6 @@ def _named_route_model(params: dict, config: dict, policy) -> str:
     else:  # Nous at another endpoint: its default there is unknown
         model = '' if name in {'', 'nous'} else get_default_model_for_provider(name)
     if not model:
-        _refuse('model', f"no model is known for {picked.get('base_url') or picked['provider']}: add -m <model>")
+        # Never the URL itself: a proxy's can carry an access token.
+        _refuse('model', f"no model is known for {'--base-url' if 'base_url' in picked else picked['provider']}: add -m <model>")
     return model

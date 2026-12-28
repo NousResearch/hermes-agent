@@ -5,8 +5,8 @@ type ThreadCopy = Translations['assistant']['thread']
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   compression_deferred: {
-    title: '等待上下文压缩完成',
-    body: 'Hermes 需要先完成对话压缩。请稍后重试。',
+    title: '需要先为此对话生成摘要',
+    body: '对话较长时，Hermes 需要先缩短内容才能回复。内容不会丢失。请稍后再发送一次消息。',
     bodyNoRetry: '部分工具可能已执行。请先检查执行结果，再继续。'
   },
   auth: {

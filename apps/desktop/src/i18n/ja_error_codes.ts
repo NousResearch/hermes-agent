@@ -5,8 +5,8 @@ type ThreadCopy = Translations['assistant']['thread']
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   compression_deferred: {
-    title: 'コンテキストの圧縮待ち',
-    body: 'チャットの圧縮が終わるまで、少し待ってからもう一度お試しください。',
+    title: '先にこのチャットの要約が必要です',
+    body: '長いチャットは、短くまとめてから回答します。内容は失われていません。少し待ってからもう一度送信してください。',
     bodyNoRetry: 'すでに実行されたツールがある可能性があります。結果を確認してから続けてください。'
   },
   cron_session_read_only: {

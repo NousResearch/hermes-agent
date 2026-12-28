@@ -5,8 +5,8 @@ type ThreadCopy = Translations['assistant']['thread']
 // The error card's per-code title and body (lib/error-surface-copy.ts), keyed by error_surface.code.
 export const frErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   compression_deferred: {
-    title: 'En attente de la compression du contexte',
-    body: 'Hermes doit finir de compresser cette conversation. Réessayez dans un instant.',
+    title: 'Cette conversation doit d’abord être résumée',
+    body: 'Hermes raccourcit une longue conversation avant de pouvoir répondre. Rien n’est perdu. Renvoyez votre message dans un instant.',
     bodyNoRetry: 'Certains outils ont peut-être déjà été exécutés. Vérifiez les résultats avant de continuer.'
   },
   cron_session_read_only: {

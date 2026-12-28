@@ -1,12 +1,12 @@
 name: telesherpa
 repo: https://github.com/telesherpa/telesherpa-hermes-plugin
-sha: 0d24afb12130d2132c146a0cfd06c4b8eb97f752
+sha: 076e7e9dce0de003a99897fd6eead2a44c4716d7
 description: "Telesherpa ontology platform: bundles the agent guide as a skill and feeds ontology watch changes into the agent's context."
 maintainer: Telesherpa
 tier: community
 category: automation
 requires_hermes: ">=1.0.0"
-version: "0.1.2"
+version: "0.1.3"
 title: "Telesherpa"
 docs_url: "https://www.telesherpa.com"
 platforms: [linux, macos, windows]

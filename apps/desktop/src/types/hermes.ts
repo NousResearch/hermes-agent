@@ -1762,6 +1762,8 @@ export interface ActionStatusResponse {
   receipt?: UpdateReceiptSummary
   /** hermes-update only: true while waiting on in-flight work before pausing. */
   waiting_for_idle?: boolean
+  /** hermes-update only, from Desktop's SSH update gate: a live process holds the machine's update marker. */
+  update_marker_held?: boolean
   /** hermes-update only: true before checkout/package mutation begins. */
   can_cancel?: boolean
   /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */

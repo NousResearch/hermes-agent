@@ -654,6 +654,7 @@ import { SshConfigProbe } from './ssh-config-probe'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
 import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
+import { answerUpdateStatus, assertMachineNotUpdating, sshBootstrapFailure, startFailureProgress } from './ssh-machine-updating'
 import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
@@ -8691,7 +8692,10 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
     }
 
     result = await connectSshRemote(ssh, profile, sshConfig, reuseToken, lease)
-  } catch (error: any) {
+  } catch (cause: any) {
+    const machine = readDesktopConnectionsRegistry().connections.find(c => c.id === metadata.registryConnectionId)?.label || hostLabel
+    const error = await sshBootstrapFailure(cause, ssh, machine)
+
     if (created) {
       try {
         await ssh.close()
@@ -8714,10 +8718,7 @@ async function bootstrapSshConnectionInner(profile, sshConfig, reuseToken, sourc
       }
     }
 
-    const err = new Error(error.message) as any
-    err.sshError = error.kind || 'unknown'
-    err.isSshBootstrap = true
-    throw err
+    throw error
   }
 
   try {
@@ -9506,7 +9507,7 @@ async function ensureRegistryBackend(
   }
 
   if (source.kind === 'ssh') {
-    managedConnectionUpdateGate.assertCanDial(id, managedUpdateCorrelation)
+    assertMachineNotUpdating(source.label || id, () => managedConnectionUpdateGate.assertCanDial(id, managedUpdateCorrelation))
   }
 
   const profileKey = String(profile ?? '').trim() || 'default'
@@ -10834,11 +10835,8 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
 
     updateBootProgress(
       {
-        error: message,
-        errorKind: sshGatewayAttachErrorKind(error),
+        ...startFailureProgress(message, sshGatewayAttachErrorKind(error)),
         ...cloudBootFailureMetadata(error),
-        message: `Desktop boot failed: ${message}`,
-        phase: 'backend.error',
         // Renderer contract for the self-heal loop (#82679): a transient
         // REMOTE failure (dropped SSH/HTTP registered connection, mint
         // timeout) is retryable — the renderer re-attempts the boot with
@@ -10851,8 +10849,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
           isHostKeyChanged: hostKeyChanged,
           isSshAuthFailed: sshAuthFailed,
           isSshClientFailed: sshClientFailed
-        }),
-        running: false
+        })
       },
       { allowDecrease: true }
     )
@@ -14846,7 +14843,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
     }
 
     if (!mutatingProfile) {
-      return await handleHermesApiRequest(request)
+      return await answerUpdateStatus(request, handleHermesApiRequest(request))
     }
 
     const releaseProfileDeletion = profileDeletionGate.acquire(mutatingProfile)

@@ -1,4 +1,4 @@
-import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
+import { type GatewayFailureKind, gatewayFailureKind, updatingMachine } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
@@ -472,6 +472,14 @@ export function readableError(
       raw
 
     return { message: sshAttachMessage(message), category: 'other' }
+  }
+
+  const machine = updatingMachine(raw)
+
+  if (machine) {
+    const [title, detail] = [translateNow('boot.errors.machineUpdating', machine), translateNow('boot.errors.machineUpdatingDetail')]
+
+    return { message: `${title}. ${detail}`, category: 'other' }
   }
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw

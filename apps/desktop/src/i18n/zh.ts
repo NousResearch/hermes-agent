@@ -210,6 +210,8 @@ export const zhOverrides = {
       desktopBootFailed: '桌面启动失败',
       gatewayConnectionLost: '与网关的连接已断开',
       gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成后即可再次打开其中的对话。Hermes 会自动重新连接。',
       gatewaySignInRequired: '需要登录网关',
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },

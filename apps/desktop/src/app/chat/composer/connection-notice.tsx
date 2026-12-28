@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 import { AlertCircle, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $hermesStarting } from '@/store/boot'
+import { $windowMachineUpdating } from '@/store/machine-updating'
 import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
 
@@ -32,6 +33,12 @@ export function ComposerConnectionNotice({
   reconnecting?: boolean
 }) {
   const { t } = useI18n()
+  const updating = useStore($windowMachineUpdating)
+
+  // Its own update, not a fault: wait calmly, with no Retry that could only be refused.
+  if (updating && machine === updating.machine && !reconnecting) {
+    return <ComposerConnectionNotice machine={null} message={t.boot.errors.machineUpdating(machine)} reconnecting />
+  }
 
   return (
     <div

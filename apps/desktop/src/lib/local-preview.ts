@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify'
 
 import { resolveAgentHostPath } from '@/lib/agent-path'
 import {
+  desktopFsSessionOwner,
   type DesktopFsSessionScope,
   isDesktopFsRemoteMode,
   readDesktopFileDataUrl,
@@ -941,14 +942,23 @@ async function enrichPreviewTarget(
   }
 }
 
-// A docker agent's container path misses on this disk; retry once with its host path (#143098).
+// A docker agent's container path misses on this disk; retry once with its host path (#143098). Only reads use
+// that path: saves keep the chat's own (`agentFile`), and `source` is how the file card finds its open preview.
 async function agentHostPreviewTarget(
   rawTarget: string,
   scope?: DesktopFsSessionScope
 ): Promise<PreviewTarget | null> {
-  const hostPath = await resolveAgentHostPath(rawTarget.trim(), scope)
+  const path = rawTarget.trim()
+  const hostPath = await resolveAgentHostPath(path, scope)
+  const target = hostPath ? await window.hermesDesktop?.normalizePreviewTarget?.(hostPath) : null
 
-  return hostPath ? ((await window.hermesDesktop?.normalizePreviewTarget?.(hostPath)) ?? null) : null
+  return target
+    ? {
+        ...target,
+        agentFile: { owner: desktopFsSessionOwner(scope), path, sessionId: scope?.sessionId },
+        source: rawTarget
+      }
+    : null
 }
 
 export async function normalizeOrLocalPreviewTarget(

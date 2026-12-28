@@ -102,6 +102,12 @@ export interface DesktopFsSessionScope {
   sessionId?: null | string
 }
 
+/** A Docker chat's file as the chat names it. The preview reads it on this disk, where another sandbox's copy
+ *  can stand in for a lost one, so an edit goes to the chat's gateway: it refuses to change that copy. */
+export interface AgentFile extends DesktopFsSessionScope {
+  path: string
+}
+
 interface FsRoute {
   owner: { connectionId?: string; profile?: string }
   sessionId?: string
@@ -298,16 +304,18 @@ function textWriteFields(content: string, source?: TextFileSource) {
 // both modes. Stale-on-disk detection is the caller's job (re-read before save).
 // A gateway save names the session the file was read for, so it lands where that read did.
 // `source` is the read the text came from: with it, the file's own line endings are kept.
+// `agentFile` is the file's name and chat when `path` is only where this disk reads it.
 export async function writeDesktopFileText(
   path: string,
   content: string,
   scope?: DesktopFsSessionScope,
-  source?: TextFileSource
+  source?: TextFileSource,
+  agentFile?: AgentFile
 ): Promise<{ path: string }> {
   const desktop = bridge()
-  const route = fsRoute(scope)
+  const route = fsRoute(agentFile ?? scope)
 
-  if (await usesThisDisk(route, scope)) {
+  if (!agentFile && (await usesThisDisk(route, scope))) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
@@ -317,7 +325,11 @@ export async function writeDesktopFileText(
 
   const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
     '/api/fs/write-text',
-    { ...textWriteFields(content, source), path, ...(route.sessionId ? { session_id: route.sessionId } : {}) },
+    {
+      ...textWriteFields(content, source),
+      path: agentFile?.path ?? path,
+      ...(route.sessionId ? { session_id: route.sessionId } : {})
+    },
     route.owner
   )
 

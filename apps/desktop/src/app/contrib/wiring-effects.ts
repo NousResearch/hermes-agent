@@ -159,7 +159,7 @@ export function useFreshSessionSync(
 }
 
 /** A setting changed from a chat reply reaches the live stores the way a Settings save does. */
-export function useConfigSavedRefresh(refreshHermesConfig: () => Promise<unknown>) {
+function useConfigSavedRefresh(refreshHermesConfig: () => Promise<unknown>) {
   useEffect(() => $configSaved.listen(() => void refreshHermesConfig()), [refreshHermesConfig])
 }
 
@@ -170,8 +170,10 @@ export function useGatewayScopeRefresh(
   activeConnectionId: null | string,
   activeGatewayProfile: string,
   refreshCurrentModel: (force: boolean, invalidateInFlight?: boolean) => Promise<unknown>,
-  refreshHermesConfig: (force: boolean) => Promise<unknown>
+  refreshHermesConfig: (force?: boolean) => Promise<unknown>
 ) {
+  useConfigSavedRefresh(refreshHermesConfig)
+
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
   const lastGatewayScopeRef = useRef({
     connectionId: activeConnectionId,

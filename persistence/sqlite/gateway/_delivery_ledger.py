@@ -362,8 +362,9 @@ class DeliveryObligationVerbs:
                    WHERE state='failed' AND platform=?""", (platform,)).fetchall()
         with translated():
             rows = self._obligation_read(_read)
-        return tuple(RetryCandidate(obligation_id=oid, updated_at=updated_at, last_error=last_error, attempts=attempts)
-                     for (oid, _session_key, _platform, _chat_id, _thread_id, _content, attempts, _created_at,
+        return tuple(RetryCandidate(obligation_id=oid, updated_at=updated_at, last_error=last_error, attempts=attempts,
+                                    created_at=created_at)
+                     for (oid, _session_key, _platform, _chat_id, _thread_id, _content, attempts, created_at,
                           owner_pid, owner_started_at, last_error, adapter_profile, updated_at) in rows
                      if adapter_profile == expected_profile and owner_pid == pid and owner_started_at == started)
 

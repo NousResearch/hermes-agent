@@ -548,16 +548,18 @@ def failed_send(exc: Optional[BaseException] = None, *, status: Optional[int] = 
     """The ``SendResult`` of a send that raised ``exc`` or was answered with HTTP ``status``.
     ``raw_response`` tells ``send_chunks`` what it may do: ``never_landed`` when the request never left or the
     platform itself answered with an error, which is taken at its word (a timeout, a dropped connection and a
-    proxy's 502/504 say nothing), and ``rejected`` for an answer that sending again cannot change."""
+    proxy's 502/504 say nothing), and ``rejected`` for an answer that sending again cannot change. ``never_left``
+    is the narrower fact the delivery ledger reads: no connection was made, so nothing answered at all."""
     from gateway.platforms.base import BasePlatformAdapter, SendResult
     error = error or str(exc or "") or type(exc).__name__
     if isinstance(exc, TimeoutError) and not BasePlatformAdapter._is_timeout_error(error):
         error = f"timed out ({error})"  # asyncio's has no text, and the retry policy reads the text
     status = _answered_status(exc, status) or 0
     answered = status >= 400 and status not in (408, 502, 504)
+    never_left = not status and exc is not None and request_never_left(exc)
     return SendResult(success=False, error=error, raw_response={
-        "never_landed": (not status and exc is not None and request_never_left(exc))
-        or (answered and not BasePlatformAdapter._is_timeout_error(error)),
+        "never_left": never_left,
+        "never_landed": never_left or (answered and not BasePlatformAdapter._is_timeout_error(error)),
         "rejected": answered and status < 500 and status != 429})
 
 

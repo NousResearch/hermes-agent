@@ -35,6 +35,8 @@ async def redeliver_row(row: dict[str, Any], adapter: Any, metadata: Optional[di
     owner, partial = _owed_tails.get(row["obligation_id"], (None, None))
     if partial is None or owner is not adapter:
         result = await adapter.send(chat_id=row["chat_id"], content=marker + row["content"], metadata=metadata)
+        if getattr(result, "resume", None) is not None:
+            result.raw_response["never_left"] = False  # its first parts arrived: this attempt was not free
     else:
         if marker and partial.raw_response.get("delivery_uncertain"):
             notice = await adapter.send(chat_id=row["chat_id"], content=marker.strip(), metadata=metadata)

@@ -10,7 +10,8 @@ def escape_code_fences_for_display(text: str) -> str:
 
     Reasoning content that quotes code would otherwise break the outer fence.
     """
-    return text.replace("```", "\\`\\`\\`") if isinstance(text, str) else text
+    # The whole run: escaping only its first three leaves three together in a run of five.
+    return re.sub(r"`{3,}", lambda run: "\\`" * len(run[0]), text) if isinstance(text, str) else text
 
 
 def open_code_fence_span(text: str, upto: int) -> tuple[int, int] | None:

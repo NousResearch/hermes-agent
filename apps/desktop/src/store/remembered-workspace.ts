@@ -15,8 +15,9 @@ function workspaceCwdKey(connection: HermesConnection | null): string {
     return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
   }
 
-  // A folder belongs to the SSH machine. Its registry id can be missing on one
-  // launch and back on the next, so the key leaves the id out (#170876).
+  // A folder belongs to one agent on the SSH machine. The registry id can be
+  // missing on one launch and back on the next, so the key leaves it out and
+  // names the machine and the agent the connection is pinned to (#170876).
   const scope = isSshTarget(connection) ? { ...connection, connectionId: null } : connection
 
   return `${WORKSPACE_CWD_KEY}${connectionScopeSuffix(scope)}`

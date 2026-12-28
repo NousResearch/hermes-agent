@@ -815,6 +815,11 @@ class HandoffAndInflightMixin:
             _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
         ):
             carrier["role"] = "user"
+            # The carrier may be a tail assistant row the summary was merged into. Its reasoning belongs to
+            # that role: strict backends refuse a user message that still has it, on every retry (#176416).
+            from agent.session_persistence import _ROW_REASONING_KEYS
+            for key in _ROW_REASONING_KEYS:
+                carrier.pop(key, None)
             return True
         return False
 

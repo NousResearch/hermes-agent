@@ -590,6 +590,7 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     if not requested or not custom_providers or not isinstance(custom_providers, list):
         return None
     first_valid: Optional[ProviderDef] = None
+    matched: list[tuple[int, ProviderDef]] = []
     # If the stored provider is the bare string "custom" (corrupt state from a prior model-switch bug), fall
     # back to the first custom provider entry so existing configs self-heal. (GH #17478)
     for entry in custom_providers:
@@ -605,7 +606,9 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
         if first_valid is None:
             first_valid = pdef
         if requested in custom_provider_aliases(display_name, provider_key):
-            return pdef
+            matched.append((custom_provider_match_rank(requested, provider_key, display_name), pdef))
+    if matched:
+        return min(matched, key=lambda m: m[0])[1]
     if requested == "custom" and first_valid:
         return first_valid
     return None

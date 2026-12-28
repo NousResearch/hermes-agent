@@ -285,10 +285,11 @@ def selectable_entry_id(display_name: str, provider_key: str, providers: Any) ->
     """The identity that resolves back to this entry: its ``custom:`` slug, or its bare config key when
     another endpoint entry is keyed exactly that slug and so owns the name (#148352)."""
     from hermes_cli.config import is_provider_enabled
+    from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
     slug, key = custom_provider_slug(display_name, provider_key), _normalize_custom_provider_name(provider_key)
     if not key or key == slug or not isinstance(providers, dict):
         return slug
-    taken = any(isinstance(v, dict) and is_provider_enabled(v) and _entry_url(v)
+    taken = any(isinstance(v, dict) and is_provider_enabled(v) and any(v.get(f) for f in ENDPOINT_ADDRESS_FIELDS)
                 for v in builtin_named_entries(slug, providers).values())
     return key if taken else slug
 
@@ -331,7 +332,10 @@ def _match_new_style_provider(
 
 def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Optional[tuple[dict[str, Any], dict]]:
     """Scan the legacy ``custom_providers:`` list for ``requested_norm``; ``(result, matched entry)``."""
-    for entry in custom_providers:
+    def rank(entry: Any) -> int:
+        fields = entry if isinstance(entry, dict) else {}
+        return custom_provider_match_rank(requested_norm, fields.get("provider_key"), fields.get("name"))
+    for entry in sorted(custom_providers, key=rank):
         name, base_url = (entry.get("name"), entry.get("base_url")) if isinstance(entry, dict) else (None, None)
         if not isinstance(name, str) or not isinstance(base_url, str):
             continue

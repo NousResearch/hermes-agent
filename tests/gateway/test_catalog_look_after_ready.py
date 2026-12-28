@@ -93,10 +93,10 @@ async def _boot(fleet):
         await GatewayAdapterLifecycleMixin._load_secondary_profile_config(runner, home.name, home)
 
 
-async def _ready():
+async def _ready(served=None):
     """READY, then the look it owes, to its end."""
     from gateway.run_catalog_recovery import start_owed_catalog_look
-    runner = SimpleNamespace(_running=True, _served_profile_homes={}, _gateway_catalog_look=None,
+    runner = SimpleNamespace(_running=True, _served_profile_homes=served or {}, adapters={}, _gateway_catalog_look=None,
                              _schedule_platform_reconcile=lambda *_: None)
     start_owed_catalog_look(runner)
     if runner._gateway_catalog_look is not None:
@@ -125,6 +125,49 @@ def test_a_recalled_plugin_never_loads_and_the_start_downloads_once(fleet, hours
     asyncio.run(_boot(fleet))
     assert [load.exists() for load in loads] == [False, False]
     asyncio.run(_ready())
+    assert fleet.downloads == [1]
+
+
+def test_a_slow_download_holds_no_start_and_its_recall_unloads_the_plugin_when_it_lands(fleet, monkeypatch):
+    """Launch home and served profile alike: READY does not wait out the download, a recall the saved copy names
+    is refused at once, and one only the download names unloads the plugin that had loaded meanwhile."""
+    from gateway.run import _profile_runtime_scope
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    fleet.published = _document(recalled=["known", "late"])
+    homes, landed, fetch = fleet.homes[:2], threading.Event(), pc._download_live_catalog
+    for home in homes:
+        for name in ("known", "late", "kept"):
+            _install(home, name)
+        (home / "config.yaml").write_text("_config_version: 1\nplugins:\n  enabled: [known, late, kept]\n",
+                                          encoding="utf-8")
+        _write_copy(home, _document(sha="a", recalled=["known"]), hours_old=72)
+    waited_out = []
+
+    def download(httpx):
+        if not landed.wait(20):
+            waited_out.append(1)
+        return fetch(httpx)
+    monkeypatch.setattr(pc, "_download_live_catalog", download)
+    monkeypatch.setattr("gateway.run_catalog_recovery._RECALL_WAIT_SECS", 0.2, raising=False)
+    monkeypatch.setattr("gateway.run_platform_reconcile._RECOVERY_HEAD_START_SECS", 0.5)
+
+    def running(home):
+        with _profile_runtime_scope(home, hydrate_secrets=False):
+            discover_plugins()
+            return {name for name, plugin in get_plugin_manager()._plugins.items()
+                    if name in ("known", "late", "kept") and plugin.enabled and not plugin.error}
+
+    async def start():
+        await _boot(fleet)
+        assert not waited_out, "the start waited for the download"
+        assert [running(home) for home in homes] == [{"late", "kept"}] * 2
+        landed.set()
+        await _ready({"one": homes[1]})
+    try:
+        asyncio.run(start())
+    finally:
+        landed.set()
+    assert [running(home) for home in homes] == [{"kept"}] * 2
     assert fleet.downloads == [1]
 
 

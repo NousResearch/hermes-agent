@@ -3,7 +3,9 @@
 Before READY a home waits for that download only when it may have a plugin that is not bundled and its own copy
 of the catalog is missing or due: the copy carries the recall list, and a recalled plugin must be refused
 before it loads. The download starts beside the rest of the start (:func:`begin_catalog_download`), so it is
-often done by then. Every other home is checked against the catalog already on disk and is owed one look at
+often done by then. All homes together wait at most :data:`_RECALL_WAIT_SECS`: on a slower link their plugins
+load under the recalls already saved, and a plugin the download turns out to recall is unloaded when it lands
+(:func:`_unload_recalled`). Every other home is checked against the catalog already on disk and is owed one look at
 the published one after READY (:func:`start_owed_catalog_look`), which may list a platform plugin newer than
 both; a platform that look installs is started live by the platform reconcile.
 
@@ -15,8 +17,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -25,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 # After READY the first chats open and the dashboard mounts; parsing the catalog waits for that to pass.
 _LOOK_DELAY_SECS = 15.0
+# The download is megabytes: a slow link must not hold READY past a client's connect budget for it.
+_RECALL_WAIT_SECS = 5.0
 
 
 class _Start:
@@ -35,6 +40,25 @@ class _Start:
         self.download = SharedCatalogDownload()
         self._lock = threading.Lock()
         self._owed: list[Path] | None = []
+        self._downloading: threading.Thread | None = None
+        self._wait_until = 0.0
+        self.loaded_under: dict[Path, list] = {}  # homes that went on without the download: the recalls they had
+
+    def downloaded(self) -> bool:
+        """Blocking. Whether the download (begun here by the first caller) ended, well or not, within the one
+        wait every home shares."""
+        from agent.memory_provider import spawn_context_thread
+
+        def _run() -> None:
+            with suppress(Exception):  # the outcome is kept for whoever reads the document
+                self.download.document()
+        with self._lock:
+            if self._downloading is None:
+                self._downloading = spawn_context_thread(_run, name="gateway-catalog-download")
+                self._downloading.start()
+                self._wait_until = time.monotonic() + _RECALL_WAIT_SECS
+        self._downloading.join(max(0.0, self._wait_until - time.monotonic()))
+        return not self._downloading.is_alive()
 
     def owe(self, home: Path) -> bool:
         """False once READY: a recovery still running then finishes its own work, as a slow install does."""
@@ -88,19 +112,25 @@ def _may_have_plugins(home: Path) -> bool:
                for child in found) or bool(discover_entrypoint_manifests())
 
 
-def _refresh_recalls(home: Path) -> None:
+def _refresh_recalls(home: Path, start: _Start) -> None:
     """Bring the bound *home*'s recall list up to date before its plugins load. A copy still valid is kept;
-    a missing or due one waits for the start's download. A home that may not fetch, or has only bundled
-    plugins, waits for nothing."""
+    a missing or due one waits for the start's download, and past that wait the saved recalls stand until
+    :func:`_unload_recalled`. A home that may not fetch, or has only bundled plugins, waits for nothing."""
     from hermes_cli.default_plugins import fetch_allowed
-    from hermes_cli.plugin_catalog import fetch_live_catalog
+    from hermes_cli.plugin_catalog import (
+        cached_removed_entries, fetch_live_catalog, live_cache_signature, live_fetch_recently_failed,
+    )
     try:
         installed = _may_have_plugins(home)
     except Exception:  # health: allow BLE001 -- unsure means wait
         logger.debug("could not list the installed plugins of %s", home, exc_info=True)
         installed = True
-    if installed and fetch_allowed(home):
-        fetch_live_catalog()
+    if not installed or not fetch_allowed(home):
+        return
+    if live_cache_signature() is None and not live_fetch_recently_failed() and not start.downloaded():
+        start.loaded_under.setdefault(home, cached_removed_entries())
+        return
+    fetch_live_catalog()
 
 
 def refresh_recalls_before_load(home: Path) -> None:
@@ -112,7 +142,7 @@ def refresh_recalls_before_load(home: Path) -> None:
     if start is None or get_plugin_manager()._discovered:
         return
     with share_catalog_download(start.download):
-        _refresh_recalls(home)
+        _refresh_recalls(home, start)
 
 
 def begin_catalog_download(profile_homes: list, *, skip: bool = False) -> None:
@@ -127,10 +157,12 @@ def begin_catalog_download(profile_homes: list, *, skip: bool = False) -> None:
     homes = [Path(home) for _name, home in profile_homes] or [get_process_hermes_home()]
 
     def _run() -> None:
+        start = _starting.get()
+        assert start is not None  # spawned inside start_recovery()
         for home in homes:
             try:
                 with _profile_runtime_scope(home, hydrate_secrets=False):
-                    _refresh_recalls(home)
+                    _refresh_recalls(home, start)
             except Exception:  # health: allow BLE001 -- the home's own recovery asks again
                 logger.debug("early plugin catalog refresh failed for %s", home, exc_info=True)
 
@@ -144,7 +176,7 @@ def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:
     from hermes_cli import catalog_platforms
     start = _starting.get()
     if start is not None:
-        _refresh_recalls(home)
+        _refresh_recalls(home, start)
         if not catalog_platforms.install_due_on_disk(home) and start.owe(home):
             return []
     return catalog_platforms.recover_in(home, report=report)
@@ -155,6 +187,29 @@ def recover_secondary(home: Path, *, starting: bool) -> list[str]:
     from gateway.run_startup import recover_left_core_in
     with start_recovery(starting):
         return recover_left_core_in(home, hydrate_secrets=False)
+
+
+def _unload_recalled(runner: Any, loop: asyncio.AbstractEventLoop, start: _Start) -> None:
+    """Blocking. For each home whose plugins loaded before the download ended: when it recalls one of them,
+    reload that home's plugins, which unloads them all and refuses the recalled one as any start does."""
+    from gateway.run import _profile_runtime_scope
+    from gateway.run_plugin_rewire import reload_plugins_verb
+    from hermes_cli.plugin_catalog import fetch_live_catalog, share_catalog_download
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
+    for home, known in list(start.loaded_under.items()):
+        try:
+            with share_catalog_download(start.download), _profile_runtime_scope(home, hydrate_secrets=False):
+                fetch_live_catalog()
+                manifests = [plugin.manifest for plugin in list(get_plugin_manager()._plugins.values())]
+                recalled = [manifest.name for manifest in manifests if manifest.source != "bundled"
+                            and (removal := installed_plugin_removal(manifest.name, manifest.path)) is not None
+                            and removal not in known]
+            if recalled:
+                logger.warning("Unloading plugin(s) the catalog recalled in %s: %s", home, ", ".join(recalled))
+                reload_plugins_verb(runner, loop)({"home": str(home)})
+        except Exception:  # health: allow BLE001 -- one home's failure never costs the others theirs
+            logger.warning("could not apply the plugin recall list to %s", home, exc_info=True)
 
 
 def _look(start: _Start, owed: list[Path]) -> list[Path]:
@@ -205,6 +260,7 @@ async def _look_after_ready(runner: Any, start: _Start, owed: list[Path]) -> Non
                 runner._schedule_platform_reconcile(name, "plugin-installed")
 
     def _run() -> None:
+        _unload_recalled(runner, loop, start)
         installed = _look(start, owed)
         if installed and not loop.is_closed():
             loop.call_soon_threadsafe(_start_platforms, installed)
@@ -214,9 +270,9 @@ async def _look_after_ready(runner: Any, start: _Start, owed: list[Path]) -> Non
 
 
 def start_owed_catalog_look(runner: Any) -> None:
-    """Once READY: schedule the look (none when no home is owed one, as with ``--sessions-only``)."""
+    """Once READY: schedule the look (none when no home is owed one or loaded early, as with ``--sessions-only``)."""
     global _start
     start, _start = _start, None
-    if start is not None and (owed := start.take()):
+    if start is not None and ((owed := start.take()) or start.loaded_under):
         runner._gateway_catalog_look = asyncio.get_running_loop().create_task(
             _look_after_ready(runner, start, owed), name="gateway-catalog-look")

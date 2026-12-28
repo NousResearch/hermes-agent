@@ -17,6 +17,7 @@ failover legitimately move the session off the env credential, and config
 import os
 import sys
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -281,34 +282,48 @@ class TestNamedCustomProviders:
         assert agent._try_refresh_env_client_credentials() is False
 
 
-class TestAdoptionHoldsTheCredentialLock:
-    def test_another_thread_never_sees_the_new_key_beside_the_old_client(self, env):
-        """The prompt-cache keep-alive reads the key and client under the agent's credential lock, so an
-        adoption holds that lock from the key change until the client is replaced."""
-        from agent.client_lifecycle import credential_refresh_lock
+class TestKeepAliveDuringAdoption:
+    @pytest.mark.parametrize("resend", [False, True])
+    def test_keep_alive_sends_one_consistent_client_and_key(self, env, resend):
+        """The prompt-cache keep-alive runs on its own thread: one that starts, or resends after a 401,
+        while a new ``.env`` key is being adopted must never pair that key with the client it replaces."""
+        from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer
         agent = _make_agent()
+        agent.model, agent.client = "m", "client of sk-old"
         env["OPENAI_API_KEY"] = "sk-old"
         assert agent._try_refresh_env_client_credentials() is False
-        entered = []
+        run = SimpleNamespace(client=agent.client, billing={
+            "provider": agent.provider, "base_url": agent.base_url, "model": "m", "api_key": "sk-old"})
+        warmer, sent, adopting, reading = PromptCacheWarmer(agent), [], threading.Event(), threading.Event()
 
-        def keep_alive():
-            lock = credential_refresh_lock(agent)
-            entered.append(lock.acquire(blocking=False))
-            if entered[-1]:
-                lock.release()
+        def send(run, client):
+            sent.append((client, run.billing["api_key"]))
+            if resend and len(sent) == 1:
+                reading.set()
+                assert adopting.wait(10)
+                raise RuntimeError("401")
+
+        warmer._send_with, warmer._still_admitted = send, lambda run: True
+        warmer._renewed_after_401 = lambda exc, issued: True
+        keep_alive = threading.Thread(target=warmer._send, args=(run,))
 
         def replace(**_):
-            assert agent.api_key == "sk-new"  # mid-adoption: new key published, client not replaced yet
-            reader = threading.Thread(target=keep_alive)
-            reader.start()
-            reader.join()
+            adopting.set()  # the new key is published, the client is not replaced yet
+            if not resend:
+                keep_alive.start()
+            keep_alive.join(0.5)
+            agent.client = "client of sk-new"
             return True
 
         agent._replace_primary_openai_client = replace
+        if resend:
+            keep_alive.start()
+            assert reading.wait(10)
         env["OPENAI_API_KEY"] = "sk-new"
         assert agent._try_refresh_env_client_credentials() is True
-        keep_alive()
-        assert entered == [False, True]
+        keep_alive.join(10)
+        assert not keep_alive.is_alive()
+        assert sent[-1] == ("client of sk-new", "sk-new")
 
 
 class TestLaunchKeyIsNeverSwapped:

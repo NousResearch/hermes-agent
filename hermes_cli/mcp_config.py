@@ -983,6 +983,7 @@ def cmd_mcp_add(args):
     name = args.name
     url, command, cmd_args = _resolve_add_target(args)
     auth_type = getattr(args, "auth", None)
+    transport = getattr(args, "transport", None)
 
     server_config: dict[str, Any] = {}
     try:
@@ -994,6 +995,9 @@ def cmd_mcp_add(args):
         _error(str(exc))
         return
 
+    if transport is not None and (not url or transport not in {"http", "sse"}):
+        _error("--transport http/sse requires an HTTP/SSE URL")
+        return
     if url and explicit_env:
         _error("--env is only supported for stdio MCP servers (--command or stdio presets)")
         return
@@ -1019,6 +1023,8 @@ def cmd_mcp_add(args):
 
     if url:
         server_config["url"] = url
+        if transport == "sse":
+            server_config["transport"] = "sse"
     else:
         server_config["command"] = command
         if cmd_args:

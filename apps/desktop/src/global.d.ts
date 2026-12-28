@@ -9,6 +9,7 @@ import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
+import type { LocalMcpDiscoveryResult, LocalMcpDiscoveryTarget, LocalMcpSource } from '../electron/mcp-source-discovery'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
@@ -407,6 +408,10 @@ declare global {
        *  at the default preview cap unless `{ full: true }`). Absent on older
        *  shells — callers fall back to readFileText and must reject `truncated`. */
       readPluginSource?: (filePath: string) => Promise<HermesReadFileTextResult>
+      discoverLocalMcp?: (request: {
+        source: LocalMcpSource
+        target: LocalMcpDiscoveryTarget
+      }) => Promise<LocalMcpDiscoveryResult>
       selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
       /** Native save dialog; returns the chosen path or null on cancel. */
       selectSavePath?: (options?: {

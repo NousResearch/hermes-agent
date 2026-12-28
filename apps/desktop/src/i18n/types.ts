@@ -226,6 +226,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       pasteLabel: string
       pastePlaceholder: string
       pasteNoMatch: string
+      findLocalMcp: string
+      findLocalMcpSource: string
+      findLocalMcpHint: string
+      findLocalMcpEmpty: string
+      findLocalMcpSkipped: string
+      findLocalMcpReview: string
+      findLocalMcpPolicy: string
+      findLocalMcpUnavailable: string
       name: string
       nameTaken: string
       type: string

@@ -22,6 +22,7 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     mcp_add_p.add_argument("name", help="Server name (used as config key)")
     mcp_add_p.add_argument("target", nargs="*", default=[], help="Endpoint URL or `-- <cmd> [args...]`")
     mcp_add_p.add_argument("--url", help="HTTP/SSE endpoint URL")
+    mcp_add_p.add_argument("--transport", choices=["http", "sse"], help="HTTP endpoint transport (default: HTTP with existing SSE fallback)")
     # dest="mcp_command" avoids colliding with the top-level subcommand dest.
     mcp_add_p.add_argument("--command", dest="mcp_command", help="Stdio command (e.g. npx)")
     mcp_add_p.add_argument("--args", nargs=argparse.REMAINDER, default=[], help="Arguments for stdio command")

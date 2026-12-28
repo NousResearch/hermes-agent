@@ -39,10 +39,12 @@ import { type ServerStatus, statusOf } from './mcp-status'
 import { type McpDraft, useMcpDraft } from './use-mcp-draft'
 import { type McpProbes, useMcpProbes } from './use-mcp-probes'
 
+type ExpectedLocalOwner = { connectionId: 'local'; profile: string }
+
 type PublishedProbes = Pick<McpProbes, 'costFor' | 'probes' | 'runProbe' | 'toolCounts' | 'usageByServer'>
 
 export interface McpServersController extends McpDraft, PublishedProbes {
-  addServerEntry: (name: string, entry: McpServerEntry) => Promise<boolean>
+  addServerEntry: (name: string, entry: McpServerEntry, expectedOwner?: ExpectedLocalOwner) => Promise<boolean>
   authing: null | string
   authenticate: (name: string) => Promise<void>
   config: HermesConfigRecord | null
@@ -260,12 +262,23 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
 
   // Saves the whole map, so `change` runs on the map as it is now: this view's copy may predate servers
   // added by another window, the CLI or the agent.
-  const persist = async (change: (current: McpServers) => McpServers): Promise<McpServers | null> => {
+  const persist = async (
+    change: (current: McpServers) => McpServers,
+    expectedOwner?: ExpectedLocalOwner
+  ): Promise<McpServers | null> => {
     const epoch = profileEpoch.current
     const record = await getHermesConfigRecord(profile ?? undefined)
+    const origin = peekConfigReadOrigin(record)
+    // Discovery approval named one local profile. A stale/ambient/remote
+    // fresh GET may never retarget that candidate before the PUT.
+    if (expectedOwner && (
+      origin?.connectionId !== expectedOwner.connectionId || origin?.profile !== expectedOwner.profile
+    )) {
+      throw new Error(t.connectorsPage.add.findLocalMcpUnavailable)
+    }
     const nextServers = change(getServers(record))
     // To the machine and profile that served the read, even if the app switched meanwhile.
-    await saveMcpServers(nextServers, peekConfigReadOrigin(record) ?? profile ?? undefined)
+    await saveMcpServers(nextServers, origin ?? profile ?? undefined)
 
     if (profileEpoch.current !== epoch) {
       return null
@@ -362,7 +375,11 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   const saveTools = (serverName: string) => (entry: McpServerEntry) =>
     saveMcpServerTools(serverName, readToolsFilter(entry), profile ?? undefined)
 
-  const addServerEntry = async (serverName: string, entry: McpServerEntry): Promise<boolean> => {
+  const addServerEntry = async (
+    serverName: string,
+    entry: McpServerEntry,
+    expectedOwner?: ExpectedLocalOwner
+  ): Promise<boolean> => {
     if (profilePending || serverName in servers) {
       return false
     }
@@ -376,7 +393,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
         }
 
         return { ...current, [serverName]: entry }
-      })
+      }, expectedOwner)
 
       if (!next) {
         return false

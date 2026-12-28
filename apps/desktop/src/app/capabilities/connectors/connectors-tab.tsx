@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
-import { capabilityScoped } from '@/api/client'
+import { capabilityScoped, profileScopeKey } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { HermesGateway, ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -381,7 +381,13 @@ export function ConnectorsTab({
         />
       ) : null}
 
-      <AddServerDialog controller={mcp} onOpenChange={setAddOpen} open={addOpen} profile={profile} />
+      <AddServerDialog
+        controller={mcp}
+        key={profileScopeKey(profile)}
+        onOpenChange={setAddOpen}
+        open={addOpen}
+        profile={profile}
+      />
 
       <RemoveServerConfirm
         card={removeServer}

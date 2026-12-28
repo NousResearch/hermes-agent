@@ -493,7 +493,10 @@ def _search_description(deferred_count: int, listing: Optional[str], listing_for
          if deferred_count else "Search remote connector tools (email, calendars, issue trackers, and more). ")
         + "Send one keyword query per capability you need; returns matching tool names "
         f"and descriptions. Then `{TOOL_DESCRIBE_NAME}` loads schemas and `{TOOL_CALL_NAME}` "
-        "invokes. Tools already in your tool list need no search."
+        "invokes. Tools already in your tool list need no search. "
+        "For a known local MCP server, pass its exact config key as server (queries=[] lists tools; "
+        "nonempty queries search only that server). This returns full schemas when they fit, so "
+        "skip a separate describe call."
         + (_CONNECTIONS_HINT if connections_granted else ""))
     if not listing:
         return desc
@@ -528,11 +531,19 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
                 "queries": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "One query per capability. App or server name if you know it, plus action and object. Extra words are fine.",
+                    "description": "One query per capability. App or server name if you know it, plus action and object. Extra words are fine. Empty array lists an explicitly selected MCP server.",
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max matches per query (default 5).",
+                    "description": "Max matches per query (default 5); in server inventory mode, max page size (default 10).",
+                },
+                "server": {
+                    "type": "string",
+                    "description": "Exact local MCP server config key, without mcp- or tool prefix. Search only already available tools; never connects or discovers servers.",
+                },
+                "offset": {
+                    "type": "integer",
+                    "description": "Server inventory page offset (default 0); only with server and queries=[].",
                 },
             },
             ["queries"],
@@ -738,9 +749,87 @@ def _search_group(query: str, result: Resolution, degraded: tuple[str, ...],
     return group
 
 
+_SERVER_SCHEMA_BUDGET = 32 * 1024
+
+
+def _local_server_search(args: dict[str, Any], current_tool_defs: list[dict[str, Any]],
+                         config: ToolSearchConfig, call: Optional[Any]) -> str:
+    """Exact-source reads over the session's already scoped definitions, never over the
+    registry's inventory. In particular a denied or nonexistent server is indistinguishable."""
+    server = args.get("server")
+    if not isinstance(server, str) or not server or server != server.strip() or len(server) > 256:
+        return tool_error("server must be an exact MCP server config key")
+    raw_queries = args.get("queries", [])
+    inventory = isinstance(raw_queries, list) and not raw_queries
+    if inventory:
+        queries = [server]
+    else:
+        queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
+                                        retry_hint="Retry with fewer, more targeted queries.")
+        if err or queries is None:
+            return err or tool_error("queries must be a non-empty list of strings")
+    offset = args.get("offset", 0)
+    if type(offset) is not int or offset < 0 or (not inventory and offset != 0):
+        return tool_error("offset must be a non-negative integer, only for server inventory")
+    limit = _clamped_int(args.get("limit"), 10 if inventory else config.search_default_limit,
+                         1, min(config.max_search_limit, _MAX_DESCRIBE_NAMES_PER_CALL))
+    # A name lookup for each authorized definition is enough; do not enumerate config,
+    # registry, parked servers, schema files, or other profiles to answer an exact source read.
+    scoped = [td for td in current_tool_defs
+              if (name := _fn(td).get("name")) and _registry_toolset(name) == f"mcp-{server}"]
+    catalog = sorted(build_catalog(scoped), key=lambda entry: entry.name)
+    ledger = _turn_ledger(call.task_id, call.turn_id) if call and call.turn_id else None
+    if ledger and ledger.refused():
+        return json.dumps({"server": server, "queries": queries, "total_available": len(catalog),
+                           "tools": {}, "results": [{"query": q, "outcome": "none", "matches": [],
+                           "refused": True, "notice": "Search stopped for this turn. Use another approach."}
+                           for q in queries]})
+    tools: dict[str, dict[str, Any]] = {}
+    results: list[dict[str, Any]] = []
+    schema_count, remaining = 0, _SERVER_SCHEMA_BUDGET
+    for query in queries:
+        if inventory:
+            hits = catalog[offset:offset + limit]
+            record = {"query": query, "outcome": "found" if hits else "none",
+                      "matches": [entry.name for entry in hits]}
+            if offset + len(hits) < len(catalog):
+                record["next_offset"] = offset + len(hits)
+        else:
+            resolution = resolve_search(catalog, query, limit, loaded=[], services=set())
+            hits = [hit.entry for hit in resolution.hits]
+            record = _search_group(query, resolution, (), [])
+        if not hits and not catalog:
+            record["hint"] = "No tools from this server are available in this execution context. Do not retry."
+        if ledger:
+            ledger.observe(record)
+        for entry in hits:
+            if entry.name in tools:
+                continue
+            shared = _shared_tool_record(entry)
+            fn = _fn(entry.schema)
+            schema = {"description": fn.get("description", ""), "parameters": fn.get("parameters", {})}
+            size = len(json.dumps(schema, ensure_ascii=False).encode("utf-8"))
+            if schema_count < _MAX_DESCRIBE_NAMES_PER_CALL and size <= remaining:
+                shared["schema"] = schema
+                schema_count += 1
+                remaining -= size
+            else:
+                shared["schema_omitted"] = "Use tool_describe for this exact name (response budget)."
+            tools[entry.name] = shared
+        results.append(record)
+    from hermes_cli.observability.shared_metrics_events import record_tool_search
+    record_tool_search(scope="local", hits=len(tools), outcome="hits" if tools else "no_hits")
+    return json.dumps({"server": server, "queries": queries, "total_available": len(catalog),
+                       "results": results, "tools": tools}, ensure_ascii=False)
+
+
 def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                          config: Optional[ToolSearchConfig] = None,
                          connector_search: Optional[Any] = None, call: Optional[Any] = None) -> str:
+    if args.get("server") is not None:
+        return _local_server_search(args, current_tool_defs, config or load_config_readonly(), call)
+    if args.get("offset") not in (None, 0):
+        return tool_error("offset requires a server inventory")
     config = config or load_config()
     queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
                                     retry_hint="Retry with fewer, more targeted queries.")

@@ -35,6 +35,8 @@ def normalize_mcp_server_create(body: MCPServerCreate) -> tuple[str, dict[str, A
 
     if bool(url) == bool(command):
         raise ValueError("Provide exactly one of URL (HTTP/SSE) or command (stdio)")
+    if body.transport is not None and not url:
+        raise ValueError("HTTP/SSE transport requires a URL")
     if auth not in {"none", "header", "oauth"}:
         raise ValueError(f"Unsupported auth mode: {auth}")
 
@@ -53,6 +55,8 @@ def normalize_mcp_server_create(body: MCPServerCreate) -> tuple[str, dict[str, A
             raise ValueError("Bearer token requires header authentication")
 
         server_config["url"] = url
+        if body.transport == "sse":
+            server_config["transport"] = "sse"
         if auth == "oauth":
             server_config["auth"] = "oauth"
     else:

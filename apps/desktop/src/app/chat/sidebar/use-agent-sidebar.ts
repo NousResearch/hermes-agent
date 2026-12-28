@@ -61,10 +61,17 @@ import {
 } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
-import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
+import { ambiguousSessionIds, onePinnedRowPerChat, searchHitsWithoutCopies, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
-import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import {
+  agentKey,
+  savedConnectionFilter,
+  sessionAgentKey,
+  type SimplifiedAgent,
+  useSimplifiedAgents,
+  useSimplifiedOwner
+} from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -190,29 +197,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // The open-route guard below is fed by the pins that already fold these install ids (HADESK-1258).
 
+  const allowed = useMemo(() => savedConnectionFilter(connectionsRegistry), [connectionsRegistry])
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
-    const liveConnectionIds = connectionsRegistry
-      ? new Set(connectionsRegistry.connections.map(connection => connection.id))
-      : null
-    const shelfRowAllowed = (row: SessionInfo) => {
-      if (!liveConnectionIds) {
-        return true
-      }
-
-      const cid = row.connection_id?.trim()
-
-      return !cid || cid === 'local' || liveConnectionIds.has(cid)
-    }
     const shelfRows: SessionInfo[] = []
 
     for (const entry of Object.values(portalProjectSessions)) {
       if (entry.shelfSessions?.length) {
         for (const row of entry.shelfSessions) {
-          if (shelfRowAllowed(row)) {
-            shelfRows.push(row)
-          }
+          shelfRows.push(row)
         }
       }
     }
@@ -220,16 +214,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     for (const rows of Object.values(portalNonExplicitShelf)) {
       if (rows.length) {
         for (const row of rows) {
-          if (shelfRowAllowed(row)) {
-            shelfRows.push(row)
-          }
+          shelfRows.push(row)
         }
       }
     }
 
-    const noProjectPreviewRows = sidebarPortalNoProjectPreviewRows(portalNoProjectPreview, owner).filter(
-      shelfRowAllowed
-    )
+    const noProjectPreviewRows = sidebarPortalNoProjectPreviewRows(portalNoProjectPreview, owner)
 
     // Older chats this window moved or pinned/running/loose-preview rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
@@ -242,12 +232,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       ).values()
     ]
       .filter(
-        row => !row.hidden && !isDelegatedSubagent(row) && !removed.has(row.id) && !removed.has(sessionRowKey(row))
+        row =>
+          allowed(row.connection_id?.trim() || owner) &&
+          !row.hidden &&
+          !isDelegatedSubagent(row) &&
+          !removed.has(row.id) &&
+          !removed.has(sessionRowKey(row))
       )
       .sort(byChatActivity(turnActivity))
   }, [
+    allowed,
     carried,
-    connectionsRegistry,
     portalNoProjectPreview,
     portalNonExplicitShelf,
     portalProjectSessions,
@@ -280,32 +275,34 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const search = useSimplifiedSessionSearch(trimmedQuery)
   const restingPool = showArchived ? archivedCandidates : all
-  const searchRows = useMemo(
-    () =>
-      isSearching
-        ? [
-            ...new Map(
-              [
-                ...search.rows,
-                ...(showArchived ? archivedCandidates : allCandidates)
-                  .filter(matches)
-                  .map(row => withReportedActivity(row, search.reportedActivity))
-              ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
-            ).values()
-          ]
-        : restingPool,
-    [
-      allCandidates,
-      ambientOwner,
-      archivedCandidates,
-      isSearching,
-      matches,
-      restingPool,
-      search.reportedActivity,
-      search.rows,
-      showArchived
+  const searchRows = useMemo(() => {
+    if (!isSearching) {
+      return restingPool
+    }
+
+    const listed = showArchived ? archivedCandidates : allCandidates
+    const shown = listed.filter(matches)
+
+    return [
+      ...new Map(
+        [
+          ...searchHitsWithoutCopies(search.rows, shown, listed, ambientOwner, installIdOf),
+          ...shown.map(row => withReportedActivity(row, search.reportedActivity))
+        ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
+      ).values()
     ]
-  )
+  }, [
+    allCandidates,
+    ambientOwner,
+    archivedCandidates,
+    installIdOf,
+    isSearching,
+    matches,
+    restingPool,
+    search.reportedActivity,
+    search.rows,
+    showArchived
+  ])
 
   // Archived chats stay out of the resting list unless the Archived filter or search is active;
   // routine runs stay out of the per-agent chats unless search is active (Classic parity:
@@ -314,6 +311,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const rows = useMemo(() => {
     const visible = searchRows.filter(
       row =>
+        allowed(row.connection_id?.trim() || owner) &&
         !row.hidden &&
         !isDelegatedSubagent(row) &&
         (showArchived
@@ -332,16 +330,16 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const provisional =
       showArchived || statusOrArchivedFiltering
         ? []
-        : isSearching
-          ? provisionalChats.filter(row => matches(row))
-          : provisionalChats
+        : provisionalChats.filter(row => allowed(row.connection_id?.trim() || owner) && (!isSearching || matches(row)))
 
     return provisional.length ? [...provisional, ...filtered] : filtered
   }, [
+    allowed,
     dotStates,
     hideMessaging,
     isSearching,
     matches,
+    owner,
     provisionalChats,
     removed,
     searchRows,

@@ -48,6 +48,7 @@ import {
 } from './connection-config'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { onOneConnectionPerBackend, type RosterCandidate } from './roster-canonical-connection'
 
 export const REGISTRY_VERSION = 2
 
@@ -913,10 +914,7 @@ export function buildAgentRoster(
   // the backend serves, so two sources pinned to different remote profiles of
   // one host stay two bots. Connections without an id (older backends,
   // undialed ssh) keep a per-connection key — no collapse.
-  const backends = new Map<
-    string,
-    { connection: RegistryConnection; order: number; profile: string; profileMetadata?: RosterProfileMetadata }[]
-  >()
+  const backends = new Map<string, RosterCandidate[]>()
 
   for (const { connection, installId, order: rank, profile, profileMetadata } of identities.values()) {
     const key = installId
@@ -926,13 +924,13 @@ export function buildAgentRoster(
     const group = backends.get(key)
 
     if (group) {
-      group.push({ connection, order: rank, profile, profileMetadata })
+      group.push({ connection, installId, order: rank, profile, profileMetadata })
     } else {
-      backends.set(key, [{ connection, order: rank, profile, profileMetadata }])
+      backends.set(key, [{ connection, installId, order: rank, profile, profileMetadata }])
     }
   }
 
-  const rows = [...backends.values()].map(group => pickCanonicalConnection(group, opts.primaryConnectionId))
+  const rows = onOneConnectionPerBackend([...backends.values()], opts.primaryConnectionId)
 
   // The @name-device duplicate-handle rule runs AFTER the collapse, so a
   // profile that only *looked* duplicated (one box, two addresses) keeps its
@@ -958,32 +956,6 @@ export function buildAgentRoster(
   }
 
   return roster
-}
-
-/** Deterministic route priority for same-backend rows: local is definitionally
- * this box; ssh beats HTTP remotes; cloud last. */
-const CANONICAL_KIND_PRIORITY: Record<ConnectionKind, number> = { cloud: 3, local: 0, remote: 2, ssh: 1 }
-
-/**
- * Which connection represents a collapsed same-backend roster row: the ACTIVE
- * (primary) connection when it is one of the candidates — the row should route
- * where the window already routes — else the highest kind priority, else the
- * earliest-registered (enumeration order follows registry order).
- */
-function pickCanonicalConnection<T extends { connection: RegistryConnection; order: number }>(
-  candidates: T[],
-  primaryConnectionId?: string
-): T {
-  const active = primaryConnectionId ? candidates.find(c => c.connection.id === primaryConnectionId) : undefined
-
-  if (active) {
-    return active
-  }
-
-  return [...candidates].sort(
-    (a, b) =>
-      CANONICAL_KIND_PRIORITY[a.connection.kind] - CANONICAL_KIND_PRIORITY[b.connection.kind] || a.order - b.order
-  )[0]
 }
 
 // ── Fan-out update eligibility ──────────────────────────────────────────────

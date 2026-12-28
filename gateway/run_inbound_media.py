@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -174,3 +175,90 @@ def durable_user_text(event: Any, message_text: Any) -> Any:
     if not refs:
         return authored or text
     return f"{authored}\n{refs}" if authored else refs
+
+
+# Inlined files may fill the window up to this share; the rest is for the reply and estimation error.
+_FILL_WINDOW_FRACTION = 0.85
+_PER_FILE_WINDOW_FRACTION = 0.10
+# Code, JSON and non-English text run denser than the rough estimate, so new text is priced higher.
+_NEW_TEXT_TOKEN_MARGIN = 1.5
+
+
+def _inlined_block(text: str, path: str) -> str:
+    """The ``[Content of <name>]:`` block an adapter put in *text* for the file at *path*, or "" if not found."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return ""
+    # Telegram, Discord and Slack inline the decoded bytes; the WhatsApp adapters use Path.read_text().
+    for content in (data.decode("utf-8", "replace"),
+                    data.decode("utf-8-sig", "replace").replace("\r\n", "\n").replace("\r", "\n")):
+        content = content.rstrip()
+        at = text.find(f"]:\n{content}") if content else -1
+        start = text.rfind("[Content of ", 0, at) if at > 0 else -1
+        if start >= 0:
+            return text[start:at + 3 + len(content)]
+    return ""
+
+
+def _tokens_in_use(runner: Any, session_key: str, history: list) -> int | None:
+    """What the conversation occupies by the provider's own count; None when there is no reading."""
+    from agent.usage_anchor import persisted_anchor_tokens
+    if not history:
+        return 0
+    entry = runner.session_store.lookup_by_session_key(session_key)
+    if entry is None:
+        return None
+    store = runner.persistence
+    anchored = persisted_anchor_tokens(store, entry.session_id, history, persistence=store)
+    return anchored or (entry.last_prompt_tokens if entry.last_prompt_tokens > 0 else None)
+
+
+async def fit_inlined_files(runner: Any, event: MessageEvent, source: Any, session_key: str, history: list) -> None:
+    """Keep the text files adapters inlined within the room left in the context: together at most what fits
+    under 85% of the window, each at most 10% of it. The largest go first; they stay attached and get the
+    path note of a file too large to inline. The sender's own text is never cut. Every platform and the whole
+    album pass here. An unknown window or usage changes nothing."""
+    if True not in (flags := event.media_text_inlined or []):
+        return
+    from agent.context_default_record import was_context_defaulted
+    from agent.model_metadata import estimate_tokens_rough
+
+    def plan(window: int) -> list[tuple[int, str]]:
+        model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=session_key)
+        used = _tokens_in_use(runner, session_key, history)
+        if used is None or window <= 0 or was_context_defaulted(window, model, runtime.get("base_url") or ""):
+            return []
+        text = event.text or ""
+        # A file the agent could not open by path keeps its text.
+        blocks = [(i, block) for i, path in enumerate(event.media_urls) if i < len(flags) and flags[i] is True
+                  and to_agent_visible_cache_path(path, host_spill=True) and (block := _inlined_block(text, path))]
+        sizes = {i: estimate_tokens_rough(block) * _NEW_TEXT_TOKEN_MARGIN for i, block in blocks}
+        total = sum(sizes.values())
+        typed = max(0, estimate_tokens_rough(text) * _NEW_TEXT_TOKEN_MARGIN - total)
+        room = window * _FILL_WINDOW_FRACTION - used - typed
+        over = []
+        for i, block in sorted(blocks, key=lambda item: (sizes[item[0]], len(item[1])), reverse=True):
+            if total <= room and sizes[i] <= window * _PER_FILE_WINDOW_FRACTION:
+                break
+            over.append((i, block))
+            total -= sizes[i]
+        return over
+
+    try:
+        over = await asyncio.to_thread(plan, await runner._inbound_model_context_length(source, session_key))
+    except Exception:
+        logger.debug("Could not size inlined files against the context", exc_info=True)
+        return
+    for i, block in over:
+        flags[i] = False
+        event.text = _without_block(event.text, block)
+        if pending := getattr(event, "_gateway_pending_stt_text", None):  # a voice album's text is prepared earlier
+            event.__dict__["_gateway_pending_stt_text"] = _without_block(pending, block)
+    if over:
+        logger.info("Left %d of %d attachments out of the message text: the context has no room", len(over), len(flags))
+
+
+def _without_block(text: str, block: str) -> str:
+    before, found, after = text.partition(block)
+    return before + after.lstrip("\n") if found else text

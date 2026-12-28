@@ -120,7 +120,7 @@ async def prepare_model(authority, live, payload, prepared):
     from gateway.session_policy_refresh import leave_trial_policy
     session_id = prepared['snapshot']['receipt']['session_id']
     # A pick off the trial makes a trial chat an ordinary one, so it holds whatever the default becomes.
-    old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result.new_model) or old
+    old = await asyncio.to_thread(leave_trial_policy, authority, session_id, old, result) or old
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
     provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(

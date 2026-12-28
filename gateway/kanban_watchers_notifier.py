@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from functools import partial
 from pathlib import Path
 import weakref
@@ -242,6 +243,49 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
 # --- Collection (runs in a worker thread) ---
 
 
+class _WakeBackoff:
+    """Pace of wakes to local chats whose receipt refuses to restore: 5 s doubling to 15 min, per chat, so every
+    card reporting to one chat shares one attempt. In memory: a restart tries again at once."""
+
+    FIRST_S, CAP_S = 5.0, 900.0
+
+    def __init__(self) -> None:
+        self._chats: dict[tuple[str, str], tuple[float, float]] = {}  # chat -> (delay, monotonic time of next try)
+
+    @staticmethod
+    def _chat(sub: dict) -> tuple[str, str]:
+        return str(sub.get("notifier_profile") or ""), str(sub["chat_id"])
+
+    def waiting(self, sub: dict, runner: Any) -> bool:
+        """Whether this chat's next attempt is still ahead. A chat that is open again is tried now."""
+        state = self._chats.get(self._chat(sub))
+        if state is None or (sub.get("platform") or "").lower() != "local" or time.monotonic() >= state[1]:
+            return False
+        from gateway.session_authorities import all_authorities
+        return not any(sub["chat_id"] in authority.sessions for authority in all_authorities(runner))
+
+    def refused(self, sub: dict, exc: Exception) -> None:
+        chat, now = self._chat(sub), time.monotonic()
+        delay, due = self._chats.get(chat, (0.0, 0.0))
+        if now < due:
+            return  # another card of the same chat, claimed in the same tick
+        if not delay:
+            logger.warning("kanban notifier: chat %s cannot be opened (%s); keeping its subscriptions and retrying "
+                           "less often, up to every %d min", chat[1], exc, self.CAP_S // 60)
+        delay = min(delay * 2, self.CAP_S) if delay else self.FIRST_S
+        self._chats[chat] = delay, now + delay
+
+    def clear(self, sub: dict) -> None:
+        self._chats.pop(self._chat(sub), None)
+
+
+def _wake_backoff(runner: Any) -> _WakeBackoff:
+    pace = getattr(runner, "_kanban_wake_backoff", None)
+    if pace is None:
+        pace = runner._kanban_wake_backoff = _WakeBackoff()
+    return pace
+
+
 class _Collector:
     """One tick's claim state: which profiles/platforms this gateway serves and the GC gate."""
 
@@ -330,6 +374,8 @@ class _Collector:
         if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
             return None
+        if _wake_backoff(self.runner).waiting(sub, self.runner):
+            return None  # unclaimed: its events keep for the next attempt
         old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
             conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
             thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
@@ -838,14 +884,28 @@ class _KanbanNotification:
 
         # A requested wake is required even when its passive ping already landed.
         if wake_payloads:
+            if _wake_backoff(self.runner).waiting(self.sub, self.runner):
+                await self.rewind()  # another card of this chat was refused earlier in this tick
+                return
             try:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted:
+                _wake_backoff(self.runner).clear(self.sub)
+            except WakeNotAccepted as exc:
+                if exc.permanent:
+                    # The chat was deleted: rewinding would claim this same event on every tick (#155582).
+                    logger.warning("kanban notifier: dropping subscription %s on %s: its chat was deleted",
+                                   self.task_id, self.platform_str)
+                    self.clear_failures()
+                    await self.unsub()
+                    return
                 # Startup / full queue is not a dead destination. Keep the durable
                 # subscription alive regardless of how long admission takes.
                 await self.rewind()
+                if exc.receipt_refused:
+                    # Not proven gone, so the subscription stays, but every 5 s is a storm (#169556).
+                    _wake_backoff(self.runner).refused(self.sub, exc)
                 return
             except Exception as _wk_err:
                 await self._wake_failed(

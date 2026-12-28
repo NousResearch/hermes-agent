@@ -45,14 +45,13 @@ async def _admit_local_delivery(authority, chat_id, text, metadata) -> str | Non
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
     from gateway.session_local_recovery import local_adapter_map, restore_local_session
+    from gateway.session_persistence import authority_persistence
     from gateway.session_route_recovery import mountable, restore_routed_session
     with owner_scope(authority):
-        # A restart also leaves chats unmounted. Only skip recovery when the store
-        # confirms retirement, since deletion removes the local receipt (#155582).
-        if (chat_id not in authority.sessions
-                and await authority_persistence(authority).aio.runtime.retired_session(chat_id)):
-            return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
         live = authority.sessions.get(chat_id)
+        if live is None:  # a job may name a segment its chat was compressed past: the owner takes it
+            chat_id = authority_persistence(authority).bindings.lineage_owner(chat_id)
+            live = authority.sessions.get(chat_id)
         if live is None and mountable(authority, chat_id):
             # A messaging conversation a reminder set from the app names (gateway/session_detached.py),
             # not mounted (a restart): it mounts off the chat, or on it when the chat names it again.
@@ -78,9 +77,12 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
         return f"local chat {chat_id}: no gateway in this process owns its session"
     authority, loop = owner
     metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
+    from gateway.session_local_recovery import LocalSessionGone
     try:
         return asyncio.run_coroutine_threadsafe(
             _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
+    except LocalSessionGone:
+        return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
 

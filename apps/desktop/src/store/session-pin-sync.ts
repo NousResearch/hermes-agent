@@ -82,6 +82,29 @@ const inflight = new Map<string, number>()
 
 let lastRev = 0
 
+/** Edits the gateway answered it cannot apply to this chat now. Every list refresh reconciles, so resending
+ *  each time PATCHed one broken chat every few seconds for days (#155582). The edit stays journaled and is
+ *  resent at a growing interval; a new edit (another rev) is sent at once. */
+const refusedWrites = new Map<string, { delay: number; retryAt: number; rev: number | undefined }>()
+const REFUSED_RETRY_MS = 10_000
+const REFUSED_RETRY_MAX_MS = 15 * 60_000
+
+function noteRefusedWrite(id: string, rev: number | undefined, error: unknown): void {
+  if (!isSessionNotFoundError(error) && !/storage_unavailable/.test(String((error as Error)?.message ?? error))) {
+    return // offline, a restart, a conflict: the next reconcile sends it again
+  }
+
+  const last = refusedWrites.get(id)
+  const delay = last?.rev === rev && last ? Math.min(last.delay * 2, REFUSED_RETRY_MAX_MS) : REFUSED_RETRY_MS
+  refusedWrites.set(id, { delay, retryAt: Date.now() + delay, rev })
+}
+
+function awaitingRefusedRetry(id: string, rev: number | undefined): boolean {
+  const last = refusedWrites.get(id)
+
+  return Boolean(last && last.rev === rev && Date.now() < last.retryAt)
+}
+
 function needsPinMigration(row: SessionInfo): boolean {
   return !isSidebarSnapshotRow(row) && typeof row.pinned !== 'boolean'
 }
@@ -864,6 +887,7 @@ function sendUnpin(id: string, intent: PinIntent): void {
         // The chat is gone on the profile it was unpinned in: nothing is left to unpin.
         settleIntent(id, intent.rev, scope, generation)
       } else if (generation === scopeGeneration && inflight.get(id) === intent.rev) {
+        noteRefusedWrite(id, intent.rev, error)
         inflight.delete(id) // the next reconcile sends it again
       }
     }
@@ -880,8 +904,13 @@ function flushPendingPins(intents: PinIntents): void {
       continue
     }
 
-    pending.delete(id)
     const intent = intents[id]?.pinned ? intents[id] : undefined
+
+    if (awaitingRefusedRetry(id, intent?.rev)) {
+      continue
+    }
+
+    pending.delete(id)
 
     // Settled meanwhile (another window's acknowledged write cleared the intent): a cache now.
     if (!intent && !needsPinMigration(row)) {
@@ -902,9 +931,10 @@ function flushPendingPins(intents: PinIntents): void {
           settleIntent(id, rev, scope, generation)
         }
       },
-      () => {
+      (error: unknown) => {
         // Let a later reconcile retry the mirror (the journal keeps the intent across a restart).
         if (generation === scopeGeneration) {
+          noteRefusedWrite(id, rev, error)
           mirrored.delete(id)
           pending.add(id)
         }
@@ -916,7 +946,7 @@ function flushPendingPins(intents: PinIntents): void {
 /** Unpins the user made that no write has carried yet (now, or before a restart). */
 function flushUnpinIntents(current: ReadonlySet<string>, intents: PinIntents): void {
   for (const [id, intent] of Object.entries(intents)) {
-    if (intent.pinned || inflight.get(id) === intent.rev) {
+    if (intent.pinned || inflight.get(id) === intent.rev || awaitingRefusedRetry(id, intent.rev)) {
       continue
     }
 
@@ -1052,6 +1082,7 @@ export function resetSessionPinMirror(): void {
   // Writes still out for the previous gateway are fenced off; the repaint that
   // follows is storage, which the next reconcile reads as a cache.
   scopeGeneration += 1
+  refusedWrites.clear()
   inflight.clear()
   mirrored.clear()
   pending.clear()

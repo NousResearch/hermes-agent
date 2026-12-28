@@ -778,6 +778,13 @@ class GatewayGoalsMixin:
         # under a session authority its tick is admitted into the durable FIFO now. A self-paced or
         # slash-command loop (and any loop without an authority) waits for the chat to go idle: it stays
         # due and the next scan retries.
+        if route.get("chat_id") and source.platform == Platform.LOCAL:  # a route-less loop's chat is open
+            from gateway.session_local_recovery import LocalSessionGone, restore_completion_route
+            if isinstance(restore_completion_route(self, session_key), LocalSessionGone):
+                # The chat was deleted: nothing can ever run this loop, and it would come due forever (#155582).
+                logger.warning("loop wakeup: clearing the loop of %s: its chat was deleted", sid)
+                await self._run_in_executor_with_context(mgr.clear)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return
         busy = bool(session_key and session_key in self._running_agents)
         if busy and not self._loop_queues_behind_busy(mgr.state):
             return

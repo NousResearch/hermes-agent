@@ -31,6 +31,7 @@ vi.mock('@/hermes', () => ({
   getSession: vi.fn(),
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
   setApiRequestProfile: vi.fn(),
+  TOOL_OUTPUT_PREVIEW_CHARS: 2048,
   transcribeAudio: vi.fn()
 }))
 
@@ -369,7 +370,7 @@ describe('/history', () => {
 
     // History is a paginated REST read: no session.resume at all (no inlined transcript, no 4130, no attach).
     expect(callsOf(requestGateway, 'session.resume')).toEqual([])
-    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith('rt-abc123', undefined)
+    expect(vi.mocked(getAllSessionMessages)).toHaveBeenCalledWith('rt-abc123', undefined, { toolPreviewChars: 1 })
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
     const text = renderedText(handle)
     expect(text).toContain(`${copy.historyYou}: first question`)

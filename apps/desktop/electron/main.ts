@@ -159,11 +159,9 @@ import { applyConnectionChange, cancelSshStateForward, teardownSshState } from '
 import {
   connectionInstallIds,
   evictConnectionCaches,
-  readSshInventory,
   rosterSourceErrors,
   sshInventoryAttemptedAt,
-  sshRosterCache,
-  startSshRead
+  sshRosterCache
 } from './connection-caches'
 import {
   apiRequestRegistryConnectionId,
@@ -231,7 +229,6 @@ import {
   setPrimaryConnection,
   type SharedRegistryProfileScope,
   shouldDeferLocalEnumeration,
-  shouldRetrySshInventory,
   sshReuseTokenEnvelope,
   updateEligibility
 } from './connection-registry'
@@ -657,6 +654,7 @@ import { SshConfigProbe } from './ssh-config-probe'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
 import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
+import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
 import { createStreamThrottle } from './stream-throttle'
@@ -13347,7 +13345,10 @@ ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, c
   // Roster enumeration deliberately does not dial connect-on-demand SSH
   // sources. Publish one credential-free seed route so a plugin can be the
   // first caller that opens the tunnel.
-  const sshSeeds = undialedSshRouteSeeds(agents, registry.connections)
+  const sshSeeds = undialedSshRouteSeeds(
+    agents,
+    registry.connections.map(source => ({ ...source, ...machineNotes.of(source) }))
+  )
 
   if (sshSeeds.length > 0) {
     agents = [
@@ -13532,7 +13533,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
     if (result?.reachable) {
       sshInventoryAttemptedAt.delete(entry.id)
       sshRosterCache.delete(entry.id)
-      await probeSshProfileInventory(entry)
+      await sshProfileInventory.probe(entry)
     }
 
     return result
@@ -13609,7 +13610,6 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
 // Connection caches live in ./connection-caches, which states (and tests) the invariant they share:
 // each is keyed by connection id and is only valid while that id names the same machine, so
 // removing a connection or re-pointing it must evict them (`evictConnectionCaches`).
-const SSH_INVENTORY_RETRY_MS = 60_000
 
 // A roster source whose credential is gone (gateway reauth, a Cloud agent
 // without a portal session, or a refused OAuth gateway) shows Sign in.
@@ -13628,58 +13628,22 @@ const announceAgentRosterChanged = () => sendToEveryWindow(BrowserWindow.getAllW
 const probeConnectionInstallId = (connectionId: string, descriptor: any) =>
   probeCachedConnectionInstallId(connectionId, () => fetchJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }))
 
-async function probeSshProfileInventory(connection) {
-  if (
-    !shouldRetrySshInventory(
-      sshRosterCache.has(connection.id),
-      sshInventoryAttemptedAt.get(connection.id),
-      Date.now(),
-      SSH_INVENTORY_RETRY_MS
-    )
-  ) {
-    return
-  }
+const sshProfileInventory = createSshProfileInventory({
+  openSession: config =>
+    createSshProbeConnection(config, { rememberLog: sshRememberLog, sshBinary: desktopSshBinary(), ...desktopSshBudgets }),
+  connectedProfiles: id => {
+    const connected = [...sshConnections].some(([scope, state]) =>
+      state.registryConnectionId === id || String(scope).startsWith(backendScopePrefix(id)))
 
-  sshInventoryAttemptedAt.set(connection.id, Date.now())
-
-  const sshConfig = normalizeSshConfig({
-    mode: 'ssh',
-    host: connection.host,
-    user: connection.user,
-    port: connection.port,
-    keyPath: connection.keyPath,
-    remoteHermesPath: connection.remoteHermesPath
-  })
-
-  if (!sshConfig) {
-    return
-  }
-
-  const isCurrent = startSshRead(connection.id)
-
-  const ssh = createSshProbeConnection(
-    { host: sshConfig.host, user: sshConfig.user, port: sshConfig.port, keyPath: sshConfig.keyPath },
-    { rememberLog: sshRememberLog, sshBinary: desktopSshBinary(), ...desktopSshBudgets }
-  )
-
-  try {
-    const platform = await ssh.open().then(() => detectRemotePlatform(ssh, sshConfig.remoteHermesPath || ''))
-    await readSshInventory(connection.id, {
-      isCurrent,
-      profiles: () => remoteLifecycle.listRemoteHermesProfiles(ssh, platform),
-      installId: () => remoteLifecycle.readRemoteInstallId(ssh, platform),
-      announce: announceAgentRosterChanged
-    })
-  } catch (error: any) {
-    sshRememberLog(`[ssh] profile inventory failed for ${connection.id}: ${error?.message || error}`)
-  } finally {
-    try {
-      await ssh.close()
-    } catch {
-      void 0
-    }
-  }
-}
+    return connected
+      ? ensureRegistryBackend(id, null, '', { passive: true }).then(backend => fetchJsonForBackend(backend, '/api/profiles', { timeoutMs: 8_000 }))
+      : null
+  },
+  notes: machineNotes,
+  announceRoster: announceAgentRosterChanged,
+  announceConnection: connectionId => broadcastConnectionsChanged({ connectionId, reason: 'saved' }),
+  log: sshRememberLog
+})
 
 const localRouteForRoster = () =>
   resolveRegistryLocalRoute('default', {
@@ -13721,14 +13685,19 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
           // respawn Spark/Mini every Bot Mode poll (~5s), then the mux died
           // (ECONNRESET / liveness probe drop).
           if (connection.kind === 'ssh') {
-            await probeSshProfileInventory(connection)
+            const read = await sshProfileInventory.read(connection)
+
+            if (!read) {
+              return null
+            }
+
             // The inventory probe learns the backend's install id on its own session; carrying it
             // here is what lets two ssh addresses for one machine collapse to one row.
             raw = {
               connection,
               profiles: null,
               error: 'connect-on-demand',
-              installId: connectionInstallIds.get(connection.id)?.id
+              installId: read.installId
             }
           } else {
             // Same connect-on-demand courtesy for the forced-local path: when
@@ -13768,19 +13737,11 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
             // The install-id probe is TTL-cached, so the 5s roster poll usually
             // pays zero extra requests; on a miss it runs beside /api/profiles.
 
-            const profiles = Array.isArray(body?.profiles)
-              ? body.profiles.map(p => String(p?.name || '').trim()).filter(Boolean)
-              : []
+            const profiles = profileNamesFromApi(body)
 
             const profileMetadata = Array.isArray(body?.profiles)
               ? profileMetadataFromApiProfiles(body.profiles)
               : undefined
-
-            // The root HERMES_HOME is an agent too; enumerations that omit it
-            // (older backends list only named profiles) still get a default row.
-            if (!profiles.includes('default')) {
-              profiles.unshift('default')
-            }
 
             raw = {
               connection,
@@ -13826,7 +13787,7 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
           ...(raw.profileMetadata ? { profileMetadata: raw.profileMetadata } : {})
         }
       })
-    )
+    ).then(sources => sources.filter(source => source !== null))
   )
 }
 

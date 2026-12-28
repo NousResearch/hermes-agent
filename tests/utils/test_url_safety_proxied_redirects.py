@@ -147,6 +147,58 @@ def test_a_failed_lookup_does_not_let_an_address_or_metadata_host_through(proxy,
     assert proxy.seen == [START]
 
 
+@pytest.fixture
+def no_local_lookup(monkeypatch, proxy):
+    """Every local lookup fails, as for ``app.localhost`` with a resolver that does not know the
+    ``.localhost`` zone."""
+
+    def lookup(hostname, port=None):
+        raise socket.gaierror(socket.EAI_NONAME, "not known")
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", lookup)
+
+
+@pytest.mark.parametrize("host", ["localhost", "app.localhost", "127.1", "0x7f.1", "2130706433", "0", "10.1", "0xa9fea9fe"])
+def test_another_spelling_of_an_internal_address_is_not_left_to_the_proxy(proxy, no_local_lookup, host):
+    proxy.redirects = {START: (302, f"http://{host}/internal")}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get(START)
+    assert proxy.seen == [START]
+
+
+@pytest.mark.asyncio
+async def test_async_other_spelling_of_an_internal_address_is_not_left_to_the_proxy(proxy, no_local_lookup):
+    proxy.redirects = {START: (302, "http://app.localhost/internal")}
+    async with create_ssrf_safe_async_client(timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            await client.get(START)
+    assert proxy.seen == [START]
+
+
+@pytest.mark.parametrize("host, followed", [("app.localhost", True), ("10.1", True), ("0xa9fea9fe", False)])
+def test_allow_private_urls_covers_the_other_spellings_but_not_metadata(proxy, no_local_lookup, monkeypatch, host, followed):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    target = f"http://{host}/internal"
+    proxy.redirects = {START: (302, target)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        if followed:
+            assert client.get(START).content == b"final-body"
+        else:
+            with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+                client.get(START)
+    assert proxy.seen == ([START, target] if followed else [START])
+
+
+@pytest.mark.parametrize("host", ["notlocalhost", "localhost.example", "127.1.example", "134744072"])
+def test_a_name_or_public_address_that_only_looks_internal_is_still_left_to_the_proxy(proxy, no_local_lookup, host):
+    target = f"http://{host}/final"
+    proxy.redirects = {START: (302, target)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        assert client.get(START).content == b"final-body"
+    assert proxy.seen == [START, target]
+
+
 def test_an_unresolvable_redirect_is_refused_at_connect_on_a_direct_connection(proxy, unresolvable, monkeypatch):
     proxy.redirects = {START: (302, PROXY_ONLY)}
     monkeypatch.delenv("HTTP_PROXY")

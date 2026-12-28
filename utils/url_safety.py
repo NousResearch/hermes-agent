@@ -835,11 +835,26 @@ def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
     return SSRFConnectionBlocked(f"Blocked redirect: {_url_hostname(url) or '<unparseable>'} failed the URL safety check")
 
 
+def _spells_blocked_address(hostname: str) -> bool:
+    """True when *hostname* means an address the policy refuses without any lookup: a ``localhost``
+    name, or an IPv4 address in the short, hex, octal or integer form a resolver may accept."""
+    if hostname == "localhost" or hostname.endswith(".localhost"):
+        ip = ipaddress.IPv4Address("127.0.0.1")
+    else:
+        try:
+            ip = ipaddress.IPv4Address(socket.inet_aton(hostname))
+        except (OSError, ValueError):
+            return False
+    return _resolved_ip_block_reason(ip, _global_allow_private_urls()) is not None
+
+
 def _redirect_hop_allowed(url: str) -> bool:
     """:func:`is_safe_url` for a redirect hop, except that a name that does not resolve here passes.
     httpx may send the hop through a proxy no ``*_PROXY`` variable names (system proxy, ``proxy=``,
-    ``mounts=``), which resolves the name itself; a direct connection is refused at connect."""
-    return check_url(url) is not UrlVerdict.BLOCKED
+    ``mounts=``), which resolves the name itself; a direct connection is refused at connect. Not
+    every resolver knows ``app.localhost`` or ``127.1``, so those get the verdict of the address they
+    mean before any lookup: a proxy that answers from ``security.fake_ip_ranges`` resolves them too."""
+    return not _spells_blocked_address(_url_hostname(url)) and check_url(url) is not UrlVerdict.BLOCKED
 
 
 def _check_redirect_hop(request: Any) -> None:
@@ -875,7 +890,8 @@ def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
     the client follows is also checked against the :func:`is_safe_url` policy before it is sent,
     proxied or not, with two exceptions: a name that does not resolve here is left to the proxy or
-    the connect-time check, and a login kept from the same origin is accepted. Sends
+    the connect-time check, unless it is another spelling of an internal address, and a login kept
+    from the same origin is accepted. Sends
     ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
     client = httpx.AsyncClient(**_with_redirect_check(

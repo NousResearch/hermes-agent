@@ -1,0 +1,33 @@
+name: vision-feed
+title: Vision Feed
+repo: https://github.com/sadeghvalian/hermes-vision-feed
+sha: 39b1ba33e8242d2b6b29c0f86352cde24132de13
+version: "0.1.0"
+description: |
+  See every image your agent looks at, live, in a tab beside your chat. No more opening tool rows one by one.
+
+  - Image analysis, browser screenshots and screen captures appear as they happen, with the question the agent asked
+  - Click an image to enlarge it and move between images with the arrow keys
+  - Switch between this chat and all chats; a count shows new images while the tab is closed
+
+  Disclosures
+  - Observes finished tool calls (post_tool_call) and keeps reduced copies of the images they showed the model. Screenshots can contain private information.
+  - When a separate vision model describes an image, reads the local image file named by the tool call.
+  - Stores the newest 200 images, the question asked and the chat id under HERMES_HOME/plugin-data/vision-feed/. A button deletes them.
+  - No network calls, shell commands, credentials or telemetry.
+maintainer: sadeghvalian
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/sadeghvalian/hermes-vision-feed#readme
+image: https://raw.githubusercontent.com/sadeghvalian/hermes-vision-feed/39b1ba33e8242d2b6b29c0f86352cde24132de13/docs/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/sadeghvalian/hermes-vision-feed/39b1ba33e8242d2b6b29c0f86352cde24132de13/docs/preview.jpg
+  - https://raw.githubusercontent.com/sadeghvalian/hermes-vision-feed/39b1ba33e8242d2b6b29c0f86352cde24132de13/docs/viewer.jpg
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_tool_call]
+  provides_middleware: []
+  requires_env: []

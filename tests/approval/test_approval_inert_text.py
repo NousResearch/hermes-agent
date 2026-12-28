@@ -20,6 +20,7 @@ def posix_host(monkeypatch):
     'git add -A && git commit -m "fix: stop rm -rf / from running\n\nIt said \\"git clean -fdx\\"."',
     "git log --oneline | grep 'git clean -fdx'",
     "echo 'DROP TABLE users;' > notes.txt",
+    "echo 'rm -rf x' >&2; echo 'rm -rf x' 2>&1 | cat",
     "gh search issues 'hermes update fails'",
 ])
 def test_text_that_is_only_shown_or_searched_needs_no_approval(command):
@@ -30,6 +31,8 @@ def test_text_that_is_only_shown_or_searched_needs_no_approval(command):
     "echo 'rm -rf x' | sh",
     "echo 'rm -rf x' > notes.txt; sh notes.txt",
     "echo 'rm -rf x' > .git/hooks/pre-commit",
+    "echo 'rm -rf x' >&2'.sh'",
+    "echo 'rm -rf x' >&2=a.sh",
     "echo 'a b'; rm -rf x",
     "echo \\'; rm -rf x; echo \\'",
     "echo $'\\''; rm -rf x; echo $'\\''",

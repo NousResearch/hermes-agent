@@ -37,7 +37,7 @@ _PLAIN = r"[\w./:@%+=,~^-]"
 _TOKEN_RE = re.compile(
     rf"""(?P<space>[ \t]+)
       | (?P<end>&&|\|\||[;|\n])
-      | (?P<redirect>[12]?>&[12](?![\w./-]) | [12]?>>?[ \t]*(?P<target>{_PLAIN}+)(?=[ \t;|\n&]|$))
+      | (?P<redirect>[12]?>&[12](?=[ \t;|\n&]|$) | [12]?>>?[ \t]*(?P<target>{_PLAIN}+)(?=[ \t;|\n&]|$))
       | (?P<word>(?:{_QUOTED}|{_PLAIN}[*?]*)+)""",
     re.VERBOSE | re.DOTALL | re.ASCII)
 _QUOTED_RE = re.compile(_QUOTED, re.DOTALL)

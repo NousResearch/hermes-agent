@@ -5486,6 +5486,7 @@ export interface CanonicalSessionInfo {
   unknown_toolsets?: string[] | null
   usage?: Usage | null
   source: string
+  stored_session_id?: string | null
   model?: string | null
   lazy: boolean
   profile_id: string
@@ -6003,6 +6004,7 @@ export interface CanonicalSnapshotInfo {
   usage?: Usage | null
   desktop_protocol: 'hermes-gateway-v1'
   source?: string | null
+  stored_session_id?: string | null
   model?: string | null
   lazy?: boolean | null
   profile_id?: string | null

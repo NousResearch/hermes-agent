@@ -223,6 +223,7 @@ def _apply_project_workspace(task_id: str, path: str, _name: str = "") -> bool:
         info = _session_info(agent, session) if agent is not None else {
             "cwd": resolved, "branch": git_probe.branch(resolved),
             "project": _project_info_for_cwd(resolved), "lazy": True,
+            "stored_session_id": str(session.get("session_key") or ""),
             "desktop_contract": DESKTOP_BACKEND_CONTRACT}
         _emit("session.info", sid, info)
     except Exception:

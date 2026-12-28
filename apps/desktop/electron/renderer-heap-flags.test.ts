@@ -73,6 +73,11 @@ describe('renderer heap flags', () => {
       '--heap_growing_percent=0'
     ])
     expect(jsFlags('', ['--js-flags=--heap-growing-percent=0'])).toEqual(['--heap-growing-percent=0'])
+    // V8 takes one leading dash as well as two: a single-dash user value is the same flag.
+    expect(jsFlags('', ['--js-flags=-heap-growing-percent=0'])).toEqual(['-heap-growing-percent=0'])
+    expect(jsFlags('desktop:\n  electron_flags: ["--js-flags=-heap_growing_percent=0"]\n')).toEqual([
+      '-heap_growing_percent=0'
+    ])
   })
 
   it('reads the renderer_accessibility opt-out for packaged launches (#118271)', () => {

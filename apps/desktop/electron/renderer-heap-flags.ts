@@ -214,8 +214,8 @@ export function planLaunchSwitches(
     jsFlagParts.push(`--max-old-space-size=${Math.floor(cfg.rendererMaxOldSpaceMb)}`)
   }
 
-  // V8 reads `_` and `-` in a flag name alike.
-  const flagName = (flag: string) => flag.split('=')[0].replaceAll('_', '-')
+  // V8 reads one or two leading dashes, and `_` and `-` in a flag name, alike.
+  const flagName = (flag: string) => flag.split('=')[0].replace(/^--?/, '').replaceAll('_', '-')
   const chosen = new Set(jsFlagParts.map(flagName))
   jsFlagParts.push(...defaultJsFlags.filter(flag => !chosen.has(flagName(flag))))
 

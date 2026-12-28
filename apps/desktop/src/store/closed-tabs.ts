@@ -84,6 +84,13 @@ export function dropClosedTabs(scope: string, owned: (tile: SessionTile) => bool
   }
 }
 
+/** A renamed profile's closed chats reopen under the new name. */
+export function renameClosedTabs(rename: (tile: SessionTile) => SessionTile): void {
+  for (const [key, stack] of Object.entries(tileStacks)) {
+    tileStacks[key] = stack.map(entry => (entry.kind === 'tile' ? { ...entry, tile: rename(entry.tile) } : entry))
+  }
+}
+
 const paneData = (paneId: string) =>
   registry.getArea('panes').find(c => c.id === paneId)?.data as { hideOnly?: boolean } | undefined
 

@@ -43,6 +43,8 @@ export interface SessionTile {
 }
 
 export interface SessionTileWorkspaceScope {
+  /** A reopened tab's original backend scope; a new tab takes the active one. */
+  openedIn?: string
   ownerProfile?: string
   ownerRoute?: SessionOwnerRoute
   workspaceMode: WorkspaceMode

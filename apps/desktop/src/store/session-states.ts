@@ -42,7 +42,7 @@ import { readJson, writeJson } from '@/lib/storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
-import { bindClosedTabScope, dropClosedTabs, pushClosedTab, reopenLastClosedTab } from './closed-tabs'
+import { bindClosedTabScope, dropClosedTabs, pushClosedTab, renameClosedTabs, reopenLastClosedTab } from './closed-tabs'
 import { migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
 import { dropStatusDrawersForProfile, migrateStatusDrawersForProfile } from './composer-status-drawer'
 import { registryConnectionKind } from './connection-registry-state'
@@ -1428,8 +1428,8 @@ export function rekeySessionTile(
 export const tileOpenedElsewhere = (tile: SessionTile): boolean =>
   !tile.ownerRoute && Boolean(tile.openedIn) && tile.openedIn !== backendTileScope()
 
-const ownerlessOrigin = (owner?: SessionOwnerRoute) =>
-  visibleTileScope === WINDOW_TILE_BUCKET && !owner ? backendTileScope() : undefined
+const ownerlessOrigin = ({ openedIn, ownerRoute }: SessionTileWorkspaceScope) =>
+  visibleTileScope === WINDOW_TILE_BUCKET && !ownerRoute ? (openedIn ?? backendTileScope()) : undefined
 
 export function sessionTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | undefined {
   return $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.ownerRoute
@@ -2088,7 +2088,7 @@ export function openSessionTile(
         anchor: dock,
         before,
         dir,
-        openedIn: ownerlessOrigin(workspaceScope.ownerRoute),
+        openedIn: ownerlessOrigin(workspaceScope),
         // The owner route pins the owning backend's socket in the gateway
         // keep-set (openTileGatewayScopes / foregroundSessionScopes) for as
         // long as the tile is open. Bot tabs always carry one; a sessions-mode
@@ -2541,37 +2541,36 @@ export async function migrateTilesForProfile(oldProfile: string, newProfile: str
   // below contiguous, so waiting for a frozen peer's coordinator cannot expose a half-rename.
   await migrateDesktopMetricsForProfile(from, to)
 
-  const renamedOwner = (owner: SessionProfileRoute | undefined) => renameLocalOwnerRoute(owner, from, to)
-  const renamedScope = (tile: SessionTile) => (tile.openedIn === from ? { openedIn: to } : {})
+  const renamed = <T extends StoredTile>(tile: T): T => ({
+    ...tile,
+    ...(tile.openedIn === from ? { openedIn: to } : {}),
+    ownerRoute: renameLocalOwnerRoute(tile.ownerRoute, from, to)
+  })
 
   const moved = tilesByProfile[from]
 
   if (moved) {
     delete tilesByProfile[from]
-    tilesByProfile[to] = [
-      ...(tilesByProfile[to] ?? []),
-      ...moved.map(tile => ({ ...tile, ownerRoute: renamedOwner(tile.ownerRoute) }))
-    ]
+    tilesByProfile[to] = [...(tilesByProfile[to] ?? []), ...moved.map(renamed)]
   }
 
   for (const bucket of [BOTS_TILE_BUCKET, WINDOW_TILE_BUCKET]) {
     const shared = tilesByProfile[bucket]
 
     if (shared) {
-      tilesByProfile[bucket] = shared.map(tile => ({
-        ...tile, ...renamedScope(tile), ownerRoute: renamedOwner(tile.ownerRoute)
-      }))
+      tilesByProfile[bucket] = shared.map(renamed)
     }
   }
 
   const live = $sessionTiles.get()
-  const next = live.map(tile => ({ ...tile, ...renamedScope(tile), ownerRoute: renamedOwner(tile.ownerRoute) }))
+  const next = live.map(renamed)
 
   if (next.some((t, i) => t.openedIn !== live[i].openedIn || t.ownerRoute !== live[i].ownerRoute)) {
     $sessionTiles.set(next)
   }
 
   persistTiles()
+  renameClosedTabs(renamed)
   migrateTranscriptTailsForProfile(from, to)
   migrateRememberedNavigationForProfile(from, to)
   migrateSessionOwnerHintsForProfile(from, to)
@@ -2608,6 +2607,7 @@ export function reopenLastClosedTile(): void {
       workspaceMode: tile.workspaceMode ?? 'sessions',
       workspaceOwnerKey: tile.workspaceOwnerKey,
       workspaceTabTitle: tile.workspaceTabTitle,
+      openedIn: tile.openedIn,
       ownerRoute: tile.ownerRoute
     })
     focusOpenSession(storedSessionId)

@@ -69,6 +69,20 @@ describe('redesign tabs saved without an owner', () => {
     expect(after.ids()).toEqual(['studio-chat'])
   })
 
+  it('still belongs to the machine it was opened on after being closed and reopened from another', async () => {
+    const before = await launch()
+    before.goTo(homelab, 'studio')
+    before.tiles.openSessionTile('studio-chat')
+    before.goTo(local, 'default')
+    before.tiles.closeSessionTile('studio-chat')
+    before.tiles.reopenLastClosedTile()
+
+    const after = await launch()
+    after.goTo(local, 'default')
+    await retireDeadTabs(after)
+    expect(after.ids()).toEqual(['studio-chat'])
+  })
+
   it('goes with the agent it was opened on', async () => {
     const app = await launch()
     app.goTo(local, 'worker')
@@ -93,6 +107,19 @@ it("does not reopen a deleted agent's closed tab", async () => {
   app.tiles.dropTilesForProfile('worker')
   app.tiles.reopenLastClosedTile()
   expect(app.ids()).toEqual(['kept-chat'])
+})
+
+it("reopens a renamed agent's closed tab under its new name", async () => {
+  const app = await launch()
+  app.goTo(local, 'default')
+  app.tiles.openSessionTile('worker-chat', 'right', undefined, undefined, {
+    ownerRoute: { connectionId: 'local', profile: 'worker' },
+    workspaceMode: 'sessions'
+  })
+  app.tiles.closeSessionTile('worker-chat')
+  await app.tiles.migrateTilesForProfile('worker', 'builder')
+  app.tiles.reopenLastClosedTile()
+  expect(app.tiles.$sessionTiles.get().map(tile => tile.ownerRoute?.profile)).toEqual(['builder'])
 })
 
 it('returns each tab to its own machine when the user goes back to classic', async () => {

@@ -44,7 +44,7 @@ const {
   setPrimaryGateway
 } = await import('./gateway')
 const { $connectionsRegistry } = await import('./connection-registry-state')
-const { $signedOutMachines } = await import('./machine-sign-in')
+const { $signedOutMachines, signInToGateway } = await import('./machine-sign-in')
 
 let mints: number
 let expired = true
@@ -153,6 +153,41 @@ it('signing in again keeps an agent on the same login mid-reply, and only succes
     $signedOutMachines.get().team()
     await vi.waitFor(() => expect(refused.connectionState).toBe('open'), { timeout: 10_000 })
     expect(streaming.connectionState).toBe('open')
+  } finally {
+    $connectionsRegistry.set(null)
+    $signedOutMachines.set({})
+  }
+})
+
+it('signing in from one chat reconnects every refused agent of that machine, even once that chat was left', async () => {
+  vi.useRealTimers()
+  const url = 'https://team.example'
+
+  Object.assign(window.hermesDesktop!, {
+    oauthLoginConnectionConfig: vi.fn(async () => {
+      expired = false
+
+      return { connected: true, ok: true }
+    })
+  })
+  $connectionsRegistry.set({
+    connections: [{ authMode: 'oauth', id: 'team', kind: 'remote', label: 'Team box', url }],
+    primary: 'local',
+    version: 2
+  } as never)
+
+  try {
+    expired = true
+    await expect(openGatewayForAgent('team', 'default')).rejects.toMatchObject({ needsOauthLogin: true })
+    await expect(openGatewayForAgent('team', 'coder')).rejects.toMatchObject({ needsOauthLogin: true })
+    const refused = sockets.slice(-2)
+    expect(refused.map(socket => socket.connectionState)).toEqual(['closed', 'closed'])
+
+    // The chat's own button; by the time the window closes the person is in another chat.
+    await expect(signInToGateway({ connectionId: 'team', url }, () => false)).resolves.toBe(false)
+    await vi.waitFor(() => expect(refused.map(socket => socket.connectionState)).toEqual(['open', 'open']), {
+      timeout: 10_000
+    })
   } finally {
     $connectionsRegistry.set(null)
     $signedOutMachines.set({})

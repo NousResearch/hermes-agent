@@ -77,10 +77,9 @@ const HUGGING_DISPLAY_MATH_CLOSE_RE = /^([ \t]*(?:>[ \t]*)*[ \t]*)(\S[^\n]*?)\$\
 // CJK and typographic punctuation ends a bare URL even without a space, as
 // does an em dash leading into CJK text (bareUrlChar).
 // CJK letters and fullwidth alphanumerics stay in the link.
-const RAW_URL_RE = new RegExp(
-  `https?://${bareUrlChar('\\s<>"\'`*')}+${bareUrlChar('\\s<>"\'`*.,;:!?')}`,
-  'g'
-)
+const RAW_URL_CHARS = `${bareUrlChar('\\s<>"\'`*')}+${bareUrlChar('\\s<>"\'`*.,;:!?')}`
+const RAW_URL_RE = new RegExp(`https?://${RAW_URL_CHARS}`, 'g')
+const BARE_LINK_RE = new RegExp(`(?:https?://|(?<![\\w.\\-/\\\\@])www\\.)${RAW_URL_CHARS}`, 'g')
 
 const URL_TRAILING_PUNCTUATION = '.,;:!?'
 // Markdown that already owns the URLs inside it, which the bare-URL autolinker
@@ -718,14 +717,24 @@ function bareUrlEnd(url: string): number {
 }
 
 function linkBareUrls(text: string): string {
-  return text.replace(RAW_URL_RE, (match: string, index: number) => {
+  return text.replace(BARE_LINK_RE, (match: string, index: number) => {
     if (text[index - 1] === '<') {
       return match
     }
 
     const end = bareUrlEnd(match)
+    const url = match.slice(0, end)
 
-    return `<${match.slice(0, end)}>${match.slice(end)}`
+    if (!url.startsWith('www.')) {
+      return `<${url}>${match.slice(end)}`
+    }
+
+    // GFM links a bare `www.` address itself but runs on to the next space, so
+    // only one that non-ASCII prose follows directly is spelled out as a link.
+    // The escaped dot keeps GFM from linking the label again.
+    return /^[*.,;:!?)\]]*[^\s\p{ASCII}]/u.test(text.slice(index + end))
+      ? `[${url.replace(/[[\]_~]|(?<=^www)\./g, '\\$&')}](<http://${url}>)${match.slice(end)}`
+      : match
   })
 }
 
@@ -870,7 +879,7 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
     out = routeFileLinksToPreview(out)
   }
 
-  if (out.includes('://')) {
+  if (out.includes('://') || out.includes('www.')) {
     out = autoLinkRawUrls(out)
   }
 

@@ -13,4 +13,5 @@ it("ends a bare link at full-width punctuation and keeps letters of any script",
     "https://zh.wikipedia.org/wiki/人工智能",
     "https://例え.jp/案内",
   ]);
+  expect(hrefs("https://example.com/wiki/O’Brien")).toEqual(["https://example.com/wiki/O’Brien"]);
 });

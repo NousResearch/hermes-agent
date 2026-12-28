@@ -10,7 +10,9 @@ it.each([
   ['https://example.com/a（新版）', 'https://example.com/a'],
   ['https://example.com/a」と', 'https://example.com/a'],
   ['https://example.com/a…然后', 'https://example.com/a'],
-  ['https://example.com/a——然后', 'https://example.com/a']
+  ['https://example.com/a——然后', 'https://example.com/a'],
+  ['https://example.com/a”然后', 'https://example.com/a'],
+  ['https://example.com/a’ and', 'https://example.com/a']
 ])('ends the link in %j at the prose mark', (text, url) => {
   expect(firstUrl(text)).toBe(url)
 })
@@ -23,7 +25,9 @@ it.each([
   'https://de.wikipedia.org/wiki/Köln',
   'https://en.wikipedia.org/wiki/Tower_(Paris)',
   'https://en.wikipedia.org/wiki/2019–20_season',
-  'https://example.com/rates—what-next'
+  'https://example.com/rates—what-next',
+  'https://example.com/wiki/O’Brien',
+  'https://example.com/wiki/L‘Été”x'
 ])('keeps %j whole', url => {
   expect(firstUrl(`${url} next`)).toBe(url)
 })

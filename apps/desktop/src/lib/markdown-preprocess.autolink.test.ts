@@ -158,6 +158,18 @@ describe('preprocessMarkdown / bare-URL trailing punctuation', () => {
 })
 
 describe('preprocessMarkdown / CJK bare-URL boundaries', () => {
+  it.each([
+    ['www.example.com/x。继续', ['http://www.example.com/x']],
+    ['见（www.example.com/x），看 www.example.com/_b_c！', ['http://www.example.com/x', 'http://www.example.com/_b_c']],
+    ['**www.example.com/旅行**。看 www.example.com/y?。完', ['http://www.example.com/旅行', 'http://www.example.com/y']],
+    ['www.example.com/人工 and www.example.com/O’Brien.', ['http://www.example.com/人工', 'http://www.example.com/O’Brien']],
+    ['https://www.example.com/x。看 https://a.com/O’Brien', ['https://www.example.com/x', 'https://a.com/O’Brien']],
+    ['https://a.com/?u=www.b.com/x。看', ['https://a.com/?u=www.b.com/x']],
+    ['[www.example.com/x。看](https://a.com/y) `www.example.com/x。`', ['https://a.com/y']]
+  ])('links only the address in %j', (input, expected) => {
+    expect(hrefs(input)).toEqual(expected)
+  })
+
   it('leaves CJK punctuation and adjoining prose outside each bare URL', () => {
     const url = 'https://example.com/release/v2.1.0'
 

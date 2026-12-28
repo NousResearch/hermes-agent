@@ -24,8 +24,16 @@ const URL_EM_DASH_STOP =
   `(?!\\u2014{1,4}[\\u3040-\\u30FF\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uAC00-\\uD7AF\\uF900-\\uFAFF${URL_PROSE_BOUNDARY}])`
 
 /**
+ * A curly quote or apostrophe between two letters belongs to a name
+ * (`/wiki/O’Brien`). Only scripts that put spaces between words count, so the
+ * closing quote of `“https://a.com/x”然后` still ends the link.
+ */
+const URL_NAME_QUOTE = '(?<=[A-Za-z\\u00C0-\\u1FFF])[\\u2018\\u2019\\u201C\\u201D](?=[A-Za-z\\u00C0-\\u1FFF])'
+
+/**
  * Regex source for one character of a bare URL, for every surface that links
  * URLs it finds in text. `excluded` is the surface's own stop characters, as
  * character-class source; the prose stops above always apply.
  */
-export const bareUrlChar = (excluded: string): string => `(?:${URL_EM_DASH_STOP}[^${excluded}${URL_PROSE_BOUNDARY}])`
+export const bareUrlChar = (excluded: string): string =>
+  `(?:${URL_EM_DASH_STOP}[^${excluded}${URL_PROSE_BOUNDARY}]|${URL_NAME_QUOTE})`

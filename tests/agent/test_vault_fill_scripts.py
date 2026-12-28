@@ -59,7 +59,7 @@ function __byValue(v) {
 class Node {
   constructor(tag, props) {
     Object.assign(this, { tagName: tag.toUpperCase(), attrs: {}, children: [], shadowRoot: null,
-                          value: "", type: "", parent: null, root: null }, props || {});
+                          value: "", type: "", style: {}, parent: null, root: null }, props || {});
     this.listeners = [];
   }
   setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -272,6 +272,25 @@ class TestReadBack:
         setup = f'stamp(add(document, "input", {{ type: "{"password" if token == "current-password" else "text"}", value: {json.dumps(shown)} }}), 0);'
         js = build_fill_verify_js([{"index": 0, "token": token, "value": value}], nonce=NONCE, expected_origin=ORIGIN)
         assert _run(setup, js)["reverted"] == 1
+
+
+class TestSecretsOnScreen:
+    @pytest.mark.parametrize(("token", "value", "drawn"), [
+        ("cc-number", "4111111111111111", "disc"),
+        ("cc-csc", "123", "disc"),
+        ("one-time-code", "910052", "disc"),
+        ("cc-exp", "07/29", None),
+        ("cc-name", "Test User", None),
+        ("username", "user@example.com", None),
+    ])
+    def test_only_what_the_vault_keeps_secret_is_drawn_as_dots(self, token, value, drawn):
+        """A screenshot of the filled page reaches the model as an image, where no redaction applies.
+        Only the drawing changes: the field holds the real value, which is what the page submits."""
+        setup = 'const box = stamp(add(document, "input", { type: "text" }), 0);'
+        js = build_fill_js([{"index": 0, "token": token, "value": value}], nonce=NONCE, expected_origin=ORIGIN)
+        out = json.loads(_node(setup, "(() => { " + js + "; return { drawn: box.style.webkitTextSecurity ?? null, "
+                                      "holds: box._v }; })()"))
+        assert out == {"drawn": drawn, "holds": value}
 
 
 class TestInspection:

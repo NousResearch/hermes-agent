@@ -214,6 +214,8 @@ vault:
 
 **Does:** the password never enters the model's context through Hermes: not in
 tool results, logs, the session database, or the CLI arguments of any process.
+A card's number and security code, and a one-time code, show as dots in the
+fields Hermes fills, so a screenshot doesn't show them there.
 Fills happen over the supervised browser session's direct CDP socket and are
 refused unless the page origin exactly matches the saved origin, checked again
 inside the page immediately before the write. With the Camofox browser plugin,

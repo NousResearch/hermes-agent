@@ -474,6 +474,8 @@ __OPTION_MATCH__
         continue;
       }
       el.focus();
+      // Redaction covers text, not pictures: what the vault keeps secret shows as dots, the way a password does.
+      if (f.token === "cc-number" || f.token === "cc-csc" || f.token === "one-time-code") el.style.webkitTextSecurity = "disc";
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
       // one-time-code split into single-character boxes: f.value is the slice for THIS box (see build_otp_fills)
       if (setter && setter.set) { setter.set.call(el, f.value); } else { el.value = f.value; }

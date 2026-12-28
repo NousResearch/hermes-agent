@@ -584,8 +584,8 @@ def get_default_model_for_provider(provider: str) -> str:
         preferred = get_preferred_silent_default_model(provider)
         if preferred and (preferred in models or not models):
             return preferred
-    if models:
-        return models[0]
+    if models:  # never an Opus/Fable nobody chose (see pick_silent_default_model)
+        return next((mid for mid in models if not _is_anthropic_frontier_tier(mid)), models[0])
     from providers import get_provider_profile
     return next(iter(p.fallback_models), "") if (p := (get_provider_profile(provider) if provider else None)) and p.auth_type == "oauth_external" and not p.supports_model_listing else ""
 

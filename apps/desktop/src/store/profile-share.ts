@@ -134,6 +134,10 @@ export async function importProfileBundle(archive: string, name?: string): Promi
   dropBrowserProfilePrefs(result.name)
   applyDesktopOverlay(result.name, result.desktop)
 
+  if (result.left_out?.length) {
+    notify({ kind: 'info', title: translateNow('profiles.importLeftOut'), message: result.left_out.join(', ') })
+  }
+
   return result.name
 }
 

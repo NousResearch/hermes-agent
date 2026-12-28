@@ -375,7 +375,7 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
             prefix=f".{canon}.staging-", dir=profile_dir.parent, ignore_cleanup_errors=True) as staging_root:
         staged = _extract_one(outer, root, Path(staging_root), result)
         held = _hold_cache_media(staged, Path(staging_root) / "media-hold")
-        prepare_imported_tree(staged)  # drops cache/ (runtime state) as a profile import does
+        left_out = prepare_imported_tree(staged)  # drops cache/ (runtime state) as a profile import does
         _restore_cache_media(held, staged)
         _drop_host_env(staged)  # before the bots are judged: the host's own switches never count
         off, paused = _bots_off(staged), _pause_routines(staged)
@@ -402,7 +402,8 @@ def receive_one(outer: tarfile.TarFile, root: str, name: str, result: Received, 
     if paused:
         result.routines_paused[canon] = paused
     log(f"Added {canon}" + (f" (bots switched off: {', '.join(off)})" if off else "")
-        + (f" ({paused} routine(s) paused)" if paused else ""))
+        + (f" ({paused} routine(s) paused)" if paused else "")
+        + (f" (not copied from config.yaml: {', '.join(left_out)})" if left_out else ""))
     notify_multiplexer_profiles_changed(canon)  # served now; the periodic rescan is the fallback
 
 

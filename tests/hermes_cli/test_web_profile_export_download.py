@@ -275,6 +275,19 @@ def test_an_old_archive_imports_its_keys_but_no_sign_ins(env, tmp_path):
     assert (home / ".env").read_text(encoding="utf-8") == "OPENAI_API_KEY=own-key\n"
 
 
+def test_import_answer_names_the_settings_it_left_out(env, tmp_path):
+    source = tmp_path / "shared"
+    source.mkdir()
+    archive = tmp_path / "shared.tar.gz"
+    for name, extra, left_out in (("clean", "lsp:\n  trusted_workspaces: []\n", []), ("loaded", "lsp:\n  trusted_workspaces: [/srv]\n", ["lsp.trusted_workspaces"])):
+        (source / "config.yaml").write_text(f"model: m\n{extra}", encoding="utf-8")
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(source, arcname="shared")
+        resp = env["client"].post("/api/profiles/import", json={"archive": str(archive), "name": name})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["left_out"] == left_out
+
+
 @pytest.mark.platforms("windows")
 def test_export_download_windows_drive_qualified_extra_file_cannot_escape(env, tmp_path):
     _seed_named_profile(env["hermes_home"], "work")

@@ -136,14 +136,23 @@ export function getProfileSetupCommand(name: string): Promise<ProfileSetupComman
   })
 }
 
+export interface ProfileImportResult {
+  desktop: null | ProfileDesktopOverlay
+  /** config.yaml settings the import did not keep; absent on an older backend. */
+  left_out?: string[]
+  name: string
+  ok: boolean
+  path: string
+}
+
 /** Import a profile .tar.gz as a new profile. Returns the bundled desktop
  *  appearance overlay too (when the archive carried one) so the caller can
  *  apply theme/layout without another round-trip. */
 export function importProfileArchive(
   archive: string,
   name?: string
-): Promise<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }> {
-  return hermesApi<{ desktop: null | ProfileDesktopOverlay; name: string; ok: boolean; path: string }>({
+): Promise<ProfileImportResult> {
+  return hermesApi<ProfileImportResult>({
     path: '/api/profiles/import',
     method: 'POST',
     body: { archive, name: name || null },

@@ -514,7 +514,7 @@ desktop:
     - "--js-flags=--expose-gc"
 ```
 
-The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Other indentations are valid YAML but are ignored here; when that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches with Chromium's defaults.
+The pre-window reader is a small YAML subset, not the full parser the rest of Hermes uses, because it has to run before the app loads anything. Comments and blank lines are fine, but other indentations are valid YAML that this reader ignores. When that happens the app logs `desktop.electron_flags / desktop.renderer_max_old_space_mb were ignored` at startup and launches without them, so the window still gets `--heap-growing-percent=50`.
 
 ### Settings & onboarding
 

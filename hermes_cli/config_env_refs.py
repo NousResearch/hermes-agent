@@ -134,3 +134,22 @@ def one_override_scope_per_read(read: _F) -> _F:
             return read(*args, **kwargs)
 
     return cast(_F, wrapper)
+
+
+def _preserve_env_ref_list(current, raw, loaded, restore):
+    """Restore each row from the raw row it came from: unchanged rows first, then moved ones, then by position."""
+    expanded = _expand_env_vars(raw)
+    fixed = {i for i, (item, row) in enumerate(zip(current, expanded)) if item == row}
+    unused = [j for j in range(len(raw)) if j not in fixed]
+    result = []
+    for i, item in enumerate(current):
+        j = i
+        if i not in fixed:
+            candidates = [k for k in unused if item == expanded[k]]
+            if candidates:
+                j = candidates[0]
+                unused.remove(j)
+        # A loaded value only describes the raw row at its own index.
+        old = loaded[i] if i == j and isinstance(loaded, list) and i < len(loaded) else None
+        result.append(restore(item, raw[j], old) if j < len(raw) else item)
+    return result

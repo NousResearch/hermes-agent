@@ -47,7 +47,7 @@ from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import (
     _ENV_REF_RE, _env_ref_lookup, _env_ref_var_name, _expand_env_vars, env_snapshot_current, one_override_scope_per_read,
-    process_env_key,
+    _preserve_env_ref_list, process_env_key,
 )
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
@@ -1399,14 +1399,7 @@ def _preserve_env_ref_templates(current, raw, loaded_expanded=None):
                     item, raw_by_name.get(item.get("name")),
                     loaded_by_name.get(item.get("name")) if loaded_by_name is not None else None)
                 for item in current]
-        return [
-            _preserve_env_ref_templates(
-                item,
-                raw[index] if index < len(raw) else None,
-                loaded_expanded[index]
-                if isinstance(loaded_expanded, list) and index < len(loaded_expanded)
-                else None)
-            for index, item in enumerate(current)]
+        return _preserve_env_ref_list(current, raw, loaded_expanded, _preserve_env_ref_templates)
 
     return current
 

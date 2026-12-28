@@ -73,14 +73,18 @@ def _seed_replaced_pick(home, peer):
         db.execute("UPDATE sessions SET model=?", (peer.model,))
 
 
-def _replay(tmp_path, before, after, *, replaced_pick=False, **launch):
+def _replay(tmp_path, before, after, *, replaced_pick=False, claimed=True, **launch):
     """Run the steps *before* and *after* a gateway restart: ``"default <endpoint> [unnamed]"``, ``"<chat> pick <endpoint>"``
-    or ``"<chat> <message>"``. *launch* is what every chat is created with. Returns the messages each endpoint was
+    or ``"<chat> <message>"``. Unless *claimed*, the trial is claimed only at the restart. *launch* is what every chat is created with. Returns the messages each endpoint was
     sent, in order, once it is known that each received its own key alone."""
     root, home, user = Path(__file__).resolve().parents[2], tmp_path / "state", tmp_path / "user"
     home.mkdir(mode=0o700)
     user.mkdir()
-    (home / "auth.json").write_text(json.dumps(_guest()), encoding="utf-8")
+
+    def claim():
+        (home / "auth.json").write_text(json.dumps(_guest()), encoding="utf-8")
+    if claimed:
+        claim()
     chats = {}
 
     def configure(peers, default=None, model=None):
@@ -132,6 +136,7 @@ def _replay(tmp_path, before, after, *, replaced_pick=False, **launch):
             asyncio.run(drive(desc, peers, before))
         if replaced_pick:
             _seed_replaced_pick(home, peers["private"])
+        claim()
         with daemon(root, home, env, barrier=False) as (_, desc):
             asyncio.run(drive(desc, peers, after))
         for name in ("private", "office", "third"):
@@ -162,3 +167,9 @@ def test_a_pick_an_earlier_build_already_replaced_stays_replaced(tmp_path):
 def test_a_key_given_at_launch_never_reaches_the_default_the_chat_moves_to(tmp_path):
     sent = _replay(tmp_path, ["chat c1", "default third", "chat c2"], ["chat c3"], provider="nous", api_key="launch-key")
     assert sent == {"trial": ["c1"], "private": [], "office": [], "third": ["c2", "c3"]}
+
+
+def test_a_chat_begun_with_no_provider_that_the_trial_then_answered_takes_the_first_default(tmp_path):
+    sent = _replay(tmp_path, ["chat c1"], ["chat c2", "default office", "chat c3", "default third", "chat c4"],
+                   claimed=False)
+    assert sent == {"trial": ["c2"], "private": [], "office": ["c3", "c4"], "third": []}

@@ -16,7 +16,6 @@ from contextvars import ContextVar
 from datetime import datetime, timezone, UTC
 from weakref import WeakValueDictionary
 from typing import Any, Awaitable, Callable, Coroutine, Dict, Iterator, List, Optional, Set
-from hermes_cli import setup_platforms
 
 logger = logging.getLogger(__name__)
 
@@ -6564,11 +6563,6 @@ def _is_connected(config) -> bool:
     return bool(str(token).strip())
 
 
-def interactive_setup() -> None:
-    """Configure Telegram credentials and allowlist via the CLI setup wizard (lazy import)."""
-    setup_platforms._setup_telegram()
-
-
 def _apply_yaml_config(yaml_cfg: dict, telegram_cfg: dict) -> dict | None:
     """Translate config.yaml telegram: keys into TELEGRAM_* env vars and PlatformConfig.extra. Env vars
     take precedence over YAML. Returns extras to merge into PlatformConfig.extra, or None.
@@ -6650,6 +6644,7 @@ def register(ctx) -> None:
     """Plugin entry point — called by the Hermes plugin system."""
     from .adapter_hint import PLATFORM_HINT, PLATFORM_HINT_TOOL_NOTES
     from .dashboard_card import DASHBOARD_CARD
+    from .setup_wizard import interactive_setup
     from .standalone import standalone_send
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(

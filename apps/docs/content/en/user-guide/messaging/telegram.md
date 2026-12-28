@@ -44,6 +44,8 @@ Every Telegram bot requires an API token issued by [@BotFather](https://t.me/Bot
 Keep your bot token secret. Anyone with this token can control your bot. If it leaks, revoke it immediately via `/revoke` in BotFather.
 :::
 
+`hermes gateway setup` checks the token with Telegram before saving it. A token Telegram accepts shows your bot's name, and a reminder when [privacy mode](#step-3-privacy-mode-critical-for-groups) hides ordinary group messages from it. A rejected token is asked for again, or you can keep it anyway. If Telegram can't be reached, the token is saved unchecked with a note.
+
 ## Step 2: Customize Your Bot (Optional)
 
 These BotFather commands improve the user experience. Message @BotFather and use:

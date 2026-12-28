@@ -34,7 +34,10 @@ afterEach(clearNotifications)
 // an inline @file: ref (in-app, workspace-relative, gateway-resolvable) or goes
 // through the upload pipeline (OS drop — absolute local path a remote gateway
 // can't read, plus image bytes for vision).
-const osDrop = (path: string): DroppedFile => ({ file: new File(['x'], path.split('/').pop() || 'f'), path })
+const osDrop = (path: string, type = ''): DroppedFile => ({
+  file: new File(['x'], path.split('/').pop() || 'f', { type }),
+  path
+})
 const inAppRef = (path: string, extra: Partial<DroppedFile> = {}): DroppedFile => ({ path, ...extra })
 
 describe('partitionDroppedFiles', () => {
@@ -240,7 +243,7 @@ describe('extractDroppedFiles', () => {
 
   // The browser Webapp has no host path for a dropped folder: report it, never drop it silently.
   it('keeps a path-less dropped folder on the attach pipeline, where it is reported', async () => {
-    const transfer = stubTransfer([{ path: 'my-repo', isDirectory: true }])
+    const transfer = stubTransfer([{ path: 'samples.wav', isDirectory: true }])
     stubBridge(transfer)
 
     const result = extractDroppedFiles(transfer)
@@ -431,17 +434,19 @@ describe('useComposerActions audio and video clips', () => {
     vi.clearAllMocks()
   })
 
-  it('keeps a local clip drop on the attach pipeline instead of an inline @file: ref', () => {
+  it('stages local clips by path and keeps unsupported extensions as inline refs', () => {
     const song = osDrop('/Users/me/Music/beeps.wav')
     const movie = osDrop('/Users/me/Movies/clip.mp4')
+    const mp2 = osDrop('/Users/me/Music/take.mp2', 'audio/mpeg')
+    const score = osDrop('/Users/me/Music/song.mid', 'audio/midi')
 
-    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie], {
+    const { inAppRefs, osDrops } = partitionDroppedFiles([song, movie, mp2, score], {
       backendCwd: '/Users/me/project',
       remote: false,
       terminalBackend: 'local'
     })
 
-    expect(inAppRefs).toEqual([])
+    expect(inAppRefs).toEqual([mp2, score])
     expect(osDrops).toEqual([song, movie])
   })
 
@@ -494,7 +499,11 @@ describe('useComposerActions audio and video clips', () => {
     expect(add).toHaveBeenCalledTimes(1)
   })
 
-  it('turns a dropped audio file and video into clip chips, not file references', async () => {
+  it('rejects an oversized clip before reading it and attaches the remaining clips', async () => {
+    const oversized = new File([], 'large.mp4', { type: 'video/mp4' })
+    const read = vi.fn()
+    Object.defineProperties(oversized, { size: { value: 64 * 1024 * 1024 + 1 }, arrayBuffer: { value: read } })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { saveImageBuffer: vi.fn() } })
     const add = vi.fn<(attachment: ComposerAttachment) => void>()
 
     const { result } = renderHook(() =>
@@ -508,11 +517,14 @@ describe('useComposerActions audio and video clips', () => {
 
     await act(async () => {
       await result.current.attachDroppedItems([
+        { file: oversized, path: '' },
         osDrop('/Users/me/Music/beeps.wav'),
-        { file: new File(['x'], 'clip.mp4', { type: 'video/mp4' }), path: '/Users/me/Movies/clip.mp4' }
+        osDrop('/Users/me/Movies/clip.mp4', 'video/mp4')
       ])
     })
 
+    expect(read).not.toHaveBeenCalled()
+    expect($notifications.get().at(-1)).toMatchObject({ kind: 'warning', message: expect.stringMatching(/large.mp4.*64 MiB/) })
     expect(add.mock.calls.map(([attachment]) => [attachment.kind, attachment.path, attachment.refText])).toEqual([
       ['audio', '/Users/me/Music/beeps.wav', undefined],
       ['video', '/Users/me/Movies/clip.mp4', undefined]

@@ -1,3 +1,5 @@
+import { normalize } from './text'
+
 /**
  * Audio files and videos the composer sends to the model natively (`media.attach`), as their own
  * chip kinds. The extension sets mirror AUDIO_EXTENSIONS / VIDEO_EXTENSIONS in
@@ -43,23 +45,6 @@ export function midiFileExtension(file: File): string | null {
   return ext === 'mid' || ext === 'midi' ? `.${ext}` : null
 }
 
-/** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
-export function bufferedClip(file: File): { extension: string; filename: string } {
-  checkMediaBufferSize(file, 'clip')
-
-  if (mediaAttachmentKind(file.name)) {
-    return { extension: `.${extensionOf(file.name)}`, filename: file.name }
-  }
-
-  const ext = CLIP_MIME_EXTENSIONS.get(file.type.split(';')[0]!.trim().toLowerCase())
-
-  if (!ext) {
-    throw new Error('Unsupported audio or video type')
-  }
-
-  return { extension: `.${ext}`, filename: `${file.name || 'clip'}.${ext}` }
-}
-
 function extensionOf(path: string): string {
   const name = path.split(/[\\/]/).pop() ?? ''
   const dot = name.lastIndexOf('.')
@@ -67,37 +52,36 @@ function extensionOf(path: string): string {
   return dot > 0 ? name.slice(dot + 1).toLowerCase() : ''
 }
 
-/** 'audio' / 'video' for a clip path by extension, else null. */
-export function mediaAttachmentKind(path: string): MediaAttachmentKind | null {
-  const ext = extensionOf(path)
-
+function clipKind(ext: string): MediaAttachmentKind | null {
   return AUDIO_EXTENSIONS.includes(ext) ? 'audio' : VIDEO_EXTENSIONS.includes(ext) ? 'video' : null
 }
 
-/** Native clips need a supported path extension. Buffered clips can derive one from MIME. */
-export function droppedMediaKind(file: File, filePath: string, isDirectory?: boolean): MediaAttachmentKind | null {
-  if (isDirectory) {
+/** The gateway accepts native clips by path extension alone. */
+export function mediaAttachmentKind(path: string): MediaAttachmentKind | null {
+  return clipKind(extensionOf(path))
+}
+
+export interface BufferedClip {
+  kind: MediaAttachmentKind
+  extension: string
+  filename: string
+}
+
+/** Only a buffered file can gain a supported extension from its MIME type. */
+export function bufferedClip(file: File): BufferedClip | null {
+  const ext = extensionOf(file.name)
+  const kind = clipKind(ext)
+  if (kind) {
+    return { kind, extension: `.${ext}`, filename: file.name }
+  }
+
+  const inferred = CLIP_MIME_EXTENSIONS.get(normalize(file.type.split(';', 1)[0]))
+  const inferredKind = inferred && clipKind(inferred)
+  if (!inferredKind) {
     return null
   }
 
-  if (filePath) {
-    return mediaAttachmentKind(filePath)
-  }
-
-  const byName = mediaAttachmentKind(file.name)
-
-  if (byName) {
-    return byName
-  }
-
-  const baseMime = file.type.split(';')[0]!.trim().toLowerCase()
-  const extByMime = CLIP_MIME_EXTENSIONS.get(baseMime)
-
-  if (!extByMime) {
-    return null
-  }
-
-  return AUDIO_EXTENSIONS.includes(extByMime) ? 'audio' : 'video'
+  return { kind: inferredKind, extension: `.${inferred}`, filename: `${file.name || 'clip'}.${inferred}` }
 }
 
 export function isMediaAttachmentKind(kind: string): kind is MediaAttachmentKind {

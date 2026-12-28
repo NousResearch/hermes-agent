@@ -2,7 +2,7 @@ import type { HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { browserApi, type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
-import { bufferedClip, droppedMediaKind } from '@/lib/media-attachments'
+import { bufferedClip, checkMediaBufferSize } from '@/lib/media-attachments'
 import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
@@ -128,10 +128,11 @@ type OnStaged = (path: string, name: string, staged?: HermesStagedUpload, mediaM
 async function stageBrowserMedia(
   bootstrap: BrowserBootstrap,
   file: File,
+  filename: string,
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
-  const { filename } = bufferedClip(file)
+  checkMediaBufferSize(file, 'clip')
 
   const { response, text } = await browserFetch(bootstrap, {
     body: JSON.stringify({ data_url: await blobToDataUrl(file), filename }),
@@ -159,8 +160,9 @@ async function stageBrowserFile(
   profile: null | string,
   onStaged: OnStaged
 ): Promise<string> {
-  if (droppedMediaKind(file, '')) {
-    return stageBrowserMedia(bootstrap, file, profile, onStaged)
+  const clip = bufferedClip(file)
+  if (clip) {
+    return stageBrowserMedia(bootstrap, file, clip.filename, profile, onStaged)
   }
 
   // The server refuses a larger file anyway, with a 413 that doesn't name the limit: say it here.

@@ -10,9 +10,9 @@ import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
 import {
+  type BufferedClip,
   bufferedClip,
   checkMediaBufferSize,
-  droppedMediaKind,
   isGatewayStagedKind,
   type MediaAttachmentKind,
   mediaAttachmentKind,
@@ -38,6 +38,7 @@ import type { ImageDetachResponse } from '../../types'
 
 import { type DropFailure, dropWarning } from './drop-warning'
 
+const MEDIA_MIME = /^(audio|video)\//i
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
 // Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
 // hermes_cli/web_routers/chat_image_decode.py). Promoting SVG/ICO/TIFF from a mixed file picker would
@@ -136,12 +137,8 @@ export interface DroppedFile {
   url?: string
 }
 
-/** Resolve a native drop to a host-visible path, staging browser File bytes
- * when the shell cannot expose a native filesystem path. Shared by both the
- * main composer and message-edit composer so neither silently drops files.
- * Empty when there is nothing to stage; a rejected stage keeps the server's
- * or a proxy's reason (an nginx 413) for the caller to report. */
-export async function stageDroppedFilePath(candidate: DroppedFile): Promise<string> {
+/** Only the main composer supplies clip metadata. Edits insert file references. */
+export async function stageDroppedFilePath(candidate: DroppedFile, clip: BufferedClip | null = null): Promise<string> {
   if (candidate.path) {
     return candidate.path
   }
@@ -161,43 +158,13 @@ export async function stageDroppedFilePath(candidate: DroppedFile): Promise<stri
     return desktop.stageFileForAttach(file)
   }
 
-  const extension = midiFileExtension(file)
+  const extension = clip?.extension ?? midiFileExtension(file)
   if (!extension) {
     return ''
   }
 
-  checkMediaBufferSize(file, 'file')
+  checkMediaBufferSize(file, clip ? 'clip' : 'file')
   return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), extension, file.name)
-}
-
-/** Stage a drop for the main composer's chips. A rejected stage keeps its
- * reason in the failure the drop warning shows, not a bare "Could not attach". */
-async function stageDropForChip(candidate: DroppedFile & { file: File }, clip: MediaAttachmentKind | null): Promise<{
-  failure: DropFailure
-  label?: string
-  path: string
-}> {
-  const { file } = candidate
-  const name = file.name || 'file'
-
-  try {
-    // Electron's composer buffer writer saves raw bytes. Use it only for clips with no
-    // native path; Webapp must stage on its profile's authenticated media endpoint.
-    const desktop = window.hermesDesktop
-
-    if (clip && !candidate.path && desktop && !desktop.stageFileForAttach) {
-      const { extension, filename } = bufferedClip(file)
-      const path = await desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), extension, file.name)
-
-      return { failure: { name }, label: filename, path }
-    }
-
-    return { failure: { name }, path: await stageDroppedFilePath(candidate) }
-  } catch (error) {
-    const reason = readableError(error, '').message
-
-    return { failure: reason ? { name, reason } : { name }, path: '' }
-  }
 }
 
 /** MIME emitted by in-app drag sources (project tree, gutter line numbers).
@@ -266,7 +233,7 @@ export function extractDroppedFiles(transfer: DataTransfer): DroppedFile[] {
 
 /** Clipboard media includes files such as MIDI that cannot be staged as clips. */
 function isMediaFile(file: File): boolean {
-  return /^(audio|video)\//i.test(file.type) || Boolean(mediaAttachmentKind(file.name) || midiFileExtension(file))
+  return MEDIA_MIME.test(file.type) || Boolean(mediaAttachmentKind(file.name) || midiFileExtension(file))
 }
 
 function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPaths: Set<string>, urls: string[]) {
@@ -381,7 +348,7 @@ function appendNativeFiles(transfer: DataTransfer, result: DroppedFile[], seenPa
  * Null leaves text and image-only pastes to the screenshot/caption path. An empty list
  * means the clipboard advertised a file but didn't give us anything we could attach. */
 export function clipboardFileDrops(clipboard: DataTransfer): DroppedFile[] | null {
-  const advertised = clipboard.files?.length || clipboard.types?.some(type => type === 'Files' || /^(audio|video)\//i.test(type)) ||
+  const advertised = clipboard.files?.length || clipboard.types?.some(type => type === 'Files' || MEDIA_MIME.test(type)) ||
     Array.from(clipboard.items ?? []).some(item => item.kind === 'file')
 
   if (!advertised) {
@@ -452,37 +419,16 @@ export interface OsDropStagingContext {
   terminalBackend?: null | string
 }
 
-function osDropNeedsStaging(candidate: DroppedFile, staging?: OsDropStagingContext): boolean {
-  if (!staging) {
+function osDropNeedsStaging(file: File, path: string, staging?: OsDropStagingContext): boolean {
+  if (!staging || !path || staging.remote) {
     return true
   }
 
-  // No path -> no inline ref is possible; keep it on the upload pipeline so
-  // the failure surfaces ("Could not attach") instead of the drop vanishing.
-  if (!candidate.path) {
-    return true
-  }
-
-  // Images keep the attach pipeline everywhere: vision needs the bytes queued
-  // gateway-side even when the path itself resolves.
-  const file = candidate.file
-
-  if (file && (file.type.startsWith('image/') || isImagePath(file.name))) {
-    return true
-  }
-
-  if (isImagePath(candidate.path)) {
-    return true
-  }
-
-  // Audio/video clips likewise: they become clip chips queued via media.attach,
-  // never an inline `@file:` ref.
-  if (file ? droppedMediaKind(file, candidate.path) : mediaAttachmentKind(candidate.path)) {
-    return true
-  }
-
+  // Images and clips need gateway attachments even when the agent can read the local path.
   return (
-    Boolean(staging.remote) || attachmentPathNeedsUpload(candidate.path, staging.backendCwd, staging.terminalBackend)
+    isDroppedImage(file, path) ||
+    mediaAttachmentKind(path) !== null ||
+    attachmentPathNeedsUpload(path, staging.backendCwd, staging.terminalBackend)
   )
 }
 
@@ -497,7 +443,7 @@ export function partitionDroppedFiles(
   const inAppRefs: DroppedFile[] = []
 
   for (const candidate of candidates) {
-    if (candidate.file && osDropNeedsStaging(candidate, staging)) {
+    if (candidate.file && osDropNeedsStaging(candidate.file, candidate.path, staging)) {
       osDrops.push(candidate)
     } else {
       inAppRefs.push(candidate)
@@ -1002,10 +948,7 @@ export function useComposerActions({
     async (candidate: DroppedFile & { file: File }, isCurrent: () => boolean): Promise<DropFailure | null> => {
       const { file, isDirectory, path: knownPath } = candidate
 
-      const fallbackPath =
-        !knownPath && window.hermesDesktop?.getPathForFile ? window.hermesDesktop.getPathForFile(file) : ''
-
-      const filePath = knownPath || fallbackPath || ''
+      const filePath = knownPath || window.hermesDesktop?.getPathForFile?.(file) || ''
 
       if (isDroppedImage(file, filePath, isDirectory)) {
         // Persist the File bytes into Desktop's durable composer-image cache
@@ -1022,17 +965,26 @@ export function useComposerActions({
         return saved ? null : { name: file.name || 'image' }
       }
 
-      // The resolved native path wins; with none, the File bytes are staged.
-      const clip = droppedMediaKind(file, filePath, isDirectory)
-      const staged = await stageDropForChip({ ...candidate, path: filePath }, clip)
+      const buffered = filePath || isDirectory ? null : bufferedClip(file)
+      const name = file.name || 'file'
+      let path: string
 
-      if (!staged.path || !isCurrent()) {
-        return staged.failure
+      try {
+        path = await stageDroppedFilePath({ ...candidate, path: filePath }, buffered)
+      } catch (error) {
+        const reason = readableError(error, '').message
+
+        return reason ? { name, reason } : { name }
       }
 
-      const attached = clip ? attachMediaPath(staged.path, clip, staged.label) : attachContextFilePath(staged.path)
+      if (!path || !isCurrent()) {
+        return { name }
+      }
 
-      return attached ? null : staged.failure
+      const kind = filePath && !isDirectory ? mediaAttachmentKind(filePath) : buffered?.kind
+      const attached = kind ? attachMediaPath(path, kind, buffered?.filename) : attachContextFilePath(path)
+
+      return attached ? null : { name }
     },
     [attachContextFilePath, attachImageBlob, attachImagePath, attachMediaPath]
   )

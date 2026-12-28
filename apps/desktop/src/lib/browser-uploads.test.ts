@@ -149,6 +149,17 @@ describe('browser upload routing', () => {
     expect(uploads.map(url => url.pathname)).toEqual(['/api/relay/mini/api/chat/media-upload'])
   })
 
+  it.each([
+    ['score.mid', 'audio/midi'],
+    ['mix.m3u', 'audio/x-mpegurl']
+  ])('uploads %s as a file with its original name', async (name, type) => {
+    const { desktop, uploads } = await onMini()
+    const path = await desktop.stageFileForAttach!(new File(['data'], name, { type }))
+
+    expect(uploads.map(url => url.pathname)).toEqual(['/api/relay/mini/api/chat/file-upload'])
+    expect(desktop.getStagedFileDisplayName?.(path)).toBe(name)
+  })
+
   it('stages files on the gateway and profile that opened the picker', async () => {
     const { desktop, local, uploads } = await onMini()
     vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {

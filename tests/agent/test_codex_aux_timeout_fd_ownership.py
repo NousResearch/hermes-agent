@@ -53,11 +53,20 @@ def _adapter_with_recording_client(stream):
                 _pool=SimpleNamespace(_connections=[_Conn()])
             )
 
+    class _Stream:
+        response = SimpleNamespace(extensions={"network_stream": _Conn()})
+
+        def __iter__(self):
+            return iter(stream)
+
+        def close(self):
+            sock.close()
+
     class _LeafClient:
         def __init__(self):
             self._client = _Client()
             self.base_url = "https://chatgpt.com/backend-api/codex"
-            self.responses = SimpleNamespace(create=lambda **kw: stream)
+            self.responses = SimpleNamespace(create=lambda **kw: stream if hasattr(stream, "response") else _Stream())
 
         def close(self):
             events.append(("client.close", threading.get_ident()))
@@ -74,7 +83,8 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
         interrupted = threading.Event()
         def _stalled():
             assert interrupted.wait(10), "watchdog did not interrupt the stalled transport"
-            yield SimpleNamespace(type="response.in_progress")
+            # A late delta buffered before shutdown cannot revive the expired attempt.
+            yield SimpleNamespace(type="response.output_text.delta", delta="late")
 
         adapter, events = _adapter_with_recording_client(_stalled())
         socket = adapter._client._client._transport._pool._connections[0].get_extra_info("socket")
@@ -93,17 +103,14 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
 
         with (
             patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
-            patch("agent.auxiliary_client._evict_cached_client_instance"),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
-            pytest.raises(TimeoutError),
+            pytest.raises(TimeoutError, match="no-progress timeout"),
         ):
             adapter.create(
                 messages=[{"role": "user", "content": "summarize"}],
                 timeout=300,
             )
 
-        # Give the daemon Timer thread a beat to finish its callback.
-        time.sleep(0.2)
         actions = [a for a, _ in events]
         # Stranger thread (Timer) only shut the sockets down.
         shutdown_tids = {tid for a, tid in events if a == "shutdown"}
@@ -116,7 +123,8 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
         ]
         assert not stranger_closes, f"stranger-thread FD release: {stranger_closes}"
         # The owning thread released the FDs on unwind.
-        assert ("client.close", owner_tid) in events, events
+        assert ("sock.close", owner_tid) in events, events
+        assert not any(a == "client.close" for a, _ in events)
 
     def test_timer_thread_never_closes_a_real_sdk_stream(self):
         """An SDK stream's ``close()`` on an unfinished response ends in ``sock.close()``.
@@ -168,7 +176,6 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
 
         with (
             patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
-            patch("agent.auxiliary_client._evict_cached_client_instance"),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
             pytest.raises(TimeoutError),
         ):
@@ -181,7 +188,7 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
         assert stranger and all(a == "stream.sock.shutdown" for a, _ in stranger), f"stranger-thread FD release: {stranger}"
         # The owner released the stream (and with it the socket) on unwind.
         assert ("stream.close", owner_tid) in events, events
-        assert ("client.close", owner_tid) in client_events, client_events
+        assert not client_events, "the shared client and unrelated pool socket must stay untouched"
 
     def test_owner_thread_deadline_hit_closes_directly(self):
         """When the OWNING thread detects the deadline in _check_cancelled,
@@ -215,7 +222,6 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
 
         with (
             patch("agent.auxiliary_client._AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS", 0.3),
-            patch("agent.auxiliary_client._evict_cached_client_instance"),
             patch("agent.auxiliary_client.threading.Timer", _NeverTimer),
             patch("agent.codex_runtime._consume_codex_event_stream", _consume),
             pytest.raises(TimeoutError),
@@ -227,4 +233,5 @@ class TestCodexAuxiliaryTimeoutFdOwnership:
 
         stranger = [(a, t) for a, t in events if t != owner_tid]
         assert not stranger, f"non-owner activity: {stranger}"
-        assert ("client.close", owner_tid) in events, events
+        assert ("sock.close", owner_tid) in events, events
+        assert not any(a == "client.close" for a, _ in events)

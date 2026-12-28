@@ -1058,13 +1058,28 @@ def _scoped_key_env(name: str) -> str:
         return (os.getenv(name) or "").strip()
 
 
-def _attempt_stream_socket(stream: Any) -> Any:
-    """The raw socket under an SDK event stream (``stream.response`` is the ``httpx.Response``;
-    httpcore publishes its connection as the ``network_stream`` extension), or None."""
-    from agent.agent_runtime_helpers import _socket_from_stream
-    extensions = getattr(getattr(stream, "response", None), "extensions", None)
-    network_stream = extensions.get("network_stream") if isinstance(extensions, dict) else None
-    return _socket_from_stream(network_stream) if network_stream is not None else None
+_codex_attempt: contextvars.ContextVar[Optional["_CodexStreamGuard"]] = contextvars.ContextVar("_codex_attempt", default=None)
+
+
+def _trace_codex_attempt(request: Any) -> None:
+    """HTTPX request hook. Only the SDK call on this context owns the trace."""
+    guard = _codex_attempt.get()
+    if guard is not None and threading.get_ident() == guard._owner_tid:
+        request.extensions.setdefault("trace", guard.trace)
+
+
+def _request_socket(client: Any, extensions: dict) -> Any:
+    """Before response headers there is no stream yet. Match this one httpcore request,
+    including through proxy wrappers, by its local extensions (never sent on the wire)."""
+    from agent.agent_runtime_helpers import _connection_candidates, _iter_httpx_pool_objects, _socket_from_candidate
+    for pool in _iter_httpx_pool_objects(client):
+        for pending in list(getattr(pool, "_requests", None) or ()):
+            if getattr(getattr(pending, "request", None), "extensions", None) is not extensions:
+                continue
+            for conn in _connection_candidates(getattr(pending, "connection", None)):
+                if (sock := _socket_from_candidate(conn)) is not None:
+                    return sock
+    return None
 
 
 def _close_quietly(target: Any, failure_note: Optional[str]) -> None:
@@ -1130,9 +1145,6 @@ class _CodexStreamGuard:
         self._progress_deadline = self._start + self.no_progress_timeout
         self.saw_content = threading.Event()
         self.timed_out = threading.Event()
-        # Set only when the timeout WON (not when the owner hard-cancelled first): tells the
-        # owner's ``finally`` the shared client's FDs still need a real close.
-        self.timeout_release_pending = threading.Event()
         self.stream_finished = threading.Event()
         self._timer = None
         # The owner may return on hard cancel while this attempt is still blocked in the SDK
@@ -1141,8 +1153,20 @@ class _CodexStreamGuard:
         self._protected_cancel_check = _capture_aux_cancel_check() if _aux_interrupt_protected() else None
         self._attempt_stream_lock = threading.Lock()
         self._attempt_stream: Any = None
-        # The request-driving thread owns the transport FDs — see _close_client_on_timeout.
         self._owner_tid = threading.get_ident()
+        self._http11_extensions: Optional[dict] = None
+
+    def trace(self, event: str, info: dict) -> None:
+        # httpcore owns the connection exclusively from sending HTTP/1.1 headers until
+        # response_closed. Fence the handoff back to the pool against a late Timer.
+        if event == "http11.send_request_headers.started":
+            with self._attempt_stream_lock:
+                if self.timed_out.is_set():
+                    raise TimeoutError(self.timeout_message())
+                self._http11_extensions = info["request"].extensions
+        elif event in ("http11.response_closed.started", "http2.send_request_headers.started"):
+            with self._attempt_stream_lock:
+                self._http11_extensions = None
 
     def effective_deadline(self) -> float:
         with self._deadline_lock:
@@ -1159,24 +1183,29 @@ class _CodexStreamGuard:
 
     def release_stream(self, stream: Any) -> None:
         """Owner-side: close the attempt stream silently and forget it."""
-        _close_quietly(stream, None)
         with self._attempt_stream_lock:
             self._attempt_stream = None
+        _close_quietly(stream, None)
 
     def close_attempt_stream(self, failure_note: str) -> None:
-        """Wake only this attempt's stream, never the shared client. The owner thread closes it;
-        any other thread only ``shutdown()``s its socket, since ``Stream.close()`` would release the FD
-        under the owner's ``SSL_read`` (#70773, #130115). Socketless streams are closed as before."""
+        """A stranger thread may shutdown(), never release the owner's TLS FD (#70773, #130115)."""
+        from agent.agent_runtime_helpers import _shutdown_socket, _socket_from_response
         with self._attempt_stream_lock:
             stream = self._attempt_stream
-        if stream is None:
-            return
-        if threading.get_ident() != self._owner_tid:
-            sock = _attempt_stream_socket(stream)
-            if sock is not None:
-                from agent.agent_runtime_helpers import _shutdown_socket
-                _shutdown_socket(sock)
-                return
+            if threading.get_ident() != self._owner_tid:
+                response = getattr(stream, "response", None)
+                if response is not None:
+                    # Multiplexed sockets and responses already released to the pool
+                    # are never ours to shut down.
+                    if getattr(response, "is_closed", False) or getattr(response, "http_version", None) == "HTTP/2":
+                        return
+                    if (sock := _socket_from_response(response)) is not None:
+                        _shutdown_socket(sock)
+                    return
+                if self._http11_extensions is not None:
+                    if (sock := _request_socket(self._client._client, self._http11_extensions)) is not None:
+                        _shutdown_socket(sock)
+                    return
         _close_quietly(stream, failure_note)
 
     def record_progress(self) -> None:
@@ -1196,60 +1225,20 @@ class _CodexStreamGuard:
             f"Codex auxiliary Responses {CODEX_STREAM_STALL_MARKER}: no new output "
             f"for {float(self.no_progress_timeout):.1f}s ({elapsed:.1f}s elapsed)")
 
-    def _close_client_on_timeout(self) -> None:
-        begin_timeout_cleanup = getattr(self._protected_cancel_check, "begin_timeout_cleanup", None)
-        if callable(begin_timeout_cleanup):
-            timeout_won = bool(begin_timeout_cleanup())
-        else:
-            timeout_won = not self.cancel_requested()
-        # Publish transport timeout only after the attempt-local decision is fixed, so owner
-        # polling cannot observe completion in between.
+    def _timeout(self) -> None:
+        # Freeze the explicit-cancel vs timeout outcome before publishing the timeout.
+        # Both outcomes leave the cached client usable by siblings and retries.
+        begin = getattr(self._protected_cancel_check, "begin_timeout_cleanup", None)
+        if callable(begin):
+            begin()
         self.timed_out.set()
-        if not timeout_won:
-            # Owner already hard-cancelled. The OpenAI client is process-shared, so never
-            # close/evict it here; wake only this attempt's stream if responses.create()
-            # returned one, else rely on the bounded SDK timeout.
-            self.close_attempt_stream("cancelled attempt stream close during timeout failed")
-            return
-        # FD-ownership contract: only the thread driving the request may ``close()`` this
-        # client's FDs. From a stranger thread (the watchdog Timer) only ``shutdown()`` is
-        # FD-safe — ``close()`` releases the raw TLS fd while the owner's OpenSSL BIO still
-        # caches it, the kernel recycles it (e.g. into a SQLite handle), and the owner's TLS
-        # flush corrupts that file. The owner does the real close in its ``finally``.
-        # This callback has two callers — ``_check_cancelled`` on the owning thread, and the daemon watchdog
-        # ``threading.Timer``, which is a stranger thread. The owning thread performs the real close in the
-        # ``finally`` below, which is where the FD release belongs. See #70773.
-        self.timeout_release_pending.set()
-        if threading.get_ident() == self._owner_tid:
-            _close_quietly(self._client, "client close during timeout failed")
-        else:
-            try:
-                from agent.agent_runtime_helpers import force_close_tcp_sockets
-                shutdown_count = force_close_tcp_sockets(self._client)
-                logger.info(
-                    "Codex auxiliary client aborted (timeout, tcp_force_closed=%d, "
-                    "deferred_close=stranger_thread)", shutdown_count)
-            except Exception:
-                logger.debug("Codex auxiliary: client abort during timeout failed", exc_info=True)
-            # Socket shutdown only wakes a reader on a REAL transport; the owner may be blocked
-            # inside the SDK's event stream (or a socketless test double). Wake the
-            # attempt-owned stream too — from this thread that is a shutdown of its socket,
-            # never a close (see close_attempt_stream).
-            self.close_attempt_stream("attempt stream close during stranger-thread timeout failed")
-        # The aux client cache wraps this same client; drop the entry so the next aux call
-        # doesn't reuse the dead transport and fail fast.
-        try:
-            # After we close the httpx transport above, the cache must drop that entry — otherwise the next
-            # auxiliary call (compression retry, memory flush, etc.) reuses the dead client and fails fast
-            # with a connection error. See issue #23432.
-            _evict_cached_client_instance(self._client)
-        except Exception:
-            logger.debug("Codex auxiliary: cache eviction on timeout failed", exc_info=True)
+        if threading.get_ident() != self._owner_tid:
+            self.close_attempt_stream("attempt stream wakeup during timeout failed")
 
     def check_cancelled(self) -> None:
         if self.total_timeout is not None and time.monotonic() >= self.effective_deadline():
             if not self.timed_out.is_set():
-                self._close_client_on_timeout()
+                self._timeout()
             raise TimeoutError(self.timeout_message())
         try:
             from tools.context import is_interrupted
@@ -1275,7 +1264,7 @@ class _CodexStreamGuard:
             if not (self.timed_out.is_set() or self.stream_finished.is_set()):
                 self._arm_timer(remaining)
             return
-        self._close_client_on_timeout()
+        self._timeout()
 
     def _arm_timer(self, delay: float) -> None:
         self._timer = t = threading.Timer(delay, self._watchdog_fire)
@@ -1289,6 +1278,8 @@ class _CodexStreamGuard:
         self.check_cancelled()
 
     def on_event(self, _event: Any) -> None:
+        if self.timed_out.is_set():  # buffered content must not re-arm an expired attempt
+            raise TimeoutError(self.timeout_message())
         # TTFP telemetry records every frame, but forward progress (compression commit fence,
         # no-progress window) counts only substantive payloads — keepalives must not re-arm,
         # so a zombie stream dies at the same window as a dead connection.
@@ -1303,14 +1294,10 @@ class _CodexStreamGuard:
         self.check_cancelled()
 
     def finish(self) -> None:
-        """Owner ``finally``: stop the watchdog and release FDs a stranger-thread timeout only shut down."""
+        """Owner cleanup. The attempt stream is released by its own finally."""
         self.stream_finished.set()
         if self._timer is not None:
             self._timer.cancel()
-        # Gated on timeout_release_pending, NOT timed_out: after a hard-cancel the shared
-        # client must stay usable for other sessions.
-        if self.timeout_release_pending.is_set():
-            _close_quietly(self._client, "owner-thread close after timeout failed")
 
 
 def _responses_fields_from_extra_body(extra_body: Any, model: str, host: str, route: Any, is_xai: bool) -> dict[str, Any]:
@@ -1347,6 +1334,12 @@ class _CodexCompletionsAdapter:
     def __init__(self, real_client: OpenAI, model: str):
         self._client = real_client
         self._model = model
+        if isinstance(real_client, _AuxProbeClientStub):
+            return  # Availability checks have no HTTP transport to instrument.
+        http_client = getattr(real_client, "_client", None)
+        hooks = getattr(http_client, "event_hooks", None)
+        if http_client is not None and isinstance(hooks, dict) and _trace_codex_attempt not in hooks.get("request", ()):
+            http_client.event_hooks = {**hooks, "request": [*hooks.get("request", ()), _trace_codex_attempt]}
 
     def _build_responses_kwargs(self, kwargs: dict[str, Any]) -> tuple[dict[str, Any], str, Any]:
         """chat.completions kwargs → Responses API kwargs, ``(resp_kwargs, model, timeout)``; mirrors codex.py::build_kwargs."""
@@ -1492,13 +1485,15 @@ class _CodexCompletionsAdapter:
             from agent.sdk_transform_bypass import bypass_sdk_request_transform
             # Keep bulk wire payload out of the SDK's GIL-holding request transform.
             stream_kwargs = bypass_sdk_request_transform({**resp_kwargs, "stream": True})
-            event_stream = self._client.responses.create(**stream_kwargs)
-            guard.adopt_stream(event_stream)
-            # The timer may fire while responses.create() is blocked; if the cancelled attempt
-            # had no stream to close then, close it now that it is attempt-owned — never the shared client.
-            if guard.timed_out.is_set() and guard.cancel_requested():
-                guard.close_attempt_stream("late cancelled attempt stream close failed")
+            token = _codex_attempt.set(guard)
             try:
+                event_stream = self._client.responses.create(**stream_kwargs)
+            finally:
+                _codex_attempt.reset(token)
+            guard.adopt_stream(event_stream)
+            try:
+                if guard.timed_out.is_set():
+                    raise TimeoutError(guard.timeout_message())
                 # Some Codex-compatible hosts accept ``stream=True`` but return a completed
                 # Responses object (not iterable) — don't hand it to the consumer.
                 if hasattr(event_stream, "output"):
@@ -1568,11 +1563,7 @@ class _AsyncAuxiliaryClientBase:
         self.api_key = sync_wrapper.api_key
         self.base_url = sync_wrapper.base_url
         if hasattr(sync_wrapper, "_real_client"):
-            # Mirror the sync wrapper's _real_client so cache eviction by leaf OpenAI client (e.g.
-            # _close_client_on_timeout in #23482) drops this async entry too. Without this, sync and async
-            # cache entries diverge on poisoning: the sync entry is evicted but the async entry keeps
-            # reusing the closed transport, failing every subsequent async aux call with 'Connection error'
-            # until the gateway restarts.
+            # Eviction by leaf client (#23482) must drop the async entry too.
             self._real_client = sync_wrapper._real_client
 
 

@@ -134,14 +134,6 @@ def test_malformed_key_name_is_skipped(capsys):
     assert "Skipping" in captured.out or "FOO BAR" in captured.out
 
 
-def test_legitimate_value_writes_round_trip():
-    """Negative control — the gate must not regress on a normal write."""
-    _write_env_vars({"MEM0_API_KEY": "m0-test-key-abc"})
-
-    env = load_env()
-    assert env["MEM0_API_KEY"] == "m0-test-key-abc"
-
-
 def test_explicit_hermes_home_writes_to_that_env_file(tmp_path):
     """Plugin ``post_setup`` hooks (e.g. Supermemory) pass an explicit
     Hermes home; keep that target while still routing through

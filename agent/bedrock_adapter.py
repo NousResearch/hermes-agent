@@ -10,6 +10,7 @@ import base64
 import importlib
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -190,14 +191,18 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
     return client
 
 
-def _get_bedrock_runtime_client(region: str, model: Optional[str] = None):
+def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
-    fallback to another Bedrock model gets that model's budget, not the one the session started with."""
-    from hermes_cli.timeouts import get_provider_request_timeout
-    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region,
-                          read_timeout=get_provider_request_timeout("bedrock", model))
+    fallback to another Bedrock model gets that model's budget, not the one the session started with.
+    A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner."""
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    read = get_provider_request_timeout("bedrock", model)
+    if read is not None and stream_stale is not None and math.isfinite(stream_stale):
+        # Whole 5-minute steps: a run budget moves the deadline on every call, and each timeout is a cached client.
+        read = get_stream_read_timeout("bedrock", model, read, stale=math.ceil(stream_stale / 300) * 300.0, local=False)
+    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read)
 
 
 def _get_bedrock_control_client(region: str):
@@ -824,14 +829,17 @@ def _safe_text(text) -> str:
 def _image_block_from_data_url(url: str) -> dict:
     """``data:<mime>;base64,...`` → Converse image block with RAW bytes (boto3 base64-encodes on the
     wire; passing the string through double-encodes and Bedrock rejects it)."""
-    header, _, data = url.partition(",")
+    from agent.image_routing import data_url_labelled_by_bytes
+    header, _, data = data_url_labelled_by_bytes(url).partition(",")
     media_type = (header[5:].split(";")[0] if header.startswith("data:") else "") or "image/jpeg"
     try:
         # Ref: #33317.
         raw_bytes = base64.b64decode(data)
     except Exception:
         raw_bytes = data.encode("utf-8")
-    return {"image": {"format": media_type.split("/")[-1] if "/" in media_type else "jpeg", "source": {"bytes": raw_bytes}}}
+    fmt = media_type.split("/")[-1] if "/" in media_type else "jpeg"
+    # Converse's ImageFormat enum is png | jpeg | gif | webp: the common ``image/jpg`` alias is rejected.
+    return {"image": {"format": "jpeg" if fmt == "jpg" else fmt, "source": {"bytes": raw_bytes}}}
 
 
 def _convert_content_to_converse(content) -> list[dict]:

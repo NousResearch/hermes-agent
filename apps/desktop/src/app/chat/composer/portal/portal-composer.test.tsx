@@ -4,7 +4,7 @@ import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { I18nProvider } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { $composerAttachments } from '@/store/composer'
@@ -17,8 +17,6 @@ import { useComposerActions } from '../../hooks/use-composer-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
 import { PortalComposerBelowCard } from './portal-composer-below-card'
 import { PortalComposerHost } from './portal-composer-host'
-import { PortalDictationStrip } from './portal-dictation-strip'
-import { PortalPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip } from './portal-voice-strip'
 
@@ -57,14 +55,6 @@ afterEach(() => {
 })
 
 describe('simplified composer (HADESK-378)', () => {
-  it('renders the placeholder as an aria-hidden visual overlay', () => {
-    const view = wrap(<PortalPlaceholder animated leaving={null} phrase="Ask Hermes anything" />)
-    const overlay = view.container.querySelector('[data-slot="portal-composer-placeholder"]')
-
-    expect(overlay?.getAttribute('aria-hidden')).toBe('true')
-    expect(overlay?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Ask Hermes anything')
-  })
-
   it('offers only files/photos + link and the paste hint in Simple', async () => {
     wrap(
       <PortalAttachMenu
@@ -140,32 +130,6 @@ describe('simplified composer (HADESK-378)', () => {
       expect.objectContaining({ kind: 'image', label: 'photo.png', path: '/client/photo.png' }),
       expect.objectContaining({ kind: 'file', label: 'readme.md', refText: '@file:readme.md' })
     ])
-  })
-
-  it('one-click dictation strip cancels on × and Escape and exposes stop / stop-and-send', async () => {
-    const cancel = vi.fn()
-    const stop = vi.fn()
-    const send = vi.fn()
-
-    wrap(
-      <PortalDictationStrip
-        activity={{ elapsedSeconds: 7, levelStore: atom(0.4), status: 'recording' }}
-        cancel={cancel}
-        onStop={stop}
-        onStopAndSend={send}
-      />
-    )
-
-    expect(screen.getByText('0:07')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Stop dictation' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Stop and send' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel dictation' }))
-    expect(stop).toHaveBeenCalledTimes(1)
-    expect(send).toHaveBeenCalledTimes(1)
-    expect(cancel).toHaveBeenCalledTimes(1)
-
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(cancel).toHaveBeenCalledTimes(2)
   })
 
   it('the split ▾ opens voice options as menuitemcheckboxes without any engine picker', async () => {
@@ -250,30 +214,21 @@ describe('simplified composer (HADESK-378)', () => {
     expect(wake.textContent).toContain("Wake word is on for now but couldn't be saved: read-only file system")
   })
 
-  it('mounts the voice glow outside the card during Talk and nothing below it', () => {
+  it('mounts the voice glow during Talk and nothing else below the card', () => {
     const view = wrap(
-      <div data-slot="composer-shell">
-        <div data-slot="composer-surface" />
-        <PortalComposerBelowCard
-          conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
-          conversationActive
-          disabled={false}
-          guidedChat={false}
-          portal
-        />
-      </div>
+      <PortalComposerBelowCard
+        conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
+        conversationActive
+        disabled={false}
+        guidedChat={false}
+        portal
+      />
     )
 
-    const card = view.container.querySelector<HTMLElement>("[data-slot='composer-surface']")
     const glow = view.container.querySelector<HTMLElement>("[data-slot='portal-voice-glow']")
 
     expect(glow).toBeTruthy()
-    // The glow is a sibling of the card, never clipped by its overflow; nothing
-    // else renders below the card.
-    expect(card!.contains(glow)).toBe(false)
-    expect(glow!.previousElementSibling).toBe(card)
     expect(view.container.querySelector("[data-slot='portal-composer-simple-row']")).toBeNull()
-    expect(view.container.querySelector('.portal-composer-meta')).toBeNull()
   })
 
   it('End stops the voice conversation through its own callback, and Mute reflects the state', () => {
@@ -433,19 +388,56 @@ describe('PortalComposerHost', () => {
   })
 })
 
-describe('Portal tooltips', () => {
-  it('render under the app-wide provider with one trigger per control (no per-composer provider)', async () => {
-    const view = wrap(
-      <RootTooltipProvider>
-        <PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />
-      </RootTooltipProvider>
-    )
+/** The same providers as `wrap`, with the keep-alive pane's visibility as the variable. */
+function inPane(visible: boolean, ui: React.ReactNode) {
+  return (
+    <MemoryRouter>
+      <I18nProvider configClient={null} initialLocale="en">
+        <PaneVisibleContext.Provider value={visible}>{ui}</PaneVisibleContext.Provider>
+      </I18nProvider>
+    </MemoryRouter>
+  )
+}
 
-    const triggers = view.container.querySelectorAll('[data-slot="tooltip-trigger"]')
+describe('composer menus follow their keep-alive pane', () => {
+  it.each([
+    [
+      'attach',
+      (visible: boolean) =>
+        inPane(
+          visible,
+          <PortalAttachMenu
+            advanced={false}
+            disabled={false}
+            onInsertText={() => {}}
+            onOpenUrlDialog={() => {}}
+            onPickFiles={() => {}}
+          />
+        ),
+      'Add files or links',
+      'Files and photos'
+    ],
+    [
+      'voice options',
+      (visible: boolean) =>
+        inPane(visible, <PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />),
+      'Voice options',
+      'Wake word'
+    ]
+  ])('closes the %s menu when the pane hides, and keeps it closed', async (_, menu, triggerName, row) => {
+    const { rerender } = render(menu(true))
+    const trigger = screen.getByRole('button', { name: triggerName })
 
-    expect(triggers).toHaveLength(1)
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(await screen.findByText(row)).toBeTruthy()
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
-    await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))
+    rerender(menu(false))
+    await waitFor(() => expect(screen.queryByText(row)).toBeNull())
+
+    // A press cannot reopen it while the pane is hidden: the controlled Root's
+    // open prop is false, so the trigger's internal open is never rendered.
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(screen.queryByText(row)).toBeNull()
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 })

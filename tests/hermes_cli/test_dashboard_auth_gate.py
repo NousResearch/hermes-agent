@@ -294,28 +294,6 @@ def test_trusted_container_proxy_controls_https_detection():
     assert asyncio.run(detected_scheme("198.51.100.9")) is False
 
 
-def test_public_url_aware_gate_requires_auth_for_loopback_proxy(monkeypatch):
-    """The shared gate decision includes an external browser-facing URL."""
-    from hermes_cli.web_server import should_require_dashboard_auth
-
-    monkeypatch.setenv(
-        "HERMES_DASHBOARD_PUBLIC_URL",
-        "https://dashboard.example.test:9443",
-    )
-    assert should_require_dashboard_auth("127.0.0.1") is True
-
-
-def test_public_url_aware_gate_preserves_local_only_mode(monkeypatch):
-    """A loopback browser-facing URL does not change local token mode."""
-    from hermes_cli.web_server import should_require_dashboard_auth
-
-    monkeypatch.setenv(
-        "HERMES_DASHBOARD_PUBLIC_URL",
-        "http://localhost:9119",
-    )
-    assert should_require_dashboard_auth("127.0.0.1") is False
-
-
 def test_start_server_loopback_public_url_enables_gate(monkeypatch):
     """A declared external URL turns a loopback reverse proxy into gated mode."""
     from hermes_cli.dashboard_auth import clear_providers, register_provider

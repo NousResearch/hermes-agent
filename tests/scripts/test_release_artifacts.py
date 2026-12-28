@@ -631,11 +631,13 @@ def test_candidate_smoke_survives_real_promotion_and_renderer(tmp_path, monkeypa
             assert result.returncode == 0, result.stdout + result.stderr
     assert 'releases/win32/stable/stable.appinstaller' in r2_server.store
     page = r2_server.store['releases/stable/index.html'][0].decode()
-    for output in (page, body_file.read_text(encoding='utf-8-sig')):
-        assert output.count('Passed') == len(SMOKE_RESULTS)
-        assert 'Not run' not in output and 'Build incomplete' not in output
-        assert orphan not in output
-        assert base + f"/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-x64.msix" in output
+    body = body_file.read_text(encoding='utf-8-sig')
+    assert body.count('Passed') == len(SMOKE_RESULTS)
+    assert 'Not run' not in body and 'Build incomplete' not in body
+    assert base + f"/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-x64.msix" in body
+    assert 'was installed, opened and used to send a chat' in page
+    assert base + '/releases/win32/stable/stable.appinstaller' in page
+    assert orphan not in page and orphan not in body
     with https_origin.opener(base + '/releases/stable/index.html', timeout=5) as response:
         assert response.read().decode() == page
 

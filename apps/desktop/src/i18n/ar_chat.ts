@@ -1,3 +1,4 @@
+import { arReviewContext } from './ar_review_context'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -10,6 +11,7 @@ export const arChat = {
     placeholderStarting: 'جار بدء Hermes...',
     placeholderReconnecting: 'جار إعادة الاتصال...',
     placeholderFollowUp: 'اكتب متابعة...',
+    useSuggestion: 'استخدام الاقتراح',
     browseAllSessions: 'تصفح كل الجلسات…',
     newSessionPlaceholders: ['اسأل Hermes عن شيء...', 'اطلب من Hermes تنفيذ مهمة...', 'ابدأ محادثة جديدة...'],
     followUpPlaceholders: ['اكتب متابعة...', 'أضف توجيها...', 'اسأل سؤالا آخر...'],
@@ -173,6 +175,8 @@ export const arChat = {
     urlHintPre: 'سيقرأ Hermes الرابط ضمن السياق.',
     attach: 'إرفاق',
     queued: count => `${count} في الطابور`,
+    queuedAutomatic: count => `${count} تلقائي`,
+    queueAutomaticNote: 'تلقائي، ليس منك',
     attachmentOnly: 'إرفاق فقط',
     emptyTurn: 'اكتب رسالة أو أرفق ملفا.',
     attachments: count => `${count} مرفق`,
@@ -189,6 +193,9 @@ export const arChat = {
     queueDelete: 'حذف من الطابور',
     queueStuckTitle: 'لم تُرسل الرسالة في قائمة الانتظار',
     queueStuckBody: 'ظل دور في قائمة الانتظار يفشل في الإرسال. ما زال في قائمة الانتظار — حاول إرساله مرة أخرى.',
+    queueUnsavedTitle: 'لم تُحفظ الرسالة في قائمة الانتظار',
+    queueUnsavedBody:
+      'تعذّر على Hermes حفظ رسالتك المنتظرة على هذا الجهاز. ستُرسل رغم ذلك، لكن أبقِ Hermes مفتوحًا حتى تُرسل وإلا ستُفقد الرسالة.',
     queueDroppedTitle: 'تم إسقاط عنصر قائمة الانتظار',
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن جلسته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
@@ -266,6 +273,9 @@ export const arChat = {
       goalDoneTurns: turns => `${turns} جولات`,
       goalTurn: turn => `الجولة ${turn}`,
       goalActions: 'إجراءات الهدف',
+      copyGoal: 'نسخ الهدف',
+      editGoal: 'تعديل الهدف',
+      stopGoal: 'إيقاف الهدف',
       viewDetails: 'عرض التفاصيل',
       addCriterion: 'إضافة معيار',
       addCriterionDialogTitle: 'إضافة معيار',
@@ -289,6 +299,7 @@ export const arChat = {
       noCriteria: 'لا توجد معايير',
       goalDetailsTitle: 'تفاصيل الهدف',
       objectiveLabel: 'الهدف',
+      goalChangedReopen: 'تغيّر هذا الهدف منذ أن فتحت هذه النافذة. ألغِ وأعد فتحها لتعديل الهدف الحالي.',
       contractOutcome: 'النتيجة',
       contractVerification: 'التحقق',
       contractConstraints: 'القيود',
@@ -384,6 +395,7 @@ export const arChat = {
       pinnedTo: title => `مثبّت على ${title}`,
       pinnedToOtherChat: 'مثبّت على محادثة أخرى',
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
+      ...arReviewContext,
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',
       commitPlaceholder: shortcut => `رسالة (${shortcut} للإيداع)`,
@@ -459,9 +471,8 @@ export const arChat = {
     promptFailed: 'فشل إرسال الرسالة',
     providerCredentialRequired: 'مطلوب اعتماد المزود',
     emptySlashCommand: 'أمر slash فارغ',
-    slashCommandIgnoredTitle: 'لم يتم إرسال الأمر',
-    slashCommandIgnoredBody: 'لا يمكن دمج أوامر slash مع المرفقات. أزل المرفق أو أرسل الأمر بشكل منفصل.',
-    steerAttachmentsIgnoredBody: 'لا يمكن للتوجيه أن يحمل مرفقات؛ استخدم /queue أو أرسله بعد انتهاء الدور.',
+    slashCommandIgnoredTitle: 'لم تُرسل المرفقات',
+    slashCommandIgnoredBody: 'لم يرسل هذا الأمر مرفقاتك. ما زالت في المسودة.',
     desktopCommands: 'أوامر سطح المكتب',
     skillCommandsAvailable: count => `${count} أمر مهارة متاح`,
     warningLine: message => `تحذير: ${message}`,
@@ -476,8 +487,10 @@ export const arChat = {
     newChatsProfile: name => `المحادثات الجديدة تستخدم ${name}`,
     setProfileFailed: 'فشل ضبط الملف الشخصي',
     sttDisabled: 'تحويل الكلام إلى نص معطل',
+    sttCheckFailed: 'تعذر التحقق مما إذا كان تحويل الكلام إلى نص مفعّلًا لهذا الوكيل. حاول مرة أخرى.',
     stopFailed: 'فشل الإيقاف',
     stopRetry: 'إعادة المحاولة',
+    stopHoldNotStored: 'تم الإيقاف، لكن تعذّر حفظ إيقاف قائمة الانتظار مؤقتًا: إعادة تشغيل Hermes ستُشغّل الرسائل المنتظرة.',
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',
@@ -486,6 +499,10 @@ export const arChat = {
     readOnlyTranscriptBody:
       'لا يوجد بعد خادم متصل يملك هذه المحادثة القديمة، لذا فُتحت كنصّ محفوظ للقراءة فقط. السجل سليم؛ الإرسال معطّل حتى يتبنّاها خادم.',
     readOnlyTranscriptSendBlocked: 'هذه المحادثة مفتوحة كنصّ محفوظ للقراءة فقط — الإرسال معطّل.',
+    machineUnreachable: machine => (machine ? `تعذّر الوصول إلى ${machine}` : 'تعذّر الوصول إلى الجهاز'),
+    chatUpdatesPaused: 'التحديثات والإرسال متوقفان مؤقتًا',
+    chatReconnecting: 'جارٍ إعادة توصيل هذه المحادثة…',
+    sessionReconnectFailed: 'تعذّر إعادة الاتصال بهذه الجلسة',
     resumeStrandedTitle: 'تعذّر تحميل هذه الجلسة',
     resumeStrandedBody: 'فشل الاتصال بهذه الجلسة وتوقفت إعادة المحاولة التلقائية. تأكد من تشغيل البوابة، ثم حاول مجددا.',
     poolSlotTimeoutBody:

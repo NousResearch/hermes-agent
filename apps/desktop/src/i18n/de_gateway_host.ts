@@ -7,6 +7,8 @@ export const deGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes-Host',
   webappHostDesc:
     'Die Webapp läuft immer auf dem Hermes-Host, der sie bereitstellt. Die gespeicherten Verbindungen unten sind die Liste dieses Rechners, geteilt mit der Hermes-Desktop-App; andere Gateways werden über diesen Host erreicht.',
+  useTokenInstead: 'Stattdessen Session-Token verwenden',
+  signInInstead: 'Stattdessen anmelden',
   webappOauthPaste: {
     title: 'Anmeldung abschließen',
     description:
@@ -57,6 +59,9 @@ export const deGatewayHost: GatewayHostTranslations = {
     lanUnencrypted:
       'Die Verbindung ist nicht verschlüsselt: Andere in diesem Netzwerk könnten mitlesen, was du sendest und empfängst.',
     noLan: 'Dieser Computer hat keine Netzwerkadresse, die andere Geräte erreichen können.',
+    lanMovedTitle: 'Adresse geändert',
+    lanMoved: origin =>
+      `Die Anmeldung ist noch für ${origin} registriert, eine Adresse, die dieser Computer nicht mehr hat. Andere Geräte können sich deshalb nicht anmelden. Wähle „Stoppen“ und dann „Starten“, um die neue Adresse zu registrieren.`,
     modePublic: 'Eigene URL',
     modePublicDetail: port =>
       `Eine HTTPS-Adresse, die du bereits betreibst, etwa Tailscale Serve oder ein Tunnel, die an http://127.0.0.1:${port} weiterleitet.`,
@@ -75,6 +80,7 @@ export const deGatewayHost: GatewayHostTranslations = {
       'Zum Ausführen von Befehlen wird Git for Windows benötigt. Installiere es von git-scm.com und starte Hermes neu.',
     computerUseOn: 'Computersteuerung ist verfügbar.',
     computerUseOff: 'Computersteuerung ist auf diesem Computer nicht installiert.',
-    failed: 'Einstellung konnte nicht geändert werden'
+    failed: 'Einstellung konnte nicht geändert werden',
+    notAsked: 'Noch nicht gefragt: Hermes fragt, wenn dieser Agent zum ersten Mal auf diesen Computer zugreift.'
   }
 }

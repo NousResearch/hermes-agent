@@ -18,7 +18,8 @@ from typing import Any, Callable, Optional
 from persistence.sqlite._state.holders import foreign_state_db_holders, read_only_db_uri
 from hermes_cli.sqlite_safe_read import connect_tracked, read_header_bytes_preopen
 
-from .._backend import translated
+from .._backend import _store_error, translated
+from ..authority.state_compat import read_state_compat_facts
 
 from . import _recovery
 from ._base import AdminFile
@@ -265,6 +266,25 @@ def _query_ro_sqlite(path: Path, fn):
         return None, exc
     finally:
         _close_quietly(conn)
+
+
+@contextmanager
+def _file_read_errors():
+    """The contract's errors for a read of any file; unlike ``translated()``, a disk-full error here says nothing about
+    the current root's disk, so its emergency reserve stays."""
+    try:
+        yield
+    except sqlite3.Error as exc:
+        raise _store_error(exc) from exc
+
+
+def _read_only_file(path: Path, timeout_s: float) -> closing[sqlite3.Connection]:
+    """One tracked ``mode=ro`` connection to *path* that waits at most ``timeout_s`` for a lock, closed on exit."""
+    try:
+        uri = read_only_db_uri(path)
+    except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; later versions fail the open instead
+        raise sqlite3.OperationalError(f"unable to open database file: {exc}") from exc
+    return closing(connect_tracked(uri, uri=True, timeout=timeout_s, tracking_path=path, connect_fn=sqlite3.connect))
 
 
 def _probe_verdict(exc: BaseException) -> Optional[bool]:
@@ -752,6 +772,33 @@ class BackupAdmin(AdminFile):
         unreadable file raises the store error."""
         with translated(), closing(sqlite3.connect(read_only_db_uri(path), uri=True)) as conn:  # health: allow HX015 -- quick-snapshot copy, never the live store
             return conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_admissions'").fetchone() is not None
+
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The first ``schema_version`` row of the file at ``path`` on one ``mode=ro`` connection waiting at most
+        ``timeout_s`` for a lock; None for no row or a value that is not an integer, the store error otherwise."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        return row[0] if row and isinstance(row[0], int) else None
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The ``type='table'`` names in the ``sqlite_master`` of the file at ``path`` on one ``mode=ro`` connection
+        waiting at most ``timeout_s`` for a lock; an unreadable file raises the store error."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            return frozenset(row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+
+    @staticmethod
+    def state_compat_facts(path: Path, *, timeout_s: float = 5.0) -> dict[str, Any]:
+        """Read ``declared``, ``schema_version``, ``writer_raw`` and ``runtime_epoch`` from ``path`` on one
+        ``mode=ro`` snapshot transaction waiting at most ``timeout_s`` for a lock; never creates or migrates it."""
+        with _file_read_errors(), _read_only_file(path, timeout_s) as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                return read_state_compat_facts(conn)
+            finally:
+                with suppress(sqlite3.Error):
+                    conn.rollback()
 
     @staticmethod
     def recover_transcripts(

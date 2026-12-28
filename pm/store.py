@@ -455,7 +455,7 @@ class Store:
         Completed archives enter the cache even if a later source pauses.
         The downloader owns partial bytes outside this disposable scratch.
         """
-        from pm.downloader import Download, DownloadPaused
+        from pm.downloader import Download, DownloadPaused, Source
         from pm.artifact_mirror import pinned_source
 
         sources = []
@@ -475,7 +475,11 @@ class Store:
                 if filename in ("", ".", "..") or "\\" in filename or Path(filename).name != filename:
                     raise ValueError(f"artifact url does not end in a file name: {url}")
                 destination = scratch / entry_name / filename
-            sources.append(pinned_source(url, destination, digest))
+            source_url = artifact.get("source_url")
+            if source_url is not None:
+                sources.append(Source(source_url, destination, digest))
+            else:
+                sources.append(pinned_source(url, destination, digest))
 
         # Progress keeps the lockfile URL even when the transport is a mirror (#123132).
         urls = {str(source.dest): artifact["url"] for source, artifact in zip(sources, artifacts)}

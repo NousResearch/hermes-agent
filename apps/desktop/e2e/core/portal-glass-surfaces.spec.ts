@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 // Window Glass in the redesign (HADESK-698, HADESK-669). A Glass window's backing is transparent:
 // the OS material (DWM backdrop, macOS vibrancy) shows wherever the page paints nothing opaque, and
@@ -64,10 +66,7 @@ test.beforeAll(async () => {
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}portal-glass-surfaces-test`
   // LCD text needs whole device pixels: at a fractional scale Chromium draws every glyph grey.
-  browser = await chromium.launch({
-    args: ['--force-device-scale-factor=1'],
-    executablePath: process.env.HERMES_E2E_CHROMIUM || undefined
-  })
+  browser = await launchCoreChromium({ args: ['--force-device-scale-factor=1'] })
 })
 
 test.afterAll(async () => {

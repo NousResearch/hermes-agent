@@ -90,6 +90,7 @@ Vertex requires the `google/` vendor prefix on model IDs. The `hermes model` pic
 |-------|----|
 | Gemini 3.8 Flash | `google/gemini-3.8-flash` |
 | Gemini 4 Neon | `google/gemini-4-neon` |
+| Gemini Helium | `google/gemini-helium` |
 | Gemini 4 Hydrogen | `google/gemini-4-hydrogen` |
 | Gemini 4 Carbon | `google/gemini-4-carbon` |
 | Gemini 4 Argon | `google/gemini-4-argon` |
@@ -119,7 +120,7 @@ The Gemini 3.x preview models and the Gemini 4 models are served through the `gl
 
 ## Reasoning / Thinking
 
-Vertex exposes Gemini's thinking budget through the OpenAI-compatible surface. Hermes maps its reasoning-effort setting onto `extra_body.google.thinking_config` automatically, so `reasoning_effort` works the same way it does on other Gemini surfaces. On Gemini 4 Hydrogen and Neon, the `xhigh`, `max` and `ultra` efforts send the `xhigh` thinking level; Gemini 4 Argon and Carbon stop at `high`. Long decode (output past 64K) is not available on this surface.
+Vertex exposes Gemini's thinking budget through the OpenAI-compatible surface. Hermes maps its reasoning-effort setting onto `extra_body.google.thinking_config` automatically, so `reasoning_effort` works the same way it does on other Gemini surfaces. On Gemini Helium, Gemini 4 Hydrogen, and Gemini 4 Neon, the `xhigh`, `max` and `ultra` efforts send the `xhigh` thinking level; Gemini 4 Argon and Carbon stop at `high`. Gemini Helium also supports `minimal` as its floor (for `none` and `minimal`, with thoughts hidden for `none`); Argon, Carbon, Hydrogen, and Neon stay at `low`. Long decode (output past 64K) is not available on this surface.
 
 ## Diagnostics
 

@@ -24,7 +24,7 @@ import * as fs from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -32,6 +32,7 @@ import {
   type CoreSandbox,
   createCoreSandbox,
   DESKTOP_ROOT,
+  launchCoreChromium,
   recordWebSockets,
   REPO_ROOT,
   sandboxProcesses,
@@ -176,7 +177,7 @@ test('New chat picker syncs local ?profile= and remote #/?connection=...&profile
     const miniToken = fs.readFileSync(path.join(mini.sandbox.hermesHome, 'webapp', 'session-token'), 'utf8').trim()
     expect(miniToken.length).toBeGreaterThan(20)
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 } })
     const page = await context.newPage()
     const hubWs = recordWebSockets(page)
@@ -354,12 +355,23 @@ test('New chat picker syncs local ?profile= and remote #/?connection=...&profile
       })
       .toBe(expectedNotesChatUrl)
 
-    const miniDefaultGroup = page.getByRole('group', { name: 'Hermes · Mini' })
+    const miniDefaultGroup = page
+      .getByRole('group', { name: 'Mini', exact: true })
+      .and(page.locator('[data-slot="agent-group"]'))
     await expect(miniDefaultGroup).toBeVisible({ timeout: 60_000 })
-    await miniDefaultGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
+    await miniDefaultGroup.getByRole('button', { name: 'New chat with this agent: Mini', exact: true }).click()
     await expect(page.getByRole('tab', { name: 'Untitled chat', selected: true })).toBeVisible({ timeout: 30_000 })
     const afterStackUrl = new URL(page.url())
     expect(`${afterStackUrl.search}${afterStackUrl.hash}`).toBe(expectedNotesChatUrl)
+    mini.model.script(U(5), [{ text: [`${A(5)} `, 'stacked ', 'on ', 'Mini'] }])
+    await send(page, `${U(5)} stacked mini default`, 'Enter', hubWs)
+    await expect(page.getByText(`${A(5)} stacked on Mini`).first()).toBeVisible({ timeout: 120_000 })
+    await expect.poll(() => storedSessionForMarker(mini.sandbox, 'default', U(5))).not.toBeNull()
+    expect(storedSessionForMarker(mini.sandbox, 'reviewer', U(5))).toBeNull()
+    expect(storedSessionForMarker(hub.sandbox, 'notes', U(5))).toBeNull()
+    expect(storedSessionForMarker(hub.sandbox, 'default', U(5))).toBeNull()
+    const afterSendUrl = new URL(page.url())
+    expect(`${afterSendUrl.search}${afterSendUrl.hash}`).toBe(expectedNotesChatUrl)
 
     await context.close()
   } finally {

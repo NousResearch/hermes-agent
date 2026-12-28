@@ -175,6 +175,8 @@ hermes gateway install
 
 生成时使用的标志：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB`。
 
+在终端中，`hermes gateway install` 会询问两个问题，默认都为“是”：是否立即启动 gateway，以及是否在登录时自动启动。可以用 `--start-now` / `--no-start-now` 和 `--start-on-login` / `--no-start-on-login` 预先回答，或将 `HERMES_GATEWAY_INSTALL_START_NOW` / `HERMES_GATEWAY_INSTALL_START_ON_LOGIN` 设为 `1` 或 `0`；没有终端时使用默认值。`--start-on-login --no-start-now` 只注册登录自启动，不立即启动 gateway。`--no-start-on-login` 不注册任何内容：只在后台启动 gateway（若同时传入 `--no-start-now`，则什么也不做，并提示使用 `hermes gateway run`）。
+
 ### 管理
 
 ```powershell

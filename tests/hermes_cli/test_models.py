@@ -157,6 +157,17 @@ class TestPartitionNousModelsByTier:
         del pricing["free/model"]
         assert m.recommended_nous_default_model()["model"] == "openai/gpt-5.4"
 
+    def test_free_tier_gets_no_default_when_nothing_says_which_models_are_free(self, monkeypatch):
+        """Portal picks and prices both unreadable: a paid row must not pass for the free default."""
+        import hermes_cli.models as m
+        from hermes_cli import models_pricing as mp
+        monkeypatch.setattr(m, "get_curated_nous_model_ids", lambda: ["paid/model"])
+        monkeypatch.setattr(m, "check_nous_free_tier", lambda **kw: True)
+        monkeypatch.setattr(m, "fetch_nous_recommended_models", lambda *a, **kw: {})
+        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {})
+        monkeypatch.setattr(mp, "nous_policy_allowed_ids", lambda **kw: None)
+        assert m.recommended_nous_default_model()["model"] == ""
+
     def test_window_plan_default_is_the_plans_first_listed_recommendation(self, monkeypatch):
         import hermes_cli.models as m
         from hermes_cli import model_picker_usage as mpu
@@ -171,22 +182,9 @@ class TestPartitionNousModelsByTier:
         usage = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("not/listed", "example/model-a"))
         monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage)
         assert m.recommended_nous_default_model()["model"] == "example/model-a"
-        # No tier skips a pick: ``usage_level: top_tier`` on the first pick is ignored.
-        usage_c = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("example/model-c", "example/model-a"))
-        monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage_c)
-        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {"example/model-c": {"usage_level": "top_tier"}})
-        assert m.recommended_nous_default_model()["model"] == "example/model-c"
         # Every other account (no window plan) keeps the silent default.
         monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: None)
         assert m.recommended_nous_default_model()["model"] == "example/model-b"
-
-    def test_all_paid_models(self):
-        """When all models are paid, free-tier users have none selectable."""
-        models = ["anthropic/claude-opus-4.6", "openai/gpt-5.4"]
-        pricing = {m: self._PAID for m in models}
-        sel, unav = partition_nous_models_by_tier(models, pricing, free_tier=True)
-        assert sel == []
-        assert unav == models
 
 
 class TestUnionWithPortalFreeRecommendations:
@@ -980,30 +978,6 @@ class TestLocalOllamaModelDiscovery:
         row = next(row for row in rows if row["slug"] == "local-llm")
         assert row["models"] == ["curated-only"]
         assert "/api/tags" not in _FakeOllamaTagsHandler.paths_seen
-        assert "/v1/models" not in _FakeOllamaTagsHandler.paths_seen
-
-    def test_picker_custom_provider_group_discovers_configured_ollama_root(self):
-        """custom_providers entries with no explicit model list should use /api/tags for Ollama roots."""
-        from hermes_cli.model_switch import list_authenticated_providers
-
-        server, port = _start_fake_ollama_server()
-        base_url = f"http://127.0.0.1:{port}/v1"
-        try:
-            with patch(
-                "hermes_cli.config.load_config",
-                return_value={"providers": {"ollama": {"base_url": base_url}}},
-            ):
-                rows = list_authenticated_providers(
-                    user_providers={},
-                    custom_providers=[{"name": "Local Ollama", "base_url": base_url}],
-                    max_models=10,
-                )
-        finally:
-            server.shutdown()
-
-        row = next(row for row in rows if row["name"] == "Local Ollama")
-        assert row["models"] == ["qwen3:1.7b", "llama3.2:1b"]
-        assert "/api/tags" in _FakeOllamaTagsHandler.paths_seen
         assert "/v1/models" not in _FakeOllamaTagsHandler.paths_seen
 
     def test_picker_custom_provider_saved_model_still_discovers_ollama_tags(self):

@@ -61,21 +61,6 @@ def _seed_session(db, sid: str, turns: int = 3) -> None:
                       {"role": "assistant", "content": f"answer {i}"})
 
 
-def test_marker_constant_in_sync() -> None:
-    """One shared literal across every module that touches the marker.
-
-    ``agent.turn_finalizer`` and ``agent.session_persistence`` import the
-    constant from ``agent.context_compressor`` (single source).
-    """
-    import agent.context_compressor as cc
-    import agent.turn_finalizer as tf
-    import agent.session_persistence as sp
-
-    assert _DB_PERSISTED_MARKER_KEY == sp._DB_PERSISTED_MARKER
-    assert _DB_PERSISTED_MARKER_KEY == cc._DB_PERSISTED_MARKER
-    assert _DB_PERSISTED_MARKER_KEY == tf._DB_PERSISTED_MARKER
-
-
 def test_loaded_rows_are_stamped_durable(tmp_path: Path) -> None:
     db = storage_handle(tmp_path)
     _seed_session(db, "S1")

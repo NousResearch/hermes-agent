@@ -136,7 +136,9 @@ def test_profile_routed_child_takes_the_stricter_of_room_and_own_approval_mode(
         reset_room_execution_policy(policy_token)
 
 
-def test_room_catalog_fails_closed_when_remote_approvals_are_off():
+def test_approvals_off_lends_as_manual_but_process_wide_yolo_is_refused(monkeypatch):
+    assert _policy(approval_mode="off") == _policy(approval_mode="manual")
+    monkeypatch.setattr("approval.gate._YOLO_MODE_FROZEN", True)  # outranks a room policy
     with pytest.raises(ValueError, match="requires manual or smart approvals"):
         catalog_mapping(
             installation_id="install-peer",

@@ -6,7 +6,7 @@
  * path mints and the roster connects on demand.
  */
 
-import { expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 
 import { httpStatusError } from './api-transport'
 import {
@@ -30,6 +30,8 @@ import { createNativeTokenCoordinatorDeps } from './native-token-coordinator-dep
 
 const URL_A = 'https://m1.cloud.example.test'
 const ROW_A: CloudRowIds = { accountId: 'u1:org1', machineId: 'm1', connectionId: 'night-owl' }
+
+afterEach(() => vi.useRealTimers())
 
 interface Machine {
   id: string
@@ -58,6 +60,10 @@ function harness(
     /** The local gateway can be started for a Cloud row's own dial (a remote-primary desktop). */
     startable?: boolean
     listingMeta?: { state?: string; error?: string | null }
+    /** Holds the listing response open (a cold-start listing still in flight). */
+    listingGate?: () => Promise<void>
+    /** The runtime's re-enumeration hook for a deferred row a listing later confirmed awake. */
+    onDeferredRosterReady?: () => void
   } = {}
 ) {
   const clock = { ms: 1_000_000 }
@@ -79,6 +85,8 @@ function harness(
     calls.push({ path, request })
 
     if (path === '/api/cloud/machines') {
+      await options.listingGate?.()
+
       const listErr = options.listingError?.()
 
       if (listErr) {
@@ -120,7 +128,8 @@ function harness(
     rowIdsFor: url => rows.get(normalizeRemoteBaseUrl(url)) ?? null,
     normalizeBaseUrl: normalizeRemoteBaseUrl,
     nowMs: () => clock.ms,
-    background: () => background.value
+    background: () => background.value,
+    ...(options.onDeferredRosterReady ? { onDeferredRosterReady: options.onDeferredRosterReady } : {})
   })
 
   const portal: CloudTokenRoute = {
@@ -281,6 +290,100 @@ test('without a local gateway the desktop sign-in mints and the roster connects 
     true
   )
   expect(h.listings()).toBe(0)
+})
+
+// Cold start (#173562): the first roster pull races the Cloud listing, gives up after its per-source
+// wait and defers the row, so the sidebar shows only the default agent. The listing then settles and
+// names the machine awake — the runtime must say so, or nothing refetches until a window focus.
+test('a deferral on a slow cold-start listing notifies once that listing confirms the machine awake', async () => {
+  vi.useFakeTimers()
+
+  const gate = Promise.withResolvers<void>()
+  let ready = 0
+  const h = harness({ listingGate: () => gate.promise, onDeferredRosterReady: () => void ready++ })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  const deferred = h.machines.shouldDeferRoster(row)
+  await vi.advanceTimersByTimeAsync(1_500)
+  await expect(deferred).resolves.toBe(true)
+  expect(ready).toBe(0)
+
+  gate.resolve()
+  await vi.advanceTimersByTimeAsync(1)
+
+  expect(ready).toBe(1)
+  // The listing is now current, so the re-enumeration asks it for no second listing.
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
+  expect(h.listings()).toBe(1)
+  expect(ready).toBe(1)
+})
+
+test('a deferred listing that leaves the machine asleep, absent or unconfirmed never notifies', async () => {
+  const variants = [
+    { label: 'still sleeping', machines: [machine({ isSleeping: true })], listingMeta: undefined },
+    { label: 'absent from the settled listing', machines: [machine({ id: 'other' })], listingMeta: undefined },
+    { label: 'unconfirmed by an errored account', machines: [machine()], listingMeta: { state: 'error' } }
+  ]
+
+  for (const variant of variants) {
+    vi.useFakeTimers()
+
+    const gate = Promise.withResolvers<void>()
+    let ready = 0
+    const h = harness({
+      machines: variant.machines,
+      ...(variant.listingMeta && { listingMeta: variant.listingMeta }),
+      listingGate: () => gate.promise,
+      onDeferredRosterReady: () => void ready++
+    })
+    const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+    const deferred = h.machines.shouldDeferRoster(row)
+    await vi.advanceTimersByTimeAsync(1_500)
+    await expect(deferred, variant.label).resolves.toBe(true)
+
+    gate.resolve()
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(ready, variant.label).toBe(0)
+    // The settled listing still defers: a sleeping machine is never enumerated just because the
+    // listing that was in flight finally answered.
+    await expect(h.machines.shouldDeferRoster(row), variant.label).resolves.toBe(true)
+
+    vi.useRealTimers()
+  }
+})
+
+test('a listing that answers inside the deferral window needs no notification', async () => {
+  let ready = 0
+  const h = harness({ onDeferredRosterReady: () => void ready++ })
+
+  await expect(h.machines.shouldDeferRoster({ cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' })).resolves.toBe(
+    false
+  )
+  await Promise.resolve()
+
+  expect(ready).toBe(0)
+})
+
+test('a row deferred on a sleeping listing is notified by a later listing that finds it awake', async () => {
+  let ready = 0
+  const h = harness({
+    machines: [machine({ isSleeping: true })],
+    onDeferredRosterReady: () => void ready++
+  })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
+  expect(ready).toBe(0)
+
+  // The user started the machine in the Portal; the next (already-cached-cadence) listing sees it.
+  h.listing.machines = [machine()]
+  h.clock.ms += 60_000
+
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
+  expect(ready).toBe(1)
+  expect(h.listings()).toBe(2)
 })
 
 test('a synthetic missing row echoed from connections.json does not confirm or mint a pass', async () => {

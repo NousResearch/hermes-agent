@@ -6,7 +6,11 @@ description: "真实语言服务器（pyright、gopls、rust-analyzer 等）接�
 
 # 语言服务器协议（LSP）
 
-Hermes 以后台子进程方式运行完整的语言服务器——pyright、gopls、rust-analyzer、
+**默认关闭。** 升级到配置版本 60 时，即使之前已启用，Hermes 也会一次性关闭语言服务器，并将自动下载改为手动下载。已安装的程序和服务器配置会保留。运行 `hermes config set lsp.enabled true` 后重启 Hermes 即可重新启用。若需自动下载，请另行运行 `hermes config set lsp.install_strategy auto`。
+
+即使启用后，Hermes 也不会把用户主目录及其上级目录、Hermes 主目录、缓存目录或共享临时目录当作项目。临时目录下的独立仓库仍可使用。
+
+启用后，Hermes 以后台子进程方式运行完整的语言服务器——pyright、gopls、rust-analyzer、
 typescript-language-server、clangd 以及约 20 个其他服务器——并将其语义诊断结果
 接入 `write_file` 和 `patch` 所使用的写后 lint 检查。当 agent 编辑文件时，
 它能精确看到该次编辑引入的错误——不仅是语法错误，还包括语言服务器检测到的
@@ -22,14 +26,21 @@ LSP 以 **git 工作区检测**为前提条件。当 agent 的工作目录（或
 休眠——这对消息网关（gateway）场景很有用，此时 cwd 为用户主目录，没有可诊断的项目。
 
 检查分层进行：首先进行进程内语法检查（微秒级），语法通过后再进行 LSP 语义诊断。
-不稳定或缺失的语言服务器永远不会导致写入失败——所有 LSP 失败路径均静默回退至
-仅语法检查的结果。
+不稳定或缺失的语言服务器永远不会导致写入失败——当该语言没有可运行的语言服务器时，
+Hermes 会静默回退至按文件执行的 shell linter（`npx --no-install tsc`、`go vet`、`rustfmt --check`）
+或仅语法检查的结果。两个例外：位于 `tsconfig.json` 之下的 `.ts` 文件不会执行 shell linter
+（单文件 `tsc` 无法读取项目配置，请使用语言服务器或 `tsc -p tsconfig.json`）；当终端的当前目录
+不受信任时（本地后端），`tsc` 与 `rustfmt` 会被跳过。
+
+默认情况下（`lsp.install_strategy: manual`），Hermes 不会在后台静默下载任何语言服务器——
+它直接使用 PATH 或 `<HERMES_HOME>/lsp/bin/` 中已有的二进制文件；如需安装，请显式运行
+`hermes lsp install <id>`，或在配置中设置 `lsp.install_strategy: auto`。
 
 具体而言，每次成功执行 `write_file` 或 `patch` 时：
 
-1. Hermes 捕获该文件当前诊断的基线快照。
-2. 执行写入。
-3. 重新查询语言服务器，过滤掉基线中已存在的诊断，仅呈现新引入的诊断。
+1. Hermes 执行写入，然后把新内容发送给语言服务器。
+2. 语言服务器返回诊断后，Hermes 将其与写入前内容的诊断结果比较，仅呈现新引入的诊断。
+3. 写入不会一直等待语言服务器：较慢的结果会随同一会话稍后的工具结果送达。
 
 agent 看到的输出如下：
 
@@ -88,8 +99,7 @@ prisma、astro、vue-language-server（它会加载项目 `tsconfig.json` 中
 | clangd | 不变：Hermes 从不传入 `--query-driver`，因此不会运行项目的编译器 |
 
 在本地后端上，当终端的当前目录不受信任时，会使用检出自带工具链的写入后 shell 检查器也会以同样方式跳过：
-`npx tsc`（它会运行仓库的 `node_modules/.bin/tsc`，或从仓库 `.npmrc` 指定的
-registry 安装）和 `rustfmt --check`（rustup 会遵循仓库的 `rust-toolchain.toml`）。
+`npx --no-install tsc`（它会运行仓库的 `node_modules/.bin/tsc`）和 `rustfmt --check`（rustup 会遵循仓库的 `rust-toolchain.toml`）。
 沙箱后端（Docker、SSH、Modal 等）不受影响。
 
 依赖项目依赖项的诊断（例如无法解析的导入）在信任该工作区之前可能不够精确。
@@ -136,8 +146,8 @@ Hermes 会自动检测 PATH 上或 `<HERMES_HOME>/lsp/bin/` 中的二进制文�
 
 部分服务器需要与 npm 不会自动拉取的对等依赖一同安装。当前的典型情况是
 `typescript-language-server`，它要求 `typescript` SDK 可从同一 `node_modules`
-目录树中导入——当你运行 `hermes lsp install typescript` 或首次使用时触发自动安装时，
-Hermes 会同时安装这两个包。
+目录树中导入——当你运行 `hermes lsp install typescript`（或在设置 `install_strategy: auto`
+后于首次使用时自动安装）时，Hermes 会同时安装这两个包。
 
 ## CLI
 
@@ -155,22 +165,24 @@ hermes lsp which <id>      # 打印解析后的二进制路径
 
 ## 配置
 
-默认配置适用于典型场景；若二进制文件已在 PATH 上，无需任何设置。
+运行 `hermes config set lsp.enabled true` 启用语言服务器，重启正在运行的 Hermes 进程使设置生效。
 
 ```yaml
 # config.yaml
 lsp:
   # 主开关。禁用后跳过整个子系统——不会启动任何服务器，不会运行后台事件循环。
-  enabled: true
+  enabled: false
 
   # 每次写入后等待诊断结果的方式。
   wait_mode: document      # "document" 或 "full"
   wait_timeout: 5.0
 
   # 处理缺失服务器二进制文件的策略。
-  #   auto    — 通过 npm/pip/go install 安装到 <HERMES_HOME>/lsp/bin
-  #   manual  — 仅使用已在 PATH 上的二进制文件
-  install_strategy: auto
+  #   manual  — 只使用已存在的服务器（<HERMES_HOME>/lsp/bin、Hermes 工具环境、
+  #             PATH 或 servers.<id>.command），不下载任何内容（默认）
+  #   auto    — 首次使用时通过 npm/pip/go install 安装缺失的服务器到 <HERMES_HOME>/lsp
+  #   off     — 等同于 manual
+  install_strategy: manual
 
   # 允许语言服务器加载项目自带代码的目录（见上文“工作区信任”）。
   # 支持 ~ 展开，条目下的所有子目录均算在内。启动 Hermes 或打开会话时
@@ -204,7 +216,7 @@ lsp:
 
 ## 安装位置
 
-当 `install_strategy: auto` 时，Hermes 将二进制文件安装到 `<HERMES_HOME>/lsp/bin/`。
+`hermes lsp install`（以及 `install_strategy: auto`）将二进制文件安装到 `<HERMES_HOME>/lsp/bin/`。
 NPM 包安装到 `<HERMES_HOME>/lsp/node_modules/`，bin 符号链接位于上一级目录。
 Go 二进制文件通过 `go install` 安装，`GOBIN` 指向暂存目录。
 
@@ -244,7 +256,8 @@ lsp:
 **`hermes lsp status` 显示某服务器为"missing"**
 
 该二进制文件不在 PATH 上，也不在 `<HERMES_HOME>/lsp/bin/` 中。运行
-`hermes lsp install <server_id>` 尝试自动安装，或通过该语言的常规工具链手动安装。
+`hermes lsp install <server_id>` 安装，或通过该语言的常规工具链手动安装。默认的
+`install_strategy: manual` 下 Hermes 不会自行下载。
 
 **`hermes lsp status` 中出现 `Backend warnings` 部分**
 

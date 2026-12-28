@@ -5,8 +5,9 @@ mutable object (feeds, channel heads and aliases, downloads pages, APT indexes) 
 stale after a release overwrites it. R2 is the source of truth for *what changed*: every object
 the run wrote has a LastModified at or after the run's creation, whichever job wrote it
 (``put_object``, server-side ``copy_object``, the sequencer, a re-run attempt). The purge lists
-``releases/`` and purges those objects' URL paths, so it needs no per-job bookkeeping and a quiet
-run (nothing published) purges nothing.
+``releases/`` and the docs catalog feeds (``r2.CATALOG_PREFIX``, written by Deploy Site) and purges
+those objects' URL paths, so it needs no per-job bookkeeping and a quiet run (nothing published)
+purges nothing.
 
 Immutable and private objects (``r2.cache_control_for``) are never overwritten, so a CDN copy of
 them cannot be stale and they are not purged.
@@ -25,6 +26,7 @@ release. The R2 credentials are the usual CLOUDFLARE_R2_* set.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import time
@@ -41,8 +43,9 @@ API = "https://api.cdn77.com/v3"
 MAX_PATHS = 2000
 _RETRYABLE = frozenset({429, 500, 502, 503, 504})
 _ATTEMPTS = 3
-# Everything a release writes to the public origin lives under this prefix.
-PREFIX = "releases/"
+# Everything a run writes to the public origin lives under these prefixes: release objects and the
+# docs catalog feeds.
+PREFIXES = ("releases/", r2.CATALOG_PREFIX)
 
 
 def parse_since(value: str) -> int:
@@ -146,22 +149,37 @@ def purge(
     if not dry_run and not (token and cdn_id):
         print("::warning::CDN77 purge skipped: CDN77_API_TOKEN and CDN77_CDN_ID are not both set")
         return 0
-    keys = updated_keys(r2.list_objects(PREFIX), since)
+    keys, unlisted = _changed_keys(since)
     paths = url_paths(keys, r2.public_base_url())
     if not paths:
         print("CDN77: no mutable R2 object changed since the run began; nothing to purge")
-        return 0
     for path in paths:
         print(f"purge {path}")
-    if dry_run:
-        return len(paths)
-    for chunk in batches(paths):
-        job = purge_paths(cdn_id, token, chunk, send=send)
-        ignored = job.get("ignored_paths") or []
-        print(f"OK cdn77: purge job {job.get('id', '?')} queued for {len(chunk)} paths")
-        if ignored:
-            print(f"::warning::CDN77 ignored {len(ignored)} paths: {ignored[:5]}")
+    if not dry_run:
+        for chunk in batches(paths):
+            job = purge_paths(cdn_id, token, chunk, send=send)
+            ignored = job.get("ignored_paths") or []
+            print(f"OK cdn77: purge job {job.get('id', '?')} queued for {len(chunk)} paths")
+            if ignored:
+                print(f"::warning::CDN77 ignored {len(ignored)} paths: {ignored[:5]}")
+    if unlisted:
+        raise RuntimeError(f"CDN77 purge incomplete: could not list R2 {', '.join(unlisted)}")
     return len(paths)
+
+
+def _changed_keys(since: int) -> tuple[list[str], list[str]]:
+    """Changed keys under every prefix, and the prefixes that could not be listed.
+
+    One unlistable prefix must not keep the others' stale objects in the CDN."""
+    keys: set[str] = set()
+    unlisted: list[str] = []
+    for prefix in PREFIXES:
+        try:
+            keys.update(updated_keys(r2.list_objects(prefix), since))
+        except (r2.R2RequestError, OSError, http.client.HTTPException) as err:
+            print(f"::warning::CDN77 purge cannot list R2 {prefix}: {err}")
+            unlisted.append(prefix)
+    return sorted(keys), unlisted
 
 
 def main(argv: list[str] | None = None) -> None:

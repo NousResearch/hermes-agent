@@ -1,0 +1,17 @@
+name: argos-feed
+title: Argos Feed
+repo: https://github.com/jrcruciani/argos-feed
+sha: a9287ac4f37590c4e674a71441e790b6dfb2b90d
+version: "0.1.0"
+maintainer: jrcruciani
+tier: community
+category: automation
+requires_hermes: ">=1.0.4"
+docs_url: https://github.com/jrcruciani/argos-feed#readme
+readme: true
+description: "Profile-local reading queue for sensor updates. Review, keep or dismiss cards, rank by deadlines and reader preferences, and export an offline feed. Stores cards and explicit votes in profile-local SQLite; no network calls, background service or automatic scheduling. Disclosure — Cards, including dismissed and expired items, and votes persist in plain SQLite shared by all sessions in this profile. Tool results may enter model context. The plugin does not fetch links or install scheduled jobs."
+capabilities:
+  provides_tools: [argos_feed]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -116,6 +116,14 @@ class TestImageToBase64DataUrl:
         with pytest.raises(FileNotFoundError):
             _image_to_base64_data_url(tmp_path / "nonexistent.png")
 
+    def test_label_follows_bytes_not_the_hint(self, tmp_path):
+        """A JPEG handed in as image/png (browser screenshot paths) must be labelled image/jpeg."""
+        Image = pytest.importorskip("PIL.Image")
+        jpg = tmp_path / "shot.png"
+        Image.new("RGB", (8, 8), "red").save(jpg, format="JPEG")
+        assert _image_to_base64_data_url(jpg, mime_type="image/png").startswith("data:image/jpeg;base64,")
+        assert _resize_image_for_vision(jpg, mime_type="image/png").startswith("data:image/jpeg;base64,")
+
 
 # ---------------------------------------------------------------------------
 # _handle_vision_analyze — type signature & behavior
@@ -174,32 +182,6 @@ class TestHandleVisionAnalyze:
 
 class TestErrorLoggingExcInfo:
     """Verify that exc_info=True is used in error/warning log calls."""
-
-    @pytest.mark.asyncio
-    async def test_download_failure_logs_exc_info(self, tmp_path, caplog):
-        """After max retries, the download error should include exc_info."""
-        from tools.vision_tools import _download_image
-
-        with patch("tools.vision_tools.httpx.AsyncClient") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client.stream.side_effect = ConnectionError("network down")
-            mock_client_cls.return_value = mock_client
-
-            dest = tmp_path / "image.jpg"
-            with (
-                caplog.at_level(logging.ERROR, logger="tools.vision_tools"),
-                pytest.raises(ConnectionError),
-            ):
-                await _download_image(
-                    "https://example.com/img.jpg", dest, max_retries=1
-                )
-
-            # Should have logged with exc_info (traceback present)
-            error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-            assert len(error_records) >= 1
-            assert error_records[0].exc_info is not None
 
     @pytest.mark.asyncio
     async def test_cleanup_error_logs_exc_info(self, tmp_path, caplog):

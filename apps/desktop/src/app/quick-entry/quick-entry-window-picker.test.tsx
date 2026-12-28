@@ -9,7 +9,12 @@ vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
       settings: {
-        quickEntry: { windowPermission: 'Permission needed', windowX11FrameUnavailable: 'Cannot verify X11 frames' }
+        quickEntry: {
+          windowCaptureFailed: 'Capture failed',
+          windowExpired: 'List expired',
+          windowPermission: 'Permission needed',
+          windowX11FrameUnavailable: 'Cannot verify X11 frames'
+        }
       }
     }
   })
@@ -24,6 +29,58 @@ it('explains why a non-reparenting X11 session offers no capture', async () => {
   try {
     await act(async () => root.render(<QuickEntryWindowPicker onCancel={vi.fn()} onPicked={vi.fn()} />))
     expect(host.querySelector('[role="alert"]')?.textContent).toBe('Cannot verify X11 frames')
+  } finally {
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  }
+})
+
+it.each([
+  ['unavailable', 'Capture failed'],
+  ['screen-permission', 'Permission needed'],
+  ['expired', 'List expired'],
+  ['rejected', 'Capture failed']
+])('replaces spent choices once after %s and waits for a new selection', async (reason, notice) => {
+  const host = window.document.createElement('div')
+  const root = createRoot(host)
+  const picked = vi.fn()
+  const fresh = { id: 'new', label: 'Notes' }
+  const retry = Promise.withResolvers<unknown>()
+  const listWindows = vi
+    .fn()
+    .mockResolvedValueOnce({
+      ok: true,
+      windows: [
+        { id: 'first', label: 'Calendar' },
+        { id: 'spent', label: 'Notes' }
+      ]
+    })
+    .mockReturnValueOnce(retry.promise)
+  const captureWindow = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      if (reason === 'rejected') {
+        throw new Error('IPC rejected')
+      }
+
+      return { ok: false, reason }
+    })
+    .mockResolvedValueOnce({ ok: true, attachmentId: 'image', label: fresh.label, preview: 'preview' })
+
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('hermesDesktop', { quickEntry: { captureWindow, listWindows } })
+  try {
+    await act(async () => root.render(<QuickEntryWindowPicker onCancel={vi.fn()} onPicked={picked} />))
+    await act(async () => host.querySelector('button')!.click())
+    expect(host.querySelector('button')).toBeNull()
+    await act(async () => retry.resolve({ ok: true, windows: [fresh] }))
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(notice)
+    expect(captureWindow).toHaveBeenCalledTimes(1)
+    expect(picked).not.toHaveBeenCalled()
+    await act(async () => host.querySelector('button')!.click())
+    expect(captureWindow.mock.calls).toEqual([['first'], ['new']])
+    expect(picked).toHaveBeenCalledWith({ id: 'image', label: 'Notes', preview: 'preview' })
+    expect(listWindows).toHaveBeenCalledTimes(2)
   } finally {
     await act(async () => root.unmount())
     vi.unstubAllGlobals()

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { getStatus } from '@/hermes'
 import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { $freeTierStatus, refreshFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
+import { refreshFreeTierStatus, resetFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
@@ -90,7 +90,7 @@ export function useStatusSnapshot(
     // The free-tier verdict belongs to one profile too. Drop it on a real switch
     // only: a flap on the same scope keeps the last answer (refreshFreeTierStatus).
     if (freeTierScope !== undefined && freeTierScope !== gatewayScope) {
-      $freeTierStatus.set(null)
+      resetFreeTierStatus()
     }
 
     freeTierScope = gatewayScope

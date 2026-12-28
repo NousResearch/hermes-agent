@@ -1,10 +1,12 @@
 """Journey: queued followers -> automatic compression -> gateway restart before drain.
 
 One ordinary daemon (real authority, real SQLite, in-process agent loop, loopback model). A turn's
-own preflight compression rotates the transcript while three followers wait behind it; the owner is
+own preflight compression compacts the transcript in place while three followers wait behind it; the owner is
 stopped before the followers run. After a fresh daemon starts: every admission keeps its identity,
-the followers run once each in FIFO order on the compressed transcript, the turn that compressed
-is never executed twice, and the compression lineage is the one committed before the restart.
+the followers (one sender, one setting) reach the model once, together, as ONE ordered follow-up
+message on the compressed transcript (one execution, each receipt settled on its own row), the turn
+that compressed is never executed twice, and the compacted transcript is the one committed before
+the restart (same session id, no continuation child).
 """
 import asyncio
 from contextlib import closing
@@ -21,6 +23,8 @@ from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, 
 from tests.waiting import async_wait_until
 
 FOLLOWERS = ('FOLLOWER_1', 'FOLLOWER_2', 'FOLLOWER_3')
+# The recovery drain pops every waiting follower into one turn, in FIFO order.
+BATCH = '\n\n'.join(FOLLOWERS)
 
 
 class CompactingModel(BaseHTTPRequestHandler):
@@ -88,7 +92,7 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         'auxiliary': {'title_generation': {'enabled': False},
                       'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
         'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'threshold_tokens': 12000,
-                        'threshold': 0.5, 'in_place': False},
+                        'threshold': 0.5},
         'platform_toolsets': {'cli': []}}))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 64000 if name == 'original' else 1000000,
@@ -104,7 +108,8 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             return [dict(row) for row in db.execute(sql, args)]
 
     def admissions():
-        return rows('SELECT admission_id,request_id,target_session_id,status,outcome,seq FROM session_admissions ORDER BY seq')
+        return rows('SELECT admission_id,request_id,target_session_id,status,outcome,generation,seq '
+                    'FROM session_admissions ORDER BY seq')
 
     def transcript(session_id):
         return [(r['id'], r['role'], r['content']) for r in rows(
@@ -112,6 +117,9 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
 
     def executed(marker):
         return sum(r['model'] == 'original' and r['text'].startswith(marker) for r in peer.requests)
+
+    def reached(name):
+        return sum(r['model'] == 'original' and name in r['text'] for r in peer.requests)
 
     before = {}
 
@@ -136,17 +144,19 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
                 if peer.blocked.is_set():
                     break
             else:
-                raise AssertionError('automatic compression never published')
+                raise AssertionError('automatic compression never committed')
             compacting = params
-            children = rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,))
-            assert len(children) == 1, children
+            # In place: no continuation child, the old rows are soft-archived on the same session.
+            assert rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,)) == []
+            assert rows('SELECT count(*) AS n FROM messages WHERE session_id=? AND active=0 AND compacted=1',
+                        (sid,))[0]['n'] > 0
             receipts = {compacting['input_id']: accepted['admission_id']}
             for name in FOLLOWERS:
                 receipts[name] = (await call(ws, 'prompt.submit', session_id=sid, input_id=name, text=name))['admission_id']
             pending = [r for r in admissions() if r['status'] != 'terminal']
             assert [(r['request_id'], r['status']) for r in pending] == [
                 (compacting['input_id'], 'started')] + [(name, 'queued') for name in FOLLOWERS], pending
-            before.update(compacting=compacting, receipts=receipts, child=children[0]['id'],
+            before.update(compacting=compacting, receipts=receipts,
                           compacting_requests=executed(compacting['text'][:12]))
             assert sum(r['model'] == 'summary' for r in peer.requests) == 1
             # Restart while the compacted turn is still in flight: nothing behind it may run. A
@@ -157,9 +167,9 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
                 owner.kill()
             await asyncio.to_thread(owner.wait, 60)
             before['stopped'] = {r['request_id']: (r['status'], r['outcome']) for r in admissions()}
-            before['compacted'] = transcript(before['child'])
+            before['compacted'] = transcript(sid)
             peer.release.set()
-        assert all(executed(name) == 0 for name in FOLLOWERS), [r['text'] for r in peer.requests]
+        assert all(reached(name) == 0 for name in FOLLOWERS), [r['text'] for r in peer.requests]
 
     async def second(desc):
         sid = before['sid']
@@ -167,11 +177,13 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             resumed = await call(ws, 'session.resume', session_id=sid)
             unknown = [r for r in resumed['pending'] if r['status'] == 'unknown']
             head = before['receipts'][before['compacting']['input_id']]
+            # Either stop leaves every follower queued, untouched by the head's settlement.
+            assert {before['stopped'][n] for n in FOLLOWERS} == {('queued', None)}, before['stopped']
             if restart == 'crash':
                 # Started work that lost its owner is unknown and holds the FIFO; nothing ran yet.
                 assert [r['admission_id'] for r in unknown] == [head], resumed['pending']
                 assert [r['input_id'] for r in resumed['pending'] if r['status'] == 'queued'] == list(FOLLOWERS)
-                assert all(executed(name) == 0 for name in FOLLOWERS)
+                assert all(reached(name) == 0 for name in FOLLOWERS)
             else:
                 assert before['stopped'][before['compacting']['input_id']] == ('terminal', 'interrupted'), before['stopped']
                 assert not unknown, resumed['pending']
@@ -191,30 +203,38 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         with daemon(root, home, env, barrier=False) as (_, desc):
             final = asyncio.run(second(desc))
         sid, compacting = before['sid'], before['compacting']
-        order = [r['text'] for r in peer.requests if r['model'] == 'original' and r['text'] in FOLLOWERS]
-        assert order == list(FOLLOWERS), order
+        # One pop, one turn: the three followers reach the model once, together, in FIFO order, and
+        # never also as turns of their own.
+        order = [r['text'] for r in peer.requests if r['model'] == 'original' and any(n in r['text'] for n in FOLLOWERS)]
+        assert order == [BATCH], order
         assert executed(compacting['text'][:12]) == before['compacting_requests'], 'compacted turn replayed'
-        for name in FOLLOWERS:
-            wire = next(r['wire'] for r in peer.requests if r['text'] == name)
-            # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
-            turns = [str(m.get('content', '')) for m in json.loads(wire)]
-            assert 'SUMMARY_RETAINED_FACTS' in wire and not any(t.startswith('PRESSURE_1 ') for t in turns), name
+        wire = next(r['wire'] for r in peer.requests if r['text'] == BATCH)
+        # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
+        turns = [str(m.get('content', '')) for m in json.loads(wire)]
+        assert 'SUMMARY_RETAINED_FACTS' in wire and not any(t.startswith('PRESSURE_1 ') for t in turns), turns
         settled = admissions()
         assert {r['target_session_id'] for r in settled} == {sid}
+        # Each follower keeps its own receipt row (checked above: a retry returns the same admission),
+        # settles on it, and all three were one execution (one generation, distinct from the head's).
         assert [r['request_id'] for r in settled][-3:] == list(FOLLOWERS)
+        assert [r['admission_id'] for r in settled][-3:] == [before['receipts'][n] for n in FOLLOWERS]
         assert [r['outcome'] for r in settled][-3:] == ['completed'] * 3, settled
-        # Compaction state is the one committed before the restart: same single continuation, the root
-        # still closed by compression, the summarized transcript a verbatim prefix of the live one.
-        assert rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,)) == [{'id': before['child']}]
-        assert rows('SELECT end_reason FROM sessions WHERE id=?', (sid,)) == [{'end_reason': 'compression'}]
+        assert len({r['generation'] for r in settled[-3:]}) == 1, settled
+        assert settled[-3]['generation'] != settled[-4]['generation'], settled
+        # Compaction state is the one committed before the restart: still no continuation child, the
+        # session never closed by compression, the summarized transcript a verbatim prefix of the live one.
+        assert rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,)) == []
+        assert rows('SELECT end_reason FROM sessions WHERE id=?', (sid,)) != [{'end_reason': 'compression'}]
         assert any('SUMMARY_RETAINED_FACTS' in str(c) for _, _, c in before['compacted'])
-        assert transcript(before['child'])[:len(before['compacted'])] == before['compacted']
-        stored = rows("SELECT session_id FROM messages WHERE role='user' AND content IN (?,?,?)", FOLLOWERS)
-        assert [r['session_id'] for r in stored] == [before['child']] * 3, stored
+        assert transcript(sid)[:len(before['compacted'])] == before['compacted']
+        stored = [r for r in rows("SELECT session_id,content FROM messages WHERE role='user'")
+                  if any(n in str(r['content']) for n in FOLLOWERS)]
+        assert stored == [{'session_id': sid, 'content': BATCH}], stored
         assert sum(r['model'] == 'summary' for r in peer.requests) == 1
         history = json.dumps(final['messages'])
         assert 'SUMMARY_RETAINED_FACTS' in history and all(name in history for name in FOLLOWERS)
-        print(json.dumps({'admissions': settled, 'follower_order': order, 'child': before['child']}))
+        assert json.dumps('ACK_' + BATCH[:40])[1:-1] in history, history[-2000:]
+        print(json.dumps({'admissions': settled, 'follower_order': order, 'session': sid}))
     finally:
         peer.release.set()
         peer.shutdown()

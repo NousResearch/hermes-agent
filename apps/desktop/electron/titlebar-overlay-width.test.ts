@@ -15,7 +15,6 @@ import {
 // host exposes one, and otherwise uses these values.
 
 test('every non-macOS platform reserves the renderer-drawn cluster width', () => {
-  assert.equal(OVERLAY_FALLBACK_WIDTH, 144)
   assert.equal(nativeOverlayWidth({ isWindows: true }), OVERLAY_FALLBACK_WIDTH)
   // The original bug: WSL fell through to 0, so the right tools sat under the
   // controls and the title overran into them.

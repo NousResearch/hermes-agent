@@ -90,16 +90,22 @@ def _special(mgr, kind, target, call, args, kwargs):
         arg, last_user = (list(args) + ["", None])[:2]
         return dispatch_goal_command(mgr, str(arg or ""), authorize_gate=lambda: None, last_user_message=last_user)
     if kind == "goal" and call == "evaluate_after_turn":
-        # Background processes and delegations live in this process now (the turn ran here).
-        from hermes_cli.goals import count_active_delegations, gather_background_processes
-        try:
-            processes = gather_background_processes(owner_task_id=target)
-            delegations = count_active_delegations(target)
-        except Exception:  # health: allow BLE001 -- the judge degrades to no background block, as main's hook did
-            processes, delegations = None, 0
-        return mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
-                                       background_processes=processes, active_delegations=delegations,
-                                       count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+        # The viewer can still mirror an older goal. Check the original timestamp here too.
+        reply = kwargs.get("user_message") or ""
+        if mgr.awaiting_user() and not mgr.state.accepts_reply_at(kwargs.get("submitted_at")):
+            reply = ""
+        with mgr.unless_replaced():
+            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""),
+                                               user_initiated=kwargs.get("user_initiated") is True,
+                                               user_message=reply,
+                                               verify_at=kwargs.get("verify_at") or 0.0,
+                                               count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+            if mgr.superseded:
+                decision = mgr.continue_after_edit(decision) or decision
+        if mgr.superseded:
+            mgr.refresh()
+            return {"should_continue": False, "message": "", "verdict": "superseded"}
+        return decision
     if kind == "goal" and call == "set" and isinstance(kwargs.get("contract"), dict):
         from hermes_cli.goals import GoalContract
         kwargs = {**kwargs, "contract": GoalContract.from_dict(kwargs["contract"])}

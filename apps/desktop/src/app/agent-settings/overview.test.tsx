@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,7 +27,6 @@ vi.mock('@/plugins/hermes-bots/i18n', async importOriginal => ({
 
 vi.mock('@/plugins/hermes-bots/screen-open', () => ({ startBotScreen: vi.fn() }))
 
-const CSS = readFileSync(resolve(process.cwd(), 'src/app/agent-settings/agent-settings.css'), 'utf8')
 const owner = { connectionId: 'local', profile: 'ops' }
 
 afterEach(cleanup)
@@ -44,12 +40,6 @@ describe('agent overview Screen section', () => {
     expect(
       container.querySelector('section.agent-overview-section .agent-overview-screen .portal-agent-screen-thumbnail')
     ).toBeTruthy()
-  })
-
-  it('centres the thumbnail inside the Screen section', () => {
-    expect(CSS).toMatch(
-      /\.agent-overview-screen \.portal-agent-screen-thumbnail\s*\{\s*margin-inline:\s*auto;?\s*\}/
-    )
   })
 
   it('heads the Screen row when the screen cannot run', () => {

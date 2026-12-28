@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/menu'
 import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
+import { isEditableTarget } from '@/lib/keybinds/combo'
 import { cn } from '@/lib/utils'
 
 // Shared class tokens for edge-to-edge menus (use with `p-0` content): rows go
@@ -362,8 +363,9 @@ function useViewportHorizontalClamp(
 
     const update = () => {
       // Before Floating UI positions the popper, Radix parks the wrapper at `translate(0, -200%)`.
-      // Under prefers-reduced-motion (`transition-duration: 0.01ms !important` on `*`), the first
-      // mutation from `-200%` to the real coordinates starts a 0.01ms CSS transition whose initial
+      // When the wrapper carries a transform transition (under prefers-reduced-motion, elements
+      // with a transition utility keep 0.01ms), the first mutation from `-200%` to the real
+      // coordinates starts a CSS transition whose initial
       // getBoundingClientRect() is still at x=0, y=-200%; wait for transitionend / the next frame.
       if (wrapper.style.transform.includes('-200%') || hasRunningTransformTransition(wrapper)) {
         return
@@ -466,6 +468,7 @@ function DropdownMenuContent({
   avoidCollisions,
   className,
   collisionPadding = 8,
+  onCloseAutoFocus,
   onFocusOutside,
   onInteractOutside,
   onPointerDownOutside,
@@ -507,6 +510,15 @@ function DropdownMenuContent({
             // and its top stays below the window controls (macOS traffic lights).
             collisionPadding={padding}
             data-slot="dropdown-menu-content"
+            // Radix hands focus to the trigger once the menu has faded out. By then the user can be
+            // typing in the message, and the trigger would swallow the rest of the word.
+            onCloseAutoFocus={event => {
+              onCloseAutoFocus?.(event)
+
+              if (isEditableTarget(window.document.activeElement)) {
+                event.preventDefault()
+              }
+            }}
             onFocusOutside={event => {
               if (isModelPickerPortal(event.target)) {
                 event.preventDefault()

@@ -104,8 +104,6 @@ class TestV2Parsing:
         ]
         assert m.python_dependencies == ["requests>=2.0,<3"]
         assert "api_url" in m.config_schema
-        # plugin still loads
-        assert mgr._plugins["modern"].enabled or mgr._plugins["modern"].error
 
     def test_unknown_field_in_v2_warns_but_loads(self, hermes_home, caplog):
         _write_plugin(
@@ -358,7 +356,7 @@ class TestPythonDependenciesSeam:
             hermes_home / "plugins", "pipok",
             manifest_extra={
                 "manifest_version": 2,
-                "python_dependencies": ["pyyaml>=5,<7"],
+                "python_dependencies": ["pytest>=1"],
             },
         )
         _enable(hermes_home, ["pipok"])
@@ -366,7 +364,7 @@ class TestPythonDependenciesSeam:
             mgr = PluginManager()
             mgr.discover_and_load()
         assert mgr._plugins["pipok"].enabled
-        assert "pip install" not in caplog.text
+        assert "hermes pm repair" not in caplog.text
 
 
 class TestCtxHasPlugin:

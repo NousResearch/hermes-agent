@@ -4,6 +4,7 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { ShowInFolder } from '@/components/chat/show-in-folder'
+import { ErrorBoundary } from '@/components/error-boundary'
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { useZoomPan } from '@/components/ui/use-zoom-pan'
 import { useImageDownload } from '@/hooks/use-image-download'
@@ -120,24 +121,56 @@ export function ZoomableImage({
         {src && filePath && <ShowImageInFolder className="group-hover/image:opacity-100" path={filePath} />}
       </span>
       {src && (
-        <ImageLightbox
-          alt={alt}
-          copy={copy}
-          filePath={filePath}
-          gallery={gallery}
-          onClick={download}
-          onOpenChange={open => (open ? openTranscriptLightbox(fullSrc) : closeTranscriptLightbox(fullSrc))}
-          open={lightboxOpen}
-          // Closing returns to this image's own thumbnail, also when the
-          // viewer was opened on another one and stepped here. A step away
-          // hands the open viewer to the next image, which keeps focus.
-          returnFocus={() => ($transcriptLightbox.get() === null ? thumbnailRef.current : null)}
-          saving={saving}
-          src={fullSrc}
-        />
+        // A viewer failure must not escape to the markdown boundary, which
+        // would swap the whole message for the plain-text fallback and drop
+        // every image in it. Close the lightbox and let the message stand.
+        <ErrorBoundary
+          fallback={({ reset }) => <LightboxErrorRecovery fullSrc={fullSrc} open={lightboxOpen} reset={reset} />}
+          label="image-lightbox"
+        >
+          <ImageLightbox
+            alt={alt}
+            copy={copy}
+            filePath={filePath}
+            gallery={gallery}
+            onClick={download}
+            onOpenChange={open => (open ? openTranscriptLightbox(fullSrc) : closeTranscriptLightbox(fullSrc))}
+            open={lightboxOpen}
+            // Closing returns to this image's own thumbnail, also when the
+            // viewer was opened on another one and stepped here. A step away
+            // hands the open viewer to the next image, which keeps focus.
+            returnFocus={() => ($transcriptLightbox.get() === null ? thumbnailRef.current : null)}
+            saving={saving}
+            src={fullSrc}
+          />
+        </ErrorBoundary>
       )}
     </>
   )
+}
+
+/**
+ * Clears the latched boundary error once the failed lightbox has closed.
+ * Two-phase so a viewer that throws even while closed stays latched instead
+ * of resetting into the same throw forever: close first, reset only after
+ * the open flag has actually flipped to false.
+ */
+function LightboxErrorRecovery({ fullSrc, open, reset }: { fullSrc: string; open: boolean; reset: () => void }) {
+  // A local two-phase latch for this recovery pass, not a mirrored value.
+  const closedAfterOpen = useRef(false)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
+  useEffect(() => {
+    if (open && !closedAfterOpen.current) {
+      closedAfterOpen.current = true
+      closeTranscriptLightbox(fullSrc)
+    } else if (!open && closedAfterOpen.current) {
+      closedAfterOpen.current = false
+      reset()
+    }
+  }, [fullSrc, open, reset])
+
+  return null
 }
 
 export function ImageLightbox({

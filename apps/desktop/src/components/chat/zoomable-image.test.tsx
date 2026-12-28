@@ -50,6 +50,12 @@ function translateX(img: HTMLElement): number {
   return match ? parseFloat(match[1]) : 0
 }
 
+function translateY(img: HTMLElement): number {
+  const match = img.style.transform.match(/translate\([-0-9.]+px,\s*([-0-9.]+)px/)
+
+  return match ? parseFloat(match[1]) : 0
+}
+
 function percentageText(): string {
   const node = screen.getByText(/\d+%/)
 
@@ -195,6 +201,187 @@ describe('ZoomableImage lightbox', () => {
     await act(async () => {
       fireEvent.pointerUp(img, { clientX: 250, clientY: 100, pointerId: 2 })
     })
+  })
+
+  it.each(['pointerUp', 'pointerCancel'] as const)(
+    'survives a pinch move and the final %s in the same render batch',
+    async endEvent => {
+      await renderImage()
+      await openLightbox()
+      const img = lightboxImg()
+
+      // One act = one React batch: the queued setTransform updater runs only
+      // after the gesture already ended and `pinch.current` was nulled.
+      await act(async () => {
+        fireEvent.pointerDown(img, { clientX: 100, clientY: 100, pointerId: 1 })
+        fireEvent.pointerDown(img, { clientX: 200, clientY: 100, pointerId: 2 })
+        fireEvent.pointerMove(img, { clientX: 50, clientY: 100, pointerId: 1 })
+        fireEvent.pointerMove(img, { clientX: 250, clientY: 100, pointerId: 2 })
+        fireEvent.pointerUp(img, { clientX: 50, clientY: 100, pointerId: 1 })
+        if (endEvent === 'pointerUp') {
+          fireEvent.pointerUp(img, { clientX: 250, clientY: 100, pointerId: 2 })
+        } else {
+          fireEvent.pointerCancel(img, { clientX: 250, clientY: 100, pointerId: 2 })
+        }
+      })
+
+      expect(scaleOf(img)).toBeCloseTo(2, 5)
+      expect(img.style.transform).not.toContain('NaN')
+      expect(screen.getByRole('dialog')).toBeTruthy()
+    }
+  )
+
+  it('anchors the pinch focal point when already zoomed and panned', async () => {
+    await renderImage()
+    await openLightbox()
+    const img = lightboxImg()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /zoom in/i }))
+    })
+    await act(async () => {
+      fireEvent.pointerDown(img, { clientX: 10, clientY: 10, pointerId: 9 })
+      fireEvent.pointerMove(img, { clientX: 30, clientY: 20, pointerId: 9 })
+      fireEvent.pointerUp(img, { clientX: 30, clientY: 20, pointerId: 9 })
+    })
+    const beforeScale = scaleOf(img)
+    const beforeX = translateX(img)
+    const beforeY = translateY(img)
+
+    await act(async () => {
+      fireEvent.pointerDown(img, { clientX: 100, clientY: 100, pointerId: 1 })
+      fireEvent.pointerDown(img, { clientX: 200, clientY: 100, pointerId: 2 })
+    })
+    await act(async () => {
+      fireEvent.pointerMove(img, { clientX: 120, clientY: 120, pointerId: 1 })
+      fireEvent.pointerMove(img, { clientX: 260, clientY: 140, pointerId: 2 })
+    })
+
+    // The image point under the previous midpoint (150, 100) must land under
+    // the new midpoint (190, 130), using the same mapping as zoomAt.
+    const contentX = (150 - beforeX) / beforeScale
+    const contentY = (100 - beforeY) / beforeScale
+    expect(translateX(img) + scaleOf(img) * contentX).toBeCloseTo(190, 5)
+    expect(translateY(img) + scaleOf(img) * contentY).toBeCloseTo(130, 5)
+    expect(scaleOf(img)).toBeGreaterThan(beforeScale)
+
+    await act(async () => {
+      fireEvent.pointerUp(img, { clientX: 120, clientY: 120, pointerId: 1 })
+      fireEvent.pointerUp(img, { clientX: 260, clientY: 140, pointerId: 2 })
+    })
+  })
+
+  it('keeps a zero-distance pinch finite', async () => {
+    await renderImage()
+    await openLightbox()
+    const img = lightboxImg()
+
+    await act(async () => {
+      fireEvent.pointerDown(img, { clientX: 100, clientY: 100, pointerId: 1 })
+      fireEvent.pointerDown(img, { clientX: 100, clientY: 100, pointerId: 2 })
+      fireEvent.pointerMove(img, { clientX: 150, clientY: 100, pointerId: 1 })
+      fireEvent.pointerMove(img, { clientX: 150, clientY: 100, pointerId: 2 })
+      fireEvent.pointerUp(img, { clientX: 150, clientY: 100, pointerId: 1 })
+      fireEvent.pointerUp(img, { clientX: 150, clientY: 100, pointerId: 2 })
+    })
+
+    expect(img.style.transform).not.toContain('NaN')
+    expect(scaleOf(img)).toBeCloseTo(1, 5)
+    // The zero baseline keeps the scale at 1; the midpoint still follows.
+    expect(translateX(img)).toBeCloseTo(50, 5)
+    expect(translateY(img)).toBe(0)
+  })
+
+  it('treats pointer capture failures as non-fatal', async () => {
+    const proto = HTMLElement.prototype
+    const originalSet = Object.getOwnPropertyDescriptor(proto, 'setPointerCapture')
+    const originalRelease = Object.getOwnPropertyDescriptor(proto, 'releasePointerCapture')
+    Object.defineProperty(proto, 'setPointerCapture', {
+      configurable: true,
+      value: () => {
+        throw new DOMException('no capture', 'NotFoundError')
+      }
+    })
+    Object.defineProperty(proto, 'releasePointerCapture', {
+      configurable: true,
+      value: () => {
+        throw new DOMException('no capture', 'NotFoundError')
+      }
+    })
+
+    try {
+      await renderImage()
+      await openLightbox()
+      const img = lightboxImg()
+
+      await act(async () => {
+        fireEvent.pointerDown(img, { clientX: 10, clientY: 10, pointerId: 1 })
+        fireEvent.pointerMove(img, { clientX: 60, clientY: 10, pointerId: 1 })
+        fireEvent.pointerUp(img, { clientX: 60, clientY: 10, pointerId: 1 })
+      })
+
+      expect(translateX(img)).toBeCloseTo(50, 5)
+    } finally {
+      if (originalSet) {
+        Object.defineProperty(proto, 'setPointerCapture', originalSet)
+      } else {
+        delete (proto as { setPointerCapture?: unknown }).setPointerCapture
+      }
+      if (originalRelease) {
+        Object.defineProperty(proto, 'releasePointerCapture', originalRelease)
+      } else {
+        delete (proto as { releasePointerCapture?: unknown }).releasePointerCapture
+      }
+    }
+  })
+
+  it('re-baselines the pinch when one of three fingers lifts', async () => {
+    await renderImage()
+    await openLightbox()
+    const img = lightboxImg()
+
+    await act(async () => {
+      fireEvent.pointerDown(img, { clientX: 100, clientY: 100, pointerId: 1 })
+      fireEvent.pointerDown(img, { clientX: 200, clientY: 100, pointerId: 2 })
+      fireEvent.pointerDown(img, { clientX: 300, clientY: 100, pointerId: 3 })
+      fireEvent.pointerUp(img, { clientX: 100, clientY: 100, pointerId: 1 })
+      fireEvent.pointerMove(img, { clientX: 220, clientY: 100, pointerId: 2 })
+      fireEvent.pointerMove(img, { clientX: 320, clientY: 100, pointerId: 3 })
+    })
+
+    // The remaining pair (200/300 -> 220/320) kept its 100px span and moved
+    // 20px together, so the image pans 20px instead of jumping 120px.
+    expect(scaleOf(img)).toBeCloseTo(1, 5)
+    expect(translateX(img)).toBeCloseTo(20, 5)
+
+    await act(async () => {
+      fireEvent.pointerUp(img, { clientX: 220, clientY: 100, pointerId: 2 })
+      fireEvent.pointerUp(img, { clientX: 320, clientY: 100, pointerId: 3 })
+    })
+  })
+
+  it('drops an uncaptured pointer that leaves the surface so the next touch is a pan', async () => {
+    await renderImage()
+    await openLightbox()
+    const img = lightboxImg()
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /zoom in/i }))
+    })
+    expect(scaleOf(img)).toBeCloseTo(1.25, 5)
+
+    await act(async () => {
+      fireEvent.pointerDown(img, { clientX: 100, clientY: 100, pointerId: 1 })
+      fireEvent.pointerLeave(img, { clientX: 100, clientY: 100, pointerId: 1 })
+    })
+    await act(async () => {
+      fireEvent.pointerDown(img, { clientX: 150, clientY: 100, pointerId: 2 })
+      fireEvent.pointerMove(img, { clientX: 200, clientY: 100, pointerId: 2 })
+      fireEvent.pointerUp(img, { clientX: 200, clientY: 100, pointerId: 2 })
+    })
+
+    expect(scaleOf(img)).toBeCloseTo(1.25, 5)
+    expect(translateX(img)).toBeCloseTo(50, 5)
   })
 
   it('recovers from pointercancel and treats the next single-pointer gesture as a pan, not a pinch', async () => {
@@ -376,9 +563,9 @@ describe('ZoomableImage gallery', () => {
 
     const swipeBack = async () => {
       await act(async () => {
-        within(screen.getByRole('dialog')).getByRole('img').dispatchEvent(
-          new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 })
-        )
+        within(screen.getByRole('dialog'))
+          .getByRole('img')
+          .dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaX: -120, deltaY: 4 }))
       })
     }
 

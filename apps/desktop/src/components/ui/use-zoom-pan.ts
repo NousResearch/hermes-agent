@@ -16,6 +16,24 @@ interface Transform {
   y: number
 }
 
+// Mobile Safari/Chrome can reject pointer capture (the pointer is already gone
+// or was never capturable); capture is an enhancement, never a hard failure.
+function capturePointer(element: Element, pointerId: number) {
+  try {
+    element.setPointerCapture?.(pointerId)
+  } catch {
+    // Best-effort: the gesture still tracks through the pointer events.
+  }
+}
+
+function releasePointer(element: Element, pointerId: number) {
+  try {
+    element.releasePointerCapture?.(pointerId)
+  } catch {
+    // Best-effort: an already-released capture throws NotFoundError.
+  }
+}
+
 const MIN_SCALE = 0.25
 const MAX_SCALE = 8
 const WHEEL_STEP = 1.1
@@ -163,6 +181,9 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
   }, [contentEl, fitIfFitted, node])
 
   const reset = useCallback(() => {
+    pointers.current.clear()
+    drag.current = null
+    pinch.current = null
     setTransform({ scale: 1, x: 0, y: 0 })
     setMoved(false)
     setPanning(false)
@@ -171,6 +192,21 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     // image lightbox) keep the identity view.
     fit()
   }, [fit])
+
+  // Disabling the surface (lightbox closed) must not leave a gesture in flight:
+  // the next open would otherwise see stale pointers from the last gesture.
+  // This clears gesture refs rather than mirroring a reactive value.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
+  useEffect(() => {
+    if (enabled) {
+      return
+    }
+
+    pointers.current.clear()
+    drag.current = null
+    pinch.current = null
+    setPanning(false)
+  }, [enabled])
 
   // The toolbar buttons zoom about the stage centre, which is zoomAt's origin
   // (0, 0). Passing the half-size here zoomed about the bottom-right corner,
@@ -187,28 +223,31 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
 
   // A horizontal two-finger swipe (trackpad) is navigation, not zoom: it
   // steps once per gesture when the caller listens, and otherwise does nothing.
-  const onHorizontalWheel = useCallback((deltaX: number) => {
-    const state = swipeGesture
+  const onHorizontalWheel = useCallback(
+    (deltaX: number) => {
+      const state = swipeGesture
 
-    if (state.timer !== null) {
-      window.clearTimeout(state.timer)
-    }
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer)
+      }
 
-    state.timer = window.setTimeout(() => {
-      Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
-    }, SWIPE_IDLE_MS)
+      state.timer = window.setTimeout(() => {
+        Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
+      }, SWIPE_IDLE_MS)
 
-    if (state.fired || !onSwipe) {
-      return
-    }
+      if (state.fired || !onSwipe) {
+        return
+      }
 
-    state.dx += deltaX
+      state.dx += deltaX
 
-    if (Math.abs(state.dx) >= SWIPE_DISTANCE) {
-      state.fired = true
-      onSwipe(state.dx > 0 ? 1 : -1)
-    }
-  }, [onSwipe])
+      if (Math.abs(state.dx) >= SWIPE_DISTANCE) {
+        state.fired = true
+        onSwipe(state.dx > 0 ? 1 : -1)
+      }
+    },
+    [onSwipe]
+  )
 
   // Native, non-passive wheel so we can preventDefault page scroll. Attached to
   // the surface node (ref) only while the viewer is enabled, so it never
@@ -252,30 +291,70 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     return () => node.removeEventListener('wheel', onWheel)
   }, [enabled, node, onHorizontalWheel, reset, zoomAt])
 
-  const endPan = useCallback(() => {
-    drag.current = null
-    setPanning(false)
-  }, [])
+  // Re-anchor the pinch baseline from whichever two pointers remain after a
+  // third finger lifts, so the next move does not jump back to the old pair.
+  const rebaselinePinch = useCallback(() => {
+    const pair = [...pointers.current.values()]
 
-  const onPointerDown = useCallback((event: ReactPointerEvent<T>) => {
-    event.currentTarget.setPointerCapture?.(event.pointerId)
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
-    setMoved(false)
-    fittedRef.current = false
-
-    if (pointers.current.size === 1) {
-      drag.current = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY }
+    if (pair.length < 2) {
       pinch.current = null
-    } else if (pointers.current.size === 2) {
-      const [a, b] = [...pointers.current.values()]
-      pinch.current = {
-        dist: Math.hypot(a.x - b.x, a.y - b.y),
-        midX: (a.x + b.x) / 2,
-        midY: (a.y + b.y) / 2
-      }
-      drag.current = null
+
+      return
+    }
+
+    const [a, b] = pair
+    pinch.current = {
+      dist: Math.hypot(a.x - b.x, a.y - b.y),
+      midX: (a.x + b.x) / 2,
+      midY: (a.y + b.y) / 2
     }
   }, [])
+
+  // An uncaptured pointer that leaves the surface would otherwise stay in
+  // `pointers` and turn the next touch into a phantom pinch.
+  const onPointerLeave = useCallback(
+    (event: ReactPointerEvent<T>) => {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        return
+      }
+
+      if (!pointers.current.delete(event.pointerId)) {
+        return
+      }
+
+      if (pointers.current.size >= 2) {
+        drag.current = null
+        rebaselinePinch()
+      } else if (pointers.current.size === 1) {
+        const [only] = [...pointers.current.values()]
+        drag.current = { x: only.x, y: only.y, startX: only.x, startY: only.y }
+        pinch.current = null
+      } else {
+        drag.current = null
+        pinch.current = null
+        setPanning(false)
+      }
+    },
+    [rebaselinePinch]
+  )
+
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<T>) => {
+      capturePointer(event.currentTarget, event.pointerId)
+      pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      setMoved(false)
+      fittedRef.current = false
+
+      if (pointers.current.size === 1) {
+        drag.current = { x: event.clientX, y: event.clientY, startX: event.clientX, startY: event.clientY }
+        pinch.current = null
+      } else if (pointers.current.size === 2) {
+        rebaselinePinch()
+        drag.current = null
+      }
+    },
+    [rebaselinePinch]
+  )
 
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<T>) => {
@@ -300,20 +379,27 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
         const dist = Math.hypot(a.x - b.x, a.y - b.y)
         const midX = (a.x + b.x) / 2
         const midY = (a.y + b.y) / 2
-        const factor = dist / (pinch.current.dist || dist)
+        // Snapshot the previous pinch baseline BEFORE scheduling the transform
+        // update: React may run the updater during a later render, after
+        // pointerup/pointercancel has already nulled `pinch.current`.
+        const prev = pinch.current
+        const factor = prev.dist > 0 && dist > 0 ? dist / prev.dist : 1
+        // Focal points relative to the surface centre. The image point under
+        // the previous midpoint (prevF) must land under the new midpoint (f),
+        // the same anchor mapping `zoomAt` uses.
+        const prevFx = prev.midX - rect.left - originX
+        const prevFy = prev.midY - rect.top - originY
+        const fx = midX - rect.left - originX
+        const fy = midY - rect.top - originY
 
-        setTransform(prev => {
-          const scale = clamp(prev.scale * factor)
-          const k = scale / prev.scale
-          // Focal point relative to the surface centre; zoom about it, then add
-          // the midpoint translation so the gesture follows the fingers.
-          const fx = midX - rect.left - originX
-          const fy = midY - rect.top - originY
+        setTransform(current => {
+          const scale = clamp(current.scale * factor)
+          const k = scale / current.scale
 
           return {
             scale,
-            x: prev.x + (midX - pinch.current!.midX) + (fx - k * fx),
-            y: prev.y + (midY - pinch.current!.midY) + (fy - k * fy)
+            x: fx - k * (prevFx - current.x),
+            y: fy - k * (prevFy - current.y)
           }
         })
 
@@ -338,38 +424,50 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     [clamp]
   )
 
-  const onPointerUp = useCallback((event: ReactPointerEvent<T>) => {
-    event.currentTarget.releasePointerCapture?.(event.pointerId)
-    pointers.current.delete(event.pointerId)
-    setPanning(false)
+  const onPointerUp = useCallback(
+    (event: ReactPointerEvent<T>) => {
+      releasePointer(event.currentTarget, event.pointerId)
+      pointers.current.delete(event.pointerId)
+      setPanning(false)
 
-    if (pointers.current.size === 1) {
-      // Lifting one finger of a pinch continues as a single-finger pan.
-      const [only] = [...pointers.current.values()]
-      drag.current = { x: only.x, y: only.y, startX: only.x, startY: only.y }
-      setMoved(true)
-      pinch.current = null
-    } else if (pointers.current.size === 0) {
-      drag.current = null
-      pinch.current = null
-    }
-  }, [])
+      if (pointers.current.size === 1) {
+        // Lifting one finger of a pinch continues as a single-finger pan.
+        const [only] = [...pointers.current.values()]
+        drag.current = { x: only.x, y: only.y, startX: only.x, startY: only.y }
+        setMoved(true)
+        pinch.current = null
+      } else if (pointers.current.size >= 2) {
+        drag.current = null
+        rebaselinePinch()
+      } else {
+        drag.current = null
+        pinch.current = null
+      }
+    },
+    [rebaselinePinch]
+  )
 
   // A canceled pointer (the browser steals the gesture for scroll/selection,
   // or a touch is interrupted) must get the same cleanup as completion. Without
   // it the stale entry in `pointers` makes the next pointerdown look like a
   // pinch with old coordinates.
-  const onPointerCancel = useCallback((event: ReactPointerEvent<T>) => {
-    event.currentTarget.releasePointerCapture?.(event.pointerId)
-    pointers.current.delete(event.pointerId)
+  const onPointerCancel = useCallback(
+    (event: ReactPointerEvent<T>) => {
+      releasePointer(event.currentTarget, event.pointerId)
+      pointers.current.delete(event.pointerId)
 
-    if (pointers.current.size <= 1) {
-      drag.current = null
-      pinch.current = null
-      setPanning(false)
-      setMoved(false)
-    }
-  }, [])
+      if (pointers.current.size <= 1) {
+        drag.current = null
+        pinch.current = null
+        setPanning(false)
+        setMoved(false)
+      } else {
+        drag.current = null
+        rebaselinePinch()
+      }
+    },
+    [rebaselinePinch]
+  )
 
   const style: CSSProperties = {
     transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`
@@ -385,7 +483,7 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     stageProps: {
       onPointerCancel,
       onPointerDown,
-      onPointerLeave: endPan,
+      onPointerLeave,
       onPointerMove,
       onPointerUp
     },

@@ -2114,8 +2114,8 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 
 
-def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
-    """Import a profile from a tar.gz archive."""
+def import_profile(archive_path: str, name: Optional[str] = None, *, sign_ins: bool = True) -> Path:
+    """Import a profile from a tar.gz archive. *sign_ins* False leaves out the OAuth grants an older archive holds."""
     archive = Path(archive_path)
     if not archive.exists():
         raise FileNotFoundError(f"Archive not found: {archive}")
@@ -2144,7 +2144,7 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
         raise _profile_exists_error(canon, profile_dir)
     import tempfile
     from hermes_cli.profile_provision import _create_lock
-    from hermes_cli.profiles_initialization import prepare_imported_tree, publish_staging
+    from hermes_cli.profiles_initialization import drop_archived_sign_ins, prepare_imported_tree, publish_staging
     profile_dir.parent.mkdir(parents=True, exist_ok=True)
     # Hidden mkdtemp beside the target: 0700 until prepare_imported_tree tightens .env/config.yaml, and its cleanup
     # clears the read-only bits extraction re-applies, which a plain rmtree can't delete on Windows.
@@ -2154,6 +2154,8 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
         extracted = Path(staging_root) / archive_root
         if not extracted.is_dir():
             raise ValueError(f"Profile archive root is missing or invalid: {archive_root}")
+        if not sign_ins:
+            drop_archived_sign_ins(extracted)
         prepare_imported_tree(extracted)
         publish_staging(extracted, profile_dir, lambda: _profile_exists_error(canon, profile_dir))
     clear_named_profile_deleted(profile_dir)

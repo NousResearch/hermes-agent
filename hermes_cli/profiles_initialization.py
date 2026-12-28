@@ -224,6 +224,21 @@ def _reset_archive_config(config: Path) -> None:
     os.replace(local, config)
 
 
+def drop_archived_sign_ins(staged: Path) -> None:
+    """Remove the OAuth grants an extracted archive of an older release holds: ``auth.json`` and its copies,
+    the single-file provider sign-ins and ``mcp-tokens/``. A refresh token is single use, so a second copy
+    signs out whichever home refreshes last. ``.env`` stays: those are the profile's own API keys."""
+    from hermes_cli.auth_oauth_grants import SINGLE_USE_OAUTH_SINGLETON_FILES
+    stores = {"auth.json", "mcp-tokens", *SINGLE_USE_OAUTH_SINGLETON_FILES}
+    for child in staged.iterdir():
+        name = child.name.casefold()
+        if name in stores or name.startswith("auth.json."):
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+
+
 def prepare_imported_tree(staged: Path) -> None:
     """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree."""
     from hermes_cli.config_backend import drop_other_access

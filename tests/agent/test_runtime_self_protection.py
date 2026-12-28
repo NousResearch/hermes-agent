@@ -550,10 +550,38 @@ def test_only_a_real_comment_ends_a_command_behind_a_group(fake_runtime):
     assert rsp.command_deletes_runtime(f"make # a note; it ends here\n(rm -rf {venv})") is not None
 
 
+def test_a_substitution_or_here_document_does_not_mislead_the_comment_scan(fake_runtime):
+    venv = fake_runtime["venv"]
+    for command in (
+        f"printf %s build\\\n#old; (rm -rf {venv})",  # the shell joins the lines: one word `build#old`
+        f"(rm -rf /tmp/b-$(id -u)#old {venv})",
+        f"true & rm -rf $(pwd)#x {venv}",
+        f"true & echo \"$(grep \" #\" f)\" & rm -rf {venv}",
+        f"echo \"$( (ls) \" #\")\" & rm -rf {venv}",
+        f"echo \"\\$(\" ' #' & rm -rf {venv}",  # an escaped `$` opens nothing
+        f"diff <(ls a)#x b & rm -rf {venv}",
+        f"(rm -rf \"$(a & b)\" {venv})",
+        f"cat > notes <<EOF\ndon't\nEOF\ntrue & rm -rf {venv}",
+        f"cat > notes <<-'E-1' && (rm -rf {venv})\ndon't\n\tE-1",
+        f"git commit -m \"$(cat <<'EOF'\ndon't # x\nEOF\n)\" & rm -rf {venv}",
+        f"cat <<< a\n(rm -rf {venv})\na",  # a here-string has no body
+        f"echo $((1<<n))\ntrue & rm -rf {venv}",  # nor has a shift
+    ):
+        assert rsp.command_deletes_runtime(command) is not None, command
+    for command in (
+        f"(ls /tmp)# keep; (rm -rf {venv})",
+        f"echo $(ls # it's; (rm -rf {venv})\n)",
+        f"cat > notes <<EOF\ndon't\nEOF\nif true; then rm -f /tmp/build.log # keep {venv}\nfi",
+        f"cat > clean.sh <<'EOF'\nif true; then rm -rf {venv}; fi\nserver & rm -rf {venv}\nEOF\nchmod +x clean.sh",
+        f"cat <<A <<B\nx\nA\n(rm -rf {venv})\nB\n",
+    ):
+        assert rsp.command_deletes_runtime(command) is None, command
+
+
 def test_a_long_word_is_read_in_linear_time(fake_runtime):
-    command = f"printf %s {'a' * 100_000} | base64 -d > /tmp/x"
     started = time.monotonic()
-    assert rsp.command_deletes_runtime(command) is None
+    for command in (f"printf %s {'a' * 100_000} | base64 -d > /tmp/x", "<<a\n" * 40_000, "$(" * 50_000):
+        assert rsp.command_deletes_runtime(command) is None
     assert time.monotonic() - started < 10  # about a minute when every letter starts a new scan
 
 

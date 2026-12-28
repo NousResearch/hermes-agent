@@ -72,6 +72,9 @@ _DELETING_COMMANDS = frozenset({
 _DIRECTORY_CHANGE_COMMANDS = frozenset({"cd", "pushd"})
 _DIRECTORY_POP_COMMANDS = frozenset({"popd"})
 
+# `<<EOF`, `<<-'EOF'`, not `<<<`.
+_HEREDOC_RE = re.compile(r"""(?<!<)<<(?!<)-?[ \t]*\\?(['"]?)([\w.-]+)\1""")
+
 # `find <roots...> -delete` (or `-exec rm ...`) deletes its search roots.
 _FIND_DELETE_RE = re.compile(r"(?:^|\s)-(?:delete|exec\s+rm\b)", re.IGNORECASE)
 
@@ -232,31 +235,59 @@ def _background_operators(command: str) -> tuple[list[int], str]:
     ``&>file``, ``<&3``). Read over the whole line: the segment split cuts through
     quoted text, so a segment alone cannot tell which quote is open. (An ``&&`` is
     found too; the split has taken it out of every segment.) Also returns ``command``
-    with each comment blanked out, every other character at its old offset."""
-    found, quote, index = [], "", 0
-    kept, copied, escaped = [], 0, None
+    with each comment and here-document body blanked out, every other character at
+    its old offset."""
+    found, kept, copied, index = [], [], 0, 0
+    quote, in_word = "", False  # `a#b`, `a\ #b` and `$(x)#b` are words, not comments
+    opened, quoted = [], 0  # per open parenthesis the quote around a `$(`, None for a group
+    heredocs, unclosed = [], False
     while index < len(command):
-        char = command[index]
-        if quote:
-            if char == "\\" and quote != "'":  # `"..."` and `$'...'` honour a backslash
-                index += 1
-            elif char == quote[-1]:
-                quote = ""
-        elif char == "\\":
+        char, blank_to = command[index], index
+        if char == "\\" and quote != "'":  # `"..."` and `$'...'` honour a backslash
             index += 1
-            if command[index:index + 1] != "\n":  # a continued line may go on with a comment
-                escaped = index
+            in_word = in_word or command[index:index + 1] != "\n"  # a continued line goes on as it was
+        elif quote in ("", '"') and command[index:index + 2] in (("$(",) if quote else ("$(", "<(", ">(")):
+            opened.append(quote)
+            quoted += bool(quote)
+            quote, in_word = "", False
+            index += 1
+        elif quote:
+            if char == quote[-1]:
+                quote = ""
         elif char in "'\"":
-            quote = "$'" if char == "'" and command[index - 1:index] == "$" else char
-        elif (char == "#" and index - 1 != escaped  # `a\ #b` is one word
-              and command[index - 1:index] in ("", " ", "\t", "\n", ";", "&", "|", "(", ")")):
+            quote, in_word = "$'" if char == "'" and command[index - 1:index] == "$" else char, True
+        elif char == "#" and not in_word:
             end = command.find("\n", index)  # a comment: an apostrophe in it opens no quote
-            end = len(command) if end < 0 else end
-            kept += [command[copied:index], " " * (end - index)]
-            index = copied = end
-        elif char == "&" and command[index - 1:index] not in ("<", ">") and command[index + 1:index + 2] != ">":
-            found.append(index)
-        index += 1
+            blank_to = len(command) if end < 0 else end
+        elif char == "(":
+            opened.append(None)
+            in_word = False
+        elif char == ")":
+            around = opened.pop() if opened else None
+            quote, in_word = around or "", around is not None
+            quoted -= bool(around)
+        elif char == "<" and (heredoc := _HEREDOC_RE.match(command, index)):
+            heredocs.append(heredoc[2])
+            index, in_word = heredoc.end() - 1, True
+        else:
+            if (char == "&" and not quoted and command[index - 1:index] not in ("<", ">")
+                    and command[index + 1:index + 2] != ">"):
+                found.append(index)
+            in_word = char not in " \t\n;&|"
+            if char == "\n":
+                for word in heredocs:
+                    ending = re.compile(rf"^\t*{re.escape(word)}$", re.MULTILINE)
+                    close = None if unclosed else ending.search(command, max(blank_to, index + 1))
+                    if close is None:  # not a here-document (`1<<n`), or one without an end
+                        unclosed = True
+                        break
+                    blank_to = close.end()
+                heredocs = []
+        if blank_to > index:
+            kept += [command[copied:index], " " * (blank_to - index)]
+            index = copied = blank_to
+        else:
+            index += 1
     return found, "".join([*kept, command[copied:]])
 
 
@@ -264,7 +295,8 @@ def _unread_commands(segment: str, operators: list[int]) -> list[tuple[str, list
     """``(text, words)`` of each command in ``segment`` the walk does not read as one:
     every command of a segment that a background ``&`` cuts at ``operators`` (``|&``
     too), and a command behind grouping or a shell keyword (``(rm x)``, ``{ rm x; }``,
-    ``then rm x``, ``time (rm x)``). ``segment`` comes without its comments."""
+    ``then rm x``, ``time (rm x)``). ``segment`` comes without comments and
+    here-document bodies."""
     bounds = [0, *(index + 1 for index in operators), len(segment) + 1]
     commands = []
     for start, end in itertools.pairwise(bounds):

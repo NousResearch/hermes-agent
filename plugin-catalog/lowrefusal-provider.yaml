@@ -1,0 +1,18 @@
+name: lowrefusal-provider
+repo: https://github.com/Chang-Hai/lowrefusal-hermes-plugin
+sha: 00e7e2fda44e9913fac48365eba3153fee071de9
+title: LowRefusal
+description: "DeepSeek and GLM through the LowRefusal inference API. Disclosure — registers one provider and uses Hermes's OpenAI-compatible client to send prompts, tool definitions, and the LowRefusal key to https://lowrefusal.com/v1. Live models come from the public model catalog."
+maintainer: Chang-Hai
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://lowrefusal.com/docs/clients/hermes
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LOWREFUSAL_API_KEY

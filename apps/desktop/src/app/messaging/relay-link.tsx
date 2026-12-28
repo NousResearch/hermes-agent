@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
+import type { ProfileScope } from '@/hermes'
 import {
   getRelayLinks,
   getRelayLinkState,
@@ -15,7 +16,12 @@ import {
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { Copy, ExternalLink, QrCode } from '@/lib/icons'
+import { confirmInScope } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
+import { usePortalShell } from '@/store/shell-variant'
+
+import { PageCard } from '../redesign/page-section'
+import { useScopeConfirmDetails } from '../settings/profile-scope'
 
 const POLL_MS = 3000
 // Consecutive poll failures before the panel stops waiting and shows the error.
@@ -71,10 +77,12 @@ export function RelayLinkSetup({
   scopeProfile
 }: {
   platform: MessagingPlatformInfo
-  scopeProfile?: null | string
+  scopeProfile?: ProfileScope
 }) {
   const { t } = useI18n()
+  const portal = usePortalShell()
   const r = t.messaging.relayLink
+  const scopeDetails = useScopeConfirmDetails()
   const [accounts, setAccounts] = useState<null | RelayLinkedAccount[]>(null)
   const [botUrl, setBotUrl] = useState<null | string>(null)
   const [link, setLink] = useState<null | RelayLinkCode>(null)
@@ -217,7 +225,21 @@ export function RelayLinkSetup({
     }
   }
 
+  // An unlinked account stops reaching this agent until it links again, so ask first and name it.
   const unlink = async (account: RelayLinkedAccount) => {
+    const confirmed = await confirmInScope({
+      cancelLabel: t.common.cancel,
+      confirmLabel: r.unlink,
+      description: r.unlinkConfirmDesc(accountLabel(account), platform.name),
+      destructive: true,
+      details: scopeDetails,
+      title: r.unlinkConfirmTitle
+    })
+
+    if (!confirmed) {
+      return
+    }
+
     try {
       await unlinkRelayAccount(platform.id, account.platformUserId, scopeProfile)
       await loadAccounts()
@@ -241,11 +263,8 @@ export function RelayLinkSetup({
 
   const openUrl = link?.bot_url ?? botUrl
 
-  return (
-    <div
-      className="rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-surface-secondary,transparent) p-3"
-      data-testid={`relay-link-${platform.id}`}
-    >
+  const content = (
+    <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -297,18 +316,9 @@ export function RelayLinkSetup({
             <code className="w-fit rounded bg-(--ui-surface-tertiary,transparent) px-2 py-1 font-mono">
               {link.command}
             </code>
-            <div className="flex flex-wrap gap-2">
-              {openUrl && (
-                <Button onClick={() => openExternalLink(openUrl)} size="sm">
-                  <ExternalLink />
-                  {r.open(platform.name)}
-                </Button>
-              )}
-              <Button onClick={() => void copyCommand()} size="sm" variant="secondary">
-                <Copy />
-                {r.copy}
-              </Button>
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
+                className="me-auto"
                 onClick={() => {
                   setLink(null)
                   setQrDataUrl('')
@@ -318,6 +328,16 @@ export function RelayLinkSetup({
               >
                 {t.common.cancel}
               </Button>
+              <Button onClick={() => void copyCommand()} size="sm" variant="secondary">
+                <Copy />
+                {r.copy}
+              </Button>
+              {openUrl && (
+                <Button onClick={() => openExternalLink(openUrl)} size="sm">
+                  <ExternalLink />
+                  {r.open(platform.name)}
+                </Button>
+              )}
             </div>
             <span className="text-xs text-muted-foreground">{r.waiting}</span>
           </div>
@@ -330,6 +350,19 @@ export function RelayLinkSetup({
           )}
         </div>
       )}
+    </>
+  )
+
+  return portal ? (
+    <PageCard bleed={false} data-testid={`relay-link-${platform.id}`}>
+      {content}
+    </PageCard>
+  ) : (
+    <div
+      className="rounded-xl border border-(--ui-stroke-secondary) bg-(--ui-surface-secondary,transparent) p-3"
+      data-testid={`relay-link-${platform.id}`}
+    >
+      {content}
     </div>
   )
 }

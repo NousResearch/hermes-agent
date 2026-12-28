@@ -1,6 +1,8 @@
 """Per-session settings typed in the classic CLI run the gateway's handler (slash.exec) when the
 session is on the gateway; client-enforced state (/busy) is mirrored after the owner accepts."""
+import queue
 from types import SimpleNamespace
+from unittest.mock import ANY
 
 from hermes_cli import gateway_setting_commands
 
@@ -14,6 +16,12 @@ class _Conn:
     def call(self, method, **params):
         self.calls.append((method, params))
         return {"type": "exec", "output": "Busy input mode: queue"}
+
+    def owned_requests(self, owner):  # the command's own asks (none here)
+        return queue.Queue()
+
+    def drop_owned_requests(self, owner):
+        pass
 
 
 def test_busy_runs_on_the_gateway_and_mirrors_the_mode(monkeypatch, capsys):
@@ -58,10 +66,10 @@ def test_cron_writes_run_on_the_gateway_not_in_the_cli(monkeypatch, capsys):
     def local_write(**_k):
         raise AssertionError("the CLI process must not write the cron store")
     monkeypatch.setattr("tools.cronjob_tools.cronjob", local_write)
-    cli = SimpleNamespace(session_id="local-s", _gateway_command_wait=None)
+    cli = SimpleNamespace(session_id="local-s")
     assert gateway_setting_commands.run(cli, "cron", "/cron pause probe") is True
-    assert calls == [("slash.exec", {"session_id": "local-s", "command": "cron pause probe"}, False)]
-    assert "Paused job: probe" in capsys.readouterr().out and cli._gateway_command_wait is None
+    assert calls == [("slash.exec", {"session_id": "local-s", "command": "cron pause probe", "ask_owner": ANY}, False)]
+    assert "Paused job: probe" in capsys.readouterr().out and not cli._gateway_command_waits
 
 
 def test_ctrl_c_during_a_cron_wait_prints_the_stopped_line_and_propagates(monkeypatch, capsys):
@@ -73,10 +81,10 @@ def test_ctrl_c_during_a_cron_wait_prints_the_stopped_line_and_propagates(monkey
         def call_until(self, method, wake, **params):
             raise KeyboardInterrupt
     monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: _InterruptedConn())
-    cli = SimpleNamespace(session_id="local-s", _gateway_command_wait=None)
+    cli = SimpleNamespace(session_id="local-s")
     with pytest.raises(KeyboardInterrupt):
         gateway_setting_commands.run(cli, "cron", "/cron run probe")
-    assert "/cron: stopped waiting" in capsys.readouterr().out and cli._gateway_command_wait is None
+    assert "/cron: stopped waiting" in capsys.readouterr().out and not cli._gateway_command_waits
 
 
 def test_cron_reads_keep_the_answer_deadline(monkeypatch, capsys):
@@ -88,7 +96,7 @@ def test_cron_reads_keep_the_answer_deadline(monkeypatch, capsys):
             raise AssertionError("a /cron read must keep the answer deadline")
     conn = _BoundedConn()
     monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: conn)
-    cli = SimpleNamespace(session_id="local-s", _gateway_command_wait=None)
+    cli = SimpleNamespace(session_id="local-s")
     for typed in ("/cron", "/cron list", "/cron LIST -a", '/cron add "every 2h'):
         assert gateway_setting_commands.run(cli, "cron", typed) is True
     assert [params["command"] for _m, params in conn.calls] == [

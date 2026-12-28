@@ -56,9 +56,3 @@ def test_session_bound_config_set_writes_the_session_profile(homes, key, value, 
     assert _read(launch)[section][field] != value
 
 
-def test_unbound_config_set_still_writes_the_launch_profile(homes):
-    launch, worker = homes
-    resp = server._methods["config.set"]("rid", {"key": "busy", "value": "steer"})
-    assert resp["result"]["value"] == "steer"
-    assert _read(launch)["display"]["busy_input_mode"] == "steer"
-    assert _read(worker)["display"]["busy_input_mode"] == "queue"

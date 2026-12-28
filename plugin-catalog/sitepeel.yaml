@@ -1,0 +1,18 @@
+name: sitepeel
+title: Sitepeel
+repo: https://github.com/Josephbadigar/sitepeel
+sha: 6d0e590c46db56adb77ee38eec012f2920c2bcd3
+version: "1.1.0"
+description: "Sitepeel's hosted MCP server (Streamable HTTP at https://sitepeel.dev/mcp, OAuth sign-in with a free Sitepeel account, no keys in config): any public website's DESIGN.md, a clone prompt, the page as HTML, an AI slop check, its images and files, fonts, colors and tech stack, plus a library of 409 brand DESIGN.md files. Also five skills (design-md, clone, slop, assets, inspect). Package is configuration and skills only (plugin.json + mcp.json + skills/), no local code. Disclosure: hosted-only connector; every tool call goes to sitepeel.dev, which opens the public page you name in a cloud browser. Measuring calls count against the account's free allowance. Read-only except sitepeel_sign_out, which signs this connection out of Sitepeel; the package marks the server untrusted so Hermes asks before it runs. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Sitepeel
+tier: community
+category: web
+docs_url: https://sitepeel.dev/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

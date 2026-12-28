@@ -4,13 +4,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Test harness drives the host's request scope, as a connection switch does.
-// eslint-disable-next-line no-restricted-imports
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 // Test harness supplies the host's locale registration, as plugin loading does.
-// eslint-disable-next-line no-restricted-imports
 import { registerPluginLocales } from '@/i18n/plugin-i18n'
 // Test harness reads the host's toast stack.
-// eslint-disable-next-line no-restricted-imports
 import { $notifications, clearNotifications } from '@/store/notifications'
 
 import { bindApi, taskKey } from './api'

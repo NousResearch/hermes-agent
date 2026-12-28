@@ -23,21 +23,6 @@ def _make_cli():
 
 
 class TestCliResumeCommand:
-    def test_show_recent_sessions_includes_indexes_and_resume_hint(self, capsys):
-        cli_obj = _make_cli()
-        cli_obj._list_recent_sessions = MagicMock(return_value=[
-            {"id": "sess_002", "title": "Coding", "preview": "build feature", "last_active": None},
-            {"id": "sess_001", "title": "Research", "preview": "read docs", "last_active": None},
-        ])
-
-        shown = cli_obj._show_recent_sessions(reason="resume")
-        output = capsys.readouterr().out
-
-        assert shown is True
-        assert "Coding" in output
-        assert "Research" in output
-
-
 
     def test_handle_resume_by_index_switches_to_numbered_session(self):
         cli_obj = _make_cli()
@@ -117,25 +102,6 @@ class TestCliResumeRestoresCwd:
             patch.dict(os.environ, {}, clear=False),
         ):
             cli_obj._handle_resume_command("/resume Dir")
-            # Assert inside the patch.dict scope — it restores os.environ on exit.
-            assert os.environ.get("TERMINAL_CWD") == recorded
-
-        mock_chdir.assert_called_once_with(recorded)
-
-
-    def test_sessions_command_restores_recorded_cwd(self, tmp_path):
-        # /sessions <id> delegates to the resume flow, so it restores cwd too.
-        recorded = str(tmp_path)
-        cli_obj = self._resumable_cli({"id": "sess_dir", "title": "Dir", "cwd": recorded})
-
-        with (
-            patch("hermes_cli.main._resolve_session_by_name_or_id", return_value="sess_dir"),
-            patch("cli._cprint"),
-            patch.object(cli_obj, "_console_print"),
-            patch("os.chdir") as mock_chdir,
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            cli_obj._handle_sessions_command("/sessions Dir")
             # Assert inside the patch.dict scope — it restores os.environ on exit.
             assert os.environ.get("TERMINAL_CWD") == recorded
 

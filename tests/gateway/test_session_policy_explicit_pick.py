@@ -11,6 +11,7 @@ from gateway.session_policy import build_policy
 @pytest.fixture
 def extensions(tmp_path, monkeypatch):
     monkeypatch.setattr('hermes_cli.plugins.get_plugin_toolset_keys_nowait', lambda: {'fake_coding_plugin'})
+    monkeypatch.setattr('hermes_cli.plugins.get_plugin_toolset_view_nowait', lambda: ({'fake_coding_plugin'}, {}))
     servers = {'srv': {'command': str(tmp_path / 'absent')}, 'other': {'command': str(tmp_path / 'absent')}}
     return {'platform_toolsets': {'cli': ['hermes-cli']}, 'mcp_servers': servers}
 
@@ -31,7 +32,7 @@ def test_a_named_mcp_server_stays_and_the_others_do_not(tmp_path, extensions, se
 
 
 def test_a_named_plugin_toolset_stays(tmp_path, extensions, monkeypatch):
-    monkeypatch.setattr('toolsets.validate_toolset', lambda name: True)
+    monkeypatch.setattr('tools.toolsets.validate_toolset', lambda name: True)
     monkeypatch.setattr('hermes_cli.toolset_validation.saved_toolset_resolver', lambda _cfg: lambda name: True)
     toolsets = _toolsets(tmp_path, extensions, ['session_search', 'fake_coding_plugin'])
     assert toolsets == {'session_search', 'fake_coding_plugin'}, toolsets
@@ -51,6 +52,8 @@ def test_an_all_pick_keeps_every_plugin_toolset_and_mcp_server(tmp_path, extensi
 def builtin_named_plugin_keys(monkeypatch):
     # The issue's leaked set: plugin keys that are also built-in toolset names.
     monkeypatch.setattr('hermes_cli.plugins.get_plugin_toolset_keys_nowait', lambda: {'coding', 'delegation', 'fake_plug'})
+    monkeypatch.setattr('hermes_cli.plugins.get_plugin_toolset_view_nowait',
+                        lambda: ({'coding', 'delegation', 'fake_plug'}, {}))
     return {'platform_toolsets': {'cli': ['hermes-cli']}}
 
 

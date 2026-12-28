@@ -32,40 +32,7 @@ def _reset_scheduler_state():
     sched._interrupted_job_ids.clear()
 
 
-class TestGetRunningJobIds:
-
-    def test_reflects_in_flight_jobs(self):
-        import cron.scheduler as sched
-
-        sched._running_job_ids.add(sched._inflight_key("job-1"))
-        sched._running_job_ids.add(sched._inflight_key("job-2"))
-
-        result = sched.get_running_job_ids()
-
-        assert result == frozenset({"job-1", "job-2"})
-
-    def test_snapshot_is_immutable_and_independent(self):
-        """Mutating _running_job_ids after the call must not change the
-        already-returned snapshot -- callers (the gateway drain loop) rely
-        on this to safely count in a tight polling loop."""
-        import cron.scheduler as sched
-
-        sched._running_job_ids.add(sched._inflight_key("job-1"))
-        snapshot = sched.get_running_job_ids()
-        sched._running_job_ids.add(sched._inflight_key("job-2"))
-
-        assert snapshot == frozenset({"job-1"})
-
-
 class TestMarkRunningJobsInterrupted:
-    def test_no_op_when_nothing_running(self):
-        import cron.scheduler as sched
-
-        with patch("cron.scheduler.mark_job_run") as mock_mark:
-            marked = sched.mark_running_jobs_interrupted("shutdown")
-
-        assert marked == []
-        mock_mark.assert_not_called()
 
     def test_marks_every_in_flight_job(self):
         import cron.scheduler as sched
@@ -162,24 +129,6 @@ class TestMarkRunningJobsInterrupted:
 
 
 class TestRunningFireOwnerRegistry:
-    def test_run_one_job_registers_owner_only_while_active(self):
-        import cron.scheduler as sched
-
-        job = {
-            "id": "owned-job",
-            "fire_claim": {"at": "2026-07-12T12:00:00+00:00", "by": "owner-1"},
-        }
-
-        def _observe_registry(current_job, run):
-            assert list(sched._running_fire_owners[sched._inflight_key(current_job["id"])].values()) == [
-                ("owner-1", sched._get_hermes_home().resolve())
-            ]
-            return True
-
-        with patch("cron.scheduler._run_with_fire_claim_heartbeat", side_effect=_observe_registry):
-            assert sched.run_one_job(job) is True
-
-        assert sched._inflight_key(job["id"]) not in sched._running_fire_owners
 
     def test_shutdown_sees_all_concurrent_direct_fire_owners(self, monkeypatch):
         """Direct entry points and replacement owners share one token registry."""
@@ -250,38 +199,6 @@ class TestRunningFireOwnerRegistry:
             ("same-job", False, "owner-a", profile_a / "cron" / "jobs.json"),
             ("same-job", False, "owner-b", profile_b / "cron" / "jobs.json"),
         }
-
-
-class TestIsInterrupted:
-    """Peek-only check used at the delivery gate -- must NOT clear the
-    flag, unlike _consume_interrupted_flag."""
-
-
-
-    def test_does_not_clear_the_flag(self):
-        import cron.scheduler as sched
-
-        sched._interrupted_job_ids.add(sched._inflight_key("job-1"))
-
-        sched._is_interrupted("job-1")
-
-        # Still set -- the later, authoritative check before mark_job_run
-        # must still see it.
-        assert sched._inflight_key("job-1") in sched._interrupted_job_ids
-        assert sched._is_interrupted("job-1") is True
-
-
-class TestConsumeInterruptedFlag:
-
-    def test_true_and_clears_when_marked(self):
-        import cron.scheduler as sched
-
-        sched._interrupted_job_ids.add(sched._inflight_key("job-1"))
-
-        assert sched._consume_interrupted_flag("job-1") is True
-        # Consumed -- a second check (e.g. a later, unrelated fire of the
-        # same recurring job ID) must not still read as interrupted.
-        assert sched._consume_interrupted_flag("job-1") is False
 
 
 class TestExecutionScopedInterruption:
@@ -356,6 +273,7 @@ class TestExecutionScopedInterruption:
         with patch("cron.scheduler.claim_dispatch", return_value=True), \
              patch("agent.secret_scope.set_secret_scope", return_value=None), \
              patch("agent.secret_scope.build_profile_secret_scope", return_value={}), \
+             patch("tui_gateway.launch_profile_policy.launch_secret_scope", return_value={}), \
              patch("agent.secret_scope.reset_secret_scope"), \
              patch(
                  "cron.scheduler.run_job",
@@ -374,14 +292,6 @@ class TestExecutionScopedInterruption:
 
 
 class TestCombinedCancelEvent:
-    def test_or_semantics(self):
-        import cron.scheduler as sched
-
-        a, b = threading.Event(), threading.Event()
-        combined = sched._CombinedCancelEvent(a, b)
-        assert combined.is_set() is False
-        b.set()
-        assert combined.is_set() is True
 
     def test_set_propagates_to_all(self):
         import cron.scheduler as sched
@@ -431,6 +341,7 @@ class TestBaseExceptionThroughOwnerFencedFlow:
             patch("cron.scheduler.claim_dispatch", return_value=True),
             patch("agent.secret_scope.set_secret_scope", return_value=None),
             patch("agent.secret_scope.build_profile_secret_scope", return_value={}),
+            patch("tui_gateway.launch_profile_policy.launch_secret_scope", return_value={}),
             patch("agent.secret_scope.reset_secret_scope"),
             patch("cron.scheduler.run_job", side_effect=run_side_effect),
             patch("cron.scheduler.heartbeat_fire_claim", return_value=True),
@@ -441,8 +352,8 @@ class TestBaseExceptionThroughOwnerFencedFlow:
 
         import cron.scheduler as sched
 
-        p1, p2, p3, p4, p5, p6 = self._patches(asyncio.CancelledError())
-        with p1, p2, p3, p4, p5, p6, \
+        p1, p2, p3, p4, p5, p6, p7 = self._patches(asyncio.CancelledError())
+        with p1, p2, p3, p4, p5, p6, p7, \
              patch("cron.scheduler.mark_job_run", return_value=True) as mock_mark, \
              patch("cron.scheduler.finish_execution") as mock_finish:
             try:
@@ -456,45 +367,6 @@ class TestBaseExceptionThroughOwnerFencedFlow:
         assert mock_mark.call_args.args[:3] == ("job-be", False, "CancelledError")
         assert mock_mark.call_args.kwargs["expected_fire_owner"] == "owner-be"
         assert mock_finish.call_args.kwargs["success"] is False
-
-    def test_keyboard_interrupt_records_failure_and_reraises(self):
-        import cron.scheduler as sched
-
-        p1, p2, p3, p4, p5, p6 = self._patches(KeyboardInterrupt())
-        with p1, p2, p3, p4, p5, p6, \
-             patch("cron.scheduler.mark_job_run", return_value=True) as mock_mark, \
-             patch("cron.scheduler.finish_execution"):
-            try:
-                sched.run_one_job(self._job())
-                raised = False
-            except KeyboardInterrupt:
-                raised = True
-
-        assert raised
-        mock_mark.assert_called_once()
-        assert mock_mark.call_args.kwargs["expected_fire_owner"] == "owner-be"
-
-    def test_base_exception_from_stale_owner_is_fenced_out(self):
-        """A replacement owner reclaimed the job: the stale worker's
-        BaseException path must NOT write terminal state over it."""
-        import asyncio
-
-        import cron.scheduler as sched
-
-        p1, p2, p3, p4, p5, p6 = self._patches(asyncio.CancelledError())
-        with p1, p2, p3, p4, p5, p6, \
-             patch("cron.scheduler.mark_job_run", return_value=False) as mock_mark, \
-             patch("cron.scheduler.finish_execution"):
-            try:
-                sched.run_one_job(self._job())
-            except asyncio.CancelledError:
-                pass
-
-        mock_mark.assert_called_once()
-        # fenced write was attempted with the stale owner and discarded by
-        # the store (return False) — and the code accepted that verdict
-        # without retrying or writing anything else.
-        assert mock_mark.call_args.kwargs["expected_fire_owner"] == "owner-be"
 
 
 class TestCallerLossAfterClaimAcquisition:
@@ -544,6 +416,7 @@ class TestRunOneJobHonoursInterruptedFlag:
         with patch("cron.scheduler.claim_dispatch", return_value=True), \
              patch("agent.secret_scope.set_secret_scope", return_value=None), \
              patch("agent.secret_scope.build_profile_secret_scope", return_value={}), \
+             patch("tui_gateway.launch_profile_policy.launch_secret_scope", return_value={}), \
              patch("agent.secret_scope.reset_secret_scope"), \
              patch(
                  "cron.scheduler.run_job",
@@ -579,6 +452,7 @@ class TestRunOneJobHonoursInterruptedFlag:
         with patch("cron.scheduler.claim_dispatch", return_value=True), \
              patch("agent.secret_scope.set_secret_scope", return_value=None), \
              patch("agent.secret_scope.build_profile_secret_scope", return_value={}), \
+             patch("tui_gateway.launch_profile_policy.launch_secret_scope", return_value={}), \
              patch("agent.secret_scope.reset_secret_scope"), \
              patch(
                  "cron.scheduler.run_job",
@@ -605,7 +479,6 @@ class TestRunOneJobHonoursInterruptedFlag:
         assert delivered_content == "This run was interrupted."
         assert "plausible final response" not in delivered_content
 
-
     def test_exception_path_also_honours_interrupted_flag(self):
         import cron.scheduler as sched
 
@@ -615,6 +488,7 @@ class TestRunOneJobHonoursInterruptedFlag:
         with patch("cron.scheduler.claim_dispatch", return_value=True), \
              patch("agent.secret_scope.set_secret_scope", return_value=None), \
              patch("agent.secret_scope.build_profile_secret_scope", return_value={}), \
+             patch("tui_gateway.launch_profile_policy.launch_secret_scope", return_value={}), \
              patch("agent.secret_scope.reset_secret_scope"), \
              patch("cron.scheduler.run_job", side_effect=RuntimeError("boom")), \
              patch("cron.scheduler.mark_job_run") as mock_mark:

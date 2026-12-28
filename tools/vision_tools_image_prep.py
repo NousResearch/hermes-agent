@@ -208,7 +208,7 @@ def _normalize_to_supported_image(
     # same soft-dependency posture as the SVG branch.
     if detected_mime in ("image/heic", "image/avif"):
         try:
-            import pillow_heif  # type: ignore
+            import pillow_heif
             pillow_heif.register_heif_opener()
         except Exception:
             logger.debug("pillow-heif unavailable; relying on Pillow for %s", detected_mime)

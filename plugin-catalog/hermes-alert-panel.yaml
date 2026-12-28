@@ -1,0 +1,33 @@
+name: hermes-alert-panel
+repo: https://github.com/leosgarza/hermes-alert-panel-public
+sha: 8fa4b762ccd7119c95364bbe7afdda070a86dced
+description: >-
+  Calm status-bar badge for Hermes Desktop showing Kanban cards blocked
+  waiting on you and open cron failures — red count when items need you,
+  and when a source cannot be read: '?' if no urgent item is known (unknown,
+  never a false zero), otherwise 'N!' for the positive known count; gray for
+  parked items. Open in chat (prefilled draft, nothing auto-sent), Park,
+  Ignore, or Go there from one list. Disclosure — reads only Hermes Kanban
+  (read-only) and cron records (query-only) locally; writes only its own
+  Park/Ignore state file beside the plugin data; no network calls, no
+  accounts or keys, no telemetry, no self-updater, no background daemon.
+maintainer: Leo Garza
+tier: community
+category: desktop
+docs_url: https://github.com/leosgarza/hermes-alert-panel-public#readme
+version: "0.7.0"
+requires_hermes: ">=1.0.6"
+platforms:
+  - linux
+  - macos
+title: Alert Panel
+screenshots:
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8fa4b762ccd7119c95364bbe7afdda070a86dced/packet/shots/page-alert.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8fa4b762ccd7119c95364bbe7afdda070a86dced/packet/shots/badge-alert.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8fa4b762ccd7119c95364bbe7afdda070a86dced/packet/shots/badge-unknown.png
+  - https://raw.githubusercontent.com/leosgarza/hermes-alert-panel-public/8fa4b762ccd7119c95364bbe7afdda070a86dced/packet/shots/badge-clear.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,117 @@
+import { atom } from 'nanostores'
+
+import { routeSessionId } from '@/app/routes'
+import type { DesktopConnectionsRegistry } from '@/global'
+import {
+  $activeConnectionId,
+  $connectionsRegistry,
+  $pendingConnectionId,
+  refreshConnectionsRegistry
+} from '@/store/connections'
+import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
+import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
+
+function restartOnSaved(registry: DesktopConnectionsRegistry): void {
+  // The open chat went with its gateway. Any other page can stay.
+  if (routeSessionId(window.location.hash.slice(1))) {
+    window.history.replaceState(null, '', '#/')
+  }
+
+  const saved = registry.connections.filter(row => row.kind !== 'local')
+  const find = (id: null | string) => saved.find(row => row.id === id)
+  // Where the user is already heading comes first. Full Desktop shares the list and can leave it without a
+  // primary that Light can use.
+  const next = find($pendingConnectionId.get()) ?? ($opening.get() ? undefined : (find(registry.primary) ?? saved[0]))
+
+  if (next) {
+    restartOnConnection(next.id)
+  } else {
+    // It was still starting up: open what a launch would. With no gateway left, that is setup.
+    reloadWithoutLaunchRoute()
+  }
+}
+
+/** What this window's own dial leads to, until it shows a connection. */
+const $opening = atom<null | string>(null)
+let openings = 0
+
+/** The window is about to dial its own gateway: *route*, or without a connection what Electron makes of it. */
+export function noteOpening(route: null | undefined | { connectionId: null | string; profile?: null | string }): void {
+  if (!window.hermesDesktop?.remoteOnlyBackend) {
+    return
+  }
+
+  const turn = ++openings
+  const id = route?.connectionId || null
+  $opening.set(id)
+
+  if (!id) {
+    void window.hermesDesktop.getConnectionTarget?.(route?.profile).then(
+      target => {
+        if (turn === openings) {
+          $opening.set(target)
+        }
+      },
+      () => undefined
+    )
+  }
+}
+
+/** The gateway this window is opening, or else is on, is not in the list. The live connection says which it is on:
+ *  for a moment after a removal the window can name another. An address that was never saved has no id. */
+function isGone(registry: DesktopConnectionsRegistry | null): boolean {
+  const id = $opening.get() ?? activeGatewayConnectionId()
+
+  return Boolean(id && registry && !registry.connections.some(row => row.id === id))
+}
+
+/** Light: a window never stays on a gateway that is no longer saved, whoever removed it and however the
+ *  window came to it. It restarts on a saved one. A switch in place would leave the removed gateway
+ *  usable until the next one answers. Full Desktop falls back to its own agent instead, and a pop-out
+ *  keeps its chat. */
+export function followSavedGateways(): () => void {
+  if (!window.hermesDesktop?.remoteOnlyBackend || !(isMainWindow() || isPeerInstanceWindow())) {
+    return () => undefined
+  }
+
+  let checking = false
+
+  const check = async () => {
+    if (checking || !isGone($connectionsRegistry.get())) {
+      return
+    }
+
+    checking = true
+
+    try {
+      // A gateway that was just added can be in front before this window has read the new list.
+      const registry = await refreshConnectionsRegistry()
+
+      if (registry && isGone(registry)) {
+        // The page is on its way out. A second navigation on top of this one can crash it.
+        stop()
+        restartOnSaved(registry)
+      }
+    } catch (error) {
+      console.warn('[connections] Could not leave a removed gateway', error)
+    } finally {
+      checking = false
+    }
+  }
+
+  const offShown = $activeConnectionId.listen(() => {
+    openings += 1
+    $opening.set(null)
+  })
+
+  const stops = [$gateway, $activeConnectionId, $connectionsRegistry, $opening].map(store =>
+    store.listen(() => void check())
+  )
+  const stop = () => [offShown, ...stops].forEach(off => off())
+
+  if ($opening.get()) {
+    void check()
+  }
+
+  return stop
+}

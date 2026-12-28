@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { flashPetActivity, forwardPetReaction, burst, overlay } = vi.hoisted(() => ({
   flashPetActivity: vi.fn(),
@@ -23,6 +23,7 @@ vi.mock('@/store/pet-overlay', () => ({
 }))
 
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
+import { $shellChoice } from '@/store/shell-variant'
 import { setVibeHeartsEnabled } from '@/store/vibe-hearts-enabled'
 
 describe('burstVibeHearts', () => {
@@ -31,7 +32,22 @@ describe('burstVibeHearts', () => {
     forwardPetReaction.mockClear()
     burst.mockClear()
     overlay.active = false
+    // Hearts are classic-only: the portal shell never fires them.
+    $shellChoice.set(false)
     setVibeHeartsEnabled(true)
+  })
+
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('does not fire in the portal shell', () => {
+    $shellChoice.set(true)
+    burstVibeHearts()
+
+    expect(burst).not.toHaveBeenCalled()
+    expect(flashPetActivity).not.toHaveBeenCalled()
+    expect(forwardPetReaction).not.toHaveBeenCalled()
   })
 
   it('plays hearts when the preference is on', () => {

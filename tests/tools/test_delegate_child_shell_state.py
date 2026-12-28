@@ -47,7 +47,7 @@ def tasks(request, child_env):
     """A parent that exported PARENT_SET, then spawned two children (and one grandchild)."""
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools.terminal_tool import clear_session_cwd, clear_task_env_overrides
-    from tools.terminal_tool_lifecycle import cleanup_all_environments
+    from terminal_backends.lifecycle import cleanup_all_environments
 
     tokens = None
     session_key = f"agent:main:local:dm:repro-{uuid.uuid4().hex[:8]}"

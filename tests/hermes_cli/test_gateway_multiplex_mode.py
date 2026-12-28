@@ -59,6 +59,17 @@ def test_default_config_is_on_but_the_loader_leaves_an_unset_flag_undecided():
     assert GatewayConfig.from_dict({"multiplex_profiles": "true"}).multiplex_profiles is True
 
 
+@pytest.mark.parametrize("value", ["[]", "{}"])
+def test_empty_multiplex_value_does_not_skip_secondary_guard(fleet, value):
+    root, _, pids = fleet
+    pids["coder"] = 4101
+    (root / "config.yaml").write_text(f"gateway:\n  multiplex_profiles: {value}\n", encoding="utf-8")
+    assert mode.explicit_multiplex_flag(root) is False
+    decision = mode.resolve_multiplex_mode(load_gateway_config())
+    assert not decision.enabled and decision.source == "guard"
+    assert "'coder'" in decision.reason
+
+
 def test_unset_flag_multiplexes_a_quiet_fleet_and_stays_standalone_beside_a_live_secondary(fleet):
     root, services, pids = fleet
     decision = mode.resolve_multiplex_mode(cfg := load_gateway_config())

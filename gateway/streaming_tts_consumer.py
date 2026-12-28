@@ -34,7 +34,7 @@ class StreamingTTSConsumer:
     def __init__(self, adapter: Any, chat_id: str, tts_config: dict[str, Any],
                  loop: asyncio.AbstractEventLoop, *, metadata: Optional[dict[str, Any]] = None,
                  audio_format: Optional[AudioFormat] = None) -> None:
-        from tools.tts_streaming import SentenceChunker, resolve_streaming_provider
+        from speech.synthesis.streaming import SentenceChunker, resolve_streaming_provider
         self._adapter, self._chat_id, self._loop, self._metadata = adapter, chat_id, loop, metadata
         # Resolved once; None => inactive, gateway falls back to whole-file TTS.
         self._streamer = resolve_streaming_provider(tts_config)
@@ -59,8 +59,12 @@ class StreamingTTSConsumer:
     partial = property(lambda self: self._partial)  # some audio audible before a failure/drop
     audible = property(lambda self: bool(self._handle and self._handle.audible))  # PCM written
     dropped = property(lambda self: self._dropped)  # queue saturation dropped >= 1 clause
-    suppress_whole_file = property(lambda self: self._suppress_whole_file)  # skip whole-file TTS
     done = property(lambda self: self._task is not None and self._task.done())  # drain task ended
+
+    @property
+    def suppress_whole_file(self) -> bool:
+        """Don't send a second copy while the first upload awaits an acknowledgement."""
+        return self._suppress_whole_file or bool(self._handle and self._handle.delivery_pending)
 
     def _enqueue_clauses(self, clauses, full_msg: str, *, log_errors: bool) -> None:
         try:
@@ -186,7 +190,7 @@ class StreamingTTSConsumer:
             return
         if self._strip_markdown is None:  # lazy import: tools.tts_tool would cycle at module load
             try:
-                from tools.tts_text_normalize import _strip_markdown_for_tts as _strip
+                from speech.synthesis.text_normalize import _strip_markdown_for_tts as _strip
                 self._strip_markdown = _strip
             except ImportError:
                 self._strip_markdown = lambda t: t
@@ -205,7 +209,7 @@ class StreamingTTSConsumer:
             if self._handle is None and not await self._open_handle():
                 raise _HandleDeclined()
             handle = self._handle
-            if handle is None:  # defensive: _open_handle() succeeded without a handle
+            if handle is None:
                 raise _HandleDeclined()
             was_audible = handle.audible
             await self._adapter.write_streaming_tts(handle, chunk)

@@ -23,8 +23,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from hermes_state import SessionDB
 from run_agent import AIAgent
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _config(max_attempts) -> dict:
@@ -65,11 +65,11 @@ def _make_agent(monkeypatch, tmp_path: Path, *, max_attempts) -> AIAgent:
         config_mod, "load_config_readonly", lambda: _config(max_attempts)
 
     )
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = storage_handle(tmp_path)
     with (
         contextlib.redirect_stdout(io.StringIO()),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -81,7 +81,7 @@ def _make_agent(monkeypatch, tmp_path: Path, *, max_attempts) -> AIAgent:
             quiet_mode=True,
             skip_memory=True,
             skip_context_files=True,
-            session_db=db,
+            persistence=db,
             session_id="preflight-cap-e2e",
         )
     agent.client = MagicMock()
@@ -143,10 +143,6 @@ def test_preflight_runs_fourth_compaction_pass_at_cap_six(monkeypatch, tmp_path)
     assert result["completed"] is True
     # The old hardcoded range(3) made a 4th pass impossible; cap=6 must
     # deliver it (and, with steady progress over threshold, all six).
-    assert len(compress_calls) >= 4, (
-        f"expected a 4th preflight compaction pass at cap=6, "
-        f"got {len(compress_calls)} passes"
-    )
     assert len(compress_calls) == 6
 
 

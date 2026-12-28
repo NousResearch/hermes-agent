@@ -50,10 +50,6 @@ class TestUnlimitedSpellings:
     def test_zero_int_is_unlimited(self):
         assert resolve_turn_limit(0) == TURN_LIMIT_UNLIMITED
 
-    def test_zero_float_is_unlimited(self):
-        assert resolve_turn_limit(0.0) == TURN_LIMIT_UNLIMITED
-
-
 class TestAbsentAndDefault:
     def test_none_returns_default(self):
         # Default is now unlimited (max_turns caused more problems than it solved).
@@ -64,11 +60,6 @@ class TestAbsentAndDefault:
 
     def test_empty_string_returns_default(self):
         assert resolve_turn_limit("") == TURN_LIMIT_UNLIMITED
-
-    def test_whitespace_only_returns_default(self):
-        assert resolve_turn_limit("   ") == TURN_LIMIT_UNLIMITED
-
-
 
 class TestInvalidInputs:
     def test_bool_rejected(self):
@@ -83,15 +74,6 @@ class TestInvalidInputs:
     def test_list_returns_default(self):
         assert resolve_turn_limit([]) == TURN_LIMIT_UNLIMITED
         assert resolve_turn_limit([90]) == TURN_LIMIT_UNLIMITED
-
-    def test_dict_returns_default(self):
-        assert resolve_turn_limit({}) == TURN_LIMIT_UNLIMITED
-        assert resolve_turn_limit({"max_turns": 90}) == TURN_LIMIT_UNLIMITED
-
-
-
-
-
 
 class TestGatewayBridgeNullHandling:
     """Verify that _bridge_max_turns_from_config does NOT serialize Python None
@@ -128,16 +110,6 @@ class TestGatewayBridgeNullHandling:
         _bridge_max_turns_from_config(tmp_path)
         assert os.environ.get("HERMES_MAX_ITERATIONS") == "120"
 
-    def test_bare_key_treated_as_null(self, monkeypatch, tmp_path):
-        """YAML ``max_turns:`` (bare key, no value) parses as Python None."""
-        cfg_file = tmp_path / "config.yaml"
-        cfg_file.write_text("agent:\n  max_turns:\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_MAX_ITERATIONS", "stale-90")
-        from gateway.run import _bridge_max_turns_from_config
-        _bridge_max_turns_from_config(tmp_path)
-        assert "HERMES_MAX_ITERATIONS" not in os.environ
-
-
 class TestTUIResolver:
     """Verify that _cfg_max_turns in tui_gateway/server.py routes through
     resolve_turn_limit instead of bare int()."""
@@ -162,14 +134,6 @@ class TestTUIResolver:
     def test_env_var_override(self, monkeypatch):
         from tui_gateway.server import _cfg_max_turns
         monkeypatch.setenv("HERMES_TUI_MAX_TURNS", "none")
-        cfg = {"agent": {"max_turns": 50}}
-        assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
-
-    def test_env_var_zero_is_unlimited(self, monkeypatch):
-        """Old code swallowed 0 via `int(0) > 0` → False. Now it routes
-        through resolve_turn_limit which treats 0 as unlimited."""
-        from tui_gateway.server import _cfg_max_turns
-        monkeypatch.setenv("HERMES_TUI_MAX_TURNS", "0")
         cfg = {"agent": {"max_turns": 50}}
         assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
 

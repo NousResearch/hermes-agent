@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import functools
 import threading
-from typing import Callable, Generic, Optional, TypeVar
+from typing import Callable, Generic, Optional, TypeVar, cast
 
 __all__ = ["SingletonSlot", "lazy_singleton"]
 
@@ -31,10 +31,10 @@ class SingletonSlot(Generic[T]):
     def get(self, factory: Callable[[], T]) -> T:
         # Fast path without the lock: a bool + ref read is atomic under the GIL.
         if self._set:
-            return self._value  # type: ignore[return-value]
+            return cast(T, self._value)
         with self._lock:
             if self._set:
-                return self._value  # type: ignore[return-value]
+                return cast(T, self._value)
             value = factory()
             self._value = value
             self._set = True

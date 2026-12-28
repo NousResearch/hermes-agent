@@ -32,6 +32,8 @@ class StreamingTTSHandle:
     # Buffered sinks (Telegram voice messages) set this: write() only buffers PCM;
     # the clause-flush hook marks audio audible after successful delivery.
     defer_audible_until_flush: bool = False
+    # A transport may still accept the first upload after the gateway's drain timeout.
+    delivery_pending: bool = False
 
 
 def streaming_tts_turn_key(session_key: str | None, turn_marker: Any = None, *, event: Any = None) -> str | None:

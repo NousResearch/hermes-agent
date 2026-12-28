@@ -92,6 +92,40 @@ export function classifySecurityDirectory({ certOffset, certSize, fileSize }) {
 }
 
 /**
+ * Read the security directory of a PE image already loaded in memory.
+ *
+ * @param {Buffer} bytes
+ * @returns {{ offsetInFile: number, certOffset: number, certSize: number, fileSize: number } | null}
+ */
+export function readSecurityDirectoryFromBuffer(bytes) {
+  const fileSize = bytes.length
+  if (fileSize < 0x40) return null
+  if (bytes[0] !== 0x4d || bytes[1] !== 0x5a) return null
+
+  const peHeaderOffset = bytes.readUInt32LE(0x3c)
+  if (peHeaderOffset <= 0 || peHeaderOffset + COFF_HEADER_SIZE > fileSize) return null
+  if (bytes.readUInt32LE(peHeaderOffset) !== PE_SIGNATURE) return null
+
+  const optionalHeaderSize = bytes.readUInt16LE(peHeaderOffset + 20)
+  if (optionalHeaderSize === 0) return null // object file: no data directories
+  if (peHeaderOffset + COFF_HEADER_SIZE + 2 > fileSize) return null
+
+  const offsetInFile = securityDirectoryOffset(peHeaderOffset, bytes.readUInt16LE(peHeaderOffset + COFF_HEADER_SIZE))
+  if (offsetInFile === null) return null
+  if (offsetInFile + DATA_DIRECTORY_ENTRY_SIZE > peHeaderOffset + COFF_HEADER_SIZE + optionalHeaderSize) {
+    return null // header declares fewer directories than the security slot
+  }
+  if (offsetInFile + DATA_DIRECTORY_ENTRY_SIZE > fileSize) return null
+
+  return {
+    offsetInFile,
+    certOffset: bytes.readUInt32LE(offsetInFile),
+    certSize: bytes.readUInt32LE(offsetInFile + 4),
+    fileSize,
+  }
+}
+
+/**
  * Read the security directory of a PE file.
  *
  * @param {string} file

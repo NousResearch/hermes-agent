@@ -1,9 +1,12 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 
+import { WindowControls } from '@/app/shell/window-controls'
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { useI18n } from '@/i18n'
+import { isTransparentWindow } from '@/lib/transparent-windows'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
+import { requestClassicRecovery } from '@/store/shell-presentation'
 
 export interface ErrorBoundaryFallbackProps {
   error: Error
@@ -36,14 +39,39 @@ const MAX_AUTO_RECOVERIES = 3
 const AUTO_RECOVERY_WINDOW_MS = 5_000
 
 const isTransientAssistantUiLookupError = (error: Error): boolean => ASSISTANT_UI_LOOKUP_ERROR.test(error.message)
-const isTransientPortalUnmountError = (error: Error): boolean => PORTAL_UNMOUNT_ERROR.test(error.message)
+export const isTransientPortalUnmountError = (error: Error): boolean => PORTAL_UNMOUNT_ERROR.test(error.message)
+
+// Per-boundary budget: at most MAX_AUTO_RECOVERIES automatic recoveries per
+// window, so a persistent failure still surfaces the boundary's fallback.
+export function createAutoRecoveryBudget() {
+  let count = 0
+  let windowStart = 0
+
+  return {
+    take(): boolean {
+      const now = Date.now()
+
+      if (count === 0 || now - windowStart >= AUTO_RECOVERY_WINDOW_MS) {
+        windowStart = now
+        count = 0
+      }
+
+      count += 1
+
+      return count <= MAX_AUTO_RECOVERIES
+    },
+    reset() {
+      count = 0
+      windowStart = 0
+    }
+  }
+}
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null }
-  private autoRecoveryCount = 0
+  private autoRecoveryBudget = createAutoRecoveryBudget()
   private autoRecoveryPending = false
   private autoRecoveryTimer: number | null = null
-  private autoRecoveryWindowStart = 0
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error }
@@ -82,7 +110,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     const assistantUiLookupRace = this.props.label === 'root' && isTransientAssistantUiLookupError(error)
     const portalTeardownRace = isTransientPortalUnmountError(error)
 
-    if ((assistantUiLookupRace || portalTeardownRace) && this.takeAutoRecoveryAttempt()) {
+    if ((assistantUiLookupRace || portalTeardownRace) && this.autoRecoveryBudget.take()) {
       const race = portalTeardownRace ? 'portal teardown' : 'assistant-ui lookup'
       console.warn(`${tag} auto-recovering from ${race} render race`, error.message)
       this.autoRecoveryPending = true
@@ -97,22 +125,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   reset = () => {
     this.clearAutoRecoveryTimer()
     this.autoRecoveryPending = false
-    this.autoRecoveryCount = 0
-    this.autoRecoveryWindowStart = 0
+    this.autoRecoveryBudget.reset()
     this.setState({ error: null })
-  }
-
-  private takeAutoRecoveryAttempt(): boolean {
-    const now = Date.now()
-
-    if (this.autoRecoveryCount === 0 || now - this.autoRecoveryWindowStart >= AUTO_RECOVERY_WINDOW_MS) {
-      this.autoRecoveryWindowStart = now
-      this.autoRecoveryCount = 0
-    }
-
-    this.autoRecoveryCount += 1
-
-    return this.autoRecoveryCount <= MAX_AUTO_RECOVERIES
   }
 
   private clearAutoRecoveryTimer() {
@@ -154,6 +168,12 @@ export function RootErrorBoundary({ children }: { children: ReactNode }) {
 
 function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
   const { t } = useI18n()
+  const portalShell =
+    typeof document !== 'undefined' && document.documentElement.getAttribute('data-shell') === 'portal'
+
+  // Windows/Linux/WSLg windows have no native caption buttons; this fallback unmounts the shell's
+  // cluster (ContribWiring), so it paints its own above --z-crash or the window can't be closed.
+  const showWindowControls = !isTransparentWindow() && Boolean(window.hermesDesktop?.windowControls?.custom)
 
   return (
     <div
@@ -162,6 +182,7 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
       // `[data-glass-opaque]` in styles.css.
       data-glass-opaque=""
     >
+      {showWindowControls && <WindowControls isFullscreen={false} isMaximized={false} />}
       <ErrorState
         className="w-full max-w-[28rem]"
         description={
@@ -182,6 +203,26 @@ function RootErrorFallback({ error, reset }: ErrorBoundaryFallbackProps) {
         <Button className="font-semibold" onClick={reset} size="lg">
           {t.common.retry}
         </Button>
+        {portalShell && (
+          <Button
+            onClick={() => {
+              // Through the shared preference store (writeKey + outbox), never a raw
+              // localStorage write: a direct write loses to the machine snapshot on the next
+              // boot and re-traps the user in the crash.
+              try {
+                requestClassicRecovery()
+              } catch (error) {
+                // The recovery must still leave the crashed window.
+                console.error('[error-boundary] could not persist the classic choice', error)
+              }
+              document.documentElement.removeAttribute('data-shell')
+              window.location.reload()
+            }}
+            variant="outline"
+          >
+            {t.simplifiedAgents.switchBackToClassic}
+          </Button>
+        )}
         <Button onClick={() => window.location.reload()} variant="text">
           {t.errors.reloadWindow}
         </Button>

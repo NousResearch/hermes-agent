@@ -13,7 +13,7 @@ import subprocess
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from gateway.platforms.base_streaming_tts import AudioFormat, StreamingTTSHandle
+from gateway.platforms.base import AudioFormat, StreamingTTSHandle
 
 
 @dataclass

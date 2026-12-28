@@ -159,6 +159,43 @@ async def test_abort_during_encoding_never_uploads_late_speech(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_finalization_timeout_during_first_upload_never_replays_whole_reply(monkeypatch):
+    import asyncio
+
+    uploading, acknowledge = asyncio.Event(), asyncio.Event()
+
+    async def upload(*args):
+        uploading.set()
+        await acknowledge.wait()
+
+    monkeypatch.setattr(stream_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(stream_mod, "encode_pcm_ogg_opus", lambda *args: b"OggS-audio")
+    monkeypatch.setattr(
+        "speech.synthesis.streaming.resolve_streaming_provider",
+        lambda cfg: SimpleNamespace(stream=lambda text: iter([b"pcm"])),
+    )
+    adapter = _adapter()
+    adapter._send_voice_bubble = AsyncMock(side_effect=upload)
+    consumer = StreamingTTSConsumer(adapter, "123", {}, asyncio.get_running_loop())
+    consumer._queue.put_nowait("One spoken clause.")
+    consumer.finish()
+    consumer.start()
+    try:
+        await asyncio.wait_for(uploading.wait(), timeout=3)
+        # The gateway times out and must decide on fallback before Telegram replies.
+        consumer.abort("streaming TTS finalisation timeout")
+        await consumer.wait_complete(timeout=0.01)
+        assert not consumer.done
+        assert not consumer.audible
+        assert consumer.suppress_whole_file
+    finally:
+        acknowledge.set()
+        await consumer.wait_complete(timeout=3)
+    assert consumer.done and consumer.suppress_whole_file
+    adapter._send_voice_bubble.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ambiguous", [True, False])
 async def test_upload_acknowledgment_controls_whole_file_fallback(monkeypatch, ambiguous):
     import asyncio
@@ -174,7 +211,10 @@ async def test_upload_acknowledgment_controls_whole_file_fallback(monkeypatch, a
         return await send_media_retrying(send_once, None, "test voice")
     monkeypatch.setattr(stream_mod.shutil, "which", lambda name: "/usr/bin/ffmpeg")
     monkeypatch.setattr(stream_mod, "encode_pcm_ogg_opus", lambda *args: b"OggS-audio")
-    monkeypatch.setattr("tools.tts_streaming.resolve_streaming_provider", lambda cfg: SimpleNamespace(stream=lambda text: iter([b"pcm"])))
+    monkeypatch.setattr(
+        "speech.synthesis.streaming.resolve_streaming_provider",
+        lambda cfg: SimpleNamespace(stream=lambda text: iter([b"pcm"])),
+    )
     adapter = _adapter()
     adapter._send_voice_bubble = AsyncMock(side_effect=upload)
     consumer = StreamingTTSConsumer(adapter, "123", {}, asyncio.get_running_loop())

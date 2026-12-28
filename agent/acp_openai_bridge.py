@@ -89,7 +89,7 @@ def _named_function(container: Any) -> tuple[dict[str, Any], str] | None:
     """``(fn, stripped name)`` from ``container["function"]`` when it is a dict with a non-blank name, else None."""
     fn = container.get("function") if isinstance(container, dict) else None
     name = fn.get("name") if isinstance(fn, dict) else None
-    return (fn, name.strip()) if isinstance(name, str) and name.strip() else None
+    return (fn, name.strip()) if isinstance(fn, dict) and isinstance(name, str) and name.strip() else None
 
 
 def tool_specs_from_openai_tools(

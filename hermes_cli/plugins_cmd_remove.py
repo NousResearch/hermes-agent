@@ -125,6 +125,42 @@ def cmd_remove(name: str, *, force: bool = False) -> None:
     console.print()
 
 
+def _declared_web_backends(manifests: list) -> set[str]:
+    """Read native provider IDs without importing plugin code."""
+    names: set[str] = set()
+    for manifest in manifests:
+        declared = _pc()._read_manifest(Path(manifest.path)).get("provides_web_providers") if manifest.path else None
+        if isinstance(declared, list):
+            names.update(name.strip().lower() for name in declared if isinstance(name, str) and name.strip())
+    return names
+
+
+def _removed_web_backends(before: set[str]) -> set[str]:
+    from hermes_cli.plugins_discovery import collect_directory_manifests
+
+    # Rescan metadata: another copy or another installed link may still supply the ID.
+    removed = before - _declared_web_backends(collect_directory_manifests())
+    if not removed:
+        return set()
+    from hermes_cli.plugins import get_plugin_manager, settled_plugin_registrations
+    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+
+    remaining = {NOUS_MANAGED_PROVIDER}
+    # Already loaded providers may omit the declaration. Do not load plugins for this check.
+    with settled_plugin_registrations():
+        manager = get_plugin_manager()
+        for key, registrations in manager._ownership_ledger.items():
+            loaded = manager._plugins.get(key)
+            if loaded is None or not loaded.enabled:
+                continue
+            manifest = loaded.manifest
+            if manifest.source != "entrypoint" and manifest.path and not (Path(manifest.path) / "__init__.py").is_file():
+                continue
+            remaining.update(reg.key.strip().lower() for reg in registrations
+                             if reg.active and reg.kind == "web_search_provider")
+    return removed - remaining
+
+
 def _marker_folder_names(path) -> set:
     """What a marker may call the plugin at *path* because of where it is installed: the folder's name, the
     link's when it is one, and the catalog entry it was installed as. Reads only."""
@@ -150,52 +186,6 @@ def _marker_names(key: str, entries: list, manifests: list | None = None) -> set
             names |= {manifest.name} if isinstance(manifest.name, str) and manifest.name.strip() else set()
             names |= _marker_folder_names(manifest.path) if manifest.path else set()
     return names
-
-
-def _traversal_root(anchor: str, link_targets: dict[Path, Path | None]) -> Path:
-    root = Path(anchor)
-    if os.name != "posix" or anchor != "//":
-        return root
-    # Resolve only the POSIX root: full-path resolution would hide intermediate links.
-    canonical = link_targets.get(root)
-    if canonical is None:
-        canonical = link_targets[root] = root.resolve()
-    return canonical
-
-
-def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | None]) -> bool:
-    """Whether resolving *found* passes through the canonical directory entry *removed*."""
-    parts = list(found.absolute().parts)
-    current = _traversal_root(parts.pop(0), link_targets)
-    links = 0
-    while parts:
-        part = parts.pop(0)
-        if part == "..":
-            current = current.parent
-            continue
-        candidate = current / part
-        if candidate.is_relative_to(removed):
-            return True
-        if candidate not in link_targets:
-            try:
-                link_targets[candidate] = candidate.readlink() if candidate.is_symlink() else None
-            except OSError:
-                # The link may disappear or change after the manifest scan.
-                return False
-        target = link_targets[candidate]
-        if target is None:
-            current = candidate
-            continue
-        links += 1
-        # A link cycle may appear after discovery collected a readable manifest.
-        if links > 64:
-            return False
-        if target.is_absolute():
-            current = _traversal_root(target.anchor, link_targets)
-            parts = list(target.parts[1:]) + parts
-        else:
-            parts = list(target.parts) + parts
-    return False
 
 
 def _installed_in(entry: tuple, path: Path) -> bool:
@@ -247,110 +237,6 @@ def _toolset_only_of(key: str, remaining: set) -> str | None:
     return None if shared else toolset
 
 
-def _declared_web_backends(plugin_dir: Path) -> set[str]:
-    names = _pc()._read_manifest(plugin_dir).get("provides_web_providers")
-    if not isinstance(names, list):
-        return set()
-    return {name.strip().lower() for name in names if isinstance(name, str) and name.strip()}
-
-
-def _web_backend_declarations(manifests: list, removed: Path) -> list[tuple[Path, set[str]]]:
-    """Snapshot declarations before removal, preserving each discovered path."""
-    declarations: list[tuple[Path, set[str]]] = []
-    removed = removed.parent.resolve() / removed.name
-    # Shared prefixes need only one metadata check across all manifests.
-    link_targets: dict[Path, Path | None] = {}
-    for manifest in manifests:
-        if manifest.path:
-            found = Path(manifest.path)
-            # Follow intermediate links without importing plugins. An unrelated
-            # link, including HERMES_HOME itself, does not justify discovery.
-            if not _path_traverses(found, removed, link_targets):
-                continue
-            if names := _declared_web_backends(found):
-                declarations.append((found, names))
-    return declarations
-
-
-def _lost_web_backends(
-    names: set[str], active: set[str], aliases: set[str], keep_disabled: frozenset[str],
-) -> set[str]:
-    if not names:
-        return names
-    from hermes_cli.plugins_discovery import (
-        _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
-        gate_manifest, resolve_manifest_winners,
-    )
-    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
-
-    # Rescan metadata after removal: a bundled copy may become visible, and a
-    # project plugin or another symlink may still supply the selected provider.
-    remaining = {NOUS_MANAGED_PROVIDER}
-    winners = resolve_manifest_winners(collect_directory_manifests())
-    disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    # Match the activation lists _forget_plugin_config will persist. Otherwise
-    # a removed key may enable a surviving duplicate through its manifest name.
-    disabled -= aliases - keep_disabled
-    if enabled is not None:
-        enabled -= aliases
-    keys = frozenset(winners)
-    for manifest in winners.values():
-        if not manifest.path:
-            continue
-        declared = names & _declared_web_backends(Path(manifest.path))
-        # Preserve dormant settings. A disabled duplicate cannot take over a working selection.
-        if declared & active and gate_manifest(manifest, disabled, enabled, keys).action == "placeholder":
-            declared -= active
-        remaining.update(declared)
-    return names - remaining
-
-
-def _registered_web_backends() -> list[tuple[Path | None, set[str]]]:
-    """Snapshot active provider IDs and their owners' discovered paths."""
-    from hermes_cli.plugins import discover_plugins, get_plugin_manager, settled_plugin_registrations
-
-    # Entry points and native plugins need not declare their providers. Load only
-    # enabled plugins through normal discovery, including in a fresh CLI process.
-    discover_plugins()
-    owners: list[tuple[Path | None, set[str]]] = []
-    with settled_plugin_registrations():
-        manager = get_plugin_manager()
-        for key, registrations in manager._ownership_ledger.items():
-            loaded = manager._plugins.get(key)
-            if loaded is None or not loaded.enabled:
-                continue
-            providers = {reg.key.strip().lower() for reg in registrations
-                         if reg.active and reg.kind == "web_search_provider"}
-            if not providers:
-                continue
-            manifest = loaded.manifest
-            path = Path(manifest.path) if manifest.source != "entrypoint" and manifest.path else None
-            owners.append((path, providers))
-    return owners
-
-
-def _web_backends_after_removal(
-    declarations: list[tuple[Path, set[str]]], registrations: list[tuple[Path | None, set[str]]],
-    aliases: set[str], keep_disabled: frozenset[str],
-) -> set[str]:
-    """Find declared providers that disappeared, accounting for surviving registrations."""
-    # Keep the original paths: resolve() hides intermediate links, and unlinking
-    # a category alias must not make its direct installation count as removed.
-    # Check plugin files too: Windows may leave a stripped directory behind.
-    def available(path: Path) -> bool:
-        return any((path / name).is_file() for name in ("plugin.yaml", "plugin.yml", "plugin.json", "__init__.py"))
-
-    removed = {name for path, names in declarations if not available(path) for name in names}
-    active: set[str] = set()
-    surviving: set[str] = set()
-    for path, names in registrations:
-        if path is None or available(path):
-            surviving.update(names)
-        else:
-            active.update(names)
-    return _lost_web_backends(removed - surviving, active, aliases, keep_disabled)
-
-
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
@@ -363,42 +249,19 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     from hermes_cli.plugins_discovery import collect_directory_manifests
     link = plugins_dir / name.strip("/")
     manifests = collect_directory_manifests()
+    web_backends = _declared_web_backends(manifests)
     entries = _pc()._discover_all_plugins(for_maintenance=True)
     root = plugins_dir.resolve()
     # As discovery spells it: *target* is resolved, but the home may be a link.
     installed = plugins_dir / target.relative_to(root) if target.is_relative_to(root) else target
-    unlink = link.is_symlink()
-    removal_path = link if unlink else installed
     if not force:
-        _refuse_remove_while_running(name, removal_path, entries, manifests)
-    memory_owner = _pc()._selected_memory_owner()
-    web_declarations = _web_backend_declarations(manifests, link if unlink else target.resolve())
-    web_registrations = _registered_web_backends() if web_declarations else []
-
-    def finish(
-        aliases: set[str], keep_disabled: frozenset[str] = frozenset(), mcp_servers: set[str] | tuple[str, ...] = (),
-    ) -> dict[str, Any]:
-        clear_memory, memory_disabled = _pc()._memory_after_removal(memory_owner, aliases)
-        keep_disabled |= memory_disabled
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            aliases, mcp_servers, clear_memory=clear_memory, keep_disabled=keep_disabled,
-            web_backends=_web_backends_after_removal(web_declarations, web_registrations, aliases, keep_disabled),
-        )}
-
-    if unlink:
+        _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
+    if link.is_symlink():
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
-        aliases = {link.name} - remaining
-        removed_web_keys = {e[5] for e in entries if _installed_in(e, link) and "/" not in e[5]}
         link.unlink()
-        if web_declarations:
-            from hermes_cli.plugins_discovery import discover_entrypoint_manifests, resolve_manifest_winners
-            # A renamed link may own a different top-level key. Forget it only
-            # when no surviving copy still wins that key after unlinking.
-            surviving_keys = set(resolve_manifest_winners(collect_directory_manifests()))
-            surviving_keys.update(manifest.name for manifest in discover_entrypoint_manifests())
-            aliases |= removed_web_keys - surviving_keys
-        return finish(aliases)
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+            {link.name} - remaining, web_backends=_removed_web_backends(web_backends))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -432,7 +295,8 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return finish(aliases, mcp_servers=owned_mcp_servers)
+    return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+        aliases, mcp_servers=owned_mcp_servers, web_backends=_removed_web_backends(web_backends))}
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

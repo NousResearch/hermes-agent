@@ -686,97 +686,42 @@ def _disabled_by_update(key: str, aliases) -> bool:
     return isinstance(record, dict) and bool({key, *aliases} & set(record))
 
 
-def _memory_entry_source(module: str) -> Path | None:
-    """Locate a module even when its parent is a namespace with no source file."""
-    from importlib.machinery import PathFinder
-    from importlib.util import find_spec
+def _forget_web_backend_selections(config: dict, names: set[str] | frozenset[str]) -> bool:
+    from hermes_cli.config import _expand_env_vars, read_raw_config
 
-    # find_spec on a dotted name imports its parents. Search each level with
-    # the parent's paths instead, including all portions of a namespace.
-    top, *children = module.split(".")
-    try:
-        spec = find_spec(top)
-        for child in children:
-            if spec is None or not spec.submodule_search_locations:
-                return None
-            spec = PathFinder.find_spec(child, list(spec.submodule_search_locations))
-        if spec is None or not spec.origin:
-            return None
-        source = Path(spec.origin)
-        # A cached spec can outlive an editable install. For zipimport the
-        # archive exists on disk, but the path inside it still identifies the module.
-        if any(path.is_file() for path in (source, *source.parents)):
-            return source.resolve()
-    except (ImportError, ValueError, AttributeError, OSError, KeyError):
-        return None
-    return None
-
-
-def _selected_memory_owner() -> tuple[str, Path | None] | None:
-    """Identify the selected provider without importing its code."""
-    from plugins.memory import _get_active_memory_provider, find_provider_dir, find_provider_entry_point
-
-    name = str(_get_active_memory_provider() or "").strip()
-    if not name:
-        return None
-    directory = find_provider_dir(name)
-    if directory is not None:
-        source = directory / "__init__.py"
-        if source.is_file():
-            return name, source.resolve()
-    entry = find_provider_entry_point(name)
-    module = entry.value.partition(":")[0].strip() if entry else ""
-    return name, _memory_entry_source(module) if module else None
-
-
-def _memory_after_removal(
-    owner: tuple[str, Path | None] | None, aliases: set[str],
-) -> tuple[str | None, frozenset[str]]:
-    """Return the selection to clear and the surviving provider's opt-out names."""
-    if owner is None:
-        return None, frozenset()
-    name, source = owner
-    if source is None:
-        # Two unresolved origins do not establish that the same provider survived.
-        return (name if name in aliases else None), frozenset()
-    if owner != _selected_memory_owner():
-        return name, frozenset()
-    if source.name == "__init__.py":
-        from plugins.memory import _is_bundled, find_provider_dir
-        from pm.plugins_state import plugin_spellings
-
-        # The loader checks the directory as installed, which can be a symlink
-        # with a different name from the resolved source used for comparison.
-        directory = find_provider_dir(name)
-        if directory is not None and not _is_bundled(directory):
-            return None, frozenset(plugin_spellings(directory, name))
-    return None, frozenset()
+    raw_web = read_raw_config().get("web") if names else None
+    web_cfg = config.get("web")
+    if not isinstance(raw_web, dict) or not isinstance(web_cfg, dict):
+        return False
+    removed = {key for key in ("backend", "search_backend", "extract_backend")
+               if str(_expand_env_vars(raw_web.get(key)) or "").strip().lower() in names}
+    for key in removed:
+        web_cfg.pop(key, None)
+    return bool(removed)
 
 
 def _forget_plugin_config(
     aliases: set, mcp_servers: set[str] | tuple[str, ...] = (), *,
     web_backends: set[str] | frozenset[str] = frozenset(),
-    keep_disabled: frozenset[str] = frozenset(), clear_memory: str | None = None,
 ) -> dict[str, Any]:
     """Drop every trace of a removed plugin (its :func:`_plugin_aliases`, taken BEFORE the tree went)
     from config.yaml: allow/deny-list entries, ``plugins.entries.<id>`` grants, ``plugins.mcp_tools``
-    entries owned by the plugin, and a ``memory.provider`` selection whose owner disappeared.
-    A later reinstall under the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
+    entries owned by the plugin, and a ``memory.provider`` selection naming it. A later reinstall under
+    the same name must start from the "Enable now?" decision, not inherit a stale enable or grant
     (#54336); a dangling ``memory.provider`` would make the next agent init re-clone the plugin from
     the catalog, silently undoing the uninstall.
-    Preserve existing opt-outs in ``keep_disabled`` for a surviving memory provider.
-    Drop web selections whose declared providers disappeared. Return
-    ``{"cleared_memory_provider": True}`` when the memory selection was reset."""
-    from hermes_cli.config import _expand_env_vars, load_config, read_raw_config, save_config
+    Also drop web selections whose declared providers disappeared.
+    Returns ``{"cleared_memory_provider": True}`` when the memory selection was reset."""
+    from hermes_cli.config import load_config, save_config
     config = load_config()
     changed = False
     result: dict[str, Any] = {}
     plugins_cfg = config.get("plugins")
     if isinstance(plugins_cfg, dict):
-        for list_key, forgotten in (("enabled", aliases), ("disabled", aliases - keep_disabled)):
+        for list_key in ("enabled", "disabled"):
             names = plugins_cfg.get(list_key)
-            if isinstance(names, list) and forgotten & set(names):
-                plugins_cfg[list_key] = sorted(set(names) - forgotten)
+            if isinstance(names, list) and aliases & set(names):
+                plugins_cfg[list_key] = sorted(set(names) - aliases)
                 changed = True
         entries = plugins_cfg.get("entries")
         if isinstance(entries, dict) and aliases & set(entries):
@@ -790,18 +735,10 @@ def _forget_plugin_config(
                 del mcp_tools[server_name]
             changed = True
     memory_cfg = config.get("memory")
-    if (clear_memory and isinstance(memory_cfg, dict)
-            and str(memory_cfg.get("provider") or "").strip() == clear_memory):
+    if isinstance(memory_cfg, dict) and str(memory_cfg.get("provider") or "").strip() in aliases:
         memory_cfg["provider"] = ""
         changed, result = True, {"cleared_memory_provider": True}
-    if web_backends:
-        raw_web = read_raw_config().get("web")
-        web_cfg = config.get("web")
-        if isinstance(raw_web, dict) and isinstance(web_cfg, dict):
-            for key in ("backend", "search_backend", "extract_backend"):
-                if str(_expand_env_vars(raw_web.get(key)) or "").strip().lower() in web_backends:
-                    web_cfg.pop(key, None)
-                    changed = True
+    changed = _forget_web_backend_selections(config, web_backends) or changed
     if changed:
         save_config(config)
     return result

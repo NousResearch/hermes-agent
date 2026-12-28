@@ -113,8 +113,15 @@ def _reply_sources(conn, session_id: str, msg: dict[str, Any], rows: list[Any], 
             return []
         return originals
 
-    if len(rows) < 2 or (msg.get(ABSORBED_ROW_IDS) and list(msg[ABSORBED_ROW_IDS]) != [r["id"] for r in rows[1:]]):
+    if len(rows) < 2:
         return []
+    if absorbed := msg.get(ABSORBED_ROW_IDS):
+        # A live dict keeps the IDs an earlier compaction retired. Only the active ones name a source here.
+        active = {row["id"] for row in conn.execute(
+            "SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id IN (SELECT value FROM json_each(?))",
+            (session_id, json.dumps(list(absorbed))))}
+        if [i for i in absorbed if i in active] != [row["id"] for row in rows[1:]]:
+            return []
     if not _matches_repaired_replies(msg.get("content"), uids, rows):
         return []
     # A later notification may extend a join that was already carried once.

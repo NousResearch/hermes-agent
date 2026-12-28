@@ -20,11 +20,12 @@ import pytest
 
 
 @pytest.fixture
-def cleanup_cron_pools(request):
-    """Join workers for temporary homes after tests that dispatch jobs through tick()."""
+def cleanup_cron_pools(monkeypatch):
+    """Join tick workers before monkeypatch restores the job handlers and profile home."""
     from cron.scheduler import _shutdown_parallel_pool
 
-    request.addfinalizer(_shutdown_parallel_pool)
+    yield
+    _shutdown_parallel_pool()
 
 
 @pytest.fixture()

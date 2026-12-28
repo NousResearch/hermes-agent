@@ -91,8 +91,8 @@ def _persist_stale_error(J, job_id, *, error_age_minutes=110):
     )
 
 
+@pytest.mark.usefixtures("cleanup_cron_pools")
 class TestPersistedStaleErrorRecovery:
-    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_stale_error_recurring_job_redispatches_without_force_run(
         self, cron_env, monkeypatch
     ):

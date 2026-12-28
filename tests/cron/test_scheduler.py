@@ -20,6 +20,7 @@ from cron.scheduler import (
     _resolve_cron_enabled_toolsets,
     _resolve_delivery_target,
     _summarize_cron_failure_for_delivery,
+    tick,
 )
 from cron.scheduler_delivery import _resolve_origin, _send_media_via_adapter
 from terminal_backends.env_passthrough import clear_env_passthrough
@@ -690,10 +691,9 @@ class TestRunJobSessionPersistence:
             "memory toolset must not be policy-denied in cron"
         )
 
+    @pytest.mark.usefixtures("cleanup_cron_pools")
     def test_tick_skips_due_jobs_while_dispatch_is_paused(self, tmp_path):
         """The drain gate runs before advancing a due job's schedule."""
-        from cron.scheduler import tick
-
         job = {
             "id": "paused-due-job",
             "name": "paused due job",
@@ -1333,7 +1333,6 @@ class TestSilentDelivery:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_not_called()
 
@@ -1344,14 +1343,12 @@ class TestSilentDelivery:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_not_called()
 
     def test_bracketless_silent_variants_suppress(self):
         """Bracketless near-markers the model emits when it drops brackets
         must still suppress delivery (#51438, #46917)."""
-        from cron.scheduler import tick
         for marker in ("SILENT", "NO_REPLY", "NO REPLY", "no_reply"):
             with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.claim_job_for_fire", return_value=True), \
@@ -1372,7 +1369,6 @@ class TestSilentDelivery:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_called_once()
 
@@ -1384,7 +1380,6 @@ class TestSilentDelivery:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             tick(verbose=False)
         deliver_mock.assert_called_once()
 
@@ -1396,7 +1391,6 @@ class TestSilentDelivery:
              patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
              patch("cron.scheduler.mark_job_run"):
             save_mock.return_value = "/tmp/out.md"
-            from cron.scheduler import tick
             tick(verbose=False)
         save_mock.assert_called_once_with("monitor-job", "# full output")
         deliver_mock.assert_not_called()
@@ -1409,7 +1403,6 @@ class TestSilentDelivery:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.delivery_queue.enqueue", return_value={"status": "queued"}) as deliver_mock, \
              patch("cron.scheduler.mark_job_run") as mark_mock:
-            from cron.scheduler import tick
             tick(verbose=False)
 
         deliver_mock.assert_not_called()
@@ -1441,7 +1434,6 @@ class TestOneShotDispatchClaim:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.scheduler._deliver_result"), \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             tick(verbose=False)
         assert order == ["claim", "run"]  # claim strictly before side effect
 
@@ -1453,7 +1445,6 @@ class TestOneShotDispatchClaim:
              patch("cron.scheduler.save_job_output"), \
              patch("cron.scheduler._deliver_result") as deliver_mock, \
              patch("cron.scheduler.mark_job_run") as mark_mock:
-            from cron.scheduler import tick
             tick(verbose=False)
         run_mock.assert_not_called()
         deliver_mock.assert_not_called()
@@ -1655,8 +1646,11 @@ class TestParallelTick:
 
     @pytest.fixture(autouse=True)
     def _isolate_tick_lock(self, tmp_path):
+        """Point the tick file lock at a per-test temp dir to avoid lock contention."""
         lock_dir = tmp_path / "cron"
-        with patch("cron.scheduler._get_lock_paths", return_value=(lock_dir, lock_dir / ".tick.lock")):
+        lock_dir.mkdir()
+        lock_file = lock_dir / ".tick.lock"
+        with patch("cron.scheduler._get_lock_paths", return_value=(lock_dir, lock_file)):
             yield
 
     def test_parallel_jobs_run_concurrently(self):
@@ -1684,7 +1678,6 @@ class TestParallelTick:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.scheduler._deliver_result", return_value=None), \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             result = tick(verbose=False)
 
         assert result == 2
@@ -1718,7 +1711,6 @@ class TestParallelTick:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
              patch("cron.scheduler._deliver_result", return_value=None), \
              patch("cron.scheduler.mark_job_run"):
-            from cron.scheduler import tick
             result = tick(verbose=False)
 
         assert result == 2

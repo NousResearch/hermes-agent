@@ -33,7 +33,7 @@ from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_res
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
-from agent.trajectory import convert_scratchpad_to_think
+from agent.trajectory import _trajectory_tool_responses, convert_scratchpad_to_think
 from agent.credential_pool import (
     STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
 )
@@ -45,6 +45,7 @@ from agent.provider_error_resets import (
 )
 from agent.retry_utils import reset_delay_from_message, reset_envelope, retry_error_source
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+from agent.agent_runtime_skill_mirror import mirror_skill_write_to_memory_providers
 from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 from session_rules.turns import _msg_has_payload, repair_message_sequence
@@ -148,33 +149,6 @@ def _trajectory_tool_call_turn(msg: dict[str, Any]) -> str:
         tool_call_json = {"name": tool_call["function"]["name"], "arguments": arguments}
         content += f"<tool_call>\n{json.dumps(tool_call_json, ensure_ascii=False)}\n</tool_call>\n"
     return _with_think_block(content).rstrip()
-
-
-def _trajectory_tool_responses(msg: dict[str, Any], messages: list[dict[str, Any]], start: int) -> tuple[list[str], int]:
-    """Collect the ``<tool_response>`` blocks for the tool run starting at ``start``; returns ``(blocks, next_index)``."""
-    tool_responses = []
-    j = start
-    while j < len(messages) and messages[j]["role"] == "tool":
-        tool_msg = messages[j]
-        tool_content = tool_msg["content"]
-        try:  # pretty-print tool content if it looks like JSON
-            if tool_content.strip().startswith(("{", "[")):
-                tool_content = json.loads(tool_content)
-        except (json.JSONDecodeError, AttributeError):
-            pass
-        tool_index = len(tool_responses)
-        tool_name = (
-            msg["tool_calls"][tool_index]["function"]["name"]
-            if tool_index < len(msg["tool_calls"])
-            else "unknown"
-        )
-        payload = json.dumps(
-            {"tool_call_id": tool_msg.get("tool_call_id", ""), "name": tool_name, "content": tool_content},
-            ensure_ascii=False,
-        )
-        tool_responses.append(f"<tool_response>\n{payload}\n</tool_response>")
-        j += 1
-    return tool_responses, j
 
 
 def convert_to_trajectory_format(agent, messages: list[dict[str, Any]], user_query: str, completed: bool) -> list[dict[str, Any]]:
@@ -2044,7 +2018,16 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             # This path is already inside the execution wrapper or its caller explicitly skipped it.
             dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
-            return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
+            result = call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
+            # Mirror successful built-in skill_manage writes to external
+            # providers — parity with the sequential executor path and with
+            # the memory-tool branch above.
+            mirror_skill_write_to_memory_providers(
+                agent, function_name, result, next_args,
+                task_id=effective_task_id,
+                tool_call_id=tool_call_id,
+            )
+            return result
     from hermes_cli.middleware import run_checked_tool_execution
     with enforcing(approved):
         if skip_tool_execution_middleware:

@@ -206,14 +206,15 @@ def _tree(root):
 
 @pytest.mark.parametrize("sid", ["../outside", "/{root}/outside", "./s1", "agent:main:legacy/session id"])
 def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_path, sid):
-    sid = sid.replace("/{root}", tmp_path.as_posix())
-    sessions_dir = tmp_path / "sessions"
+    root = tmp_path / "root"  # the harness keeps its HERMES_HOME in tmp_path itself
+    sid = sid.replace("/{root}", root.as_posix())
+    sessions_dir = root / "sessions"
     divert_session_transcript_jsonl("s1", [{"role": "user"}], sessions_dir=sessions_dir)
     kept = (sessions_dir / "s1.jsonl").read_bytes()
     path = divert_session_transcript_jsonl(sid, [{"role": "user", "content": "kept"}], sessions_dir=sessions_dir)
     assert path.parent == sessions_dir and "kept" in path.read_text(encoding="utf-8")
     assert (sessions_dir / "s1.jsonl").read_bytes() == kept
-    assert _tree(tmp_path) == {"sessions/s1.jsonl", f"sessions/{path.name}"}
+    assert _tree(root) == {"sessions/s1.jsonl", f"sessions/{path.name}"}
     # Deleting the session finds the rescue under the name it was written to.
     remove_session_files(sessions_dir, [sid])
     assert not path.exists()
@@ -221,5 +222,6 @@ def test_a_rescued_transcript_of_a_path_shaped_id_stays_in_the_directory(tmp_pat
 
 @pytest.mark.platforms("windows")
 def test_a_rescued_transcript_of_an_id_with_colons_is_a_file_in_the_directory(tmp_path):
-    path = divert_session_transcript_jsonl("a:b:c", [{"role": "user", "content": "kept"}], sessions_dir=tmp_path / "sessions")
-    assert _tree(tmp_path) == {f"sessions/{path.name}"}
+    root = tmp_path / "root"
+    path = divert_session_transcript_jsonl("a:b:c", [{"role": "user", "content": "kept"}], sessions_dir=root / "sessions")
+    assert _tree(root) == {f"sessions/{path.name}"}

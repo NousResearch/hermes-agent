@@ -1,19 +1,19 @@
 name: kanboard
 title: Kanboard
 repo: https://github.com/StartNight/hermes-kanboard
-sha: 252fc8727c89a7c07439db627f2e0c03f99809c5
+sha: 695f72a1cc78e63eb4a0cf439af25caeb0d14619
 description: "Interactive Kanboard plugin for Hermes Desktop, Web Dashboard, and Agents: full-fill 16-color swimlane × column board, Kanboard-native global and per-project advanced search with default filters, project settings (columns, swimlanes, categories), task CRUD (subtasks, comments, tags, attachments up to 8 MB, internal/external links, duplicate/move), and 8 hermes_sdk Agent tools. Unofficial community plugin, not affiliated with Kanboard or Nous Research. Disclosure: sends HTTP Basic authenticated JSON-RPC requests exclusively to the user-configured KANBOARD_URL/jsonrpc.php using profile-scoped secrets; supports reading, creating, updating, and deleting tasks, subtasks, comments, attachments, and project structures; zero third-party Python dependencies, no telemetry, no shell execution, and no background daemons."
 maintainer: StartNight
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/StartNight/hermes-kanboard/blob/252fc8727c89a7c07439db627f2e0c03f99809c5/README.en.md
+docs_url: https://github.com/StartNight/hermes-kanboard/blob/695f72a1cc78e63eb4a0cf439af25caeb0d14619/README.en.md
 version: "0.1.0"
-image: https://raw.githubusercontent.com/StartNight/hermes-kanboard/252fc8727c89a7c07439db627f2e0c03f99809c5/docs/screenshots/banner-2x1.png
+image: https://raw.githubusercontent.com/StartNight/hermes-kanboard/695f72a1cc78e63eb4a0cf439af25caeb0d14619/docs/screenshots/banner-2x1.png
 screenshots:
-  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/252fc8727c89a7c07439db627f2e0c03f99809c5/docs/screenshots/01-overview-and-search.png
-  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/252fc8727c89a7c07439db627f2e0c03f99809c5/docs/screenshots/02-swimlane-board.png
-  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/252fc8727c89a7c07439db627f2e0c03f99809c5/docs/screenshots/03-task-detail.png
+  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/695f72a1cc78e63eb4a0cf439af25caeb0d14619/docs/screenshots/01-overview-and-search.png
+  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/695f72a1cc78e63eb4a0cf439af25caeb0d14619/docs/screenshots/02-swimlane-board.png
+  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/695f72a1cc78e63eb4a0cf439af25caeb0d14619/docs/screenshots/03-task-detail.png
 readme: true
 capabilities:
   provides_tools:
@@ -25,7 +25,8 @@ capabilities:
     - kanboard_overview
     - kanboard_search_tasks
     - kanboard_update_task
-  provides_hooks: []
+  provides_hooks:
+    - pre_tool_call
   provides_middleware: []
   requires_env:
     - KANBOARD_URL

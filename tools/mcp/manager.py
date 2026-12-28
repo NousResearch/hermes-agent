@@ -199,7 +199,7 @@ async def _connect_server(name: str, config: dict) -> _conn.MCPServerTask:
 
 
 def _request_lazy_reconnect(server_name: str, server: _conn.MCPServerTask) -> bool:
-    """Wake a recycled stdio server and wait briefly for a fresh session."""
+    """Wake a recycled server (stdio or HTTP) and wait briefly for a fresh session."""
     loop = _loop._running_loop() if server._is_recycled_stdio() else None
     if loop is None:
         return False
@@ -221,7 +221,7 @@ def _request_lazy_reconnect(server_name: str, server: _conn.MCPServerTask) -> bo
     try:
         return bool(_loop._run_on_mcp_loop(_await_ready, timeout=_models._RECYCLED_RECONNECT_TIMEOUT))
     except Exception as exc:
-        logger.warning("MCP server '%s': lazy reconnect after stdio recycle failed: %s", server_name, exc)
+        logger.warning("MCP server '%s': lazy reconnect after session recycle failed: %s", server_name, exc)
         return False
 
 

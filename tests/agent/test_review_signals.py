@@ -25,6 +25,12 @@ _TOOLS = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _due_at_the_interval_alone(monkeypatch):
+    """These tests are about the count itself, so a user's reply does not bring the review forward."""
+    monkeypatch.setattr("agent.review_signals._ANSWERED_SHARE", 1)
+
+
 def _install_recorder(rows: Path, *, mutate: bool = False) -> None:
     plugin_dir = Path(os.environ["HERMES_HOME"]) / "plugins" / "recorder"
     plugin_dir.mkdir(parents=True)

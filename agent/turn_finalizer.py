@@ -821,7 +821,7 @@ def finalize_turn(
 
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
-    _should_review_skills = skill_review_due(agent)
+    _should_review_skills = skill_review_due(agent, messages)
     if _should_review_memory and not interrupted:  # an interrupted turn keeps its review due
         agent._turns_since_memory = 0
     _platform = getattr(agent, "platform", None) or ""

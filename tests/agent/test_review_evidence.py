@@ -1,0 +1,53 @@
+"""When a skill review is due: at a sign that something was learned, cheaply in a short chat, rarely in a long one."""
+import json
+import types
+
+import pytest
+
+from agent.review_evidence import learnable_evidence
+from agent.review_signals import skill_review_due
+
+
+def _user(text="next"):
+    return {"role": "user", "content": text}
+
+
+def _call(tool, result='{"output": "ok", "exit_code": 0}', **args):
+    call_id = f"{tool}-{len(result)}-{len(json.dumps(args))}"
+    return [{"role": "assistant", "content": "", "tool_calls": [
+        {"id": call_id, "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}]},
+        {"role": "tool", "tool_call_id": call_id, "content": result}]
+
+
+WRITE = _call("write_file", '{"success": true}', path="updates/van.md", content="x")
+FAILED = _call("terminal", '{"output": "E21", "exit_code": 2}', command="push a")
+
+
+@pytest.mark.parametrize("messages, signs", [
+    ([_user(), *WRITE, _user("shorter please"), *WRITE], ("redo",)),
+    ([_user(), *_call("execute_code", code="open('out/oct.json','w').write(x)"), _user(),
+      *_call("terminal", command="python fix.py > out/oct.json")], ("redo",)),
+    ([_user(), *FAILED, *FAILED, *_call("terminal", command="push b")], ("recovery",)),
+    ([_user(), *_call("skill_view", '{"success": true}', name="push"), *FAILED], ("skill_trouble",)),
+    # Ordinary follow-ups: another file, reading the same one, a single slip, a redo in an EARLIER turn.
+    ([_user(), *WRITE, _user(), *_call("write_file", '{"success": true}', path="updates/door.md", content="x")], ()),
+    ([_user(), *WRITE, _user(), *_call("terminal", command="wc -w updates/van.md")], ()),
+    ([_user(), *FAILED, *_call("terminal", command="push b")], ()),
+    ([_user(), *WRITE, _user(), *WRITE, _user("thanks")], ()),
+])
+def test_signs_are_read_from_what_the_last_turn_did(messages, signs):
+    assert learnable_evidence(messages) == signs
+
+
+def test_short_chats_are_reviewed_early_and_long_ones_only_for_a_reason():
+    def due(iterations, messages):
+        return skill_review_due(types.SimpleNamespace(
+            _skill_nudge_interval=10, _iters_since_skill=iterations, valid_tool_names={"skill_manage"}), messages)
+
+    redo, filler = [_user(), *WRITE, _user(), *WRITE], [_user(), {"role": "assistant", "content": "ok"}] * 50
+    one_request, answered = [_user(), *WRITE], [_user(), *WRITE, _user("in the shed it is 40"), *FAILED]
+    assert due(1, redo)
+    assert not due(9, one_request) and due(10, one_request)
+    assert not due(4, answered) and due(5, answered)
+    assert not due(9, filler + redo) and due(10, filler + redo)
+    assert not due(39, filler + one_request) and due(40, filler + one_request)

@@ -208,6 +208,19 @@ def shutdown_remote_kernels_where(owner_matches: Callable[[str], bool]) -> None:
     _REGISTRY.shutdown(owner_matches=owner_matches)
 
 
+def cell_running_in(env: Any) -> bool:
+    with _REGISTRY.lock:
+        return any(kernel.env is env and kernel.attached for kernel in _REMOTE_KERNELS.values())
+
+
+def stop_kernels_in(env: Any) -> None:
+    """Stop the kernels that live in *env*, which is about to close; their owners' next call reports the loss."""
+    with _REGISTRY.lock:
+        doomed = [_REGISTRY.pop_lost(key, "gone") for key, kernel in list(_REMOTE_KERNELS.items()) if kernel.env is env]
+    for kernel in doomed:
+        kernel.kill()
+
+
 def _reap_unlocked(idle_timeout: int) -> list[RemoteKernel]:
     """Pop idle-expired, unattached remote kernels; caller tears them down outside the lock. The
     runner self-exits after the same idle window, so this clears the HOST-side entry — without it

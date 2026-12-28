@@ -422,20 +422,23 @@ def close_retired_env(key: str) -> None:
 
 def close_finished_retired_envs(*, exiting: bool = False) -> None:
     """Close the retired envs nothing runs in any more (all of them when *exiting*). Called when a background
-    process ends, and by the idle reaper for a command that outlasted the reload."""
+    process ends, and by the idle reaper for a command or a Python cell that outlasted the reload."""
     if not _retired_envs:
         return
     from terminal_backends.plugin import shell_is_busy  # health: allow PLC0415 -- only a plugin sandbox gets here
     from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- as in _settle_env_processes
+    from tools.code_kernel_remote import cell_running_in, stop_kernels_in  # health: allow PLC0415 -- it imports the backends
     from tools.terminal_tool import _env_lock  # health: allow PLC0415 -- tools.terminal_tool imports this module
     for entry in list(_retired_envs):
         key, env = entry
-        if not exiting and (shell_is_busy(env) or process_registry._any_running(lambda s, env=env: s.env_ref is env)):
+        if not exiting and (shell_is_busy(env) or cell_running_in(env)
+                            or process_registry._any_running(lambda s, env=env: s.env_ref is env)):
             continue
         with _env_lock:  # one caller closes it
             if not any(kept is entry for kept in _retired_envs):
                 continue
             _retired_envs[:] = [kept for kept in _retired_envs if kept is not entry]
+        stop_kernels_in(env)  # through the env, so before it closes
         _teardown_env(env, key)
 
 

@@ -207,6 +207,46 @@ async def test_external_cron_gateway_starts_the_builtin_ticker_once_a_second_pro
 
 @pytest.mark.platforms("linux")
 @pytest.mark.asyncio
+async def test_transport_can_reread_gateway_topology_without_reconnecting(standalone_host):
+    from gateway.config import Platform, PlatformConfig
+    from gateway.platforms.plugin import PluginAdapter
+
+    class Listener:
+        async def connect(self, dispatch, *, report_failure, is_reconnect, gateway_topology=None):
+            self.read = gateway_topology
+            self.fail = report_failure
+            return True
+
+        async def disconnect(self):
+            pass
+
+    runner, home, _ = standalone_host
+    transport = Listener()
+    adapter = PluginAdapter(PlatformConfig(enabled=True), Platform.TELEGRAM, transport)
+    runner._wire_adapter_handlers(adapter)
+    assert await adapter.connect()
+    read = transport.read
+    assert read is not None
+    initial = read()
+    assert initial.primary_profile == "default" and initial.multiplexed is False
+    bot = _mkprofile(home, "news")
+    assert "news" in (await runner.reconcile_served_profiles())["added"]
+    multi = read()
+    assert multi.primary_profile == "default" and multi.multiplexed is True
+    assert initial.multiplexed is False and multi.revision > initial.revision
+    await runner.reconcile_served_profiles()
+    assert read() == multi
+    shutil.rmtree(bot)
+    assert "news" in (await runner.reconcile_served_profiles())["removed"]
+    assert read().multiplexed is True and read().revision > multi.revision
+    await adapter.disconnect()
+    assert read() is None
+    assert await adapter.connect(is_reconnect=True)
+    assert read() is None and transport.read().multiplexed is True
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_profile_created_after_a_single_profile_boot_is_served_without_a_restart(standalone_host):
     """End to end through the creator's real signal: the control socket's ``rescan-profiles`` verb."""
     from gateway import control_socket

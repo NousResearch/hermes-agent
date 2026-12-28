@@ -252,13 +252,30 @@ class IntakeAllowed(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class GatewayTopology:
+    """Runtime facts about the gateway hosting a platform connection, not its configuration.
+
+    `primary_profile` owns the gateway's primary adapters, not necessarily the current turn.
+    `multiplexed` can be true even with only one profile. Read again before mode-sensitive work.
+    Compare `revision` only within a connection: it changes on promotion to multiplexing and on
+    changes to the recorded set of served profiles. It is not a route, a lease or authorization.
+    """
+
+    primary_profile: str
+    multiplexed: bool
+    revision: int
+
+
 @runtime_checkable
 class PlatformAdapter(Protocol):
     """The transport a messaging platform plugin implements.
 
     `connect` can also declare the keyword arguments `report_status` (`ReportStatus`), `authorized`
-    (`Authorized`) and `intake_allowed` (`IntakeAllowed`). Hermes passes each one only to a transport
-    that names it.
+    (`Authorized`), `intake_allowed` (`IntakeAllowed`) and `gateway_topology` (a synchronous
+    callable returning `GatewayTopology | None`). Hermes passes each only to transports that name
+    it. Call `gateway_topology()` on the gateway loop for a fresh snapshot; it returns `None`
+    without a runner or after the connection ends. Default the argument to `None` for older hosts.
     """
 
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:

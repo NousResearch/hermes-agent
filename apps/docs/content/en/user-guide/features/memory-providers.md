@@ -1,12 +1,12 @@
 ---
 sidebar_position: 4
 title: "Memory Providers"
-description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hindsight, Holographic, Supermemory, ByteRover, RetainDB"
+description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hindsight, Holographic, Teresis, Supermemory, ByteRover, RetainDB"
 ---
 
 # Memory Providers
 
-External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
+External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, Teresis, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
 
 ## Quick Start
 
@@ -603,6 +603,22 @@ If you installed Nous Research's interim copy by URL (`NousResearch/hermes-plugi
 
 ---
 
+### Teresis
+
+[Teresis](https://hermesagent.com/marketplace/teresis) is a community plugin for keeping facts and their history in a local SQLite file. For example, if a meeting moves from Friday to Saturday, save the new day under the same key and scope. Recall gives you Saturday and history keeps both dates. The default text search needs no API key or embedding model.
+
+```bash
+hermes plugins install teresis
+hermes memory setup
+hermes memory status
+```
+
+Choose **Teresis** in setup. Check that status shows `teresis`, then start a new chat. Your built-in notes still work.
+
+The catalog plugin mirrors facts saved with the Hermes memory tool. It starts with conversation capture and extraction off. The separate [Teresis CLI](https://github.com/raitoxlol/teresis/blob/0e50d288dc2469d898861be6781897ace2e2243e/src/teresis/README.md) can import notes and enable capture on first activation. Use `--no-capture-turns` with that CLI to keep capture off. Hermes manages its own chat history separately.
+
+---
+
 ### Supermemory
 
 :::info[Plugin catalog]
@@ -782,6 +798,7 @@ package command. Restart Hermes after successful dependency preparation.
 | **Mem0** (plugin catalog) | Cloud/Self-hosted | Free/Paid | 4 | `hermes plugins install mem0` | Server-side LLM extraction + self-hosted/OSS modes |
 | **Hindsight** (plugin catalog) | Cloud/Local | Free/Paid | 3 | `hermes plugins install hindsight` | Knowledge graph + reflect synthesis |
 | **Holographic** (plugin catalog) | Local | Free | 2 | `hermes plugins install holographic` | HRR algebra + trust scoring |
+| **Teresis** (community catalog) | Local | Free | 15 | `hermes plugins install teresis` | Correct a fact and keep earlier versions |
 | **Supermemory** (plugin catalog) | Cloud/Self-hosted | Free/Paid | 4 | `hermes plugins install supermemory` | Context fencing + session graph ingest + multi-container |
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |

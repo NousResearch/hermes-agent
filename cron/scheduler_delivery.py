@@ -1082,26 +1082,7 @@ def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: 
     Probe the live adapter's ``get_chat_info`` once and only return True when the chat is a channel.
     See #22773.
     """
-    # Resolve on the CLASS, not the instance: a MagicMock instance auto-creates a truthy
-    # ``get_chat_info``, so an instance-level probe would misclassify test doubles.
-    get_chat_info = getattr(type(runtime_adapter), "get_chat_info", None)
-    if not callable(get_chat_info):
-        return False
-    try:
-        from agent.async_utils import safe_schedule_threadsafe
-        coro = get_chat_info(runtime_adapter, str(chat_id))
-        future = safe_schedule_threadsafe(coro, loop)  # type: ignore[arg-type]
-        if future is None:
-            return False
-        # Metadata-only call, so a shorter bound than the send waits is intentional.
-        info = future.result(timeout=10)
-    except Exception:
-        logger.debug(
-            "Job '%s': get_chat_info probe failed for chat=%s — "
-            "defaulting to message_thread_id routing",
-            job_id, chat_id, exc_info=True)
-        return False
-    is_channel = isinstance(info, dict) and str(info.get("type") or "").lower() == "channel"
+    is_channel = _origin.live_chat_type(runtime_adapter, chat_id, loop, job_id) == "channel"
     if is_channel:
         logger.info(
             "Job '%s': chat=%s is a channel — routing via direct_messages_topic_id",
@@ -1694,17 +1675,6 @@ def _prepare_target_delivery(
     # Resolved for ANY origin match (not just mirror-enabled): the in_channel seed needs it too.
     origin_user_id = origin.get("user_id") if origin_target else None
 
-    # DM shape for BOTH the flatten gate and seed chat_type (Slack DM ids start with "D").
-    origin_chat_type = str(origin.get("chat_type") or "").lower()
-    is_dm_target = origin_chat_type == "dm" or (
-        not origin_chat_type and str(chat_id).startswith("D"))
-
-    # in_channel gate shared by thread-flatten and flat seed — they MUST match or brief and
-    # session land in different places. Origin qualifies unconditionally; others only when the
-    # seed can create a resolvable session (_inchannel_seed_allowed).
-    inchannel_continuable = origin_target or (
-        mirror_this_target and _inchannel_seed_allowed(is_dm=is_dm_target, user_id=origin_user_id))
-
     # Plugin platform names create dynamic members via Platform._missing_().
     try:
         platform = Platform(platform_name.lower())
@@ -1727,6 +1697,17 @@ def _prepare_target_delivery(
         and loop is not None
         and getattr(loop, "is_running", lambda: False)()
     )
+
+    # DM shape for BOTH the flatten gate and seed chat_type. Only a live send that may seed asks the adapter.
+    is_dm_target = _origin.target_is_dm(
+        origin, platform_name, chat_id, job_id=job["id"], loop=loop,
+        adapter=runtime_adapter if live_adapter_ready and (origin_target or mirror_this_target) else None)
+
+    # in_channel gate shared by thread-flatten and flat seed — they MUST match or brief and
+    # session land in different places. Origin qualifies unconditionally; others only when the
+    # seed can create a resolvable session (_inchannel_seed_allowed).
+    inchannel_continuable = origin_target or (
+        mirror_this_target and _inchannel_seed_allowed(is_dm=is_dm_target, user_id=origin_user_id))
 
     # Continuable surface (D1/D2/D6) from platform config ``extra``; default "thread".
     # ``in_channel`` delivers FLAT so a plain channel reply continues via the shared session

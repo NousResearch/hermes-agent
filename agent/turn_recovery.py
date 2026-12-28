@@ -17,14 +17,14 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+from agent.compaction.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
-from agent.compaction.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+from agent.compaction.modes.native import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
@@ -32,7 +32,8 @@ from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
     _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
-    _strip_non_ascii, record_reasoning_field_rejection, strip_request_images,
+    _strip_non_ascii, _uncommon_format_inline_image, _undecodable_inline_image, record_reasoning_field_rejection,
+    strip_request_images,
 )
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
@@ -237,7 +238,14 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
     """Strip image parts from the per-call ``api_messages`` copy; True if anything was removed.
 
     Shared by the corrupt-image recoveries: a bad payload says nothing about the model, so it
-    is stripped for this attempt only and the model is never recorded as image-rejecting."""
+    is stripped for this attempt only and the model is never recorded as image-rejecting. Narrowest cut
+    first: damaged bytes, then formats many providers refuse, then every image, ending at text-only."""
+    if strip_request_images(agent, api_messages, only=_undecodable_inline_image):
+        _vlines(agent, "⚠️  Retrying without damaged image data; other attachments are unchanged.")
+        return True
+    if strip_request_images(agent, api_messages, only=_uncommon_format_inline_image):
+        _vlines(agent, "⚠️  Retrying without images in a format this provider may not accept; other attachments are unchanged.")
+        return True
     if strip_request_images(agent, api_messages):
         _vlines(agent, "⚠️  Provider rejected a corrupted image — stripped images from the retry payload and retrying...")
         return True
@@ -407,8 +415,8 @@ def _print_anthropic_401_diagnostics(agent: Any, key: Any) -> None:
         "     • For API keys: verify at https://platform.claude.com/settings/keys",
         "     • Hermes login (OAuth): run 'hermes auth add anthropic' to sign in again, then retry",
         "     • Inspect what Hermes holds: hermes auth list anthropic",
-        "     • Legacy cleanup: hermes config set ANTHROPIC_TOKEN \"\"",
-        "     • Clear stale keys: hermes config set ANTHROPIC_API_KEY \"\"",
+        "     • Legacy cleanup: hermes config unset ANTHROPIC_TOKEN",
+        "     • Clear stale keys: hermes config unset ANTHROPIC_API_KEY",
     )
 
 
@@ -1811,7 +1819,7 @@ def route_classified_error(
     (immediately) and transport failures (after 1 retry) unless credential-pool rotation may
     still recover (upstream-aggregator 429s always fall back); persistent 401/403 → fallback
     chain once; genuine Nous 429 → cross-session breaker + re-enter the loop exactly once."""
-    from agent.conversation_compression import conversation_history_after_compression
+    from agent.compaction.conversation_compression import conversation_history_after_compression
     from agent.conversation_loop import _arm_fallback_restart, _ra
     from agent.model_metadata import estimate_request_tokens_rough
 

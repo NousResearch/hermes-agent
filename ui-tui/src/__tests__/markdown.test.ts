@@ -505,6 +505,34 @@ describe('renderTable CJK width alignment', () => {
   })
 })
 
+describe('<br> line breaks', () => {
+  // The harness paints a second frame on unmount: read the first, up to the closing marker.
+  const lines = (text: string, cols?: number) => {
+    const props = { cols, compact: true, t: DEFAULT_THEME, text: `${text}\n\nEND` }
+    const shown = renderPlain(React.createElement(Box, null, React.createElement(Md, props)))
+      .map(line => line.trimEnd())
+      .filter(Boolean)
+
+    return shown.slice(0, shown.findIndex(line => line.trim().startsWith('END')))
+  }
+
+  const table = '| Day | Tasks |\n|---|---|\n| Mon | **Write<br>tests**<br/>Ship |\n| Tue | Use `<br>` here |'
+
+  it('stacks the lines of a table cell under its column and leaves code alone', () => {
+    const shown = lines(table, 60)
+    const at = shown.findIndex(line => line.includes('Write'))
+    const column = shown[at]!.indexOf('Write')
+
+    expect(shown[at + 1]!.indexOf('tests')).toBe(column)
+    expect(shown[at + 2]!.indexOf('Ship')).toBe(column)
+    expect(shown.filter(line => line.includes('<br'))).toEqual([expect.stringContaining('Use <br> here')])
+  })
+
+  it('breaks prose at the tag, inside emphasis too', () => {
+    expect(lines('one<br>**two<BR />three** `<br>`').map(line => line.trim())).toEqual(['one', 'two', 'three <br>'])
+  })
+})
+
 describe('body prose stays in the theme palette', () => {
   // Prose used to render in the terminal's DEFAULT foreground while inline
   // tokens beside it carried a theme color, so one line mixed two inks.

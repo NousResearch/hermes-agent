@@ -41,6 +41,7 @@ import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import PurePath
+from collections.abc import Iterable
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
@@ -49,7 +50,10 @@ from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effe
 from agent.redaction.exact_stream import redact_exact_values
 import hermes_constants
 from hermes_constants import hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
+from session_rules.media import (
+    _ARCHIVE_NAME_RES, PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text,
+)
+from session_rules.tool_result_pairing import calls_for_rows
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -738,23 +742,6 @@ def _readback_archive_path(tool_name: str, tool_args: str) -> str | None:
     return f"{PurePath(display_hermes_home()).as_posix()}/{PRUNED_SUBDIR}/{candidate.name}"
 
 
-def _calls_for_rows(messages: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """``(tool_name, raw_arguments)`` of the call each row answers, by row index: the nearest PRECEDING assistant
-    call with that id. A resumed history can repeat an id, and a whole-transcript map would hand an older result a
-    later call's arguments (a later archive read-back would then skip saving that result's own original)."""
-    from agent.context_compressor import _tc_get
-
-    seen: dict[str, tuple[str, str]] = {}
-    out: list[tuple[str, str]] = []
-    for msg in messages:
-        out.append(seen.get(str(msg.get("tool_call_id") or ""), ("unknown", "")) if isinstance(msg, dict) else ("unknown", ""))
-        if isinstance(msg, dict) and msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or []:
-                fn = _tc_get(tc, "function", {})
-                seen[_tc_get(tc, "id") or ""] = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
-    return out
-
-
 def archive_pruned_originals(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], session_id: str,
 ) -> tuple[list[dict[str, Any]], list[str], int]:
@@ -764,7 +751,9 @@ def archive_pruned_originals(
     so the caller re-checks its reclaim gate and never commits a stub without a file behind it. A row
     that already names its archive is left as the prune made it: its original is on disk.
     """
-    call_at = _calls_for_rows(messages)
+    # One pairing rule with compaction: a repeated id must not hand an older result a later call's arguments
+    # (a read-back would then skip saving that result's own original).
+    call_at = calls_for_rows(messages)
     rows, written, reverted = list(pruned), [], 0
     for i, (original, replacement) in enumerate(zip(messages, pruned)):
         if (not isinstance(original, dict) or original.get("role") != "tool"
@@ -803,9 +792,16 @@ def archive_compaction_drops(
 
 
 ARCHIVE_LIST_HEADING = "Archived tool output (exact originals; read_file a path to recover one):"
-# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines.
+# Hard cap on one appended list (heading and overflow line included). A tool-heavy window can replace
+# hundreds of results; listing every path grew committed summaries to 40-75KB of file names.
+ARCHIVE_LIST_MAX_CHARS = 4_000
+_ARCHIVE_LIST_OVERFLOW = "- ... {count:,} older archived output(s) not listed; their originals stay in session history"
+# Exactly what archive_list_for_summary appends: the heading, then only "- <path>/cache/pruned/<name>" lines,
+# then at most one overflow line.
 _ARCHIVE_LIST_BLOCK_RE = re.compile(
-    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+(?=\n|$)")
+    r"\n*" + re.escape(ARCHIVE_LIST_HEADING) + r"(?:\n- [^\n]*cache/pruned/[A-Za-z0-9_.-]+)+"
+    + r"(?:\n" + re.escape(_ARCHIVE_LIST_OVERFLOW.split("{", 1)[0]) + r"\d[\d,]* older archived output\(s\) not listed"
+    + r"[^\n]*)?(?=\n|$)")
 
 
 def strip_archive_list(summary: str) -> str:
@@ -823,6 +819,19 @@ def _row_text(row: Any) -> str:
 def pruned_archive_refs(rows: Any) -> set[str]:
     """``cache/pruned/<name>`` archives the message *rows* point at."""
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
+
+
+def ordered_pruned_archive_refs(rows: Any) -> list[str]:
+    """``pruned_archive_refs`` in transcript order, oldest first, each kept at its LAST mention. Archive names
+    carry a one-second timestamp then a tool name and a hash, so a batch archived in one second sorts by tool
+    and hash, not age: only the transcript knows which result is newest."""
+    last: dict[str, None] = {}
+    for text in map(_row_text, rows):
+        for name in _ARCHIVE_NAME_RES[PRUNED_SUBDIR].findall(text):  # the one pointer grammar
+            ref = f"{PRUNED_SUBDIR}/{name}"
+            last.pop(ref, None)
+            last[ref] = None
+    return list(last)
 
 
 def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
@@ -843,22 +852,50 @@ def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
     return paths
 
 
-def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
+def bounded_archive_list(paths: list[str], max_chars: int | None = None) -> str:
+    """The appended list block for *paths* (oldest first), never longer than *max_chars* (default
+    ``ARCHIVE_LIST_MAX_CHARS``): the newest paths that fit, then one line counting the older ones left out.
+    An unlisted archive loses only its file pointer (the retention sweep may reclaim it); the row it came
+    from stays in session history."""
+    if not paths:
+        return ""
+    max_chars = ARCHIVE_LIST_MAX_CHARS if max_chars is None else max_chars
+    lead = "\n\n" + ARCHIVE_LIST_HEADING
+    lines = [f"\n- {path}" for path in paths]
+    if len(lead) + sum(map(len, lines)) <= max_chars:
+        return lead + "".join(lines)
+    kept: list[str] = []
+    size = len(lead)
+    for line in reversed(lines):
+        overflow = "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept) - 1)
+        if size + len(line) + len(overflow) > max_chars:
+            break
+        kept.append(line)
+        size += len(line)
+    if not kept:  # not even one path fits beside the count: say nothing rather than overrun the cap
+        return ""
+    return lead + "".join(reversed(kept)) + "\n" + _ARCHIVE_LIST_OVERFLOW.format(count=len(lines) - len(kept))
+
+
+def archive_list_for_summary(named: Iterable[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
-    whatever the summarizer wrote."""
+    whatever the summarizer wrote. Bounded by ``bounded_archive_list``, which keeps the newest: pass *named*
+    oldest first (``ordered_pruned_archive_refs``); an unordered set is listed sorted."""
 
-    missing = named - pruned_archive_refs(kept)
+    ordered = sorted(named) if isinstance(named, (set, frozenset)) else list(dict.fromkeys(named))
+    present = pruned_archive_refs(kept)
+    missing = [ref for ref in ordered if ref not in present]
     if not missing:
         return ""
     home = hermes_constants.get_hermes_home()
     if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
-        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in missing]
     else:
-        paths = _sandbox_archive_paths(home, sorted(missing))
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
+        paths = _sandbox_archive_paths(home, missing)
+    return bounded_archive_list(paths)
 
 
 def discard_archives(paths: list[str]) -> None:
@@ -1422,6 +1459,28 @@ def is_user_decline(result: Any) -> bool:
         except ValueError:
             return False
     return isinstance(data, dict) and data.get(USER_DECLINED_KEY) is True
+
+
+# Set on a refusal by an unattended approval policy (``approvals.<ctx>_mode: deny``) once the turn's
+# denial breaker has told the model to STOP trying variations (``approval.policy_breaker``). It is
+# still a failure; only the loop guardrail's "try a different command" hint must not contradict it.
+POLICY_STOP_KEY = "policy_stop"
+
+
+def policy_stop_fields(verdict: Any) -> dict[str, bool]:
+    """The marker to copy from an approval verdict into the tool result built from it, else ``{}``."""
+    return {POLICY_STOP_KEY: True} if isinstance(verdict, dict) and verdict.get(POLICY_STOP_KEY) is True else {}
+
+
+def is_policy_stop(result: Any) -> bool:
+    """Return True when ``result`` (JSON string or parsed dict) carries the policy breaker's stop."""
+    data = result
+    if isinstance(result, str):
+        try:
+            data = json.loads(result.strip())
+        except ValueError:
+            return False
+    return isinstance(data, dict) and data.get(POLICY_STOP_KEY) is True
 
 
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is

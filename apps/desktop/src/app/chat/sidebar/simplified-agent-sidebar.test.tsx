@@ -1189,7 +1189,8 @@ describe('Portal sidebar', () => {
           url: 'https://user:secret@alpha.example:9137/private?token=hidden',
           tokenSet: false,
           tokenPreview: null
-        }
+        },
+        { id: 'b', kind: 'remote', label: 'Beta', tokenSet: false, tokenPreview: null }
       ]
     })
     $fleetRoster.set({

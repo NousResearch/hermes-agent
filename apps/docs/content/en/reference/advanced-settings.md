@@ -24,7 +24,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `agent.environment_hint` | `""` | Describe an unusual local toolchain to the model. `HERMES_ENVIRONMENT_HINT` takes precedence. Never put credentials here. |
 | `agent.environment_probe` | `true` | Check local Python tooling for problems worth mentioning in the prompt. |
 | `agent.gateway_startup_restore_drain_timeout` | `30` | Seconds to wait for restored turns before opening inbound traffic. Zero waits indefinitely. |
-| `agent.gateway_startup_warmup_timeout` | `20` | Seconds to allow for warm-up before startup proceeds. Zero skips warm-up. |
+| `agent.gateway_startup_warmup_timeout` | `20` | Longest time, in seconds, that a message sent during startup waits for warm-up. Clients can connect before warm-up ends. Zero skips warm-up. |
 | `agent.gateway_timeout_warning` | `900` | Warn once after this many inactive seconds without interrupting the turn. Zero disables the warning. |
 | `agent.intent_ack_continuation` | `"auto"` | Nudge a model that promises an action but calls no tool. `auto` follows the API mode. |
 | `agent.parallel_tool_call_guidance` | `true` | Include guidance about batching independent tool calls. This does not change which tools can run together. |

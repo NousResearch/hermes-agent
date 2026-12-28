@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
-import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
+import { $diskPluginsScanPending } from '@/contrib/plugins-store'
 import { $activeConnectionId } from '@/store/connections'
 import { checkDesktopHalves } from '@/store/follow-desktop-halves'
 import { $activeGatewayProfile } from '@/store/profile'

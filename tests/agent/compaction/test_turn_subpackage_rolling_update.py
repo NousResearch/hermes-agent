@@ -118,7 +118,7 @@ def test_old_path_shim_loads_beside_a_pre_update_process_s_stale_modules(old: st
     """A pre-update process holds older copies of the modules the new ones import (here: empty ones, the
     worst case): importing an old path through its shim must not read a single name from them."""
     stale = _first_party_dependencies()
-    assert {"agent.turn_context", "agent.conversation_compression", "agent.session_activity"} <= set(stale)
+    assert {"agent.turn_context", "agent.compaction.conversation_compression", "agent.session_activity"} <= set(stale)
     _run(f"""
         import importlib, sys, types
         import agent, agent.compaction, agent.compaction.turn
@@ -173,6 +173,7 @@ def test_import_agent_compaction_turn_stays_isolated_from_the_orchestrators() ->
         import agent.compaction.turn
         assert "agent.context_compressor" not in sys.modules
         assert "agent.conversation_compression" not in sys.modules
+        assert "agent.compaction.conversation_compression" not in sys.modules
         assert not [name for name in sys.modules if name.startswith("agent.compaction.turn.")]
         before = set(sys.modules)
         import {PREFLIGHT}, {BRIDGE}

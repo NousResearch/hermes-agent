@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 from session_rules.turns import (
     ABSORBED_MESSAGE_UIDS, INFLIGHT_TASK_RESTATEMENT, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, MESSAGE_UID,
     RETIRED_DURABLE_ROWS, TOOL_CALL_UID, TOOL_CALL_UIDS, TURN_TOKEN, TYPED_ASK, UNNAMED_DURABLE_ROWS, WITHHELD_PROMPT,
@@ -228,16 +230,19 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
     return None if typed is None else {TYPED_ASK: typed}
 
 
-def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
-    """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back) and a live-voice row's spoken transcript,
-    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content)."""
+def replay_metadata_fields(msg: Mapping[str, Any], *, user_row: bool = False) -> dict:
+    """Keep replay stamps and user notice display fields when rebuilding a durable row."""
     fields = scaffolding_replay_fields(msg)
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     metadata = msg.get("display_metadata")
     if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
         fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    kind = msg.get("display_kind")
+    if user_row and isinstance(kind, str) and kind in MACHINERY_DISPLAY_KINDS:
+        fields["display_kind"] = kind
+        if isinstance(metadata, dict):
+            fields["display_metadata"] = {**deepcopy(metadata), **fields.get("display_metadata", {})}
     return fields
 
 

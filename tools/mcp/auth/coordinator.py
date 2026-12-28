@@ -584,8 +584,23 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     def _log_nonfatal(self, what: str, exc: BaseException) -> None:
         logger.debug("MCP OAuth '%s': %s failed (non-fatal): %s", self._hermes_server_name, what, exc)
 
+    def _hermes_warn_broader_grant(self) -> None:
+        """A stored grant keeps its scopes when ``oauth.scope`` is narrowed afterwards (a refresh keeps them
+        too), and an authorization server may grant more than was asked for: say so rather than let the
+        config suggest the access is limited. ``offline_access`` is left out: the SDK asks for it itself."""
+        tokens, pinned = self.context.current_tokens, self._hermes_configured_scope
+        if tokens is None or not tokens.scope or not pinned:
+            return
+        extra = sorted(set(tokens.scope.split()) - set(pinned.split()) - {"offline_access"})
+        if extra:
+            self._hermes_logger.warning(
+                "MCP OAuth '%s': the stored sign-in also carries (%s), beyond the oauth.scope requested for this server "
+                "(%s), and stays in use. To sign in again with only the requested scopes, run: hermes mcp login %s",
+                self._hermes_server_name, " ".join(extra), pinned, self._hermes_server_name)
+
     async def _initialize(self) -> None:
         await super()._initialize()
+        self._hermes_warn_broader_grant()
         storage = self._hermes_storage()
         # The SDK re-reads the record whenever the provider re-initializes (the disk watch, a failed
         # refresh), so another provider's registration at another server can arrive here too.

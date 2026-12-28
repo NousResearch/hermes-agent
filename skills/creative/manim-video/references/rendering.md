@@ -106,7 +106,7 @@ background_color = #0D1117
 tex_template_file = custom_template.tex
 ```
 
-Place `custom_template.tex` in the project directory you render from, or omit `tex_template_file` to use Manim's default template.
+Place `custom_template.tex` in the project directory you render from, or omit `tex_template_file` to inherit the user-wide template if configured, or Manim's default otherwise.
 
 ## Sections — Chapter Markers
 

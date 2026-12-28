@@ -493,7 +493,7 @@ approvals:
 
 Identical commands raised at the same time by two different requesters get one prompt each, so one requester's answer never decides the other's. A turn that carries messages from two members (follow-ups merged while the agent was busy) has no single requester: its approvals go to the listed approvers and admins only.
 
-When anyone else clicks a button, adds a reaction, or sends `/approve`, `/deny` or a bare "yes", they get *Only &lt;name&gt; can answer this approval.* The command stays pending, so the requester can still answer it. Where the platform supports a private reply, only the clicker sees that note: a Slack ephemeral message, a Discord ephemeral reply, a Telegram callback alert, a Feishu toast or a Teams card response. Matrix, WhatsApp and the relay post it in the chat instead. A bare "yes" or "no" from an account the platform marks as a bot never answers an approval, even when that bot may answer it: it is read as conversation, and the bot has to send `/approve` or `/deny`. The relay marks no sender as a bot, so list peer bots in its [`bot_users`](./messaging/index.md#other-bots-in-a-chat) there.
+When anyone else clicks a button, adds a reaction, or sends `/approve`, `/deny` or a bare "yes", they get *Only &lt;name&gt; can answer this approval.* The command stays pending, so the requester can still answer it. Where the platform supports a private reply, only the clicker sees that note: a Slack ephemeral message, a Discord ephemeral reply, a Telegram callback alert, a Feishu toast or a Teams card response. Matrix, WhatsApp and the relay post it in the chat instead. A bare "yes" or "no" from an account the platform marks as a bot never answers an approval, even when that bot may answer it: it is read as conversation, and the bot has to send `/approve` or `/deny`, which runs only if the chat's admin list or allowed-commands list [permits that bot to](./messaging/index.md#other-bots-in-a-chat) (being listed in `approvers` is not enough). The relay marks no sender as a bot, so list peer bots in its [`bot_users`](./messaging/index.md#other-bots-in-a-chat) there.
 
 The same rule covers the other prompts a member can answer for someone else: a slash-command confirmation (`/reload mcp`'s Approve Once / Always / Cancel) and the agent's clarify question (a choice button, "Other", or a typed answer). Another member's tap gets the same note and the prompt stays pending; another member's typed message is handled as their own message, never as the answer.
 
@@ -503,7 +503,7 @@ When both are set, a narrowed `approvers` takes precedence: it is the explicit a
 
 | Config for the chat's scope | Who can answer |
 |---|---|
-| neither | any admitted member |
+| neither | any admitted member; a bot only with `approve` / `deny` or the confirmed command in `user_allowed_commands` |
 | `allow_admin_from` only | admins, plus members with `approve` (approve or deny) / `deny` (deny only) or the confirmed command in `user_allowed_commands` |
 | `approvers` narrowed (with or without `allow_admin_from`) | the requester, the listed ids, the scope's admins |
 

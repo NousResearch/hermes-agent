@@ -7,10 +7,8 @@ import logging
 from typing import Any
 
 from agent.model_metadata import _infer_provider_from_url
-from agent.secret_scope import UnscopedSecretError
 from hermes_cli.auth import PROVIDER_REGISTRY, _plugin_aliases
 from hermes_cli.fallback_config import get_fallback_chain, resolve_entry_api_key
-from hermes_cli.models import normalize_provider
 from hermes_cli.models_catalog_static import provider_group_for_slug
 from hermes_cli.runtime_provider import _loopback_hostname
 from hermes_cli.runtime_provider_custom import _get_named_custom_provider
@@ -26,23 +24,16 @@ _ADVICE = ("it is another provider's endpoint and the entry has no key of its ow
            "provider's own endpoint. Remove base_url, or add key_env to the entry to use that endpoint.")
 
 
-def _host(url: Any) -> str:
-    """``url``'s host; "" for a malformed URL, which the resolver refuses for that entry alone."""
-    try:
-        return base_url_hostname(str(url or "").strip())
-    except ValueError:
-        return ""
-
-
 def _stock_hosts() -> set[tuple[str, str]]:
     """``(registered provider, its stock host)``; the host is "" for a provider with no fixed one."""
-    rows = {(pc.id, _host(pc.inference_base_url)) for pc in PROVIDER_REGISTRY.values()}
-    return rows | {(p.name, host) for p in list_providers() for host in (p.get_hostname(), _host(p.base_url))}
+    rows = {(pc.id, base_url_hostname(pc.inference_base_url or "")) for pc in PROVIDER_REGISTRY.values()}
+    return rows | {(p.name, host) for p in list_providers() for host in (p.get_hostname(), base_url_hostname(p.base_url or ""))}
 
 
 def _serving(url: str, stock: set[tuple[str, str]]) -> set[str]:
-    """The registered providers that serve ``url``'s host, regional hosts included; none for a proxy or this machine."""
-    host = _host(url)
+    """The registered providers that serve ``url``'s host, known regional hosts included; none for a proxy
+    or this machine."""
+    host = base_url_hostname(url)
     if not host or _loopback_hostname(host):
         return set()
     known = _infer_provider_from_url(url, metadata=False)
@@ -58,31 +49,34 @@ def _same_vendor(names: set[str], hosts: set[str], owners: set[str], host: str) 
                 or host.split(".")[-2:] in [own.split(".")[-2:] for own in hosts if own])
 
 
-def _names_own_key(entry: dict[str, Any]) -> bool:
-    try:
-        return bool(resolve_entry_api_key(entry))
-    except UnscopedSecretError:  # it names a key; resolving the entry reports the missing scope
-        return True
+def _judge(entry: dict[str, Any]) -> str:
+    provider, url = str(entry.get("provider") or "").strip().lower(), str(entry.get("base_url") or "").strip()
+    stock, aliases = _stock_hosts(), _plugin_aliases()
+    owners = _serving(url, stock)
+    if not owners or aliases.get(provider, provider) == "custom":
+        return ""
+    bare = provider.removeprefix("custom:")  # as the client resolver reads it when no named entry matches
+    name = aliases.get(bare, bare)
+    lookups = (_get_named_custom_provider(n, resolve_credentials=False) for n in (provider, name) if n != "custom")
+    if named := next(filter(None, lookups), None):
+        names, hosts = _serving(named["base_url"], stock), set()
+    else:
+        names, hosts = {name}, {stock_host for stock_name, stock_host in stock if stock_name == name}
+        if name == "custom" or not hosts:
+            return ""
+    host = base_url_hostname(url)
+    return "" if _same_vendor(names, hosts, owners, host) or resolve_entry_api_key(entry) else host
 
 
 def _other_provider_host(entry: dict[str, Any]) -> str:
     """The host of ``entry``'s ``base_url`` when the entry has no key of its own and the host is a registered
     provider's of another vendor, else "". A proxy, relay or local server is never judged, nor is an entry whose
     provider is only a name for its URL (``custom``, a local server, a bare ``openai``)."""
-    provider, url = str(entry.get("provider") or "").strip().lower(), str(entry.get("base_url") or "").strip()
-    stock = _stock_hosts()
-    owners = _serving(url, stock)
-    if not owners:
+    try:
+        return _judge(entry)
+    except Exception:  # health: allow BLE001 -- broken config or an unreadable key_env fails this entry when it resolves, not the chain
+        logger.debug("Could not judge the base_url of the %s fallback entry", entry.get("provider"), exc_info=True)
         return ""
-    if named := _get_named_custom_provider(provider, resolve_credentials=False):
-        names, hosts = _serving(named["base_url"], stock), {_host(named["base_url"])}
-    else:
-        name = _plugin_aliases().get(provider) or normalize_provider(provider)
-        names, hosts = {name}, {stock_host for stock_name, stock_host in stock if stock_name == name}
-        if name == "custom" or not hosts:
-            return ""
-    host = _host(url)
-    return "" if _same_vendor(names, hosts, owners, host) or _names_own_key(entry) else host
 
 
 @functools.lru_cache(maxsize=256)

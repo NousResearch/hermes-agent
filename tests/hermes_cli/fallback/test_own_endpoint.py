@@ -25,7 +25,15 @@ RELAY = "https://relay.example.test/v1"
 KEYS = {
     "OPENROUTER_API_KEY": "tok-TEST-openrouter", "DEEPSEEK_API_KEY": "tok-TEST-deepseek", "XAI_API_KEY": "tok-TEST-xai",
     "MINIMAX_CN_API_KEY": "tok-TEST-minimax-cn", "KIMI_API_KEY": "tok-TEST-kimi", "DASHSCOPE_API_KEY": "tok-TEST-dashscope",
-    "GLM_API_KEY": "tok-TEST-glm", "OPENCODE_ZEN_API_KEY": "tok-TEST-zen", "ENTRY_KEY": "tok-TEST-entry",
+    "GLM_API_KEY": "tok-TEST-glm", "OPENAI_API_KEY": "tok-TEST-openai", "OLLAMA_API_KEY": "tok-TEST-ollama",
+    "OPENCODE_ZEN_API_KEY": "tok-TEST-zen", "ENTRY_KEY": "tok-TEST-entry",
+}
+NAMED = {
+    "relay": {"base_url": RELAY, "api_key": "tok-TEST-relay", "name": "Team Gateway"},
+    "work-kimi": {"base_url": "https://api.moonshot.ai/v1", "api_key": "tok-TEST-work-kimi"},
+    "ollama": {"base_url": "http://127.0.0.1:11434/v1"},
+    "zai": {"base_url": RELAY, "api_key": "tok-TEST-zai-relay"},
+    "broken": {"base_url": 8080, "api_key": "tok-TEST-broken"},
 }
 # (provider, another provider's URL, the provider's key, the provider's own endpoint)
 LEFTOVER = [
@@ -37,7 +45,8 @@ LEFTOVER = [
     ("custom:relay", OPENROUTER, "tok-TEST-relay", RELAY),
     ("custom:team-gateway", OPENROUTER, "tok-TEST-relay", RELAY),  # the slug of the entry's display name
     ("or", DEEPSEEK, "tok-TEST-openrouter", OPENROUTER),
-    ("glm", OPENROUTER, "tok-TEST-glm", "https://api.z.ai/api/paas/v4"),
+    ("openai-api", OPENROUTER, "tok-TEST-openai", "https://api.openai.com/v1"),
+    ("zai", DEEPSEEK, "tok-TEST-zai-relay", RELAY),  # a ``providers:`` entry that replaces the built-in
 ]
 # Endpoints the entry's provider may be used on: its own regions and plans, a proxy, a local server.
 KEPT = [
@@ -48,7 +57,7 @@ KEPT = [
     ("minimax-cn", "https://api.minimax.chat/v1"),
     ("vertex", "https://generativelanguage.googleapis.com/v1beta/openai"),
     ("kimi-coding", "https://api.moonshot.cn/v1"),
-    ("zai", "https://open.bigmodel.cn/api/paas/v4"),
+    ("stepfun", "https://api.stepfun.com/step_plan/v1"),
     ("opencode-zen", "https://opencode.ai/zen/go/v1"),
     ("deepseek", "https://llm-proxy.example.test/v1"),
     ("deepseek", "http://127.0.0.1:4000/v1"),
@@ -58,6 +67,8 @@ KEPT = [
     ("mini-max", "https://api.minimaxi.com/anthropic"),
     ("custom", OPENROUTER),
     ("openai", DEEPSEEK),
+    ("custom:vllm", OPENROUTER),
+    ("ollama", "https://ollama.com/v1"),  # although the test config has an entry of that name
 ]
 
 
@@ -70,10 +81,9 @@ def _home(monkeypatch):
     endpoint._warn_ignored.cache_clear()
     home = get_hermes_home()
 
-    def write(chain=()):
+    def write(chain=(), providers=NAMED):
         (home / "config.yaml").write_text(yaml.safe_dump({
-            "providers": {"relay": {"base_url": RELAY, "api_key": "tok-TEST-relay", "name": "Team Gateway"},
-                          "work-kimi": {"base_url": "https://api.moonshot.ai/v1", "api_key": "tok-TEST-work-kimi"}},
+            "providers": providers,
             "fallback_providers": list(chain)}), encoding="utf-8")
         return home / "config.yaml"
     write()
@@ -129,6 +139,16 @@ def test_keyless_entry_runs_on_its_providers_own_endpoint(provider, url, key, ow
     assert _auxiliary(_home, entry) == (key, own)
 
 
+def test_a_built_in_named_with_the_custom_prefix_is_judged_as_the_built_in(_home):
+    entry = _entry("custom:deepseek", OPENROUTER)  # session start refuses this spelling, the client resolver takes it
+    assert _mid_turn(entry) == ("tok-TEST-deepseek", DEEPSEEK)
+    assert _auxiliary(_home, entry) == ("tok-TEST-deepseek", DEEPSEEK)
+
+
+def test_an_alias_of_a_replaced_built_in_keeps_the_entrys_key_on_its_own_url():
+    assert _mid_turn(_entry("glm", "https://api.z.ai/api/paas/v4")) == ("tok-TEST-zai-relay", RELAY)
+
+
 def test_the_wire_saved_for_the_other_endpoint_goes_with_it():
     from hermes_cli.fallback import own_endpoint_entry
     entry = _entry("openrouter", CODEX, api_mode="codex_responses", reasoning_echo=True)
@@ -153,9 +173,10 @@ def test_the_providers_own_endpoints_and_proxies_are_kept(provider, url):
     assert fallback_entry_runtime_kwargs(_entry(provider, url))["explicit_base_url"] == url
 
 
-def test_every_registered_provider_keeps_its_stock_endpoint_under_every_alias():
+def test_every_registered_provider_keeps_its_stock_endpoint_under_every_alias(_home):
     """Providers share hosts (plans, regions, wires): none may lose its own URL to a sibling's claim."""
     from hermes_cli.auth import PROVIDER_REGISTRY, _plugin_aliases
+    _home(providers={})
     stock = {name: pc.inference_base_url for name, pc in PROVIDER_REGISTRY.items() if pc.inference_base_url}
     stock |= {alias: stock[name] for alias, name in _plugin_aliases().items() if name in stock}
     used = {name: fallback_entry_runtime_kwargs(_entry(name, url)).get("explicit_base_url") for name, url in stock.items()}
@@ -166,9 +187,10 @@ def test_an_unusable_entry_is_passed_over_not_the_chain(_home, capsys):
     """A malformed URL, or a ``key_env`` that cannot be read here, fails that entry alone."""
     from hermes_cli.fallback_check import run_checks
     good, malformed = _entry("deepseek", DEEPSEEK), _entry("deepseek", "http://[::1:8080/v1")
-    assert _mid_turn(malformed, good) == ("tok-TEST-deepseek", DEEPSEEK)
     assert _auxiliary(_home, malformed, good) == ("tok-TEST-deepseek", DEEPSEEK)
-    assert [result.status for result in run_checks([malformed, good], live=False)] == ["config", "ready (static)"]
+    for bad in (malformed, _entry("broken", OPENROUTER)):  # "broken": a named entry whose own base_url is a number
+        assert _mid_turn(bad, good) == ("tok-TEST-deepseek", DEEPSEEK)
+        assert [result.status for result in run_checks([bad, good], live=False)] == ["config", "ready (static)"]
 
     from agent import secret_scope
     named = _entry("xai", OPENROUTER, key_env="ENTRY_KEY")

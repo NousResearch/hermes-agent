@@ -91,6 +91,7 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 from agent.iteration_budget import IterationBudget
 from hermes_cli.env_loader import load_hermes_dotenv
+import home_retirement
 from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
@@ -193,14 +194,16 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
         _quietly(lambda: reset_engine_compaction_session(engine))
 
 
-def _pool_may_recover_from_rate_limit(pool) -> bool:
+def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool:
     """Wait for credential-pool rotation (True) or fall back to ``fallback_model`` (False) after a 429.
 
     Rotation only helps when the pool has somewhere to go; a single-credential pool would retry the same quota.
+    Asked for the failing *model*: a cooldown another model left on an entry does not stop it serving this one,
+    and the model-blind answer sent the turn to the fallback while a healthy entry sat idle (#120216).
 
     See issues #11314 and #13636.
     """
-    return pool is not None and pool.has_available() and len(pool.entries()) > 1
+    return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
 class _StreamErrorEvent(Exception):
@@ -224,6 +227,8 @@ class AIAgent(
     TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
+
+    _pre_agent_fallback: bool = False
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -289,6 +294,7 @@ class AIAgent(
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
         note_agent_building()
+        home_retirement.agent_started(self)
         if session_db is None and persistence is not None and not persistence.read_only:
             # A writer's storage interface handle passed alone is the agent's store as well.
             init_kwargs["session_db"] = persistence
@@ -1013,6 +1019,7 @@ class AIAgent(
         from agent.compaction.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
+        home_retirement.agent_ended(self)
 
     def _release_token_memo(self, messages) -> None:
         # History and prompt pieces can be estimated before a turn is bound. The
@@ -1046,6 +1053,7 @@ class AIAgent(
         from agent.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
         _quietly(self._finalize_owned_session_row)
+        home_retirement.agent_ended(self)
 
     # -- close()/release_clients() phases -------------------------------------------------------------
 

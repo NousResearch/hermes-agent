@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
 import { mediaTagValues } from '@/lib/chat-messages/parts'
+import { calledOnUserDevice } from '@/lib/local-file'
 import {
   downloadGatewayMediaFile,
   type GatewayFileOrigin,
@@ -10,6 +11,7 @@ import {
   mediaPathFromMarkdownHref,
   resolveMediaDisplaySrc
 } from '@/lib/media'
+import type { ToolCallLike } from '@/lib/tool-media-renderers'
 import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
@@ -28,6 +30,8 @@ export interface ArtifactRecord {
   profile?: string
   sessionTitle: string
   timestamp: number
+  /** An agent on another machine put this file on the user's computer (`lib/local-file.ts`). */
+  onUserDevice?: boolean
 }
 
 export interface ArtifactLoadFailure {
@@ -556,9 +560,36 @@ export function artifactIdentity(value: string): string {
   return windows ? resolved.toLowerCase() : resolved
 }
 
+/** The tool calls in these rows, oldest first, with the arguments each result row answers. */
+function storedToolCalls(messages: SessionMessage[]): ToolCallLike[] {
+  const args = new Map<string, unknown>()
+  const calls: ToolCallLike[] = []
+
+  for (const message of messages) {
+    for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+      const { function: fn, id } = (call ?? {}) as { function?: { arguments?: unknown }; id?: string }
+
+      if (id) {
+        args.set(id, typeof fn?.arguments === 'string' ? parseMaybeJson(fn.arguments) : fn?.arguments)
+      }
+    }
+
+    if (message.role === 'tool') {
+      calls.push({
+        args: message.args ?? args.get(message.tool_call_id ?? ''),
+        result: message.content ?? message.text,
+        toolName: message.tool_name || message.name
+      })
+    }
+  }
+
+  return calls
+}
+
 export function collectArtifactsForSession(session: SessionInfo, messages: SessionMessage[]): ArtifactRecord[] {
   const found = new Map<string, ArtifactRecord>()
   const title = artifactSessionTitle(session)
+  const calls = storedToolCalls(messages)
 
   for (const message of messages) {
     if (message.role !== 'assistant' && message.role !== 'tool') {
@@ -587,7 +618,8 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
         sessionId: session.id,
         profile: session.profile,
         sessionTitle: title,
-        timestamp: artifactTimestamp(message, session)
+        timestamp: artifactTimestamp(message, session),
+        ...(isArtifactFilePath(value) && calledOnUserDevice(calls, value) ? { onUserDevice: true } : {})
       })
     })
   }

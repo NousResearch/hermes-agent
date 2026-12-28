@@ -234,8 +234,6 @@ def _allow_tool_jump(agent: Any, compressor: Any, pressure: int) -> bool:
     if (getattr(agent, "compression_checkpoint_required", False) or getattr(agent, "_interrupt_requested", False)
             or getattr(agent, "_steer_undispatched_rows", None) or pressure < compressor.threshold_tokens):
         return False
-    if getattr(agent, "post_tool_latency_first", False) is True:
-        return True
     usage = getattr(agent, "_last_turn_usage", None)
     if not isinstance(usage, dict) or usage.get("prompt_tokens") != compressor.last_prompt_tokens:
         return False

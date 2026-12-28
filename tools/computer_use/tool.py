@@ -1210,6 +1210,13 @@ def _do_program(backend, action, args, fence, session_id):
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _do_host_call(backend, action, args, fence, session_id):
+    """In-process hosts only (``tab_switch``): run a callable inside this tool's lease, lock and fence. JSON tool
+    arguments cannot carry a callable, so for a model this is an unknown action."""
+    if not callable(run := args.get("run")):
+        return json.dumps({"error": f"unknown action {action!r}"})
+    return run(backend, fence, session_id)
+
 def _step_stops(payload: dict[str, Any]) -> bool:
     """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
     action would have handed that verdict to the model before any further input."""
@@ -1341,12 +1348,19 @@ def _do_batch(backend, action, args, fence=lambda: None, session_id=None):
                          anchor=lookup(book.windows, target) if isinstance(book, Notebook) else None)
 
 
+def _summarize_gesture(action: str, args: dict[str, Any]) -> str:
+    """The button and held keys, when they are more than the action's name already says ("" for a plain left one)."""
+    button = "left" if action in ("right_click", "middle_click") else str(args.get("button") or "left").lower()
+    held = args.get("modifiers")
+    return ((f" with the {button} button" if button != "left" else "")
+            + (f" holding {'+'.join(map(str, held))!r}" if held else ""))
+
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
     if not where and args.get("bound_label"):
         where = f" named control {args['bound_label']!r} in window {args.get('window_id')}"
-    return f"{action}{where}{fg}"
+    return f"{action}{where}{_summarize_gesture(action, args)}{fg}"
 
 # One `action`. ``input``: native input to the backend's sticky target (gets delivery kwargs + the target mismatch
 # guards). ``destructive``: mutates user-visible state -> approval prompt (the rest only read).
@@ -1364,7 +1378,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
         (args["from_element"], args["to_element"])
         if args.get("from_element") is not None and args.get("to_element") is not None
-        else (args.get("from_coordinate"), args.get("to_coordinate"))), fg)),
+        else (args.get("from_coordinate"), args.get("to_coordinate"))), _summarize_gesture(a, args) + fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
                    summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
@@ -1379,6 +1393,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
     "run_steps": _ActionSpec(_do_batch),
     "program": _ActionSpec(_do_program),
+    "host_call": _ActionSpec(_do_host_call),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),

@@ -1,0 +1,19 @@
+name: llm-wiki-inspector
+title: LLM Wiki Inspector
+repo: https://github.com/CountJung/hermes-llm-wiki-inspector
+sha: 333ff7070ee991293c9201ed2f48087a28c14c74
+version: "0.1.0"
+description: "Inspect broken links, missing sources and isolated pages in a Markdown wiki. Explore links and backlinks in a graph or list. Reads a user-selected folder on the Hermes backend and shows page contents to authenticated profile users. Read-only. Disclosure — Reads the serving profile’s private wiki binding and selected backend Markdown folder outside the plugin; authenticated profile users can see page bodies and source labels through the API. No wiki edits or third-party calls."
+maintainer: CountJung
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+platforms: [macos, linux]
+screenshots:
+  - https://raw.githubusercontent.com/CountJung/hermes-llm-wiki-inspector/333ff7070ee991293c9201ed2f48087a28c14c74/docs/health.png
+  - https://raw.githubusercontent.com/CountJung/hermes-llm-wiki-inspector/333ff7070ee991293c9201ed2f48087a28c14c74/docs/graph.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

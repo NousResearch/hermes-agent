@@ -101,10 +101,9 @@ def lanes(monkeypatch):
 
 
 async def serial_lane_holds(lanes, head, queued):
-    """Checkpoint: the serial lane is inside *head*'s handler with *queued* frames still waiting
-    behind it, i.e. the dispatcher has not taken them."""
-    return await settle(lambda: bool(lanes) and (lanes[0].active_serial_req or (None,))[0] == head
-                        and lanes[0].pending.qsize() == queued)
+    """Checkpoint: *head* runs with *queued* ordered frames still waiting behind it."""
+    return await settle(lambda: bool(lanes) and [req["id"] for req in lanes[0].frames.values()][:1] == [head]
+                        and len(lanes[0].frames) == queued + 1)
 
 
 def rpc(req_id, method="session.context_breakdown", **params):
@@ -318,3 +317,252 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
     assert log.index("done:write") < log.index("start:read") and log.index("done:write") < log.index("start:submit")
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
+
+
+# The test's own copy, on purpose: a method that starts leaving the ordered chain must be argued here too.
+LEAVES_THE_CHAIN = {"prompt.submit", "shell.exec", "session.resume", "file.attach",
+                    "image.attach_bytes", "media.attach_bytes"}
+READS = {"session.context_breakdown", "session.transcript", "session.account_usage", "subagent.list", "process.list",
+         "config.get", "commands.catalog", "complete.path", "complete.slash", "session.active_list", "model.options",
+         "setup.status", "inbox.list"}
+OWN_LANE = {"session.interrupt", "session.redirect", "session.steer", "prompt.cancel", "prompt.replace_queued",
+            "prompt.steer_queued", "prompt.send_queued_next", "client.capabilities", "client.activity", "clarify.lock", "gateway.ping"}
+
+
+@pytest.fixture
+def held(rig, owner, monkeypatch):
+    """``rig`` with two owned chats, no head start, and handlers held by request id (``held(id)``)."""
+    _sock, _gates, log = rig
+    holds = {}
+
+    async def dispatch(authority, req, method, transport):
+        log.append(f"start:{req['id']}")
+        if req["id"] in holds:
+            await holds[req["id"]].wait()
+        log.append(f"done:{req['id']}")
+        return {"jsonrpc": "2.0", "id": req["id"], "result": {}}
+
+    both = ws_mod._authority_connection()
+    both.authority.sessions["other"] = object()
+    monkeypatch.setattr(ws_mod, "_authority_connection", lambda *a: both)
+    monkeypatch.setattr(ws_mod, "_dispatch_request", dispatch)
+    monkeypatch.setattr(ws_mod, "_WS_HEAD_START_S", 0)
+    return lambda req_id: holds.setdefault(req_id, asyncio.Event())
+
+
+def started(log):
+    return [entry[6:] for entry in log if entry.startswith("start:")]
+
+
+def contract_methods():
+    from tui_gateway.contracts import registry
+    return sorted({*registry.METHODS, *registry.CANONICAL_METHODS, "a.method.added.later", *ws_mod._WS_CHAT_METHODS,
+                   *ws_mod._WS_CONCURRENT_READ_METHODS, *ws_mod._WS_OWNER_READ_METHODS, *ws_mod._WS_CONTROL_METHODS})
+
+
+@pytest.mark.asyncio
+async def test_no_method_is_overtaken_unless_it_is_listed(rig, held):
+    """Chat ``live`` runs a slow command; then any gateway method, a reopen and a Send in another chat, New
+    chat and a session list. While the method is unfinished, none of them starts: a turn never runs under
+    settings older than the user's last choice. Listed reads let the reopen and the Send pass (and the rest
+    once they started); listed harmless requests naming the chat let everything pass."""
+    sock, _gates, log = rig
+    turn, chain = {"open", "send"}, {"new", "list"}
+    for method in contract_methods():
+        for named in (True, False):
+            if method in OWN_LANE | {"client.hello"}:
+                continue
+            log.clear()
+            sock.inbound, sock.sent, sock.received = asyncio.Queue(), [], 0
+            shell, slow = held("shell"), held("x")
+            shell.clear(), slow.clear()
+            free, read = named and method in LEAVES_THE_CHAIN, method in READS
+            passes = turn | chain if free else turn if read or method == "session.list" else set()
+            task = asyncio.create_task(ws_mod.handle_ws(sock))
+            for frame in (rpc("shell", "shell.exec", session_id="live"),
+                          rpc("x", method, **({"session_id": "live"} if named else {})),
+                          rpc("open", "session.resume", session_id="other"), rpc("send", "prompt.submit", session_id="other"),
+                          rpc("new", "session.create"), rpc("list", "session.list")):
+                sock.inbound.put_nowait(frame)
+
+            async def only(expected, where=(method, named)):
+                assert await settle(lambda: sock.received == 6 and set(started(log)) >= expected), (where, log)
+                for _ in range(20):
+                    await asyncio.sleep(0)
+                assert set(started(log)) == expected, (where, log)
+            try:
+                if named:
+                    await only({"shell"} | passes)
+                    shell.set()
+                await only({"shell", "x"} | passes | (chain if read else set()))
+                slow.set()
+                await only({"shell", "x"} | turn | chain)
+                assert started(log).index("new") < started(log).index("list")
+            finally:
+                shell.set(), slow.set()
+                sock.inbound.put_nowait(None)
+                await asyncio.wait_for(task, 30)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change, harmless", [
+    (("config.set", {"key": "reasoning", "value": "high", "scope": "global"}), False),
+    (("command.dispatch", {"name": "reasoning", "arg": "high --global"}), False),
+    (("slash.exec", {"command": "/personality pirate"}), False),
+    (("slash.exec", {"command": "/memory approval on"}), False),
+    (("slash.exec", {"command": "/thinkhigh"}), False),  # a quick command: may stand for anything
+    (("session.resume", {"title": "notes"}), False),
+    (("slash.exec", {"command": "/status"}), True),
+    (("command.dispatch", {"name": "usage"}), True),
+], ids=str)
+async def test_new_chats_and_turns_wait_for_a_queued_change_but_not_for_a_harmless_command(rig, held, change, harmless):
+    sock, _gates, log = rig
+    shell, (method, params) = held("shell"), change
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("shell", "shell.exec", session_id="live"), rpc("before", "session.create"),
+                  rpc("early", "prompt.submit", session_id="other"), rpc("change", method, session_id="live", **params), rpc("after", "session.create"),
+                  rpc("open", "session.resume", session_id="other"), rpc("cold", "session.resume", session_id="cold"),
+                  rpc("send", "prompt.submit", session_id="other")):
+        sock.inbound.put_nowait(frame)
+    try:
+        behind = {"after", "open", "cold", "send"}
+        assert await settle(lambda: sock.received == 8 and set(started(log)) >= {"shell", "before", "early"}
+                            | (behind if harmless else set())), log
+        assert harmless or not behind & set(started(log)), log
+        assert "start:change" not in log, log
+    finally:
+        shell.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    order = started(log)
+    assert order.index("shell") < order.index("change")
+    assert harmless or order.index("change") < min(map(order.index, behind))
+
+
+@pytest.mark.asyncio
+async def test_a_turn_waits_for_a_setting_queued_behind_a_slow_list_but_not_for_the_list(rig, held):
+    """The approval menu names no chat: approvals turned on there hold a Send made right after it."""
+    sock, _gates, log = rig
+    slow, titled = held("list"), held("titled")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("list", "session.list"), rpc("before", "prompt.submit", session_id="other"),
+                  rpc("set", "config.set", key="approvals.mode", value="manual"),
+                  rpc("after", "prompt.submit", session_id="other"), rpc("titled", "session.list", title="notes"),
+                  rpc("last", "prompt.submit", session_id="live")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: sock.received == 6 and "done:before" in log), log
+        assert started(log) == ["list", "before"]
+        slow.set()
+        assert await settle(lambda: {"start:titled", "done:after"} <= set(log)), log
+        assert "start:last" not in log  # a list by title may restore the chat it finds
+    finally:
+        slow.set(), titled.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:set") < log.index("start:after")
+
+
+@pytest.mark.asyncio
+async def test_a_reconnect_runs_its_hello_first_and_its_quick_reopens_one_at_a_time(rig, held, monkeypatch):
+    sock, _gates, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_HEAD_START_S", 5.0)
+    hello = held("hello")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("hello", "client.hello"))
+    for n in range(12):
+        sock.inbound.put_nowait(rpc(str(n), "session.resume", session_id=("live", "other")[n % 2]))
+    assert await settle(lambda: sock.received == 13)
+    assert started(log) == ["hello"]
+    hello.set()
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+    ids = ["hello", *map(str, range(12))]
+    assert [entry for entry in log if entry != "teardown"] == [f"{step}:{n}" for n in ids for step in ("start", "done")]
+
+
+@pytest.mark.asyncio
+async def test_a_compress_queued_behind_a_slow_command_holds_only_its_own_chat(rig, held):
+    sock, _gates, log = rig
+    shell, compress = held("shell"), held("compress")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("shell", "shell.exec", session_id="live"),
+                  rpc("compress", "session.mutate", session_id="live", operation="compress"),
+                  rpc("set", "config.set", session_id="live"), rpc("read", "process.list", session_id="live"),
+                  rpc("new", "session.create")):
+        sock.inbound.put_nowait(frame)
+    shell.set()
+    try:
+        assert await settle(lambda: {"start:compress", "done:read", "done:new"} <= set(log)), log
+        assert "start:set" not in log
+    finally:
+        compress.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert log.index("done:compress") < log.index("start:set")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("between", [False, True])
+async def test_a_compress_asked_for_twice_still_holds_only_its_own_chat(rig, held, between):
+    """Reads never wait for a summary; reopening the chat waits only for what was queued between the two."""
+    sock, _gates, log = rig
+    first, second = held("first"), held("second")
+    compress = [rpc(name, "session.mutate", session_id="live", operation="compress") for name in ("first", "second")]
+    message = [rpc("message", "prompt.submit", session_id="live")] if between else []
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (compress[0], *message, compress[1], rpc("open", "session.resume", session_id="live"),
+                  rpc("read", "process.list", session_id="live"), rpc("new", "session.create")):
+        sock.inbound.put_nowait(frame)
+    try:
+        assert await settle(lambda: {"start:first", "done:read", "done:new"} <= set(log)), log
+        assert ("done:open" in log) is not between
+        assert "start:second" not in log
+    finally:
+        first.set()
+        second.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    if between:
+        assert log.index("done:message") < log.index("start:open")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_reply_ends_the_socket_while_reads_wait_for_their_chat(rig, held):
+    """Reads waiting behind a slow command keep neither the reader (Stop still answers) nor teardown."""
+    sock, _gates, log = rig
+    shell = held("shell")
+    sock.fail_ids.add("bad")
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("shell", "shell.exec", session_id="live"))
+    for n in range(40):
+        sock.inbound.put_nowait(rpc(n, "process.list", session_id="live"))
+    sock.inbound.put_nowait(rpc("stop", "session.interrupt", session_id="live"))
+    assert await settle(lambda: "done:stop" in log), log
+    sock.inbound.put_nowait(rpc("bad", "prompt.submit", session_id="other"))
+    assert await settle(lambda: "done:bad" in log), log
+    shell.set()
+    await asyncio.wait_for(task, 10)
+    assert log[-1] == "teardown" and started(log) == ["shell", "stop", "bad"]
+
+
+@pytest.mark.asyncio
+async def test_new_chat_on_a_starting_profile_waits_for_the_change_before_it(rig, held, monkeypatch):
+    """The profile's start holds the create only once its turn has come, and then nothing else."""
+    sock, _gates, log = rig
+    shell, profile_up = held("shell"), asyncio.Event()
+    monkeypatch.setattr(type(ws_mod._authority_connection()), "awaits_profile_start", lambda self, req, held=(): (
+        ("p", profile_up) if req["params"].get("profile") == "p" and ("p" in held or not profile_up.is_set()) else None))
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for frame in (rpc("shell", "shell.exec", session_id="live"), rpc("set", "config.set", session_id="live"),
+                  rpc("new", "session.create", profile="p"), rpc("list", "session.list")):
+        sock.inbound.put_nowait(frame)
+    assert await settle(lambda: sock.received == 4)
+    shell.set()
+    try:
+        assert await settle(lambda: "done:list" in log), log
+        assert "start:new" not in log
+    finally:
+        profile_up.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 30)
+    assert started(log) == ["shell", "set", "list", "new"]

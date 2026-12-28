@@ -4,7 +4,7 @@
 import json
 import time
 from persistence.core.errors import AuthorityRefusal
-from persistence.sqlite.conversation._store.core import _delete_unreferenced_system_prompts
+from persistence.sqlite.conversation._store.prompt_refs import drop_prompts_if_unreferenced
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
 
 
@@ -90,8 +90,8 @@ def insert_session_row_in_transaction(
             display_name, time.time(),
         ),
     )
-    if system_prompt_hash is not None:
-        _delete_unreferenced_system_prompts(conn)
+    # An existing row keeps the prompt it had: the text stored above then belongs to nobody.
+    drop_prompts_if_unreferenced(conn, system_prompt_hash)
     if parent_session_id:
         # The upsert keeps an existing parent edge, so a row that already had one is a re-upsert
         # (the legacy server repeats it on every submit): its NULL membership is then the user's auto.

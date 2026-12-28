@@ -464,6 +464,33 @@ describe('store/projects S4 capability gate and workspace paging', () => {
     expect(mainGroup.sessions.map(s => s.id)).toEqual(['s-stay', 's-older'])
   })
 
+  it.each([
+    ['takes the page cursor where an unpaged list ended short', 3, 'cur-1'],
+    ['offers nothing more below a whole unpaged list', 4, null]
+  ])('%s', (_case, listed, nextCursor) => {
+    const rows = [4, 3, 2, 1].map(at => makeSession(`s-${at}`, 1_700_000_000 + at, { cwd: '/repo' }))
+    const tree = (count: number): SidebarProjectTree => ({
+      id: 'p_short',
+      isAuto: false,
+      label: 'Short',
+      path: '/repo',
+      repos: [
+        {
+          groups: [{ id: 'main', isMain: true, label: 'main', path: '/repo', sessions: rows.slice(0, count) }],
+          id: '/repo',
+          label: 'repo',
+          path: '/repo',
+          sessionCount: count
+        }
+      ],
+      sessionCount: count
+    })
+
+    const merged = mergePagedProjectHead(tree(listed), { ...tree(2), hasMore: true, nextCursor: 'cur-1', sessionCount: 4 })
+    expect(merged.repos[0].groups[0].sessions).toHaveLength(listed)
+    expect(merged).toMatchObject({ hasMore: nextCursor !== null, nextCursor })
+  })
+
   it('uses project-wide pre-shelf (ts, id) pageTail across repos and equal-timestamp rows (A3)', () => {
     const tailRow = makeSession('s-m', 1_700_001_000, { cwd: '/repo-a' })
     const newerRow = makeSession('s-z', 1_700_002_000, { cwd: '/repo-a' })

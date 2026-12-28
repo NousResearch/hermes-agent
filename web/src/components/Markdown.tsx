@@ -22,10 +22,7 @@ export function Markdown({
   const caret = streaming ? <StreamingCaret /> : null;
 
   return (
-    <div
-      lang={hasJapaneseProse(blocks) ? "ja" : undefined}
-      className="text-sm text-foreground leading-relaxed space-y-2"
-    >
+    <div className="text-sm text-foreground leading-relaxed space-y-2">
       {blocks.map((block, i) => (
         <Block
           key={i}
@@ -188,7 +185,10 @@ function Block({
         h4: "text-sm font-medium",
       };
       return (
-        <Tag className={sizes[Tag]}>
+        <Tag
+          lang={hasJapaneseProse(block.content) ? "ja" : undefined}
+          className={sizes[Tag]}
+        >
           <InlineContent text={block.content} highlightTerms={highlightTerms} />
           {caret}
         </Tag>
@@ -211,7 +211,7 @@ function Block({
           className={`space-y-0.5 ${block.ordered ? "list-decimal" : "list-disc"} pl-5 text-sm`}
         >
           {block.items.map((item, i) => (
-            <li key={i}>
+            <li key={i} lang={hasJapaneseProse(item) ? "ja" : undefined}>
               <InlineContent text={item} highlightTerms={highlightTerms} />
               {i === last ? caret : null}
             </li>
@@ -222,7 +222,7 @@ function Block({
 
     case "paragraph":
       return (
-        <p>
+        <p lang={hasJapaneseProse(block.content) ? "ja" : undefined}>
           <InlineContent text={block.content} highlightTerms={highlightTerms} />
           {caret}
         </p>
@@ -287,19 +287,13 @@ function parseInline(text: string): InlineNode[] {
 
 // Han alone cannot distinguish Japanese from Chinese. Only prose kana is
 // evidence: examples in code or a URL must not relabel the surrounding text.
-function hasJapaneseProse(blocks: BlockNode[]): boolean {
-  return blocks.some((block) => {
-    if (block.type === "code" || block.type === "hr") return false;
-    const texts = block.type === "list" ? block.items : [block.content];
-    return texts.some((text) =>
-      parseInline(text).some((node) => {
-        if (node.type === "code" || node.type === "br") return false;
-        const prose = node.type === "link" ? node.text : node.content;
-        return (
-          !/^(https?:|mailto:)/i.test(prose) &&
-          /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose)
-        );
-      }),
+function hasJapaneseProse(text: string): boolean {
+  return parseInline(text).some((node) => {
+    if (node.type === "code" || node.type === "br") return false;
+    const prose = node.type === "link" ? node.text : node.content;
+    return (
+      !/^(https?:|mailto:)/i.test(prose) &&
+      /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose)
     );
   });
 }

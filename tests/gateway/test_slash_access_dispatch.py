@@ -870,3 +870,17 @@ async def test_bot_needs_a_list_for_quick_and_plugin_commands(monkeypatch):
 def test_bot_in_a_chat_of_unknown_type_runs_only_what_both_scopes_permit(lists):
     policy = policy_for_source(_make_runner(platform_extra=lists).config, _bot_source(chat_type=""))
     assert not policy.can_run("bot9", "new")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("platform", "user_id", "runs"), [
+    pytest.param(Platform.TELEGRAM, "1087968824", True, id="anonymous-group-admin"),
+    pytest.param(Platform.TELEGRAM, "136817688", True, id="person-posting-as-a-channel"),
+    pytest.param(Platform.TELEGRAM, "777", False, id="another-bot"),
+    pytest.param(Platform.DISCORD, "1087968824", False, id="same-id-elsewhere"),
+])
+async def test_telegram_stand_in_accounts_of_people_are_not_bots(platform, user_id, runs):
+    """Telegram flags the account it puts in place of an anonymous person as a bot."""
+    source = _make_source(platform=platform, user_id=user_id, chat_type="group")
+    source.is_bot = True
+    assert (await _restart(_make_runner(platform=platform), source) == "restart-handled") is runs

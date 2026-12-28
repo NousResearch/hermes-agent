@@ -638,6 +638,7 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
+        from gateway.slash_access import is_peer_bot
         from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
         _evt_cmd = event.get_command()
         _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
@@ -646,9 +647,9 @@ class GatewayInboundMixin(
         if _cmd_def_inner:
             # /status and /context are intentionally pre-gate so users always see session state (a bot
             # needs a list for them too: it passes the gate below, then the busy dispatch runs them).
-            if _cmd_def_inner.name == "status" and not source.is_bot:
+            if _cmd_def_inner.name == "status" and not is_peer_bot(source):
                 return True, await self._handle_status_command(event)
-            if _cmd_def_inner.name == "context" and not source.is_bot:
+            if _cmd_def_inner.name == "context" and not is_peer_bot(source):
                 return True, await self._handle_context_command(event)
             # Slash access control mirrors the cold-path gate so non-admins can't bypass gating
             # just because an agent is busy. /help and /whoami are the always-allowed floor.

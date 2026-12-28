@@ -175,11 +175,11 @@ def policy_from_extra(extra: dict, scope: str) -> SlashAccessPolicy:
 def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     """Resolve the slash-gating policy for a SessionSource.
 
-    Disabled (allow-everything) when source is None, or when gateway_config is None, the platform
-    has no PlatformConfig or no admin list is set for the scope, unless the sender is a bot. Gates
-    slash commands only, never chat.
+    Disabled (allow-everything) when gateway_config/source is None, or when the platform has no
+    PlatformConfig or no admin list is set for the scope and the sender is not a bot. Gates slash
+    commands only, never chat.
     """
-    if source is None:
+    if gateway_config is None or source is None:
         return _DISABLED_POLICY
     platforms = getattr(gateway_config, "platforms", None)
     platform_config = None
@@ -192,12 +192,25 @@ def policy_for_source(gateway_config: Any, source: Any) -> SlashAccessPolicy:
     extra = getattr(platform_config, "extra", None)
     if not isinstance(extra, dict):
         extra = platform_config if isinstance(platform_config, dict) else {}
-    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None),
-                                  is_bot=getattr(source, "is_bot", False) is True)
+    policy = policy_for_chat_type(extra, getattr(source, "chat_type", None), is_bot=is_peer_bot(source))
     platform = getattr(source, "platform", None)
     if policy.enabled and str(getattr(platform, "value", platform)) in _WHATSAPP_PLATFORMS:
         return replace(policy, same_principal=_whatsapp_principal_matcher(receiving_bridge_home(source)))
     return policy
+
+
+# Telegram sends a person who posts anonymously (as the group) or as a channel under these two stand-in
+# accounts, flagged as bots. No other bot can post through them.
+_TELEGRAM_PERSON_STAND_INS = frozenset({"1087968824", "136817688"})  # GroupAnonymousBot, Channel_Bot
+
+
+def is_peer_bot(source: Any) -> bool:
+    """Whether slash access treats the sender as a bot: flagged as one, and not a person's stand-in."""
+    if getattr(source, "is_bot", False) is not True:
+        return False
+    platform = getattr(source, "platform", None)
+    return not (str(getattr(platform, "value", platform)) == "telegram"
+                and str(getattr(source, "user_id", None)) in _TELEGRAM_PERSON_STAND_INS)
 
 
 _WHATSAPP_PLATFORMS = frozenset({"whatsapp", "whatsapp_cloud"})

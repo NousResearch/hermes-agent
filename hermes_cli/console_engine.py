@@ -662,6 +662,13 @@ def _guard_exports(store, session_ids: list[str]) -> None:
         raise ConsoleCommandError(str(exc)) from exc
 
 
+def _session_missing(store, session_id: str) -> ConsoleCommandError:
+    from hermes_cli.session_listing import several_matches
+    matches = store.sessions.matching_ids(session_id)
+    return ConsoleCommandError(
+        several_matches(session_id, matches) if len(matches) > 1 else f"Session '{session_id}' not found.")
+
+
 @_captured
 def _sessions_export(_engine: HermesConsoleEngine, args: list[str]) -> None:
     from hermes_cli.session_export import export_projection, to_legacy_export_dict
@@ -672,7 +679,7 @@ def _sessions_export(_engine: HermesConsoleEngine, args: list[str]) -> None:
         if ns.session_id:
             resolved_session_id = store.sessions.resolve_id(ns.session_id)
             if not resolved_session_id:
-                raise ConsoleCommandError(f"Session '{ns.session_id}' not found.")
+                raise _session_missing(store, ns.session_id)
             _guard_exports(store, [resolved_session_id])
             export = store.maintenance.export_session(resolved_session_id, **export_projection(False))
             if export is None:
@@ -701,7 +708,7 @@ def _sessions_rename(_engine: HermesConsoleEngine, args: list[str]) -> None:
         resolved_session_id = store.sessions.resolve_id(ns.session_id)
         title = " ".join(ns.title)
         if not resolved_session_id or not store.sessions.set_title(resolved_session_id, title):
-            raise ConsoleCommandError(f"Session '{ns.session_id}' not found.")
+            raise _session_missing(store, ns.session_id)
         print(f"Session '{resolved_session_id}' renamed to: {title}")
 
 

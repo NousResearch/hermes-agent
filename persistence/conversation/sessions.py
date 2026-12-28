@@ -1197,11 +1197,11 @@ class SessionRepository(Protocol):
         ...
 
     def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
-        """The exact id, else the one id the prefix matches."""
+        """The exact id, else the one id :meth:`matching_ids` finds; ``None`` when a prefix or printed label and a title name different sessions."""
         ...
 
     def matching_ids(self, id_or_prefix: str, *, limit: int = 10) -> tuple[SessionId, ...]:
-        """The exact id alone, else up to ``limit`` ids the prefix matches, newest first, else those whose :func:`printed_label` it is. ``resolve_id`` answers when exactly one matches."""
+        """The exact id alone, else up to ``limit`` ids: those whose :func:`printed_label` it is, then those the prefix matches, each newest first. When there is one, the session titled with the same text leads them. ``resolve_id`` answers when exactly one matches."""
         ...
 
     def is_kanban_owned(self, session_id: SessionId) -> bool:

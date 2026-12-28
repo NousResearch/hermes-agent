@@ -676,9 +676,11 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         newest = sorted(table, key=lambda sid: table[sid]["started_at"], reverse=True)
         # The store's prefix LIKE folds ASCII case.
         needle = _ascii_lower(id_or_prefix)
-        found = [sid for sid in newest if _ascii_lower(sid).startswith(needle)]
-        found = found or [sid for sid in newest if printed_label(sid) == needle]
-        return tuple(SessionId(sid) for sid in found[:limit])
+        found = [sid for sid in newest if printed_label(sid) == needle]
+        found += [sid for sid in newest if _ascii_lower(sid).startswith(needle)]
+        if found and (titled := self.resolve_by_title(id_or_prefix)):
+            found.insert(0, titled)
+        return tuple(SessionId(sid) for sid in list(dict.fromkeys(found))[:limit])
 
     def resolve_id(self, id_or_prefix: str) -> Optional[SessionId]:
         matches = self.matching_ids(id_or_prefix, limit=2)

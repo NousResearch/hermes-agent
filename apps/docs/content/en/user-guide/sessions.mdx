@@ -195,7 +195,7 @@ hermes --resume latest
 hermes chat --resume 20250305_091523_a1b2c3d4
 ```
 
-Session IDs are shown when you exit a CLI session, and can be found with `hermes sessions list`. The 8-character ID also works with `/resume` and the `hermes sessions` subcommands. If several sessions share it, Hermes lists their full IDs instead of picking one. A session titled with the same text wins.
+Session IDs are shown when you exit a CLI session, and can be found with `hermes sessions list`. The 8-character ID also works with `/resume` and the `hermes sessions` subcommands. If several sessions share it, Hermes lists them instead of picking one. If another session has the same text as its title, resuming opens the titled session, and `rename`, `delete` and the other `hermes sessions` subcommands list both and change nothing.
 
 :::note
 `latest` is a reserved keyword for `--resume`. A session literally titled "latest" is still reachable by its ID or via `-c latest` (title match).

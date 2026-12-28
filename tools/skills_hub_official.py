@@ -194,7 +194,7 @@ class OptionalSkillSource(SkillSource):
         if upstream is not None:
             return self._fetch_from_upstream(upstream, rel)
         logger.info("Optional skill '%s' fetched from live repo (not in local checkout)", rel)
-        executables = _tree_executables(tree[1], f"{self.OPTIONAL_SKILLS_PREFIX}/{rel}/") & files.keys()
+        executables = frozenset(_tree_executables(tree[1], f"{self.OPTIONAL_SKILLS_PREFIX}/{rel}/") & files.keys())
         return self._bundle(rel, files, executables=executables)
 
     def _list_remote_skill_dirs(self) -> dict[str, bool]:

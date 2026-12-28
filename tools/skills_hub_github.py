@@ -351,7 +351,7 @@ class GitHubSource(SkillSource):
         return SkillBundle(
             name=skill_dir.split("/")[-1] or repo.split("/")[-1], files=files, source="github", identifier=identifier,
             trust_level=self.trust_level_for(identifier), metadata={"source_url": url, "source_revision": revision},
-            executables=executables & files.keys(),
+            executables=frozenset(executables & files.keys()),
         )
 
     def current_revision(self, identifier: str) -> str:

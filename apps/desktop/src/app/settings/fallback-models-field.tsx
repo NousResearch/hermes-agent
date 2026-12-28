@@ -286,7 +286,7 @@ export function FallbackModelsField({
             <SelectValue placeholder={m.provider} />
           </SelectTrigger>
           <SelectContent>
-            {displayProviders(providers, entry.provider).map(provider => (
+            {(modelOptions.isPending ? providers : displayProviders(providers, entry.provider)).map(provider => (
               <SelectItem key={provider.slug} value={provider.slug}>
                 {provider.name}
               </SelectItem>

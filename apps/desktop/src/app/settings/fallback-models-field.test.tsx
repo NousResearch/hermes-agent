@@ -84,6 +84,29 @@ describe('FallbackModelsField', () => {
     await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
   })
 
+  it('shows a saved provider the catalog lacks, and a model change keeps its endpoint and key', async () => {
+    // An inline `custom` endpoint kept out of the pickers is still a working fallback.
+    const inline = {
+      provider: 'custom',
+      model: 'backup-1',
+      base_url: 'https://backup.example/v1',
+      key_env: 'BACKUP_API_KEY',
+      api_mode: 'chat_completions'
+    }
+
+    const onChange = renderField([inline, CHAIN[1]])
+    // The second row's name comes from the catalog, so it has loaded.
+    await screen.findByText('OpenAI Codex')
+
+    expect(screen.getByRole('combobox', { name: 'Fallback 1 Provider' }).textContent).toBe('custom')
+
+    fireEvent.click(screen.getByRole('combobox', { name: 'Fallback 1 Model' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Custom model…' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { target: { value: 'backup-2' } })
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...inline, model: 'backup-2' }, CHAIN[1]])
+  })
+
   it('removing a row emits the remaining entries with their routing keys intact', async () => {
     // #89184: a hand-written local-gateway chain carries base_url/api_key per
     // entry; the editor only owns provider/model and must not strip the rest.

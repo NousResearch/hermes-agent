@@ -5,9 +5,9 @@ refreshes through ``auth.qwen.ai/api/oauth/token`` (#156945) — a different pro
 and inference endpoint from the discontinued free-tier ``qwen-oauth`` login. Hermes
 reads that file, refreshes it in place with the CLI's own protocol, and can run the
 device-code login itself from ``hermes model``, writing a CLI-compatible file so
-both apps share one login. ``hermes auth add qwen-subscription`` runs the same
-device-code flow without touching the shared file, registering an independent
-credential-pool account.
+both apps share one login. ``hermes auth add qwen-subscription`` reuses that login
+when present, or runs the same device-code flow and writes the shared
+CLI-compatible file.
 
 Split out of ``hermes_cli/auth.py``; origin helpers are imported lazily per function so
 ``hermes_cli.auth.<helper>`` patches still intercept and no cycle forms.

@@ -1,4 +1,4 @@
-# health: allow FILE_LINES -- growth is qwen-subscription facade re-exports, registry rows, and the unknown-provider logout message; the logic lives in hermes_cli/auth_qwen_subscription.py
+# health: allow FILE_LINES -- growth is qwen-subscription facade re-exports, registry rows, the OAuth-provider docstring row, and the unknown-provider logout message; the logic lives in hermes_cli/auth_qwen_subscription.py
 """Multi-provider authentication system for Hermes Agent.
 
 - ``ProviderConfig`` / ``PROVIDER_REGISTRY`` describe every known inference provider.

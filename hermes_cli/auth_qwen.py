@@ -24,7 +24,7 @@ QWEN_OAUTH_DISCONTINUED = (
     "~/.qwen/oauth_creds.json. Pick an API-key provider in `hermes model` instead: "
     "Alibaba Cloud (Token Plan), Alibaba Cloud (Coding Plan) or Qwen Cloud. "
     "Qwen Plus/Pro subscribers can keep using their Qwen CLI login by picking Qwen Plus/Pro "
-    "in `hermes model`, or add an independent account with `hermes auth add qwen-subscription`."
+    "in `hermes model`, or run `hermes auth add qwen-subscription` to sign in from Hermes."
 )
 
 

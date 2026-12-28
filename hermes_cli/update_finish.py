@@ -60,7 +60,9 @@ def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
     update_id = run.data.get("update_id") if run is not None else None
     refresh_launch_files()
     try:
-        restarted = _restart_gateway_fleet_after_update(plan, gateway_mode)
+        force = bool((windows_resume or {}).get("force"))
+        restarted = (_restart_gateway_fleet_after_update(plan, gateway_mode, force=True) if force
+                     else _restart_gateway_fleet_after_update(plan, gateway_mode))
         _resume_windows_gateways_and_merge_outcome(restarted, windows_resume, gateway_mode)
         _verify_fleet_after_update(restarted, _pre_update_plan=plan, _windows_gateway_resume=windows_resume,
                                   update_complete=bool(runtime_safe) and not tail_owed)

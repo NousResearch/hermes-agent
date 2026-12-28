@@ -124,18 +124,51 @@ def _live_work(entry: dict) -> list | None:
     return read_active_work(home)
 
 
+def ask_force_restart(home: Path, timeout: float = 7.0) -> bool:
+    """Ask the gateway serving *home* to stop its live work and exit at once (``--force``).
+    True only when it acknowledged the force stop; an older gateway rejects the parameter."""
+    from gateway.control_socket import query_gateway_control
+    with suppress(Exception):
+        ack = query_gateway_control(Path(home), "pause-for-update", params={"force": True}, timeout=timeout)
+        return bool(isinstance(ack, dict) and ack.get("force") is True
+                    and (ack.get("pausing") or ack.get("already_stopping")))
+    return False
+
+
 def _ask_force_stop(entry: dict) -> bool:
     """True when the gateway took a force stop over its control socket (``ack["force"] is True``).
     An older gateway either rejects the parameter or answers with a drain ACK without the key;
     neither counts, so the signal path stops it."""
     if not entry.get("home"):
         return False
-    from gateway.control_socket import query_gateway_control
-    with suppress(Exception):
-        ack = query_gateway_control(Path(entry["home"]), "pause-for-update", params={"force": True})
-        return bool(isinstance(ack, dict) and ack.get("force") is True
-                    and (ack.get("pausing") or ack.get("already_stopping")))
-    return False
+    return ask_force_restart(Path(entry["home"]))
+
+
+def force_restart_gateway(pid: int, home: str | Path | None, label: str, *, wait: bool = True) -> bool:
+    """Stop *pid*'s live work at once through its control socket for the update's restart phase.
+    Named like the pre-swap stop; *wait* False only asks (an ancestor gateway stops after this
+    updater exits, so waiting would deadlock). True once the gateway answered and (when *wait*)
+    exited within ``FORCE_KILL_AFTER_S``; False lets the caller's supervisor/kickstart escalate."""
+    if home is None:
+        with suppress(Exception):
+            from hermes_cli.update_cmd_fleet import _gateway_home_for_pid
+            home = _gateway_home_for_pid(pid)
+    if home is None:
+        return False
+    entry = {"pid": pid, "home": str(home)}
+    work = _live_work(entry)
+    if work:
+        from hermes_cli.update_cmd_drain_report import describe_active_work_unit
+        units = "; ".join(describe_active_work_unit(u, Path(home)) for u in work if isinstance(u, dict))
+        print(f"  ⏹ {label}: stopped by --force, interrupting {len(work)} unit(s): {units}", flush=True)
+    else:
+        print(f"  → {label}: stopping at once (--force)...", flush=True)
+    if not ask_force_restart(Path(home)):
+        return False
+    if not wait:
+        return True
+    from hermes_cli.gateway import _wait_for_pid_exit
+    return _wait_for_pid_exit(pid, FORCE_KILL_AFTER_S)
 
 
 def _signal_stop(entry: dict) -> None:

@@ -207,10 +207,12 @@ class RemoteBackend:
         if key in self._booting():
             # This thread is loading this profile (resolving its credential or fetching): the read
             # can only be served by the load it is part of. Waiting would wait on itself forever.
-            raise ConfigBackendUnavailable(
+            refused = ConfigBackendUnavailable(
                 f"Remote Config: a config read for {home} re-entered the load of that profile's config "
                 "on the same thread (code on the boot path read config before it was loaded). This is "
                 "a Hermes bug; refusing the read instead of deadlocking.")
+            refused.reentered = True
+            raise refused
         with self._lock:
             fetch_lock = self._fetch_locks.setdefault(key, threading.Lock())
         booting = self._booting()

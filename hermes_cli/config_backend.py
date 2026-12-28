@@ -147,7 +147,10 @@ class ConfigBackend(Protocol):
 class ConfigBackendUnavailable(SystemExit):
     """The selected backend cannot serve config. A ``SystemExit`` on purpose: many config readers
     fail open with ``except Exception`` → defaults, and serving defaults instead of the selected
-    backend's config is exactly the silent failure this must not become."""
+    backend's config is exactly the silent failure this must not become. ``reentered``: the read came
+    from the first load of that same config, on its thread."""
+
+    reentered = False
 
 
 class ConfigWriteError(RuntimeError):

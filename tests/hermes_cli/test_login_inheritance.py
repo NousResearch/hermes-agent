@@ -215,16 +215,18 @@ def test_an_unreadable_remote_config_is_not_taken_for_consent(root, work, monkey
     """Only the login that fetches the config may go ahead without the setting."""
     import hermes_cli.config as config_mod
     from hermes_cli.config_backend import ConfigBackendUnavailable
-    from hermes_cli.login_inheritance import inherits_default_logins, login_that_fetches_config
+    from hermes_cli.login_inheritance import inherits_default_logins
+
+    refused = ConfigBackendUnavailable("plane down")
 
     def unavailable():
-        raise ConfigBackendUnavailable("plane down")
+        raise refused
 
     monkeypatch.setattr(config_mod, "load_config_readonly", unavailable)
-    with login_that_fetches_config():
-        assert inherits_default_logins() is True
     with pytest.raises(ConfigBackendUnavailable):
         inherits_default_logins()
+    refused.reentered = True
+    assert inherits_default_logins() is True
 
 
 def test_the_sign_in_command_names_the_profile_once_it_is_on_its_own(root, work):

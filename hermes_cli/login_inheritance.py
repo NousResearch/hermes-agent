@@ -3,7 +3,6 @@ root fallback (``auth.read_credential_pool`` / ``auth._load_provider_state``).""
 from __future__ import annotations
 
 import contextlib
-import contextvars
 import threading
 from collections.abc import Iterator
 from typing import Any, Optional
@@ -13,20 +12,6 @@ from hermes_cli.auth_store_paths import same_dir
 
 # Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
 _SHARED_RENEWAL_KEY = "renewal"
-
-
-_FETCHING_CONFIG: contextvars.ContextVar[bool] = contextvars.ContextVar("nous_login_fetches_config", default=False)
-
-
-@contextlib.contextmanager
-def login_that_fetches_config() -> Iterator[None]:
-    """Resolve the Nous login Remote Config is fetched with: until that first fetch, no setting can be read."""
-    token = _FETCHING_CONFIG.set(True)
-    try:
-        yield
-    finally:
-        _FETCHING_CONFIG.reset(token)
-
 
 _HELD = threading.local()  # .setting: (home, inherits) while this thread holds a login-store lock
 
@@ -62,11 +47,12 @@ def inherits_default_logins() -> bool:
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from utils import is_truthy_value
     try:
-        auth_cfg = load_config_readonly().get("auth")
-    except ConfigBackendUnavailable:
-        if not _FETCHING_CONFIG.get():
+        cfg = load_config_readonly()
+    except ConfigBackendUnavailable as exc:
+        if not exc.reentered:
             raise
-        return True
+        return True  # this login fetches the config: until that first fetch, no setting can be read
+    auth_cfg = cfg.get("auth")
     return not isinstance(auth_cfg, dict) or is_truthy_value(auth_cfg.get("inherit_default_logins"), True)
 
 
@@ -77,10 +63,11 @@ def same_nous_grant(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return sid not in (None, "") and sid == _decode_jwt_claims(b.get("access_token")).get("sid")
 
 
-def may_use_shared_nous_login(shared: dict[str, Any], own: Optional[dict[str, Any]]) -> bool:
+def may_use_shared_nous_login(shared: dict[str, Any], own: Optional[dict[str, Any]], *, publishing: bool = False) -> bool:
     """Whether this profile may read *shared*, the cross-profile Nous store. A profile that does not
     inherit the default profile's logins may only while its *own* login is the same grant, imported
-    from there earlier: refresh tokens are single-use, so rotating that grant apart signs both out."""
+    from there earlier: refresh tokens are single-use, so rotating that grant apart signs both out.
+    *publishing*: to put *own* beside what the store holds, also while the default profile holds that grant."""
     copies = (shared, shared.get(_SHARED_RENEWAL_KEY))
     return inherits_default_logins() or any(
         own is not None and isinstance(copy, dict) and same_nous_grant(copy, own) for copy in copies)

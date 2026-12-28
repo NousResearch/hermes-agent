@@ -111,10 +111,8 @@ def test_cloud_agent_first_remote_read_completes_cold(tmp_path, expired, layout)
 NAMED_PROFILE_ON_ITS_OWN_LOGINS = """
 import json
 from hermes_cli.config import load_config
-from hermes_cli.login_inheritance import inherits_default_logins, login_that_fetches_config
+from hermes_cli.login_inheritance import inherits_default_logins
 skin = load_config()["display"]["skin"]  # the first fetch refreshes the login that fetches it
-with login_that_fetches_config():
-    assert inherits_default_logins() is False  # later polls know the setting
 assert inherits_default_logins() is False
 print("RESULT=" + json.dumps(skin))
 """

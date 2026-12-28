@@ -25,7 +25,7 @@ from agent.anthropic_message_convert import convert_messages_to_anthropic
 from agent.bedrock_adapter import convert_messages_to_converse
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
 from agent.compaction.conversation_compression import _fold_todo_snapshot
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.prompt_builder import steer_user_row
 from agent.transports.chat_completions import ChatCompletionsTransport
 from session_rules.turns import (

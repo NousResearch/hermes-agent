@@ -107,7 +107,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
-| `hermes insights` | Show token/cost/activity analytics. |
+| `hermes insights` | Show token/activity analytics. |
 | `hermes claw` | OpenClaw migration (`migrate`, `cleanup`), from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin; `hermes claw migrate` is the same as `hermes import-agent openclaw`. |
 | `hermes import-agent` | Import an OpenClaw, Claude Code, Codex CLI or Cursor setup (from the [`agent-importers`](../user-guide/import-from-other-agents.md) plugin). |
 | `hermes dashboard` | Launch the web dashboard for managing config, API keys, and sessions. Deprecated: the gateway's Webapp and Hermes Desktop replace it. |
@@ -877,7 +877,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `request-changes <id> <reason>` | Reviewer verdict for an active review run: close the review attempt and route the task back to its original implementer. |
 | `reopen-review <id>...` | Send review task(s) back for changes (`review` → ready/todo). Flag: `--reason` (appended as a comment). |
 | `schedule <id> "<reason>"` | Park time-delay/follow-up work in `scheduled` so it is not shown as a human blocker. |
-| `unblock <id>` | Restore a blocked task to its source phase (`review` or `ready`), or `todo` while dependencies remain open. |
+| `unblock <id>` | Restore a blocked task to its source phase (`review` or `ready`), or `todo` while dependencies remain open. Named on its own, it also releases a triage card [held after repeated blocks](../user-guide/features/kanban.md#bulk-cli-verbs). |
 | `archive <id>` | Hide from default list. `gc` will remove scratch workspaces. |
 | `tail <id>` | Follow a task's event stream. |
 | `dispatch` | One dispatcher pass on the active board. Flags: `--dry-run`, `--max N`, `--failure-limit N`, `--json`. |
@@ -2003,7 +2003,7 @@ Subcommands:
 | `browse` | Interactive session picker with search and resume. Each row shows a lifecycle status tag (`done` / `intr` / `err` / `empty`, derived from the session's final message) and its message count. Press `d` on a highlighted row (while the search filter is empty) to delete that session after a y/N confirmation; while a filter is active, `d` types into the search instead. |
 | `export <output> [--session-id ID] [--format jsonl\|md\|qmd\|html\|trace]` | Export sessions (JSONL by default; Markdown/QMD write one file per session into a directory). Accepts the same filters as `prune`; `--redact` strips secrets. |
 | `delete <session-id>` | Delete one session. |
-| `prune` | Delete sessions matching filters: time bounds `--older-than`/`--newer-than`/`--before`/`--after` (durations like `5h`/`2d`, bare days, or ISO timestamps); attributes `--source`, `--title`, `--model`, `--provider`, `--branch`, `--end-reason`, `--user`, `--chat-id`, `--chat-type`, `--cwd`; numeric bounds `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-cost`, `--min/--max-tool-calls`; plus `--include-archived`, `--dry-run`, `--yes`. Default: older than 90 days. Pinned sessions are skipped unless you pass `--include-pinned`, an explicit override that deletes them too. `--never-active` switches to a different target: gateway routing rows that were opened and never used (no messages, tokens, tool calls, or title) and are older than the age bound (default 30 days), which ordinary prune never selects. |
+| `prune` | Delete sessions matching filters: time bounds `--older-than`/`--newer-than`/`--before`/`--after` (durations like `5h`/`2d`, bare days, or ISO timestamps); attributes `--source`, `--title`, `--model`, `--provider`, `--branch`, `--end-reason`, `--user`, `--chat-id`, `--chat-type`, `--cwd`; numeric bounds `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-tool-calls`; plus `--include-archived`, `--dry-run`, `--yes`. Default: older than 90 days. Pinned sessions are skipped unless you pass `--include-pinned`, an explicit override that deletes them too. `--never-active` switches to a different target: gateway routing rows that were opened and never used (no messages, tokens, tool calls, or title) and are older than the age bound (default 30 days), which ordinary prune never selects. |
 | `archive` | Bulk-archive (soft-hide, no deletion) sessions matching the same filters as `prune`. Requires at least one filter. `--include-open` also archives sessions that never ended, such as Desktop chats. |
 | `pin <id>...` / `unpin <id>...` / `pinned` | Pin sessions (a durable keep flag: pinned sessions are exempt from auto-archive and skipped by `prune` unless you pass `--include-pinned`), remove the pin, or list pinned sessions. |
 | `discard <session>` | Acknowledge turns lost in a gateway crash so the session can run again. `--admission ID` limits it to one lost turn; `-y` is required when stdin is not a terminal. |

@@ -1,10 +1,13 @@
 """``rollback.file_history`` / ``rollback.file_restore`` on the shared owner: real gateway, git and files."""
 import asyncio
 import base64
+import contextlib
 import hashlib
+import json
 
 import pytest
 
+from agent.checkpoints.pruning import store_lock
 from tests.gateway.fixtures.local_recovery_probe import rpc, websocket
 from tests.gateway.test_session_busy_controls import owner
 from tests.gateway.test_session_tui_ops import _checkpoint, _git_rpc
@@ -124,8 +127,27 @@ def test_a_file_that_cannot_be_served_or_backed_up_is_refused_untouched(tmp_path
                 # Over the checkpoint size limit: the safety snapshot leaves it out, so it is not replaced.
                 work_in_progress = b'x' * (11 * 1024 * 1024)
                 big.write_bytes(work_in_progress)
-                refused = (await _git_rpc(ws, 'rollback.file_restore', session_id=sid, path='big.txt', hash=version,
-                                          current_hash=_sha(work_in_progress)))['result']
+                # Sent while the store is in use (the gateway's own prune takes this lock): it waits its turn,
+                # and the same socket answers other requests meanwhile.
+                replies = {}
+
+                async def until(answered, seconds):
+                    with contextlib.suppress(TimeoutError):
+                        async with asyncio.timeout(seconds):
+                            while answered not in replies:
+                                frame = json.loads(await ws.recv())
+                                replies[frame.get('id')] = frame
+                    return answered in replies
+
+                with store_lock(home / 'checkpoints', timeout=30):
+                    for method, params in [('rollback.file_restore', {
+                            'session_id': sid, 'path': 'big.txt', 'hash': version,
+                            'current_hash': _sha(work_in_progress)}), ('session.list', {})]:
+                        await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
+                    assert await until('session.list', 60)
+                    assert not await until('rollback.file_restore', 2), replies['rollback.file_restore']
+                assert await until('rollback.file_restore', 120)
+                refused = replies['rollback.file_restore']['result']
                 assert refused['ok'] is False and 'could not be backed up' in refused['error'], refused
                 assert big.read_bytes() == work_in_progress
 

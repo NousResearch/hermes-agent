@@ -65,6 +65,10 @@ describe('which machine a remote agent put a file on', () => {
     expect(calledOnUserDevice(calls, FILE)).toBe(here)
   })
 
+  it('knows a file it links with a line number', () => {
+    expect(calledOnUserDevice([call('write_file', { device: 'user', path: FILE })], `${FILE}:42`)).toBe(true)
+  })
+
   it('follows the latest call when both machines have the same path', () => {
     const path = '/home/tek/report.html'
     const mine = call('write_file', { device: 'user', path })
@@ -90,6 +94,10 @@ describe('findLocalFile', () => {
     expect(await findLocalFile(FILE, chat([]))).toBeNull()
     expect(await findLocalFile(FILE, chat([], { connectionId: 'local' }))).toEqual({ directory: false, path: FILE })
     expect(await findLocalFile(FILE, chat(written))).toEqual({ directory: false, path: FILE })
+
+    // A `local` profile its own saved override sends to another gateway keeps its files there (#174620).
+    $connection.set({ mode: 'remote', profile: 'second', source: 'profile' } as never)
+    expect(await findLocalFile(FILE, chat([], { connectionId: 'local' }))).toBeNull()
   })
 
   it('never offers a file in the Webapp', async () => {

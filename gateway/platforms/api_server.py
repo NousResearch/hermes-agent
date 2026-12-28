@@ -145,9 +145,9 @@ def _session_row(session, entry=None) -> dict[str, Any]:
         "source", "user_id", "model", "title", "started_at", "ended_at", "end_reason", "message_count",
         "tool_call_count", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
         "reasoning_tokens", "estimated_cost_usd", "actual_cost_usd", "api_call_count", "parent_session_id", "pinned",
-        "archived", "hidden", "system_prompt")} | {"id": session.session_id, "model_config": dict(session.model_config)}
+        "archived", "hidden", "last_read_at", "system_prompt")} | {"id": session.session_id, "model_config": dict(session.model_config)}
     if entry is not None:
-        row.update(last_active=entry.last_active, preview=entry.preview)
+        row.update(last_active=entry.last_active, preview=entry.preview, unread=entry.unread)  # unread: watermark vs activity
         row.update({"_lineage_root_id": entry.lineage_root_id} if entry.lineage_root_id is not None else {})
     return row
 
@@ -305,10 +305,11 @@ def _is_compressed_summary_message(message: Any) -> bool:
 
 
 def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
-    """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
-    ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
+    """Hide standalone compaction handoffs (stable IDs), keep prior-tail content, and drop inherited tool calls."""
     from agent.compaction.ui.display import project_compaction_message_for_display
+    from session_rules.bot_chat_cron import cron_reply_view
     from session_rules.turns import _COMPACTION_INTERNAL_FIELDS
+    from session_rules.typed_ask import typed_ask_view
     if (message.get("display_kind") == "hidden"
             and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
         # Retain row identity and execution evidence in storage, not in the notification UI.
@@ -318,9 +319,8 @@ def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
     projected = project_compaction_message_for_display(message)
     if projected is None:
         projected = {k: v for k, v in message.items() if k not in _COMPACTION_INTERNAL_FIELDS}
-        projected["content"] = ""
-        projected["display_kind"] = "hidden"
-    return projected
+        projected |= {"content": "", "display_kind": "hidden"}
+    return typed_ask_view(projected) or cron_reply_view(projected)  # an image turn's injected context rides in its content
 
 
 def _auto_truncate_response_history(
@@ -2371,11 +2371,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             "message_count", "tool_call_count", "input_tokens", "output_tokens",
             "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
             "actual_cost_usd", "api_call_count", "parent_session_id", "last_active", "preview",
-            "_lineage_root_id", "pinned", "archived", "hidden")
+            "_lineage_root_id", "pinned", "archived", "hidden", "unread", "last_read_at")
         payload = {key: session.get(key) for key in safe_keys if key in session}
-        # SQLite stores the flags as 0/1.
+        # SQLite stores the flags as 0/1. ``unread`` is listing-only; ``last_read_at``: NULL = read, 0 = marked unread.
         payload.update(
-            {f: bool(payload[f]) for f in ("pinned", "archived", "hidden") if f in payload})
+            {f: bool(payload[f]) for f in ("pinned", "archived", "hidden", "unread") if f in payload})
         # Full system prompts / model_config never cross the client API; only their presence.
         payload["has_system_prompt"] = bool(session.get("system_prompt"))
         payload["has_model_config"] = bool(session.get("model_config"))

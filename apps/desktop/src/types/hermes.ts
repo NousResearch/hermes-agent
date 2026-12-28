@@ -711,6 +711,12 @@ export interface SessionInfo {
   actual_cost_usd?: null | number
   estimated_cost_usd?: null | number
   is_active: boolean
+  /** True only when the backend reported a live running turn on this row
+   *  (stamped on `projects.tree` / `projects.project_sessions` rows from
+   *  in-process running sessions and active turn leases). Unlike
+   *  {@link is_active} (a 300s activity window), this is never true for a
+   *  finished chat (#175950). */
+  is_running?: boolean
   /** Cron run rows only (`source === 'cron'`): the scheduler still OWNS this
    *  never-closed run — its in-flight execution is held by a live process.
    *  Unlike {@link is_active} (a 300s activity window) it stays true through a
@@ -760,11 +766,14 @@ export interface SessionInfo {
    *  survive a refresh (#113273). Undefined against older backends; treat
    *  as visible. */
   hidden?: boolean
-  /** Derived read state (backend watermark: `last_read_at` vs `last_active`,
+  /** Derived read state (backend watermark: `last_read_at` vs the newest message,
    *  see `session_unread` in persistence/sqlite/conversation/_store/sessions.py). True when the conversation was
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
+  /** The watermark itself, shared by every device: null = never tracked (reads as read), 0 = marked
+   *  unread by hand. Undefined against a backend that does not send it. */
+  last_read_at?: null | number
   preview: null | string
   source: null | string
   started_at: number
@@ -891,6 +900,8 @@ export interface SessionMessage {
   archived_truncated?: boolean
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
+  /** Client-derived (`asSnapshotRow`): a compacted row or one of a rotated ancestor segment: never a rewind target. */
+  archived?: boolean
   compacted?: boolean | number
   session_id?: string
   message_uid?: string | null
@@ -912,6 +923,8 @@ export interface SessionMessagesResponse {
    *  request named none). Absent on backends that predate the field. */
   profile?: string
   messages: SessionMessage[]
+  /** Read contracts the serving backend honours (`session-history-reads-v1`); absent on an older one. */
+  capabilities?: string[]
   pagination?: {
     has_more?: boolean
     limit: number

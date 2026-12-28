@@ -169,7 +169,7 @@ class TestStaleAttemptEndToEnd:
     ``compress()``, and the stale unwind propagating as a cancellation."""
 
     def _compressor(self):
-        from agent.context_compressor import ContextCompressor
+        from agent.compaction.context_compressor import ContextCompressor
 
         compressor = ContextCompressor(
             model="test/model", quiet_mode=True,
@@ -212,7 +212,7 @@ class TestStaleAttemptEndToEnd:
         generation = _claim_compressor_attempt(engine)
 
         with patch(
-            "agent.context_compressor.call_llm",
+            "agent.compaction.context_compressor.call_llm",
             return_value=self._llm_response("## Goal\ndelegated summary"),
         ):
             compressed = _run_summary_dispatch(
@@ -267,7 +267,7 @@ class TestStaleAttemptEndToEnd:
 
         gen1 = _claim_compressor_attempt(cc)
         assert gen1 == 1
-        with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
             t = threading.Thread(target=attempt_a, daemon=True)
             thread_a[0] = t
             t.start()
@@ -338,7 +338,7 @@ class TestStaleAttemptEndToEnd:
                 a_done.set()
 
         _claim_compressor_attempt(cc)
-        with patch("agent.context_compressor.call_llm", side_effect=fake_call_llm):
+        with patch("agent.compaction.context_compressor.call_llm", side_effect=fake_call_llm):
             t = threading.Thread(target=attempt_a, daemon=True)
             thread_a[0] = t
             t.start()

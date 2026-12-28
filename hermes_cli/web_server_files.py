@@ -450,7 +450,8 @@ def _managed_files_policy(request: Optional[Request], *, create_root: bool = Tru
 
 def _resolve_managed_path(
     raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
-    for_agent_read: bool = False,
+    for_agent_read: bool = False, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
 ) -> tuple[ManagedFilesPolicy, Path, str]:
     policy = _managed_files_policy(request, create_root=create_root)
     text = _path_text(raw_path)
@@ -461,7 +462,12 @@ def _resolve_managed_path(
         # Agent-emitted container paths (/workspace/...) resolve to their host
         # bind mount before the root checks, so the locked-root refusal below
         # still governs the translated target (#85238). A readable host path wins.
-        translated = _agent_container_path(text)
+        # The translation runs in the REQUESTED profile's scope: a container
+        # path names the sandbox of the profile that owns the session, not the
+        # gateway's launch profile (whose sandbox holds a different file).
+        translated = _agent_container_path(
+            text, profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+        )
         if translated is not None:
             text = str(translated)
 
@@ -524,7 +530,8 @@ def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> Pa
 def _managed_file_entry(
     policy: ManagedFilesPolicy, target: Path, *, skip_missing: bool = False
 ) -> dict[str, Any] | None:
-    """Describe an entry; listings may skip vanished files, while writes stay strict."""
+    """Describe an entry. ``skip_missing`` (listings) leaves out a vanished file and a link that leaves
+    the locked root, so one such entry does not hide its neighbours; writes stay strict."""
     try:
         resolved = target.resolve()
     except (OSError, RuntimeError):
@@ -559,6 +566,8 @@ def _managed_file_entry(
             pass
 
     if policy.locked_root is not None and not _path_is_under(policy.locked_root, resolved):
+        if skip_missing:
+            return None
         raise HTTPException(status_code=403, detail="Path outside managed files root")
 
     if st is None:

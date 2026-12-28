@@ -100,6 +100,15 @@ def test_bars_render_skills_and_memories():
     assert render.STYLE_SKILL in styles
     assert render.STYLE_MEMORY in styles
 
+    # One quiet day beside a peak would round to a single cell, hiding its memory.
+    mixed = _payload(skills=81, memories=1)
+    nodes = mixed["nodes"]
+    nodes[-1]["timestamp"] = nodes[0]["timestamp"]
+    for node in nodes[1:-1]:
+        node["timestamp"] = nodes[0]["timestamp"] + 86400
+    quiet = render.render_graph(mixed, cols=72)["grid"][0]
+    assert "━" in _flatten([quiet]) and render.MEMORY_GLYPH in _flatten([quiet])
+
 
 
 

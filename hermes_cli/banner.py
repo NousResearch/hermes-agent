@@ -531,33 +531,35 @@ def _mcp_failed_line(name: str, transport: str, error: Optional[str]) -> str:
 
 def _truncate_tool_names(tool_names: list[str]) -> list[Optional[str]]:
     """Cut a toolset's tool list to ~42 columns; ``None`` marks the elided tail."""
-    if len(", ".join(tool_names)) <= 45:
+    from rich.cells import cell_len
+
+    if cell_len(", ".join(tool_names)) <= 45:
         return list(tool_names)
     short_names: list[Optional[str]] = []
     length = 0
     for name in tool_names:
-        if length + len(name) + 2 > 42:
+        length += cell_len(name) + 2
+        if length > 42:
             short_names.append(None)
             break
         short_names.append(name)
-        length += len(name) + 2
     return short_names
 
 
 def _pack_skill_names(skill_names: list[str], avail: int) -> str:
-    """Join skill names into ``avail`` columns, ending with ``+N more`` when they don't all fit."""
-    parts: list[str] = []
-    length = 0
+    """Fit whole skill names and the count of any hidden names in the available cells."""
+    from rich.cells import cell_len
+
+    full = ", ".join(skill_names)
+    if cell_len(full) <= avail:
+        return full
+    used = 0
     for i, name in enumerate(skill_names):
-        needed = (2 if parts else 0) + len(name)
-        after = len(skill_names) - (i + 1)  # indicator size IF we add this skill then stop
-        ind_len = len(f", +{after} more") if after > 0 else 0
-        if parts and length + needed + ind_len > avail:
-            parts.append(f"+{len(skill_names) - len(parts)} more")
-            break
-        parts.append(name)
-        length += needed
-    return ", ".join(parts)
+        # The count can take more space than the remaining names.
+        used += cell_len(name) + 2
+        if used + len(f"+{len(skill_names) - i - 1} more") > avail:
+            return ", ".join([*skill_names[:i], f"+{len(skill_names) - i} more"])
+    return full
 
 
 def _moa_aggregator_label(preset_name: str) -> str:
@@ -670,11 +672,12 @@ def _banner_skill_lines(skills_by_category: dict[str, list[str]], skills_enabled
         return [f"[dim {dim}]Skills toolset disabled[/]"]
     if not skills_by_category:
         return [f"[dim {dim}]No skills installed[/]"]
+    from rich.cells import cell_len
     right_col_width = max(int(shutil.get_terminal_size().columns * 0.6) - 10, 30)
     lines = []
     for category in sorted(skills_by_category.keys()):
         # Account for the "category: " prefix.
-        skills_str = _pack_skill_names(sorted(skills_by_category[category]), max(right_col_width - len(category) - 2, 20))
+        skills_str = _pack_skill_names(sorted(skills_by_category[category]), max(right_col_width - cell_len(category) - 2, 20))
         lines.append(f"[dim {dim}]{category}:[/] [{text}]{skills_str}[/]")
     return lines
 

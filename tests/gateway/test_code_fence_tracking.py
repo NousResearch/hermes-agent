@@ -252,6 +252,14 @@ class TestSplitTextChunksFenceBalanced:
             )
 
 
+    def test_single_fallback_chunk_closes_an_unfinished_block_when_it_fits(self):
+        text = "```py\nprint(1)"
+        closed = text + "\n```"
+        split = GatewayStreamConsumer._split_text_chunks
+        assert split(text, len(closed)) == [closed]
+        assert split(closed, 100) == [closed]
+        assert split(text, len(text)) == [text]
+
     def test_multiple_blocks_alternating(self):
         text = (
             "intro\n```\n" + "\n".join("a" * 10 for _ in range(10)) + "\n```\n"

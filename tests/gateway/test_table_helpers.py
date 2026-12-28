@@ -60,6 +60,10 @@ class TestConvertTableToBullets:
         assert "• head1: a" not in out
         assert "• head2: b" in out
 
+        # Without a matching delimiter row these are ordinary lines, not a GFM table.
+        for source in ("A|B|C\n---|---\nx|y|z", "| A | B |\n|---|---|---|\n| x | y |"):
+            assert convert_table_to_bullets(source) == source
+
     def test_code_span_pipes_keep_both_backticks_in_bullet(self):
         text = "| Feature | Example |\n|---------|---------|\n| Table | `| table |` |"
 

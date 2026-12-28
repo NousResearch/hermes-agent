@@ -43,6 +43,12 @@ def test_split_never_strands_a_header_without_its_rows():
 def test_long_row_and_pipeless_table_split_between_rows_with_header():
     """A row that fits a fresh chunk is never cut inside a cell, even when the last newline sits
     before half the budget; tables without outer pipes repeat their header like piped ones."""
+    # A split inside the header needs to look ahead to its separator.
+    wide_header = "| " + "label " * 18 + "| score |\n|---|---|"
+    table = wide_header + "\n| A | 5 |"
+    chunks = BasePlatformAdapter.truncate_message("Summary of quarterly sales per group\n" + table + "\n" + "end " * 40, 160)
+    assert any(table in c for c in chunks)
+
     short = "\n".join(f"| s{i} | v |" for i in range(30))
     long_row = "| long | " + " ".join(["cell"] * 320) + " |"
     content = "Intro\n\n" + HEADER + "\n" + short + "\n" + long_row + "\n| tail | end |"
@@ -78,6 +84,11 @@ def test_cut_data_row_does_not_promote_a_separator_to_header():
     chunks = BasePlatformAdapter.truncate_message(text, 2000)
     assert sum(c.count(dash) for c in chunks) == 1
     assert all(c.startswith(HEADER) for c in chunks if "| r" in c)
+
+    # Even without a cut row, a dash-only data row must never replace the real header.
+    chunks = BasePlatformAdapter.truncate_message("\n".join([HEADER, rows[0], dash, *rows[1:]]), 300)
+    assert all(c.startswith(HEADER) for c in chunks)
+    assert sum(c.count(dash) for c in chunks) == 1
 
 
 def test_blank_line_ends_header_carry_after_a_split_row():

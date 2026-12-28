@@ -21,8 +21,8 @@ __all__ = ["cell_rows", "is_table_divider", "looks_like_table_row", "mark_line_b
            "split_cell_lines", "split_table_row", "unmark_cell_breaks"]
 
 
-_DIVIDER_CELL_RE = re.compile(r"^\s*:?-{3,}:?\s*$")
-_MIN_COL_WIDTH = 3  # matches the divider's minimum dash run.
+_DIVIDER_CELL_RE = re.compile(r"^\s*:?-+:?\s*$")
+_MIN_COL_WIDTH = 3  # minimum rendered width even for compact dividers.
 _SPACED_PIPE_RE = re.compile(r"(?<=\s)\|(?=\s)")
 # A code span (kept as written) or an HTML line break, the only one a GFM cell can hold.
 _CODE_OR_BR_RE = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)|<br\s*/?>", re.IGNORECASE)
@@ -188,7 +188,9 @@ def split_table_row(row: str) -> list[str]:
 def is_table_divider(row: str) -> bool:
     """True when ``row`` is a markdown table separator line."""
     cells = split_table_row(row)
-    return len(cells) > 1 and all(_DIVIDER_CELL_RE.match(c) for c in cells)
+    if len(cells) == 1 and not (row.strip().startswith("|") and row.strip().endswith("|")):
+        return False  # A bare horizontal rule is not a table.
+    return all(_DIVIDER_CELL_RE.match(c) for c in cells)
 
 
 def looks_like_table_row(row: str) -> bool:
@@ -270,7 +272,7 @@ def _render_block(rows: list[list[str]], available_width: int | None = None) -> 
     rows = [[" ".join(c) for c in logical[0]], *(line for r in logical[1:] for line in cell_rows(r))]
     widths = [max(_MIN_COL_WIDTH, *(_disp_width(r[c]) for r in rows)) for c in range(ncols)]
     # `| ` + cell + ` ` per column, plus the closing `|`.
-    if available_width is not None and sum(widths) + 3 * ncols + 1 > max(available_width, 20):
+    if available_width is not None and sum(widths) + 3 * ncols + 1 > available_width and len(rows) > 1:
         return _render_vertical(rows[0], logical[1:], available_width)
 
     def _row(cells: list[str]) -> str:
@@ -286,7 +288,7 @@ def _hard_break(word: str, w: int) -> list[str]:
     out: list[str] = []
     buf, bw = "", 0
     for ch in word:
-        cw = _disp_width(ch) or 1
+        cw = _disp_width(ch)
         if bw + cw > w and buf:
             out.append(buf)
             buf, bw = ch, cw
@@ -341,24 +343,25 @@ def _render_vertical(header: list[str], body: list[list[list[str]]], available_w
     blocks separated by a thin ``─`` rule; every line stays under ``available_width``.
     """
     labels = [h or f"Column {i + 1}" for i, h in enumerate(header)]
-    separator = "─" * (max(20, min(40, available_width - 2)) if available_width else 30)
-    cont_budget = max(10, available_width - 2)  # continuation lines are indented two spaces
+    indent = "  " if available_width >= 4 else ""
+    cont_budget = max(1, available_width - len(indent))
+    separator = "─" * min(40, cont_budget)
     out: list[str] = []
     for ri, row in enumerate(body):
         if ri > 0:
             out.append(separator)
         for ci, label in enumerate(labels):
             value, *more = row[ci]
-            if not value and not more:
-                out.append(f"{label}:")
-                continue
-            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 2))
-            out.append(f"{label}: {wrapped[0]}")
-            # Re-flow continuation text at the wider continuation budget.
-            for cl in _wrap_to_width(" ".join(wrapped[1:]), cont_budget) if len(wrapped) > 1 else ():
-                if cl.strip():
-                    out.append(f"  {cl}")
-            out.extend(f"  {cl}" for line in more for cl in _wrap_to_width(line, cont_budget) if cl.strip())
+            room = available_width - _disp_width(label) - 2
+            # Start values below long labels rather than forcing a minimum width beside them.
+            if room < 10 or not value:
+                out.extend(_wrap_to_width(f"{label}:", max(1, available_width)))
+                rest = [value, *more]
+            else:
+                wrapped = _wrap_to_width(value, room)
+                out.append(f"{label}: {wrapped[0]}")
+                rest = [" ".join(wrapped[1:]), *more]
+            out.extend(f"{indent}{cl}" for line in rest for cl in _wrap_to_width(line, cont_budget) if cl.strip())
     return out
 
 
@@ -382,11 +385,15 @@ def realign_markdown_tables(text: str, available_width: int | None = None, *, li
         # A table starts with a header row whose next line is a divider.
         if "|" in line and i + 1 < n and is_table_divider(lines[i + 1]):
             header = split_table_row(line)
+            if len(header) != len(split_table_row(lines[i + 1])):
+                out.append(line)
+                i += 1
+                continue
             body: list[list[str]] = []
             j = i + 2
             while j < n and "|" in lines[j] and lines[j].strip():
-                if not is_table_divider(lines[j]):
-                    body.append(split_table_row(lines[j]))
+                # Only the row immediately after the header is a divider.
+                body.append(split_table_row(lines[j]))
                 j += 1
             if any(header) or body:
                 out.extend(_render_block([header] + body, available_width))

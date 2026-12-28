@@ -145,7 +145,10 @@ def display_width(text: str) -> int:
     """Terminal-style display columns: East-Asian wide/full-width characters count as two.
     Chat clients clip button labels by rendered width, not by codepoints, so a 25-character
     Korean label is as wide as 50 Latin ones."""
-    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+    return sum(
+        2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        for ch in text if not unicodedata.combining(ch)
+    )
 
 
 def numbered_clarify_choices(choices, *, max_label_cols: int, escape=None,
@@ -160,7 +163,8 @@ def numbered_clarify_choices(choices, *, max_label_cols: int, escape=None,
     falls in that cut middle keeps a window around it too, so options sharing both a long
     opening and a long ending still read differently."""
     texts = [str(c).strip() for c in choices]
-    if all(display_width(t) <= max_label_cols for t in texts):
+    # Slack and relay also truncate labels at 75 code points, even when accents take no cells.
+    if all(len(t) <= 75 and display_width(t) <= max_label_cols for t in texts):
         return None
     esc = escape or (lambda s: s)
 
@@ -374,7 +378,8 @@ _STRIP_RULES = tuple((re.compile(rule.pattern, re.DOTALL), repl) for rule, repl 
     (re.compile(r"```[a-zA-Z0-9_+-]*\n?"), ""),
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
 )
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^\)]+)\)")
+# A parenthesized part of a destination (e.g. a Wikipedia title) belongs to the URL.
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)")
 _HTTP_TARGET_RE = re.compile(r"https?://", re.IGNORECASE)
 _NEWLINE_SQUEEZE_RE = re.compile(r"\n{3,}")
 # A fenced block (``` or ~~~, closed by a fence at least as long that ends its line; unclosed runs to
@@ -644,7 +649,7 @@ def _render_table_block(table_block: list[str]) -> str:
     from agent.markdown_tables import split_cell_lines
     headers = ([" ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(table_block[0])]
                if len(table_block) >= 3 else [])
-    if len(headers) < 2:
+    if len(headers) < 2 or len(headers) != len(split_markdown_table_row(table_block[1])):
         return "\n".join(table_block)
     has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1
     rendered_groups: list[str] = []
@@ -1043,8 +1048,6 @@ def merge_streaming_fences(chunks: list[str]) -> list[str]:
 def balance_fences_across_chunks(chunks: list[str]) -> list[str]:
     """Close orphaned ``` fences at each chunk boundary and reopen (with the
     original language tag) on the next, so every chunk is fence-balanced alone."""
-    if len(chunks) <= 1:
-        return chunks
     out: list[str] = []
     carry: Optional[str] = None
     for chunk in chunks:
@@ -1058,11 +1061,13 @@ def _table_header_above(lines: list[str], i: int) -> int:
     """Index of the header row of the pipe table containing ``lines[i]``, else -1. Same rules as
     :func:`convert_table_to_bullets`: a header with a ``|`` over a separator row, then rows with a
     ``|`` (outer pipes optional)."""
+    header = -1
     while i >= 1 and is_table_row(lines[i]):
         if TABLE_SEPARATOR_RE.match(lines[i]) and is_table_row(lines[i - 1]):
-            return i - 1
+            # Later rows made of dashes are data in this same contiguous table.
+            header = i - 1
         i -= 1
-    return -1
+    return header
 
 
 def _split_inside_table(head: str, tail: str) -> bool:
@@ -1079,6 +1084,11 @@ def table_row_start(text: str, split_at: int) -> int:
         return split_at
     line_end = text.find('\n', split_at)
     lines = text[:line_end if line_end >= 0 else len(text)].split('\n')
+    # A split in the header itself needs one line of lookahead to see its divider.
+    if line_end >= 0 and is_table_row(lines[-1]):
+        next_end = text.find('\n', line_end + 1)
+        if TABLE_SEPARATOR_RE.match(text[line_end + 1:next_end if next_end >= 0 else len(text)]):
+            return newline
     return newline if _table_header_above(lines, len(lines) - 1) >= 0 else split_at
 
 
@@ -1165,7 +1175,13 @@ def split_text_fence_aware(text, limit, len_fn=None, *, prefer_paragraphs=True,
         chunks = _chunk_markdown_paragraphs(text, limit, len_fn)
     else:
         chunks = _chunk_newline_preferred(text, limit, len_fn or len)
-    return balance_fences_across_chunks(chunks) if balance_fences else chunks
+    if not balance_fences:
+        return chunks
+    balanced = balance_fences_across_chunks(chunks)
+    # The single-chunk fast path reserved no space for a closing fence.
+    if len(chunks) == 1 and (len_fn or len)(balanced[0]) > limit:
+        return chunks
+    return balanced
 
 
 def _chunk_markdown_paragraphs(text, max_chars, len_fn=None):

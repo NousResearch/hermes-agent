@@ -52,3 +52,14 @@ def test_small_category_shows_all_skills():
     assert "vault" in text
     # No "+N more" indicator for small categories
     assert "+2 more" not in text
+
+    # The names need 24 cells in a 26-cell slot. Reserving ", +1 more" would hide two.
+    names = ["archives", "database", "sync"]
+    text = _build_banner_with_skills({"operations": names}, term_width=80)
+    assert ", ".join(names) in text
+
+
+def test_banner_counts_terminal_cells_and_reserves_space_for_hidden_names():
+    assert banner._pack_skill_names(["部署环境配置同步工具", "metrics"], 20) == "+2 more"
+    tools = ["文件搜索工具", "网页浏览工具", "图片生成工具", "代码执行工具"]
+    assert banner._truncate_tool_names(tools) == [*tools[:3], None]

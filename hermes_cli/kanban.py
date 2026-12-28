@@ -13,6 +13,7 @@ import os
 import shlex
 import sys
 import time
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from typing import Optional
 
@@ -280,10 +281,10 @@ def _parse_duration(val) -> Optional[int]:
     if not (s and s[-1] in units):
         raise ValueError(f"malformed duration {val!r} (expected 30s, 5m, 2h, 1d, or a number)")
     try:
-        n = float(s[:-1])
-    except ValueError as exc:
+        # Convert before truncating. In binary floating point, 1.13 hours falls just below 4068s.
+        return int(Decimal(s[:-1]) * units[s[-1]])
+    except (DecimalException, ValueError, OverflowError) as exc:
         raise ValueError(f"malformed duration {val!r}") from exc
-    return int(n * units[s[-1]])
 
 
 def _cmd_init(args: argparse.Namespace) -> int:

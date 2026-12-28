@@ -45,7 +45,8 @@ vi.mock('@/hermes', () => ({
 
 vi.mock('@/store/notifications', () => ({
   notify: vi.fn(),
-  notifyError: vi.fn()
+  notifyError: vi.fn(),
+  readableError: (error: Error) => ({ message: error.message })
 }))
 
 vi.mock('@/store/gateway', () => ({

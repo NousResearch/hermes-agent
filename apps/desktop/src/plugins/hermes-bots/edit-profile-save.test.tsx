@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import type * as Sdk from '@hermes/plugin-sdk'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -14,6 +15,8 @@ const { requestForBot, saveBotMeta } = vi.hoisted(() => ({ requestForBot: vi.fn(
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => ({
   ...(await importOriginal<typeof Sdk>()),
+  CapabilitiesView: undefined,
+  ConnectorsTab: undefined,
   usePortalShell: () => true
 }))
 vi.mock('./avatar-image', async importOriginal => ({
@@ -60,4 +63,32 @@ it('sends the photo removal for picked artwork even when the photo was never loa
   await save(onClose)
 
   expect(saveBotMeta).toHaveBeenCalledWith(bot, expect.objectContaining({ image: null, imageKind: 'shape' }))
+})
+
+it('offers Retry, never an empty persona box, when SOUL.md could not be read', async () => {
+  let readable = false
+  requestForBot.mockImplementation(async (_bot, method: string) => {
+    if (method === 'profiles.describe' && !readable) {
+      throw new Error('Could not read SOUL.md: EACCES')
+    }
+
+    return method === 'profiles.describe' ? { soul: '# Persona' } : {}
+  })
+  const onClose = vi.fn()
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <EditProfileDialog bot={bot} onClose={onClose} open />
+    </QueryClientProvider>
+  )
+  fireEvent.click(screen.getByRole('button', { name: /advanced|model/i }))
+
+  expect(await screen.findByText('Could not read SOUL.md: EACCES')).toBeTruthy()
+  // Title and Description only: no persona box to type into.
+  expect(screen.getAllByRole('textbox')).toHaveLength(2)
+
+  readable = true
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(await screen.findByDisplayValue('# Persona')).toBeTruthy()
+  await save(onClose)
+  expect(requestForBot.mock.calls.some(call => call[1] === 'profiles.configure')).toBe(false)
 })

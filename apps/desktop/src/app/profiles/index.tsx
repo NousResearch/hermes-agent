@@ -15,7 +15,7 @@ import { lazyView } from '@/lib/lazy-view'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { saveProfileSoul } from '@/lib/save-profile-soul'
 import { normalize } from '@/lib/text'
-import { notify, notifyError } from '@/store/notifications'
+import { notify, notifyError, readableError } from '@/store/notifications'
 import { $profileColors, profileLabel, refreshProfiles } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -331,7 +331,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
       } catch (err) {
         if (!cancelled) {
           setLoadFailed(true)
-          setError(err instanceof Error ? err.message : p.failedLoadSoul)
+          setError(readableError(err, p.failedLoadSoul).message)
         }
       } finally {
         if (!cancelled) {

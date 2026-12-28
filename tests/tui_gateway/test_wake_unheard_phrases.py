@@ -93,6 +93,10 @@ def _broken(_cfg):
     raise RuntimeError("engine exploded")
 
 
+def _missing_model(_cfg):
+    raise ValueError("Wake word model '/gone/hey.tflite' was not found.")
+
+
 def _in_use(*_args, **_kwargs):
     raise wake_word.WakeWordInUse("another surface owns the mic")
 
@@ -101,6 +105,7 @@ def _in_use(*_args, **_kwargs):
 _REFUSALS = [
     ("unheard", "auto", _deaf, None),
     ("disabled_for_surface", "tui", _deaf, None),
+    ("misconfigured", "auto", _missing_model, None),
     ("failed", "auto", _broken, None),
     ("owned", "auto", _deaf, _in_use),
 ]
@@ -148,6 +153,7 @@ def test_a_gesture_that_does_not_arm_writes_nothing(monkeypatch, existing, name,
     result = reply.get("result") or {}
     assert result.get("started") is not True
     assert name == "failed" or result.get("reason") == name
+    assert name != "misconfigured" or "/gone/hey.tflite" in result["hint"]
     if existing is None:
         assert not config_path.exists()
     else:

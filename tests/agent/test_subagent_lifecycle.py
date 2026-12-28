@@ -279,7 +279,7 @@ def test_routing_delegation_provider_bundle(routing_lifecycle):
     assert kwargs["override_request_overrides"] == {"temperature": 0.2}
     assert kwargs["override_acp_command"] is None
     assert kwargs["override_acp_args"] == []
-    resolve.assert_called_once_with(requested="openrouter", target_model="delegated-model")
+    resolve.assert_called_once_with(requested="openrouter", target_model="delegated-model", explicit_api_key=None, explicit_base_url=None)
     handle = service.launch(SubagentLaunchRequest(goal="route", model="request-model"))
     assert service.wait(handle, timeout_seconds=2).state is SubagentState.SUCCEEDED
     assert build.call_args.kwargs["model"] == "request-model"
@@ -312,7 +312,7 @@ def test_routing_request_provider_wins_without_mixing_bundles(routing_lifecycle,
     assert kwargs["override_acp_command"] is None
     assert kwargs["override_acp_args"] == []
     assert kwargs["routing_cfg"] == {"provider": "openrouter", "model": "m"}
-    resolve.assert_called_once_with(requested="openrouter", target_model="m")
+    resolve.assert_called_once_with(requested="openrouter", target_model="m", explicit_api_key=None, explicit_base_url=None)
 
 
 @pytest.mark.parametrize("per_launch", [False, True])
@@ -331,7 +331,7 @@ def test_routing_unknown_provider_refuses_before_registration(routing_lifecycle,
     assert _REGISTRY.records == records
     assert _REGISTRY.correlations == correlations
     build.assert_not_called()
-    resolve.assert_called_once_with(requested="fixture-missing", target_model=None)
+    resolve.assert_called_once_with(requested="fixture-missing", target_model=None, explicit_api_key=None, explicit_base_url=None)
 
 
 def test_plugin_toolsets_are_known_toolsets(lifecycle, monkeypatch):

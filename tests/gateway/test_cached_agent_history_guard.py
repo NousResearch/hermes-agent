@@ -35,6 +35,16 @@ def test_select_cached_history_keeps_expected_replay_cleanup():
     assert _select_cached_agent_history(persisted, live) is persisted
 
 
+def test_projected_notice_cannot_mask_live_receipt():
+    batch = {"role": "assistant", "_db_persisted": True, "tool_calls": [
+        {"id": "c", "function": {"name": "terminal", "arguments": "{}"}},
+        {"id": "r", "function": {"name": "read_file", "arguments": "{}"}}]}
+    saved = {"role": "tool", "tool_call_id": "r", "content": "read", "_db_persisted": True}
+    notice = {"role": "tool", "tool_call_id": "c", "_projected_orphan": True, "_db_persisted": True}
+    live = [batch, saved, {"role": "tool", "tool_call_id": "c", "content": "completed"}]
+    assert _select_cached_agent_history([batch, notice, saved], live) == live
+
+
 def test_select_cached_history_preserves_live_when_a_real_row_is_unpersisted():
     persisted = [
         {"role": "user", "content": "hello"},

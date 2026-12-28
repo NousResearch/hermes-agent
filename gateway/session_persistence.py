@@ -26,9 +26,10 @@ _DB_UNPINNED = object()
 
 # Turn state a delegate route drops when it is handed back to its chat session (``_owner_route_entry``),
 # and every field that hand-back rewrites.
+RESUME_RESET: dict[str, Any] = dict(
+    resume_pending=False, resume_reason=None, last_resume_marked_at=None)
 OWNER_HAND_BACK_RESET: dict[str, Any] = dict(
-    active_turn_token=None, active_turn_started_at=None, resume_pending=False, resume_reason=None,
-    last_resume_marked_at=None, suspended=False)
+    active_turn_token=None, active_turn_started_at=None, **RESUME_RESET, suspended=False)
 _HAND_BACK_FIELDS = ("session_id", *OWNER_HAND_BACK_RESET)
 
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.
@@ -51,10 +52,11 @@ def owner_rule():
     sign-in providers whose stamps name that owner (a plugin-registered provider counts too), and every shipped
     messaging platform's label."""
     from gateway.owner_identity import _BUNDLED_LOGINS, host_owner_subject
-    from hermes_cli.dashboard_auth.registry import list_session_providers
+    from hermes_cli.dashboard_auth.registry import list_session_entries
     from persistence.authority.vocabulary import OwnerRule
+    # Registry keys: a session's ``provider`` (and so its stamp) is the key it signed in under.
     return OwnerRule(host_subject=host_owner_subject(),
-                     login_providers=_BUNDLED_LOGINS | {provider.name for provider in list_session_providers()},
+                     login_providers=_BUNDLED_LOGINS | {entry.name for entry in list_session_entries()},
                      messaging_labels=_messaging_labels())
 
 
@@ -1129,13 +1131,16 @@ class SessionPersistenceMixin(SessionStoreHost):
         prompt pins) without holding ``_lock`` across SQLite I/O.
 
         ``prepare_locked(entry)`` runs under ``_lock`` and returns:
-        - ``("abort", None, None)`` -> return False without writing
+        - ``("abort", None, None)`` -> return False without writing (if a prior iteration already
+          committed an unpublished candidate before a retry, reconcile SQLite to the current live
+          entry first so disk never retains an orphaned candidate)
         - ``("noop", None, None)`` -> already matches; return True without writing
         - ``("write", candidate_dict, token_state)`` -> persist candidate off-lock, then call
           ``publish_locked(current_entry, token_state)`` under ``_lock`` if the entry is unchanged.
         """
         with self._state.key_write_lock(session_key):
             self._ensure_loaded()
+            wrote_candidate = False
             while True:
                 with self._lock:
                     entry = self._entries.get(session_key)
@@ -1143,12 +1148,16 @@ class SessionPersistenceMixin(SessionStoreHost):
                         return False
                     action, candidate, state = prepare_locked(entry)
                     if action == "abort":
-                        return False
-                    if action == "noop":
+                        if not wrote_candidate:
+                            return False
+                        action, candidate, state = "reconcile", entry.to_dict(), None
+                    elif action == "noop":
                         return True
                     observed = entry
                     revision = self._state.bump_key_revision_locked(session_key)
                 saved = self._save_entry(session_key, entry_data=candidate, revision=revision)
+                if saved:
+                    wrote_candidate = action == "write"
                 with self._lock:
                     current = self._entries.get(session_key)
                     if current is not observed:
@@ -1163,4 +1172,15 @@ class SessionPersistenceMixin(SessionStoreHost):
                         # A concurrent write on THIS key, or a whole-index snapshot taken since the
                         # revision (it may lack the candidate and land after it): retry above it.
                         continue
-                    return bool(publish_locked(current, state))
+                    if action == "reconcile":
+                        return False
+                    if publish_locked(current, state):
+                        return True
+                    if not wrote_candidate:
+                        return False
+                    # publish_locked rejected a candidate already committed to SQLite (e.g.
+                    # in-place session_id rotation before its own save): loop back to
+                    # prepare_locked with wrote_candidate=True so partial CAS (e.g. clearing a
+                    # still-owned token while keeping rotated resume_pending) re-evaluates, or
+                    # an abort reconciles SQLite to the live entry before returning False.
+                    continue

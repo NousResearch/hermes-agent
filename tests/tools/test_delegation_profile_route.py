@@ -267,10 +267,10 @@ class _ProfileProvider:
         return {"profile": "coder"}
 
 
-def _resolve_coder_task():
+def _resolve_coder_task(**requested):
     from agent.subagents.routes import resolve_task_routes
     with patch("agent.subagents.routes._active_provider", return_value=_ProfileProvider()):
-        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent())
+        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent(), requested)
 
 
 def test_profile_route_is_refused_under_a_managed_worker_config_snapshot(two_profiles, monkeypatch):
@@ -320,6 +320,20 @@ def test_profile_pinned_to_a_missing_acp_command_is_refused_at_routing(two_profi
     (route,), error = _resolve_coder_task()
     assert error is None and route.creds == {}
     assert "hermes-test-missing-acp-binary" in (route.error or "") and "coder" in route.error
+
+
+@pytest.mark.parametrize("named, runs", [("z.ai", True), ("zai", True), ("glm", True), ("custom", False), ("openrouter", False)])
+def test_a_call_may_name_a_profile_routes_provider_as_its_profile_does(two_profiles, named, runs):
+    """The profile's own spelling (``z.ai``), another alias of it and the runtime id they resolve to name its route; the launching
+    parent's provider does not."""
+    _, coder = two_profiles
+    _set_config(coder, model={"provider": "z.ai", "default": "glm-5"})
+    (coder / ".env").write_text("GLM_API_KEY=coder-key\nGLM_BASE_URL=http://127.0.0.1:9/v1\n", encoding="utf-8")
+    routes, error = _resolve_coder_task(provider=named)
+    if runs:
+        assert error is None and routes[0].error is None and routes[0].creds["provider"] == "zai"
+    else:
+        assert routes == [] and "'zai'" in error and "No subagent was started" in error
 
 
 def test_one_profile_under_two_labels_resolves_once_and_keeps_each_label(two_profiles):

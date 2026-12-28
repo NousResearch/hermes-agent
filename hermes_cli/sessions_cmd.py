@@ -112,7 +112,7 @@ def _print_dry_run_preview(candidates, filters) -> None:
 _FILTER_ARGS = (
     "older_than", "newer_than", "before", "after", "source", "title", "end_reason", "cwd", "min_messages",
     "max_messages", "model", "provider", "user", "chat_id", "chat_type", "branch", "min_tokens", "max_tokens",
-    "min_cost", "max_cost", "min_tool_calls", "max_tool_calls",
+    "min_tool_calls", "max_tool_calls", "min_cost", "max_cost",  # the cost bounds only reach their refusal
 )
 
 
@@ -1268,7 +1268,7 @@ def _repair_prompts_lacks_skill_safety(record) -> bool:
     # Only the skill_manage guidance is a reliable marker: <available_skills> is legitimately absent when no
     # skills are installed, but the guidance is emitted whenever skill_manage is. A prompt stored before the
     # Skill Safety Rule moved to compaction carries that heading, under whichever opening line it was built with.
-    from agent.context_compressor_tail import SKILL_SAFETY_HEADING
+    from agent.compaction.attempt import SKILL_SAFETY_HEADING
     from agent.prompt_builder import SKILLS_GUIDANCE
     prompt = (record.system_prompt or "").strip()
     return bool(prompt and SKILLS_GUIDANCE not in prompt and SKILL_SAFETY_HEADING not in prompt)

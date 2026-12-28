@@ -311,13 +311,16 @@ def _act_reconnect(server_name: str, on_reload: Callable[[], None] | None) -> st
 
 
 def _act_authenticate(server_name: str, on_reload: Callable[[], None] | None) -> str:
-    from hermes_cli.mcp_config import _get_mcp_servers, _reauth_oauth_server, server_configs_with_sources
+    from hermes_cli.mcp_config import _get_mcp_servers, _reauth_oauth_server, server_configs_with_sources, stored_sign_in
 
     servers_cfg, plugins = server_configs_with_sources(_get_mcp_servers())
     cfg = servers_cfg.get(server_name)
     if not isinstance(cfg, dict):
         raise KeyError(f"Server '{server_name}' not found")
+    had_sign_in = stored_sign_in(server_name)
     if not _reauth_oauth_server(server_name, cfg, persist_config=plugins.get(server_name) is None):
+        if on_reload is not None and had_sign_in and not stored_sign_in(server_name):
+            on_reload()  # the user gave up the previous sign-in: this chat's connection drops it too
         raise RuntimeError(f"Authentication did not complete for '{server_name}'")
     if on_reload is not None:
         on_reload()

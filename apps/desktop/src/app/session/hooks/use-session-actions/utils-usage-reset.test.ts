@@ -9,6 +9,7 @@ import { applyStoredSessionPreviewRuntimeInfo } from './utils'
 const PREVIOUS_SESSION_USAGE = {
   avg_tps: 42,
   cache_hit_pct: 87,
+  cache_miss: { expected: 0, observed: 'miss', recached_tokens: 4096, requests: 2, scope: 'main', surprises: 1 },
   calls: 3,
   compressions: 2,
   input: 100,
@@ -31,6 +32,8 @@ describe('applyStoredSessionPreviewRuntimeInfo session-scoped usage reset', () =
 
     expect($currentUsage.get().cache_hit_pct).toBeUndefined()
     expect($currentUsage.get().avg_tps).toBeUndefined()
+    // The cache pill's miss explanation belongs to the previous chat too.
+    expect($currentUsage.get().cache_miss).toBeUndefined()
   })
 
   // Only the derived rates are session-identified: the token counters keep the values the
@@ -46,6 +49,6 @@ describe('applyStoredSessionPreviewRuntimeInfo session-scoped usage reset', () =
   it('keeps the meters when the session being resumed is the one already painted', () => {
     applyStoredSessionPreviewRuntimeInfo({ cwd: '/project-a', model: 'gpt' }, 'session-a', { sameSession: true })
 
-    expect($currentUsage.get()).toMatchObject({ avg_tps: 42, cache_hit_pct: 87 })
+    expect($currentUsage.get()).toMatchObject({ avg_tps: 42, cache_hit_pct: 87, cache_miss: { surprises: 1 } })
   })
 })

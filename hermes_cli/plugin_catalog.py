@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -342,18 +343,23 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
-    Malformed entries are skipped with a warning — never raises."""
+    Malformed entries are skipped with a warning — never raises. The shipped catalog's parses are kept for
+    the next process too (:mod:`hermes_cli.plugin_catalog_store`): every gateway start waits on this read."""
+    from hermes_cli import plugin_catalog_store
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
-    entries = []
-    for path in sorted(root.glob("*.yaml")):
-        if path.name == "removed.yaml":
-            continue
-        data = _read_yaml(path)
-        entry = entry_from_mapping(data, str(path)) if data is not None else None
-        if entry is not None:
-            entries.append(entry)
+    paths = [path for path in sorted(root.glob("*.yaml")) if path.name != "removed.yaml"]
+    if catalog_dir is None:
+        with _YAML_CACHE_LOCK:
+            plugin_catalog_store.adopt(root, _YAML_CACHE)
+    parsed = [(path, _read_yaml(path)) for path in paths]
+    entries = [entry for path, data in parsed
+               if data is not None and (entry := entry_from_mapping(data, str(path))) is not None]
+    if catalog_dir is None:
+        with _YAML_CACHE_LOCK:
+            held = [(path, _YAML_CACHE[path]) for path in paths if path in _YAML_CACHE]
+        plugin_catalog_store.save(root, held)
     return entries
 
 
@@ -430,8 +436,27 @@ def resolved_removed_entries() -> list[RemovedEntry]:
 def cached_removed_entries() -> list[RemovedEntry]:
     """In-tree list UNION the last fetched live copy, with NO network round-trip — for the load-time and
     ``enable`` checks that run in every process and must never block on a dead catalog host."""
-    cached = _stale_live_cache(_live_cache_path()) or {}
-    return load_removed_list() + _removed_from_list(cached.get("removed"))
+    return load_removed_list() + _cached_live_removals(_live_cache_path())
+
+
+_LIVE_REMOVALS: dict[Path, tuple[tuple, list[RemovedEntry]]] = {}
+
+
+def _cached_live_removals(cache: Path) -> list[RemovedEntry]:
+    """The removals of the cached live copy, parsed once per version of the file: a profile's plugin load asks
+    once per installed plugin, and the document holds every catalog entry (megabytes) for a short list."""
+    from utils import file_cache_version
+    try:
+        version = file_cache_version(cache)
+    except OSError:
+        return []
+    held = _LIVE_REMOVALS.get(cache)
+    if held is None or held[0] != version:
+        data = _stale_live_cache(cache)
+        if data is None:  # unreadable now: never remembered, or a recalled plugin would load until the file changes
+            return []
+        held = _LIVE_REMOVALS[cache] = (version, _removed_from_list(data.get("removed")))
+    return list(held[1])
 
 
 def match_removed(
@@ -504,18 +529,23 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
 
 
 def _download_live_catalog(httpx: Any) -> bytes:
-    """Body of the first of :data:`LIVE_CATALOG_URLS` that answers, following redirects only onto
-    :data:`_LIVE_CATALOG_HOSTS` over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES`
+    return download_published_json(httpx, LIVE_CATALOG_URLS, _check_live_payload, _DOWNLOAD_DEADLINE_SECONDS)
+
+
+def download_published_json(httpx: Any, urls: tuple[str, ...], check: Callable[[bytes], None],
+                            budget_seconds: float) -> bytes:
+    """Body of the first of *urls* that answers with a document *check* accepts, following redirects only
+    onto :data:`_LIVE_CATALOG_HOSTS` over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES`
     (see :func:`_read_capped`). The whole download, every URL and redirect included, has
-    :data:`_DOWNLOAD_DEADLINE_SECONDS`: httpx's timeout bounds each read, so a body trickling in under
+    *budget_seconds*: httpx's timeout bounds each read, so a body trickling in under
     it would otherwise hold the caller for minutes."""
-    deadline = time.monotonic() + _DOWNLOAD_DEADLINE_SECONDS
+    deadline = time.monotonic() + budget_seconds
     failure: Exception = ValueError("live catalog: no URL configured")
-    for url in LIVE_CATALOG_URLS:
+    for url in urls:
         try:
-            body = _download_from(httpx, url, deadline)
+            body = _download_from(httpx, url, deadline, budget_seconds)
             # A mirror answering 200 with a broken document must not stop the next URL being tried.
-            _check_live_payload(body)
+            check(body)
             return body
         except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
             logger.debug("Plugin catalog: %s failed: %s", url, exc)
@@ -530,9 +560,12 @@ def _check_live_payload(body: bytes) -> None:
         raise ValueError("unexpected live catalog payload")
 
 
-def _download_from(httpx: Any, url: str, deadline: float) -> bytes:
+def _download_from(httpx: Any, url: str, deadline: float, budget_seconds: float) -> bytes:
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        timeout = max(0.1, min(_REQUEST_TIMEOUT, deadline - time.monotonic()))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:  # no further URL or redirect once the time is used up
+            raise TimeoutError(f"live catalog download exceeded {budget_seconds:g}s")
+        timeout = min(_REQUEST_TIMEOUT, remaining)
         with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
                           follow_redirects=False) as resp:
             if resp.next_request is not None:
@@ -542,11 +575,11 @@ def _download_from(httpx: Any, url: str, deadline: float) -> bytes:
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp, deadline)
+            return _read_capped(resp, deadline, budget_seconds)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any, deadline: float) -> bytes:
+def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_DEADLINE_SECONDS) -> bytes:
     """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
     give up once ``time.monotonic()`` passes *deadline*.
 
@@ -560,6 +593,9 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
     inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
     body = bytearray()
     raw_len = 0
+    late = f"live catalog download exceeded {budget_seconds:g}s"
+    if time.monotonic() > deadline:
+        raise TimeoutError(late)
     for chunk in resp.iter_raw():
         raw_len += len(chunk)
         if inflate is None:
@@ -570,10 +606,68 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
         if time.monotonic() > deadline:
-            raise TimeoutError(f"live catalog download exceeded {_DOWNLOAD_DEADLINE_SECONDS:g}s")
+            raise TimeoutError(late)
+    if time.monotonic() > deadline:  # the end of the body arrived late
+        raise TimeoutError(late)
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
+
+
+def _fetch_document() -> dict[str, Any]:
+    import httpx
+    data = json.loads(_download_live_catalog(httpx))
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        raise ValueError("unexpected live catalog payload")
+    return data
+
+
+class SharedCatalogDownload:
+    """At most one request, made by whoever needs it first. Everyone else waits for it and gets the same
+    document, or the same failure."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._outcome: Optional[tuple[Optional[dict[str, Any]], float, str]] = None
+
+    def document(self) -> tuple[dict[str, Any], float]:
+        """``(document, when it was asked for)``; raises when the request failed."""
+        with self._lock:
+            if self._outcome is None:
+                asked_at = time.time()
+                try:
+                    self._outcome = (_fetch_document(), asked_at, "")
+                except Exception as exc:  # health: allow BLE001 -- every failure is one outcome for the caller
+                    self._outcome = (None, asked_at, str(exc) or type(exc).__name__)
+            data, asked_at, failure = self._outcome
+        if data is None:
+            raise RuntimeError(failure)
+        return data, asked_at
+
+
+_shared_download: ContextVar[Optional[SharedCatalogDownload]] = ContextVar("plugin_catalog_download", default=None)
+
+
+@contextmanager
+def share_catalog_download(download: SharedCatalogDownload) -> Iterator[None]:
+    """Inside, a :func:`fetch_live_catalog` that needs the network takes *download* instead of making its
+    own request. Whether a home needs it is still decided by that home's cached copy alone."""
+    token = _shared_download.set(download)
+    try:
+        yield
+    finally:
+        _shared_download.reset(token)
+
+
+def _copy_newer_than(cache: Path, asked_at: float) -> Optional[dict[str, Any]]:
+    """A readable copy another process wrote after *asked_at*: a shared document must not replace it."""
+    try:
+        if cache.stat().st_mtime > asked_at:
+            data = json.loads(cache.read_text(encoding="utf-8-sig"))
+            return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        pass
+    return None
 
 
 def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
@@ -594,17 +688,19 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     if not force and time.time() < _live_fetch_failed_until:
         return _stale_live_cache(cache)
     try:
-        import httpx
         from hermes_constants import mkdir_under_hermes_home
         from utils import atomic_write_text
 
-        data = json.loads(_download_live_catalog(httpx))
-        if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
-            raise ValueError("unexpected live catalog payload")
+        shared = None if force else _shared_download.get()
+        data, asked_at = shared.document() if shared is not None else (_fetch_document(), None)
+        if asked_at is not None and (newer := _copy_newer_than(cache, asked_at)) is not None:
+            return newer
         mkdir_under_hermes_home(cache.parent)
         # Atomic: a concurrent reader (gateway, TUI, a second CLI) must never see a half-written
         # document, which would read as a fetch failure and start its own 60 s failure window.
         atomic_write_text(cache, json.dumps(data), tmp_prefix=f"{cache.name}.tmp-")
+        if asked_at is not None:  # each home's copy is as old as the request, not as its own write
+            os.utime(cache, (asked_at, asked_at))
         _live_fetch_failed_until = 0.0
         return data
     except Exception as exc:
@@ -737,6 +833,14 @@ def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[l
     except (OSError, ValueError):
         return None
     return entries_from_live_payload(data)
+
+
+def cached_raw_entries() -> list[dict[str, Any]]:
+    """The last download's entries, unmerged, while a start may still serve them
+    (:data:`LIVE_CATALOG_MAX_STALE_SECONDS`), else none. Zero network I/O."""
+    data = _stale_live_cache(_live_cache_path())
+    entries = data.get("entries") if data else None
+    return [raw for raw in entries if isinstance(raw, dict)] if isinstance(entries, list) else []
 
 
 # One snapshot for the kill list, pin checks and re-pins in a manual operation.

@@ -30,7 +30,7 @@ import fire
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
-from agent.compression_marker import elide_middle
+from agent.compaction.stubs import elide_middle
 from agent.retry_utils import jittered_backoff
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli._startup_fast import project_root_str
@@ -42,7 +42,7 @@ load_hermes_dotenv(hermes_home=get_hermes_home(), project_env=Path(project_root_
 def _response_finish_reason(response: Any) -> str:
     """Lowercased ``choices[0].finish_reason`` of a dict/object response, ``""`` if absent.
 
-    Local copy of ``agent.context_compressor._response_finish_reason``: this
+    Local copy of ``agent.compaction.context_compressor._response_finish_reason``: this
     standalone CLI deliberately avoids importing the heavy context compressor.
     """
     try:

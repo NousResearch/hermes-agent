@@ -139,12 +139,16 @@ The setup uses two URLs that point in opposite directions — don't confuse them
 
 ### How the webhook is registered
 
-You do **not** need to create a webhook in the BlueBubbles UI. When the gateway connects, Hermes registers the webhook itself via the BlueBubbles REST API (`/api/v1/webhook`) for the `new-message` and `updated-message` events, and removes the registration again on clean shutdown.
+You do **not** need to create a webhook in the BlueBubbles UI. When the gateway connects, Hermes registers the webhook itself via the BlueBubbles REST API (`/api/v1/webhook`) for the `new-message` and `updated-message` events. On clean shutdown it removes the registration again, unless the address is `localhost` or on your local network: that one stays and the next start reuses it (see [why](#webhook-registration-returns-http-400)).
 
 Two details worth knowing:
 
-- The registered URL carries the server password as a query parameter (`?password=…`) because the BlueBubbles webhook API does not support custom headers — this is how inbound events are authenticated.
+- The registered URL carries a callback token derived from the server password as a query parameter (`?password=…`) because the BlueBubbles webhook API does not support custom headers — this is how inbound events are authenticated. The server password itself is never put in the callback URL; on connect Hermes removes any older registration whose URL still carries it.
 - The webhook listener binds to `127.0.0.1` by default. That is fine when Hermes and BlueBubbles run on the same machine; if they are on different machines, set `BLUEBUBBLES_WEBHOOK_HOST` to an address the Mac running BlueBubbles can reach.
+
+BlueBubbles calls the webhook over plain HTTP unless you give it an HTTPS address. When the two machines are not on a private link (same host, VPN or Tailscale), put the listener behind a TLS reverse proxy or tunnel and set `BLUEBUBBLES_WEBHOOK_URL` (or `platforms.bluebubbles.extra.webhook_url`) to the public HTTPS callback, e.g. `https://hermes.example.com/bluebubbles-webhook`. Hermes registers that URL instead of the one built from host/port/path, and logs a warning on connect when the callback it registers is plain `http` to a non-loopback host.
+
+For a secondary profile on a shared listener, make sure the proxy forwards to `/p/<profile>/<webhook_path>`. For example, if your proxy preserves the path, use `https://hermes.example.com/p/work/bluebubbles-webhook` for the `work` profile.
 
 ## Environment Variables
 
@@ -155,6 +159,7 @@ Two details worth knowing:
 | `BLUEBUBBLES_WEBHOOK_HOST` | No | `127.0.0.1` | Webhook listener bind address |
 | `BLUEBUBBLES_WEBHOOK_PORT` | No | `8645` | Webhook listener port |
 | `BLUEBUBBLES_WEBHOOK_PATH` | No | `/bluebubbles-webhook` | Webhook URL path |
+| `BLUEBUBBLES_WEBHOOK_URL` | No | built from host/port/path | Callback URL registered with BlueBubbles (e.g. HTTPS via a TLS proxy or tunnel) |
 | `BLUEBUBBLES_HOME_CHANNEL` | No | — | Phone/email for cron delivery |
 | `BLUEBUBBLES_ALLOWED_USERS` | No | — | Comma-separated authorized users |
 | `BLUEBUBBLES_ALLOW_ALL_USERS` | No | `false` | Allow all users |
@@ -211,6 +216,16 @@ One caveat: "basic messaging works without Private API" assumes BlueBubbles can 
 - Hermes registers the webhook itself on connect — only inspect BlueBubbles Server → Settings → API → Webhooks if the log shows a registration failure
 - A webhook row in the BlueBubbles UI is not proof of delivery; the end-to-end proof is Hermes logging the message and replying
 - If Hermes and BlueBubbles run on different machines, the default webhook bind address `127.0.0.1` is unreachable from the Mac — set `BLUEBUBBLES_WEBHOOK_HOST` to a reachable address and restart the gateway
+
+#### Webhook registration returns HTTP 400
+
+BlueBubbles Server 1.9.10 and newer refuses, by default, to register a callback on `localhost` or a local network address over its REST API, which is how Hermes registers. The gateway then connects and can send, but no iMessage reaches Hermes, and the log says `incoming iMessages will NOT reach Hermes`.
+
+In BlueBubbles Server open **API & Webhooks**, turn on **Allow API webhooks to reach local network addresses**, and restart the gateway. See the [BlueBubbles 1.9.12 release notes](https://github.com/BlueBubblesApp/bluebubbles-server/releases/tag/v1.9.12).
+
+A registration made before the server was updated keeps working, so Hermes leaves a local callback registered when it stops and reuses it on the next start. If you stop using BlueBubbles with Hermes, delete that webhook in BlueBubbles Server.
+
+To check the whole path, look for `webhook registered` or `webhook already registered` in the gateway log, then send an iMessage from an authorized account and wait for the reply.
 
 ### Setup succeeded, but the adapter never starts
 - `hermes gateway setup` saves credentials to `~/.hermes/.env`; it does not set `platforms.bluebubbles.enabled: true`

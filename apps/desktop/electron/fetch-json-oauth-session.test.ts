@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { httpStatusError, readStatusCode } from './api-transport'
+import { ConditionalCacheConflictError, httpStatusError, readStatusCode } from './api-transport'
 import { wireOauthSessionResponse } from './oauth-session-response'
 
 function makeResponse(statusCode = 200, headers: Record<string, string | undefined> = {}) {
@@ -112,5 +112,88 @@ describe('OAuth session response', () => {
         }
       }
     }
+  })
+
+  it('captures ETag on 200 and resolves from cache on 304 Not Modified', () => {
+    const onEtag = vi.fn()
+    const onNotModified = vi.fn(() => ({ status: 'hit' as const, value: { sessions: ['a'] } }))
+
+    const okRes = makeResponse(200, { ETag: '"abc123"' })
+    const okResolve = vi.fn()
+    const okReject = vi.fn()
+    wireOauthSessionResponse(okRes, {
+      url: 'https://gw.example.com/api/profiles/sessions',
+      isTimedOut: () => false,
+      clearTimer: vi.fn(),
+      resolve: okResolve,
+      reject: okReject,
+      onEtag,
+      onNotModified
+    })
+    okRes.emit('data', Buffer.from('{"sessions":["a"]}'))
+    okRes.emit('end')
+
+    expect(okResolve).toHaveBeenCalledExactlyOnceWith({ sessions: ['a'] })
+    expect(onEtag).toHaveBeenCalledExactlyOnceWith('"abc123"', '{"sessions":["a"]}')
+    expect(onNotModified).not.toHaveBeenCalled()
+
+    const notModRes = makeResponse(304, { etag: '"abc123"' })
+    const notModResolve = vi.fn()
+    const notModReject = vi.fn()
+    wireOauthSessionResponse(notModRes, {
+      url: 'https://gw.example.com/api/profiles/sessions',
+      isTimedOut: () => false,
+      clearTimer: vi.fn(),
+      resolve: notModResolve,
+      reject: notModReject,
+      onEtag,
+      onNotModified
+    })
+    notModRes.emit('end')
+
+    expect(onNotModified).toHaveBeenCalledExactlyOnceWith('"abc123"')
+    expect(notModResolve).toHaveBeenCalledExactlyOnceWith({ sessions: ['a'] })
+    expect(notModReject).not.toHaveBeenCalled()
+  })
+
+  it('rejects unfulfilled 304 Not Modified instead of resolving null', () => {
+    const noHandlerRes = makeResponse(304, { etag: '"abc"' })
+    const noHandlerState = wire(noHandlerRes)
+    noHandlerRes.emit('end')
+    expect(noHandlerState.resolve).not.toHaveBeenCalled()
+    expect(noHandlerState.reject).toHaveBeenCalledTimes(1)
+    expect(readStatusCode(noHandlerState.reject.mock.calls[0][0])).toBe(304)
+
+    const missRes = makeResponse(304, { etag: '"abc"' })
+    const missResolve = vi.fn()
+    const missReject = vi.fn()
+    wireOauthSessionResponse(missRes, {
+      url: 'https://gw.example.com/api/profiles/sessions',
+      isTimedOut: () => false,
+      clearTimer: vi.fn(),
+      resolve: missResolve,
+      reject: missReject,
+      onNotModified: () => ({ status: 'miss' })
+    })
+    missRes.emit('end')
+    expect(missResolve).not.toHaveBeenCalled()
+    expect(missReject).toHaveBeenCalledTimes(1)
+    expect(readStatusCode(missReject.mock.calls[0][0])).toBe(304)
+
+    const conflictRes = makeResponse(304, { etag: '"e1"' })
+    const conflictResolve = vi.fn()
+    const conflictReject = vi.fn()
+    wireOauthSessionResponse(conflictRes, {
+      url: 'https://gw.example.com/api/profiles/sessions',
+      isTimedOut: () => false,
+      clearTimer: vi.fn(),
+      resolve: conflictResolve,
+      reject: conflictReject,
+      onNotModified: () => ({ status: 'conflict' })
+    })
+    conflictRes.emit('end')
+    expect(conflictResolve).not.toHaveBeenCalled()
+    expect(conflictReject).toHaveBeenCalledTimes(1)
+    expect(conflictReject.mock.calls[0][0]).toBeInstanceOf(ConditionalCacheConflictError)
   })
 })

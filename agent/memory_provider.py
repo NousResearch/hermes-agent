@@ -243,7 +243,8 @@ class MemoryProvider(ABC):
 
         By default, ``messages`` is the OpenAI-style list so far. Providers setting
         ``sync_turn_snapshot_version = 1`` receive an immutable
-        ``agent.memory_sync_snapshot.CompletedTurnSnapshot`` made before enqueue,
+        ``agent.memory_sync_snapshot.CompletedTurnSnapshot`` captured before enqueue
+        and rebuilt from the detached transcript after background redaction,
         or None for unsupported/oversized/incomplete context. It contains only the
         current completed text turn (128 messages, 64k content per message, 1M
         serialized characters), full nested tool calls and unchanged persistence

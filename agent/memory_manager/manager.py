@@ -581,6 +581,7 @@ class MemoryManager:
         if not clean_user_content or not self._owner_allows("sync_turn"):
             return
         queued_at = time.monotonic()
+        # A later caller turn and other providers must not relabel this delivery.
         queued_author = deepcopy(turn_author)
         scrubbed = self._submit_redaction(partial(
             _redact_for_provider, clean_user_content, assistant_content, _copy_containers(messages), user_content,

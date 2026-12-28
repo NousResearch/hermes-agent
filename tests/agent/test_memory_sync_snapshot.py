@@ -33,7 +33,8 @@ def test_enqueue_snapshot_is_detached_and_legacy_provider_keeps_history(monkeypa
     assert messages == before
     messages[-1]["tool_calls"] = [{"function": {"arguments": "mutated"}}]
     queued[0]()
-    assert calls[1] is messages
+    assert calls[1] == before
+    assert calls[1] is not messages
     if unsupported:
         assert calls[0] is None
     else:
@@ -135,3 +136,37 @@ def test_snapshot_provider_respects_stalled_background_gate(monkeypatch):
                      turn_author={"id": "alice"})
 
     sync_turn.assert_not_called()
+
+
+def test_snapshot_survives_delayed_redaction_and_later_turn_mutation(monkeypatch):
+    """The off-thread scrub must consume enqueue-time rows, then hand over a scrubbed snapshot."""
+    from concurrent.futures import Future
+
+    calls, queued, scrubs = [], [], []
+    pending = Future()
+    manager = MemoryManager()
+    manager.add_provider(SimpleNamespace(
+        name="snapshot", sync_turn_snapshot_version=1, get_tool_schemas=list,
+        sync_turn=lambda *args, **kwargs: calls.append(kwargs["messages"])))
+    user = "OPENAI_API_KEY=sk-proj-synthetic1234567890abcdefgh"
+    rows = [{"role": "user", "content": user, "timestamp": "2025-01-02T23:58:00-06:00"},
+            {"role": "assistant", "content": "noted", "timestamp": "2025-01-03T00:02:00-06:00"}]
+    original = deepcopy(rows)
+
+    def submit_redaction(scrub):
+        scrubs.append(scrub)
+        return pending
+
+    monkeypatch.setattr(manager, "_submit_redaction", submit_redaction)
+    monkeypatch.setattr(manager, "_submit_background", lambda fn, **kw: queued.append(fn))
+    manager.sync_all(user, "noted", session_id="s", messages=rows)
+    rows[0]["content"] = "a later user turn"
+    rows[1]["timestamp"] = "2025-01-04T12:00:00-06:00"
+    assert calls == []
+    pending.set_result(scrubs[0]())
+    queued[0]()
+
+    saved = calls[0].messages()
+    assert [row["timestamp"] for row in saved] == [row["timestamp"] for row in original]
+    assert "synthetic1234567890abcdefgh" not in saved[0]["content"]
+    assert "a later user turn" not in saved[0]["content"]

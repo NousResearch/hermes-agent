@@ -34,7 +34,7 @@ from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
-from plugins.platforms.signal.signal_format import markdown_to_signal
+from plugins.platforms.signal.signal_format import markdown_to_signal, signal_to_markdown
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
     SignalRateLimitError, _extract_retry_after_seconds, _format_wait, _is_signal_rate_limit_error,
@@ -130,17 +130,6 @@ def _remux_aac_to_m4a(aac_data: bytes) -> Optional[tuple[bytes, str]]:
     except Exception:
         logger.exception("Signal: AAC→M4A remux error")
         return None
-
-
-def _render_mentions(text: str, mentions: list) -> str:
-    """Replace \\uFFFC mention placeholders with readable @identifiers (from the end so indices hold)."""
-    if not mentions or "\uFFFC" not in text:
-        return text
-    for mention in sorted(mentions, key=lambda m: m.get("start", 0), reverse=True):
-        start, length = mention.get("start", 0), mention.get("length", 1)
-        identifier = mention.get("number") or mention.get("uuid") or "user"
-        text = text[:start] + f"@{identifier}" + text[start + length:]
-    return text
 
 
 def _is_signal_service_id(value: str) -> bool:
@@ -445,8 +434,8 @@ class SignalAdapter(BasePlatformAdapter):
             return
         chat_id = f"group:{group_id}" if is_group else sender
         text = data_message.get("message", "")
-        if text and (mentions := data_message.get("mentions", [])):
-            text = _render_mentions(text, mentions)
+        if text:
+            text = signal_to_markdown(text, data_message.get("mentions"), data_message.get("textStyles"))
         if is_group:
             mentioned, text = self._apply_group_mention_rules(text, data_message)
             if not mentioned:
@@ -499,7 +488,9 @@ class SignalAdapter(BasePlatformAdapter):
             source=source, text=text or "", message_type=msg_type, media_urls=media_urls,
             media_types=media_types, timestamp=timestamp,
             raw_message={"sender": sender, "timestamp_ms": ts_ms, "quote": quote_data if quote_data else None},
-            reply_to_message_id=reply_to_id, reply_to_text=quote_data.get("text"),
+            reply_to_message_id=reply_to_id,
+            reply_to_text=signal_to_markdown(quote_data.get("text") or "", quote_data.get("mentions"),
+                                             quote_data.get("textStyles")) or None,
             reply_to_author_id=reply_to_author,
             reply_to_author_name=quote_data.get("authorName") or quote_data.get("authorProfileName"),
             reply_to_is_own_message=self._quote_references_own_message(reply_to_id, reply_to_author),

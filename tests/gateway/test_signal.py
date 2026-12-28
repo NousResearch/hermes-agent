@@ -193,12 +193,18 @@ class TestSignalHelpers:
 
 
     def test_render_mentions(self):
-        from plugins.platforms.signal.adapter import _render_mentions
+        from plugins.platforms.signal.signal_format import signal_to_markdown
         text = "Hello \uFFFC, how are you?"
         mentions = [{"start": 6, "length": 1, "number": "+15559999999"}]
-        result = _render_mentions(text, mentions)
+        result = signal_to_markdown(text, mentions, None)
         assert "@+15559999999" in result
         assert "\uFFFC" not in result
+
+    def test_mention_after_an_emoji_replaces_only_its_placeholder(self):
+        from plugins.platforms.signal.signal_format import signal_to_markdown
+        text = "🎉 \uFFFC look"
+        assert signal_to_markdown(text, [{"start": 3, "length": 1, "number": "+15559999999"}], None) == (
+            "🎉 @+15559999999 look")
 
 
 # ---------------------------------------------------------------------------
@@ -773,6 +779,35 @@ class TestSignalQuoteExtraction:
         assert event.reply_to_author_id == "other-author"
         assert event.reply_to_is_own_message is False
 
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("message, styles, expected", [
+        ("delete NOT this, keep rm -rf x",
+         [("STRIKETHROUGH", 0, 10), ("MONOSPACE", 22, 8)], "~~delete NOT~~ this, keep `rm -rf x`"),
+        # Offsets count UTF-16 units: each emoji before the range is two.
+        ("🎉🎉 the code is 42", [("SPOILER", 17, 2)], "🎉🎉 the code is ||42||"),
+        ("do all of it now", [("BOLD", 3, 13), ("ITALIC", 7, 2), ("MONOSPACE", 10, 2)], "do **all *of* `it` now**"),
+        ("yes", [("BOLD", 0, 3), ("ITALIC", 0, 3)], "yes"),  # still answers a prompt
+        ("yes", [("BOLD", 0, 3), ("STRIKETHROUGH", 0, 3)], "~~yes~~"),  # must not approve anything
+        ("abcdef", [("BOLD", 0, 4), ("ITALIC", 2, 4)], "**ab*cd****ef*"),  # crossing ranges still nest
+        ("/stop", [("BOLD", 0, 5)], "/stop"),  # still a command
+        ("plain 2*3 text", [], "plain 2*3 text"),
+    ])
+    async def test_text_styles_reach_the_agent_as_markdown(self, monkeypatch, message, styles, expected):
+        """In the message and in the quoted text alike."""
+        adapter = _make_signal_adapter(monkeypatch)
+        events = []
+
+        async def fake_handle(event):
+            events.append(event)
+
+        adapter.handle_message = fake_handle
+        ranges = [{"style": style, "start": start, "length": length} for style, start, length in styles]
+        await adapter._handle_envelope({"envelope": {
+            "sourceNumber": "+15550001111", "timestamp": 1, "dataMessage": {
+                "message": message, "textStyles": ranges,
+                "quote": {"id": 99, "text": message, "textStyles": ranges, "author": "other"}}}})
+        assert (events[0].text, events[0].reply_to_text) == (expected, expected)
 
     @pytest.mark.asyncio
     async def test_track_sent_timestamp_keeps_reply_detection_cache_after_echo_discard(self, monkeypatch):

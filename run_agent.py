@@ -206,6 +206,30 @@ def _pool_may_recover_from_rate_limit(pool, model: Optional[str] = None) -> bool
     return pool is not None and pool.has_available(model=model) and len(pool.entries()) > 1
 
 
+def _library_default_model(provider: str | None, base_url: str | None) -> str:
+    """Use the profile's default only on its own route. Do not switch the caller's client."""
+    from agent.agent_init import _context_route_mismatch
+    from hermes_cli.config import load_config_readonly, split_model_config_default
+
+    try:
+        section = load_config_readonly().get("model")
+    except Exception:  # health: allow BLE001 -- init_agent reports config failures and continues without config
+        return ""
+    if isinstance(section, str):
+        return section.strip()
+    if not isinstance(section, dict):
+        return ""
+    model, bound = split_model_config_default(section.get("default") or section.get("model"))
+    configured = bound or section.get("provider")
+    # The context-window check treats equal URLs as equivalent. A single proxy can
+    # expose several providers, so the model must also match the provider identity.
+    if _context_route_mismatch(None, None, configured, provider):
+        return ""
+    if _context_route_mismatch(section.get("base_url"), base_url, configured, provider):
+        return ""
+    return model
+
+
 class _StreamErrorEvent(Exception):
     """Provider error synthesized from a standalone Responses ``type=error`` SSE frame (Codex-style backends).
 
@@ -304,6 +328,8 @@ class AIAgent(
         from agent.agent_init import init_agent
         from hermes_cli.profiles_run_elsewhere import require_home_runs_here
         require_home_runs_here()  # no agent on this host for a profile a plugin runs elsewhere
+        if not model:
+            init_kwargs["model"] = _library_default_model(provider, base_url)
         init_agent(self, **init_kwargs)
 
     def _get_session_db_for_recall(self):

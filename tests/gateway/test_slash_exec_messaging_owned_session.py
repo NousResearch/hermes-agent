@@ -295,3 +295,39 @@ async def test_a_local_session_still_runs_status_and_refuses_nothing_as_nonlocal
     reply = await owner.dispatch('slash.exec', session_id=sid, command='status')
     assert 'result' in reply, reply
     assert reply['result'].get('output'), reply
+
+
+def _hand_off(owner, sid, chat_id):
+    """Move local session *sid* onto a Telegram lane, as ``follow_hand_off`` repoints a held mount."""
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    handed = owner.authority.register(SessionSource(
+        platform=Platform.TELEGRAM, chat_id=chat_id, chat_type='dm', user_id='human'))
+    live = owner.authority.sessions[sid]
+    live.source = owner.authority.sessions[handed.session_id].source
+    live.route = owner.authority.sessions[handed.session_id].route
+    return live
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['diff', 'diff staged', 'diff --stat'])
+async def test_diff_on_a_handed_off_session_names_the_chat_instead_of_reading_the_gateway_repo(
+        owner, monkeypatch, command):
+    repo_a = owner.workdir / 'repo-a'
+    repo_b = owner.workdir / 'repo-b'
+    for repo in (repo_a, repo_b):
+        (repo / '.git').mkdir(parents=True)
+    monkeypatch.setenv('TERMINAL_CWD', str(repo_b))
+    created = await owner.dispatch('session.create', request_id='diff-handoff', source='cli',
+                                   cwd=str(repo_a), toolsets=[])
+    sid = created['result']['session_id']
+    _hand_off(owner, sid, 'diff-chat')
+    reply = await owner.dispatch('slash.exec', session_id=sid, command=command)
+    assert 'result' not in reply, reply
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') == 'session_source', reply
+    detail = (error.get('data') or {}).get('detail') or ''
+    assert detail.startswith('/diff') and detail.endswith(
+        'runs in the telegram chat that owns this session, not from this viewer'), reply
+    assert str(repo_b) not in detail and owner.adapter.sent == []

@@ -303,9 +303,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self.legacy_notices = _plugin_process.legacy_notices
         self._discovery_lock = threading.RLock()
-        # A rescan can forget a moved child before its category is removed. Retain
-        # the last confirmed nested owner for this home's removal checks.
-        self._directory_plugin_paths: dict[str, Path] = {}
         self._discovered: bool = False
         # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
         self._sweep_finished: bool = False
@@ -658,14 +655,6 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def _discover_and_load_inner(self) -> None:
         """The actual discovery sweep — see :meth:`discover_and_load`."""
         winners = self._installed_manifests = self._winning_manifests()
-        # Missing keys retain their last owner; a new winner replaces or cancels that evidence.
-        for key, manifest in winners.items():
-            if key.count("/") != 1:
-                continue
-            if manifest.source in {"user", "project"} and manifest.path:
-                self._directory_plugin_paths[key] = Path(manifest.path).absolute()
-            else:
-                self._directory_plugin_paths.pop(key, None)
         disabled = _get_disabled_plugins()
         enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
         stale_relay_keys = legacy_relay_plugin_keys(enabled)

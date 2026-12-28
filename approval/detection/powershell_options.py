@@ -37,7 +37,7 @@ _PS_NO_VALUE_SWITCH = "sta|mta|" + _ps_prefixes(
 _PS_VALUE_OPTION = "ep|wd|if|of|ea|" + _ps_prefixes(
     ("executionpolicy", 2), ("workingdirectory", 2), ("windowstyle", 1), ("inputformat", 3), ("outputformat", 1),
     ("configurationname", 6), ("configurationfile", 17), ("custompipename", 3), ("settingsfile", 8), ("encodedarguments", 8))
-_PS_DASH, _PS_NAME_END = r"[\"']?(?:--?|/)[\"']?", r"[\"']?(?![^\s<>])"
+_PS_DASH, _PS_NAME_END = r"[\"']?(?:--?|/)[\"']?", r"[\"']?(?![^\s<>&])"
 _PS_ENCODED_COMMAND_SPELLINGS = r"[\"']?-[\"']?(?:ec|" + _ps_prefixes(("encodedcommand", 1)) + r")\b"
 _PS_EXPANSION = r"(?:(?:(?=\()|\$)" + _ps_brackets(3) + r"|`[^`\n]*`)"  # $(...), (...), ${...}, `...`
 _PS_WORD = r"(?:" + _PS_EXPANSION + r"|" + _ps_double_quoted(_ps_brackets(3)) + r"""|'[^'\n]*'|[^\s;&|<>()`"'])++"""
@@ -57,6 +57,8 @@ _PS_OPTION_STEP = (
 _PS_ENCODED_COMMAND_SWITCH = (
     r"(?:.*\s-(?:encodedcommand|enc|e)\b"
     # The rest of the program word: pwsh-preview.cmd, $(which pwsh 2>/dev/null | head -1), (Get-Command pwsh).Source
-    r"|(?:-preview|-lts)?(?:\.(?:exe|cmd|bat|com|dll))?(?:(?:\s*2>(?:\s*/dev/null|&1))?(?:\s*(?:\|\|?|&&)[^)`\n]*+)?(?=[)`]))?"
+    # (a pipe or `||` counts only up to the bracket that closes around the program: `which pwsh || ./setup.sh $(pwd) -en x` has none)
+    r"|(?:-preview|-lts)?(?:\.(?:exe|cmd|bat|com|dll))?(?:(?:\s*2>(?:\s*/dev/null|&1))?"
+    r"(?:\s*(?:\|\|?|&&)(?:[^()`\n]++|\([^()`\n]*\))*+)?(?=[)`]))?"
     r"[)`\"']*+(?:\.(?:source|path|definition)\b)?"
     r"(?:" + _PS_OPTION_STEP + r"{64}+|" + _PS_OPTION_STEP + r"*+" + _PS_GAP + _PS_ENCODED_COMMAND_SPELLINGS + r"))")

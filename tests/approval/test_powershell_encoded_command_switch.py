@@ -38,6 +38,8 @@ def test_other_switches_do_not_raise_the_encoded_command_rule(command):
 
 @pytest.mark.parametrize("command", [
     "pwsh -File report.ps1 -en value",
+    "pwsh -File&>out.txt report.ps1 -en utf8",
+    "which pwsh && pwsh -File ./build.ps1 -Root $(pwd) -en utf8",
     'bash -lc "pwsh \\"-Command\\" Get-Content notes.txt -En utf8"',
     "pwsh -fi report.ps1 -ec value",
     'pwsh -Command "Get-Content notes.txt -En utf8"',
@@ -85,6 +87,12 @@ def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_te
     'pwsh "$(dirname "my dir")/report.ps1" -en utf8',
     'pwsh -wd "$(dirname "my dir")" ./report.ps1 -en utf8',
     "pwsh /c>out.txt 'Get-Content notes.txt -En utf8'",
+    "which pwsh || ./setup.sh $(pwd) -en utf8",
+    "which pwsh && pwsh ./build.ps1 -Root $(pwd) -en utf8",
+    "which pwsh || true; ./report.sh $(date +%F) -en utf8",
+    'which pwsh || echo "missing (see docs)" -en',
+    "pwsh -nop&>out.txt ./report.ps1 -en utf8",
+    "pwsh -NoProfile& echo -en done",
     "V=`pwsh -v`\necho -en done",
     "V=`pwsh --version 2>/dev/null`\r\necho -en done",
 ])
@@ -140,6 +148,8 @@ def test_unattended_job_still_runs_a_script_argument_or_a_later_command(monkeypa
     "$(which pwsh 2>/dev/null | head -1) -ec dABvAHUAYwBoAA==",
     "`which pwsh | head -1` -ec dABvAHUAYwBoAA==",
     "(Get-Command pwsh).Definition -en dABvAHUAYwBoAA==",
+    '$(which pwsh | grep -v "(x86)" | head -1) -ec dABvAHUAYwBoAA==',
+    "pwsh $OPTS&>out.txt -ec dABvAHUAYwBoAA==",
     "pwsh.bat -ec dABvAHUAYwBoAA==",
     "pwsh.com -ec dABvAHUAYwBoAA==",
     "dotnet /opt/microsoft/powershell/7/pwsh.dll -nop -ec dABvAHUAYwBoAA==",

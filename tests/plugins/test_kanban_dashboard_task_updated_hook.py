@@ -4,7 +4,7 @@ The dashboard plugin API's priority/title/body editors write task rows with
 direct SQL, bypassing every ``kanban_db`` mutator — the exact gap the RFC
 #58548 mutation-boundary review called out. These tests verify each
 direct-SQL write path (single-task PATCH and bulk POST) reports through
-``kanban_db.notify_task_updated`` with the right ``changed_fields``.
+``kanban_db_notify.notify_task_updated`` with the right ``changed_fields``.
 """
 
 from __future__ import annotations

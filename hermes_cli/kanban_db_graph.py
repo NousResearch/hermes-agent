@@ -7,6 +7,9 @@ from typing import Any, Optional
 
 from hermes_cli.kanban_triage.hold import is_loop_parked, release_loop_park
 
+from hermes_cli.kanban_db_notify import notify_task_created
+
+
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,
     created_at: int,
@@ -104,7 +107,7 @@ def decompose_triage_task(
     """
     from hermes_cli.kanban_db import (
         _canonical_assignee, _link, _append_event, _insert_comment,
-        write_txn, recompute_ready, notify_task_created,
+        write_txn, recompute_ready,
     )
 
     if not children:

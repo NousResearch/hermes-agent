@@ -183,7 +183,7 @@ def test_task_created_hook_sees_committed_row(kanban_home):
     try:
         conn = kbc.connect()
         try:
-            tid = kb.create_task(conn, title="visible", assignee="worker")
+            kb.create_task(conn, title="visible", assignee="worker")
         finally:
             conn.close()
     finally:

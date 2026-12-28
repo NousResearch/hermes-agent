@@ -22,6 +22,7 @@ import time
 from typing import Any, Iterable, Optional
 
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_notify as kbn
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
 
@@ -147,7 +148,7 @@ def create_swarm(
                 raise RuntimeError("could not activate the completed swarm topology")
             activated = True
     for task_id, task_assignee in created_ids:
-        kb.notify_task_created(conn, task_id, task_assignee)
+        kbn.notify_task_created(conn, task_id, task_assignee)
     if activated:
         # After commit: recompute_ready opens its own txn and must never run
         # under an open write_txn.

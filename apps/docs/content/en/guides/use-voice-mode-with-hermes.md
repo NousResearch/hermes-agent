@@ -469,9 +469,10 @@ Providers with a live wire (`openai`, `xai`, `elevenlabs`, streaming plugins) ca
 - **Config edits seem ignored.** Restart the Desktop app after changing `stt.*` or `voice.*`; the voice subsystem reads its config at session start.
 - **Mixed-language dictation comes out wrong.** If global `stt.language` is `"en"`, English is biased even when the provider-specific `language` is blank. Set global `stt.language: ""` for auto-detection, or set the provider-specific hint to the language you actually speak.
 - **Dictation is slow on `large-v3`.** Drop to `small` or `turbo`, or switch to Groq's free hosted models.
+- **Apple Silicon runs local Whisper on CPU (int8), not MPS.** The transcriber deliberately loads on CPU to avoid native device autodetection crashes, so a `device: mps` hint is not honored and GPU-class speed is not what local Whisper gives you. The Desktop's live-words preview re-transcribes on that same CPU path; if the fan spins up or text lags, set `voice.streaming_stt: off`.
 - **Nothing is recognized at all.** Check `hermes doctor` and the microphone permission for the Desktop app in macOS System Settings → Privacy & Security.
 
-Verified on macOS 27 (Apple Silicon) with Hermes Desktop v1.1.2 and cua-driver 0.87.0: local `small` transcribes mixed Chinese/English dictation responsively, and the Desktop's live-words preview keeps up, once the app has been restarted after the config change.
+Verified on macOS 27 (Apple Silicon), Hermes Desktop v1.1.2, cua-driver 0.87.0: local Whisper (`turbo`, then `small`) on CPU int8 transcribes mixed Chinese/English dictation responsively, and the Desktop's live-words preview keeps up, once the app has been restarted after the config change.
 
 ## Voice quality recommendations
 

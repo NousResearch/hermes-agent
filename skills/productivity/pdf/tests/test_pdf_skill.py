@@ -157,9 +157,9 @@ def test_form_fill_flatten_keeps_fields_left_out_of_the_json(form_pdf: Path, wor
 
 def test_merge_split_rotate(report_pdf: Path, workdir: Path):
     merged = workdir / "merged.pdf"
-    out = json.loads(run("pdf_merge.py", str(report_pdf), str(report_pdf),
-                         "-o", str(merged), "--bookmarks").stdout)
-    assert out["page_count"] == 4
+    proc = run("pdf_merge.py", str(report_pdf), str(report_pdf), "-o", str(merged), "--bookmarks")
+    assert json.loads(proc.stdout)["page_count"] == 4
+    assert proc.stderr == ""  # no pypdf deprecation warning
 
     part = workdir / "part.pdf"
     out = json.loads(run("pdf_split.py", str(merged), "--pages", "2-3",

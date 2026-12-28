@@ -345,6 +345,53 @@ def test_treeless_checkout_still_outranks_a_doc_fetched_before_the_bump(tmp_path
     monkeypatch.setattr(pc, "_in_tree_catalog_time", -1.0)
     assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == old
 
+    # A doc that names its own commit is compared with the checked-out commit instead: an older release
+    # unpacked today has new files but still an old catalog.
+    for source_date, files_from, wins in (("2099-01-01T00:00:00Z", 4_102_444_800, old), ("2026-09-22T10:00:00Z", 0, new)):
+        _fresh_cache(tmp_path, monkeypatch, {"generated_at": "2026-09-22T10:00:00Z", "source_date": source_date,
+                                             "entries": [_entry("shared", sha=old)], "removed": []})
+        for p in (dst / "plugin-catalog").rglob("*"):
+            os.utime(p, (files_from, files_from))
+        monkeypatch.setattr(pc, "_in_tree_catalog_time", -1.0)
+        assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == wins
+
+
+def test_a_merged_catalog_change_counts_from_its_merge(tmp_path, monkeypatch):
+    """A plugin pull request merged an hour ago can hold commits from last week. Dated by those, the checkout
+    that has it looked older than a doc built before the merge, and the doc's older pin won."""
+    import shutil
+    import subprocess as sp
+    if shutil.which("git") is None:
+        pytest.skip("git not available")
+    root = tmp_path / "checkout"
+    (root / "plugin-catalog").mkdir(parents=True)
+
+    def git(*args, at="2026-09-01T00:00:00Z"):
+        env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+               "GIT_COMMITTER_EMAIL": "t@t", "GIT_AUTHOR_DATE": at, "GIT_COMMITTER_DATE": at}
+        sp.run(["git", *args], cwd=root, check=True, env=env)
+
+    def commit(name, at):
+        (root / name).write_text(at)
+        git("add", "-A")
+        git("commit", "-qm", name, at=at)
+
+    git("init", "-q", "-b", "main")
+    commit("plugin-catalog/a.yaml", "2026-09-01T00:00:00Z")
+    git("checkout", "-q", "-b", "pr")
+    commit("plugin-catalog/shared.yaml", "2026-09-02T00:00:00Z")
+    git("checkout", "-q", "main")
+    commit("unrelated.txt", "2026-09-10T00:00:00Z")
+    git("merge", "-q", "--no-ff", "-m", "merge", "pr", at="2026-09-11T00:00:00Z")
+
+    old, new = SHA, "a" * 40
+    monkeypatch.setattr(pc, "load_catalog", lambda catalog_dir=None: [pc.entry_from_mapping(_entry("shared", sha=new), "t")])
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: root / "plugin-catalog")
+    for source_date, wins in (("2026-09-10T00:00:00Z", new), ("2026-09-12T00:00:00Z", old)):
+        _fresh_cache(tmp_path, monkeypatch, {"generated_at": "2026-09-20T00:00:00Z", "source_date": source_date,
+                                             "entries": [_entry("shared", sha=old)], "removed": []})
+        assert {e.name: e.sha for e in pc.load_catalog_live()}["shared"] == wins
+
 
 def _redirecting_to(target: str, doc: dict):
     import httpx

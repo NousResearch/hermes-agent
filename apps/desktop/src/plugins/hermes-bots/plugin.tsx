@@ -75,7 +75,7 @@ import { groupWorkspaceOwnerKey } from './group-membership'
 import { annotateOrphanedGroupChatMembers } from './hygiene'
 import { BOTS_LOCALES, botsText } from './i18n'
 import { displayName } from './labels'
-import { buildOfferMentionTags } from './mention-match'
+import { buildOfferMentionTags, isRemoteMention, ownMentionForms } from './mention-match'
 import { BOTS_REDESIGN_WORDING } from './redesign-wording'
 import { startBotRelay, stopBotRelay } from './relay'
 import { $activityToasts, bindRosterReads } from './roster-actions'
@@ -134,12 +134,6 @@ function focusedMentionOwner() {
   }
 }
 
-// A cached row's remoteSource flag is relative to the socket that populated
-// the cache. A mention is relative to the chat that will send it.
-function isRemoteMention(bot: RosterRow, connectionId: string) {
-  return bot.connectionId && connectionId ? bot.connectionId !== connectionId : Boolean(bot.remoteSource)
-}
-
 export default {
   id: ID,
   name: translateNow('common.bots'),
@@ -195,6 +189,8 @@ export default {
           // cannot share a bare tag — it would resolve to neither. Pin the
           // ambiguous ones to their connection (#103731).
           const { tagCounts, tagFor } = buildOfferMentionTags(offered)
+          const own = profiles.find(profile => profile?.name && isActiveRosterBot(profile, live))
+          const ownForms = own ? ownMentionForms(own) : []
 
           for (const profile of offered) {
             const handle = botHandle(profile.name, profile)
@@ -211,7 +207,10 @@ export default {
               continue
             }
 
-            const qualified = (tagCounts.get(tag.toLowerCase()) || 0) > 1 && profile.connectionId
+            const remote = isRemoteMention(profile, live.connectionId)
+            // A bare tag that is also the chat's own agent's name means that agent, not this row.
+            const shared = (tagCounts.get(tag.toLowerCase()) || 0) > 1 || (remote && ownForms.includes(tag.toLowerCase()))
+            const qualified = shared && profile.connectionId
             const insert = qualified ? `@${tag}@${profile.connectionId}` : `@${tag}`
             const source = profile.connectionLabel && display !== profile.connectionLabel ? ` · ${profile.connectionLabel}` : ''
             items.push({
@@ -222,7 +221,7 @@ export default {
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
               // same-named row resolves locally, not to the remote bot.
-              ...(isRemoteMention(profile, live.connectionId) ? {} : { handles: [`@${profile.name}`] })
+              ...(remote ? {} : { handles: [`@${profile.name}`] })
             })
           }
 

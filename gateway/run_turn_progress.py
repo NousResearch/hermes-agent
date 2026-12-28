@@ -31,6 +31,11 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
+def _latest_only(ctx) -> bool:
+    """``tool_progress_grouping: latest``: one bubble showing the current action without its arguments."""
+    return getattr(ctx, "progress_grouping", None) == "latest"
+
+
 def _append_progress_repeat_count(message: str, occurrences: int) -> str:
     """Put a repeat counter after a closing code fence on its own line: ```` ``` (×N) ```` is not a
     valid closing fence, so Telegram/Markdown renderers would leave the block open."""
@@ -377,6 +382,10 @@ class GatewayTurnProgressMixin:
         ctx = self._ctx
         from agent.display import get_tool_emoji
         emoji = get_tool_emoji(tool_name, default="⚙️")
+        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
+            from agent.display import get_tool_verb
+            verb = get_tool_verb(tool_name)
+            return f"{emoji} {verb}…" if verb else t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name)
         try:
             adapter = self._runner._delivery_adapter_for(ctx.source)
         except Exception:
@@ -418,6 +427,13 @@ class GatewayTurnProgressMixin:
         ctx = self._ctx
         sc = self._stream_consumer()
         native = sc is not None and getattr(sc, "accepts_tool_progress", False)
+        if _latest_only(ctx):
+            # Repeats too: text in between may have cleared the line, which this thread cannot see.
+            if native:
+                sc.on_tool_progress(msg, replace=True)
+            else:
+                ctx.progress_queue.put(msg)
+            return
         if msg == ctx.last_progress_msg[0]:
             ctx.repeat_count[0] += 1
             if native:
@@ -449,6 +465,7 @@ class GatewayTurnProgressMixin:
         # dynamically so the state is visible where it lives.
         publication_suppressed: bool = False
         anonymous_seq: int = 0
+        latest_only: bool = False  # the text fallback shows only the current action
 
         @staticmethod
         def _compact(value: Any, limit: int = 120) -> str:
@@ -462,8 +479,11 @@ class GatewayTurnProgressMixin:
             labels = {"in_progress": t("gateway.progress.task_status_running"),
                       "complete": t("gateway.progress.task_status_complete"),
                       "error": t("gateway.progress.task_status_error")}
+            tasks = self.visible_tasks()
+            if self.latest_only:  # the newest action, without its preview
+                tasks = [{**task, "title": task["title"].partition(" - ")[0]} for task in tasks[-1:]]
             lines = [t("gateway.progress.task_line", title=task["title"], status=labels.get(task["status"], task["status"]))
-                     for task in self.visible_tasks()]
+                     for task in tasks]
             return t("gateway.progress.task_card_title") + "\n" + "\n".join(lines)
 
         def _upsert(self, call_id: str, title: str) -> dict[str, str]:
@@ -617,7 +637,7 @@ class GatewayTurnProgressMixin:
         See #29483.
         """
         ctx = self._ctx
-        st = self._TaskCardState(adapter)
+        st = self._TaskCardState(adapter, latest_only=_latest_only(ctx))
         try:
             while ctx._run_still_current():
                 try:
@@ -872,6 +892,8 @@ class GatewayTurnProgressMixin:
                 return base_msg
             st.progress_lines[-1] = _append_progress_repeat_count(base_msg, count + 1)
             return st.progress_lines[-1]
+        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
+            st.progress_lines.clear()
         st.progress_lines.append(raw)
         return raw
 
@@ -884,6 +906,8 @@ class GatewayTurnProgressMixin:
     async def _flush_unsent_lines(self, st) -> None:
         """Turn end without edits (one message per tool): the held line and everything still queued go out
         in order as one message, since a message each would burst into the rate limit just before the answer."""
+        if _latest_only(self._ctx):  # ty: ignore[missing-attribute]
+            return  # edits failed: no message per tool instead
         ctx = self._ctx  # ty: ignore[missing-attribute]
         lines = [] if st.held_line is None else [st.held_line]
         with suppress(queue.Empty):
@@ -945,6 +969,7 @@ class GatewayTurnProgressMixin:
         Transient network errors (ConnectError, timeouts) must not disable editing; only permanent
         failures (not found, permissions) set can_edit=False. Flood control backs off but keeps editing.
         """
+        ctx = self._ctx  # ty: ignore[missing-attribute]
         if _in_flood_window(st):
             st.flood_pending = True
             return False
@@ -952,6 +977,9 @@ class GatewayTurnProgressMixin:
             st.flood_pending = True  # this tick's lines follow the owed tail of an earlier split
             return False
         if st.can_edit and st.progress_msg_id is not None:
+            if _latest_only(ctx) and st.shown == (st.progress_msg_id, "\n".join(st.progress_lines)):
+                st.flood_pending = False
+                return True  # the same action again
             result = await self._edit_progress_message(st, st.progress_msg_id, "\n".join(st.progress_lines))
             if result.success:
                 st.flood_pending = False
@@ -970,9 +998,13 @@ class GatewayTurnProgressMixin:
                 logger.info("[%s] Progress edit flood control, backing off", st.adapter.name)
                 return False
             st.can_edit = False
+            if _latest_only(ctx):
+                return True
             result = await self._send_progress_text(st, msg)
             if not self._settle_partial_progress(st, result, []):
                 _settle_progress_send(st, result)
+            return True
+        if not st.can_edit and _latest_only(ctx):
             return True
         # First tool: send all accumulated text as a new message; editing unsupported: just this line.
         result = await self._send_progress_text(st, "\n".join(st.progress_lines) if st.can_edit else msg)

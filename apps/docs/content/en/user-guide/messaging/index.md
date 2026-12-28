@@ -652,10 +652,14 @@ display:
   tool_progress_command: false  # set to true to enable /verbose in messaging
   # How progress is grouped on platforms that support message editing:
   #   accumulate (default) — edit one bubble in place as tools run
+  #   latest               — edit one bubble that shows only the current action, without its arguments
   #   separate             — send one message per tool (pre-v0.9 style; noisier)
   # Only applies where tool_progress is already enabled.
-  tool_progress_grouping: accumulate   # accumulate | separate
+  tool_progress_grouping: accumulate   # accumulate | latest | separate
 ```
+
+With `latest`, a platform that refuses an edit gets no further tool messages in that turn. Add
+[`cleanup_progress: true`](#progress-bubble-cleanup-opt-in) to delete the message once the answer has arrived.
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram

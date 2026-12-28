@@ -7,6 +7,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from persistence import ProfileScope, RewindRefused, RowVisibility
 from persistence.conversation.messages import (
+    CheckpointRestoreResult,
     CONTENT_REFUSED_DISPLAY_KIND,
     CONTENT_REFUSED_METADATA_KEY,
     DB_PERSISTED_MARKER_KEY,
@@ -20,7 +21,7 @@ from persistence.core.identity import MessageId, SessionId
 
 from . import _turn_policy as policy
 from .messages_base import MessageBase
-from .transcript_store import _StoredRow, insert_rows
+from .transcript_store import _StoredRow, clone_rows, conversation_dicts, display_slots, insert_rows
 
 
 def _scaffold_message(scaffold: Mapping[str, Any]) -> NewMessage:
@@ -130,6 +131,42 @@ class MessageTurnsMixin(MessageBase):
         transcript.rewind_count += 1
         transcript.recount()
         return len(rewound), scaffold, target
+
+    def restore_compacted_prefix(self, session_id: SessionId, target_row_id: MessageId, *,
+                                 user_ordinal: Optional[int] = None, confirm_empty: bool = False,
+                                 confirm_deep: bool = False, enforce_deep: bool = True) -> Optional[CheckpointRestoreResult]:
+        from session_rules.checkpoint_restore import plan_checkpoint_restore
+
+        scope = self._backend.scope
+        with self._write_transaction(scope):
+            transcript = self._transcript(scope, session_id)
+            target = transcript.find(int(target_row_id)) if transcript else None
+            if target is None or target.visibility is not RowVisibility.COMPACTION_ARCHIVED:
+                return None
+            displayed = [row.as_transcript_row(str(session_id)).as_wire_row()
+                         for _, (_, row) in display_slots([(str(session_id), row) for row in transcript.rows])]
+            plan = plan_checkpoint_restore(displayed, int(target_row_id), user_ordinal=user_ordinal,
+                                           confirm_empty=confirm_empty, confirm_deep=confirm_deep, enforce_deep=enforce_deep)
+            if plan is None:
+                return None
+            self._write_guards(scope, session_id, reject_live=("compaction", "turn"))
+            for row in transcript.rows:
+                row.visibility = RowVisibility.REWOUND
+            rebind = dict.fromkeys(plan.row_ids)
+            for old_id, display_only in plan.survivors:
+                row = clone_rows(self._ns(scope), transcript, [transcript.find(old_id)])[0]
+                if display_only:
+                    row.visibility = RowVisibility.COMPACTION_ARCHIVED
+                rebind[old_id] = row.id
+            if plan.scaffold is not None:
+                insert_rows(self._ns(scope), transcript, [NewMessage.from_live(plan.scaffold)])
+            transcript.rewind_count += 1
+            transcript.recount()
+            self._bump_transcript_revision(scope, session_id)
+            prefix = conversation_dicts([row for row in transcript.active() if row.message.role != "session_meta"],
+                                        include_lineage=False, repair_alternation=True,
+                                        include_row_ids=True, include_summary_markers=True)
+            return CheckpointRestoreResult(tuple(prefix), rebind, plan.archived_messages, plan.archived_user_turns)
 
     def retain_refused_turn_for_display(self, session_id: SessionId, *, notice: str, boundary_row_id: Optional[MessageId] = None) -> bool:
         scope = self._backend.scope

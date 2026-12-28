@@ -434,18 +434,29 @@ export function previewTabsFor(owner: PreviewOwner = $focusedStoredSessionId.get
   return bucketTabsFor($previewTabs.get(), ownerIdentity(owner), viewKey, viewKey)
 }
 
-/** The open tab `tabId` in ANY profile's rail: the view's own list first, then
- *  every other bucket. A hidden session's live page may belong to a profile
- *  that is not in view (switching bots swaps the rail onto the next profile),
- *  and it is still an open tab whose body must survive. */
+/** A Browser tab of a profile that is out of view, with the bucket it lives in.
+ *  Browser tabs only: their ids are minted unique, while a draft file's id is
+ *  its path, so the same file open under two profiles would match the wrong
+ *  one and show it with the other profile's sign-ins. */
+function backgroundBrowserTab(tabId: string) {
+  for (const [profile, tabs] of tabsByProfile) {
+    const index = profile === viewKey ? -1 : tabs.findIndex(tab => tab.id === tabId && tab.target.kind === 'url')
+
+    if (index !== -1) {
+      return { index, profile, tabs }
+    }
+  }
+
+  return null
+}
+
+/** The open tab `tabId`: the view's own list first, then a Browser of any other
+ *  profile. Switching to another agent's chat swaps the rail onto that profile,
+ *  and the page left behind is still an open tab whose body must survive. */
 export function previewTabInAnyProfile(tabId: string): PreviewTab | undefined {
-  return (
-    $previewTabs.get().find(tab => tab.id === tabId) ??
-    [...tabsByProfile]
-      .filter(([key]) => key !== viewKey)
-      .flatMap(([, tabs]) => tabs)
-      .find(tab => tab.id === tabId)
-  )
+  const background = backgroundBrowserTab(tabId)
+
+  return $previewTabs.get().find(tab => tab.id === tabId) ?? background?.tabs[background.index]
 }
 
 /** Ids of the tabs `owner` may see in ANY profile's rail, for scoping a
@@ -615,9 +626,12 @@ export function rekeyPreviewTabsSession(previousId: string, nextId: string): voi
  *  owner is that view (`viewKey`): resolve from the viewed bucket, not a scan of
  *  every profile's. (A popped-out renderer force-re-homes `viewKey` onto the
  *  bucket the persisted tab lives in via `adoptPersistedBrowserTab` before this
- *  is read, so `viewKey` is the authoritative owner there too.) */
+ *  is read, so `viewKey` is the authoritative owner there too.)
+ *
+ *  The one tab rendered for another view is a Browser kept alive off screen
+ *  (`backgroundBrowserTab`); its unique id names its own profile. */
 export function previewTabOwnerProfile(tabId: string | null | undefined): string {
-  return viewKey
+  return (tabId && backgroundBrowserTab(tabId)?.profile) || viewKey
 }
 
 $rightRailActiveTabId.listen(tabId => {
@@ -755,30 +769,15 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
     return
   }
 
-  let owner = viewKey
-  let tabs = $previewTabs.get()
-  let index = tabs.findIndex(tab => tab.id === tabId)
-
   // The outgoing pane can unmount after the rail has switched profiles.
-  if (index === -1) {
-    for (const [key, bucket] of tabsByProfile) {
-      if (key === viewKey) {
-        continue
-      }
+  const inView = $previewTabs.get().findIndex(item => item.id === tabId)
+  const found = inView === -1 ? backgroundBrowserTab(tabId) : { index: inView, profile: viewKey, tabs: $previewTabs.get() }
 
-      index = bucket.findIndex(tab => tab.id === tabId)
-      if (index !== -1) {
-        owner = key
-        tabs = bucket
-        break
-      }
-    }
-  }
-
-  if (index === -1) {
+  if (!found) {
     return
   }
 
+  const { index, profile, tabs } = found
   const tab = tabs[index]
   const nextTitle = title?.trim()
 
@@ -792,10 +791,10 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
     target: { ...tab.target, ...(nextTitle ? { label: nextTitle } : {}), url: nextUrl }
   }
 
-  if (owner === viewKey) {
+  if (profile === viewKey) {
     $previewTabs.set(next)
   } else {
-    tabsByProfile.set(owner, next)
+    tabsByProfile.set(profile, next)
     persistTabs()
   }
 }

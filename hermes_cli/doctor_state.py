@@ -609,7 +609,7 @@ def _memory_provider_generic(name: str) -> None:
     from plugins.memory import load_memory_provider
     _provider = load_memory_provider(name)
     if _provider and _provider.is_available():
-        check_ok(f"{name} provider active")
+        check_ok(f"{name} provider ready for activation", "(backend reachability and authentication not verified)")
     elif _provider:
         check_warn(f"{name} configured but not available", "run: hermes memory status")
     else:

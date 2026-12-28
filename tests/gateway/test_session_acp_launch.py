@@ -94,6 +94,13 @@ async def test_a_bound_turn_queued_over_a_restart_fails_and_its_retry_gets_the_s
     retried = await _submit(cold, actor, ref, 'queued', _launch('key-a'))
     assert (retried.admission_id, retried.status, retried.outcome) == (queued.admission_id, 'terminal', 'failed')
     assert executed == []
+    # The person reads why and what to do, now and when the chat is opened again.
+    from gateway.session_results import admission_result
+    stored = admission_result(cold.persistence, queued.admission_id)['result']
+    assert 'Send the message again' in stored['final_response']
+    assert (stored['failure_reason'], stored['error_surface']['code'], stored['error_surface']['retryable']) == (
+        'launch_handoff_lost', 'launch_handoff_lost', True)
+    assert 'Send the message again' in repr(cold.persistence.messages.read_transcript(ref.session_id))
     await _submit(cold, actor, ref, 'next', _launch('key-a'))
     assert executed == [('next', 'key-a')]
 

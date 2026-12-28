@@ -56,8 +56,9 @@ get none. A background delegate or plugin session fork that such a turn starts k
 them until it ends, also after the turn; the turn that delivers its result has none.
 The durable
 turn records only a binding identifier. A queued turn whose credentials were
-lost in a gateway restart fails rather than using another identity, and a session
-refuses turns that arrive with different values: start a new session for those.
+lost in a gateway restart fails rather than using another identity and asks the user
+to send the message again. A session refuses turns that arrive with different values:
+start a new session for those.
 A gateway from before this handoff runs the turn without the credentials until it
 is restarted. The session's ACP toolset and approval behavior stay the same.
 

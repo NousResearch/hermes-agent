@@ -77,6 +77,12 @@ LOST_CHAT_TURN_NOTICE = (
     "again. It may have partly run: check what it did before you send it again. The conversation is "
     "not paused, so your next message runs normally."
 )
+# An ACP editor's turn that was still queued when the gateway restarted. Its launch credentials were held in
+# memory only (``gateway/session_acp_launch.py``), so it never ran; the same message sent again does.
+LAUNCH_HANDOFF_LOST_NOTICE = (
+    "Hermes restarted before it could run this message, and the credentials your editor handed over did not "
+    "survive the restart. Nothing was run. Send the message again."
+)
 # The wording stored before the notice stopped blaming a restart; matched on read, never written.
 _STORED_LOST_CHAT_TURN_NOTICE = (
     "Hermes restarted before it finished your last message, so that request was stopped and will "

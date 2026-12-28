@@ -53,16 +53,36 @@ def keep_admitted_binding(payload: dict, admitted) -> None:
             payload[ACP_LAUNCH_BINDING] = stored
 
 
+def _held(authority, ref, payload):
+    """``(binding ID the turn needs or None, its credentials or None when this gateway does not hold them)``."""
+    if (expected := payload.get(ACP_LAUNCH_BINDING)) is None:
+        return None, None
+    binding = authority.sessions[ref.session_id].acp_launch_binding
+    return expected, binding[1] if binding is not None and binding[0] == expected else None
+
+
+def refuse_lost_turn(authority, ref, row) -> str | None:
+    """The answer to a turn whose credentials went with the gateway that admitted it, stored as its failed
+    result; None for a turn that can run. Sending it again works: the editor's connection carries them."""
+    expected, launch = _held(authority, ref, row["payload"])
+    if expected is None or launch is not None:
+        return None
+    from agent.error_surface import build_error_surface_from_result
+    from agent.turn_failure_copy import LAUNCH_HANDOFF_LOST_NOTICE, stamp_failure
+    result = stamp_failure({"final_response": LAUNCH_HANDOFF_LOST_NOTICE, "messages": [], "api_calls": 0, "tools": [],
+                            "failed": True, "completed": False, "error": LAUNCH_HANDOFF_LOST_NOTICE},
+                           "launch_handoff_lost", True)
+    result["error_surface"] = build_error_surface_from_result(result)
+    authority.pending_results[row["admission_id"]] = {"result": result, "usage": {}}
+    return LAUNCH_HANDOFF_LOST_NOTICE
+
+
 @contextmanager
 def turn_scope(authority, ref, payload):
-    bound = None
-    if (expected := payload.get(ACP_LAUNCH_BINDING)) is not None:
-        live = authority.sessions[ref.session_id]
-        binding = live.acp_launch_binding
-        if binding is None or binding[0] != expected:
-            raise AuthorityRefusal("launch_credentials_unavailable")
-        bound = _TerminalTurn(live.route, binding[1])
-    with _scope(bound):
+    expected, launch = _held(authority, ref, payload)
+    if expected is not None and launch is None:
+        raise AuthorityRefusal("launch_credentials_unavailable")
+    with _scope(_TerminalTurn(authority.sessions[ref.session_id].route, launch) if launch is not None else None):
         yield
 
 

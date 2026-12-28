@@ -117,6 +117,9 @@ def _midturn_request_pressure_tokens(
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
+        from agent.compaction.turn.provider import replay_cost
+        if (projected := replay_cost(agent, api_messages, effective_system or "")) is not None:
+            return projected
     except replay.ReplayBlocked:
         logger.debug("Checkpoint replay: reason=midturn_projection_blocked")
     except Exception:

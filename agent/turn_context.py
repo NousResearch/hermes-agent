@@ -81,6 +81,9 @@ def _preflight_request_tokens(
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
+        from agent.compaction.turn.provider import replay_cost
+        if (projected := replay_cost(agent, messages, system_prompt or "")) is not None:
+            return projected
     except ReplayBlocked:
         logger.debug("Checkpoint replay: reason=preflight_projection_blocked")
     except Exception:

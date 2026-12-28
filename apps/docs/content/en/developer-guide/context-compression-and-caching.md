@@ -595,6 +595,12 @@ active tools, or a request to `/responses/compact`.
 The adapter prices the prefix and the unchanged suffix separately, checks the
 checkpoint issuer and model, then prices the rebuilt request again before
 sending. The checkpoint is metadata, not a replacement for transcript text.
+The automatic path admits a larger transcript only for the exact candidate
+verified in the current attempt, with a smaller wire estimate. It rechecks
+that improvement on the final request. An adapter must use a persisted,
+route-private sidecar to support replay after a restart; arbitrary in-memory
+message fields do not survive SQLite storage.
+
 An unusable checkpoint, timeout or repeated overflow falls back to local
 compression of plaintext without another prefix call. Cancellation or a stale
 attempt aborts recovery. A fitting ordinary turn needs no extra provider call.

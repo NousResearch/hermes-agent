@@ -37,6 +37,7 @@ from agent.compaction.modes.native import _compress_context_via_codex_app_server
 from agent.compaction.modes.native import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
+from agent.compaction.turn.prefix import PrefixProof, request_local_retry
 from agent.compaction.persistence.locks import (
     CompressionClock, CompressionCommitFence, _CompressionActivityHeartbeat, _CompressionLease,
     _CompressionLockLeaseRefresher, _prior_timeout_failures, _release_compression_lock, _resolve_lock_api,
@@ -796,6 +797,15 @@ def _salvage_or_refuse_grown_transcript(
         # Strip internal tags before sizing or sending; track IDs because salvage can drop rows.
         tail_tagged_ids = {id(m) for m in compressed if isinstance(m, dict) and m.pop("_compaction_tail", None)}
         original_messages = messages_before_compression if messages_before_compression is not None else messages
+        # Only the exact, verified selection of this working generation can
+        # trade a larger durable transcript for a smaller request.
+        proof = getattr(attempt, "prefix_proof", None)
+        if isinstance(proof, PrefixProof):
+            if proof.matches(attempt.generation, compressed) and _working_attempt_is_current(
+                    agent.context_compressor, attempt.generation):
+                return compressed, tail_tagged_ids
+            request_local_retry(attempt.generation)
+            return None, set()
         # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
         if has_new_native_compaction_checkpoint(original_messages, compressed):
             return compressed, tail_tagged_ids
@@ -1225,7 +1235,7 @@ def _run_summary_phase(
 
         def dispatch(rows, **kwargs):
             if not force and not focus_topic and not checkpoint_required:
-                candidate = try_prefix(agent, rows, system_message, attempt.seed, approx_tokens)
+                candidate = try_prefix(agent, rows, system_message, attempt, approx_tokens)
                 if candidate is not None:
                     return candidate
                 rows = local_source(agent, rows)
@@ -1295,7 +1305,23 @@ class _Attempt:
     seed: dict[str, Any]
     durable_cooldown_authoritative: Optional[bool] = None
     durable_cooldown_state: Optional[dict[str, Any]] = None
+    prefix_proof: Optional[PrefixProof] = None
     selected_in_place: bool = False  # this attempt's selected candidate is the engine's own in-place list
+
+    def settle_prefix(self, agent: Any, commit: _CommitOutcome) -> bool:
+        """Publish credit only after persistence, or ask the caller for one local pass."""
+        if self.prefix_proof is None:
+            return True
+        if not commit.rolled_back:
+            self.prefix_proof.publish(agent)
+            return True
+        # No boundary was crossed. Neither notify consumers nor discard
+        # usage for the original rows that the local fallback will see.
+        agent._last_compression_outcome = CompressionOutcome("commit_failed")
+        agent.context_compressor._last_compression_made_progress = False
+        _emit_aborted_attempt_telemetry(agent, self.started_at, "session_split_failed", self.seed)
+        request_local_retry(self.generation)
+        return False
 
     def restore_compressor(self, compressor: Any) -> None:
         """Roll the compressor back to this attempt's snapshot (durable cooldown included)."""
@@ -1623,6 +1649,8 @@ def compress_context(
             carried_messages=reinserted_reply,
         )
         new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
+        if not attempt.settle_prefix(agent, commit):
+            return messages, new_system_prompt
         compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(

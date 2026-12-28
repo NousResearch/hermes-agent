@@ -646,6 +646,7 @@ def _run_preflight_passes(
     from agent import turn_context as _tc
 
     from agent.compaction.turn.grace import proposal
+    from agent.compaction.turn.prefix import compress_automatic
     if proposal(agent, _preflight_tokens, out.messages):
         return
     if defer_for_running_prepared(agent, out.messages, _preflight_tokens):
@@ -689,8 +690,8 @@ def _run_preflight_passes(
         _preflight_input = out.messages
         _orig_len = len(_preflight_input)
         _orig_tokens = _preflight_tokens
-        out.messages, out.active_system_prompt = agent._compress_context(
-            _preflight_input, system_message, approx_tokens=_preflight_tokens,
+        out.messages, out.active_system_prompt = compress_automatic(
+            agent, _preflight_input, system_message, approx_tokens=_preflight_tokens,
             task_id=effective_task_id, trigger="turn_start_threshold",
         )
         if is_interrupt_requested(agent):
@@ -1042,7 +1043,7 @@ def run_preflight_compression(
         if _pre_api_status:
             agent._emit_status(_pre_api_status)
         v._last_preflight_pressure = request_pressure_tokens
-        from agent.compaction.turn.prefix import checkpoint_credit
+        from agent.compaction.turn.prefix import checkpoint_credit, compress_automatic
 
         previous_prefix = getattr(agent, "_prefix_result_token", None)
         _pre_api_input = v.messages
@@ -1052,8 +1053,8 @@ def run_preflight_compression(
         )
         _detached_steers = detach_undispatched_steer_rows(agent, v.messages)
         try:
-            v.messages, v.active_system_prompt = agent._compress_context(
-                v.messages, system_message, approx_tokens=request_pressure_tokens,
+            v.messages, v.active_system_prompt = compress_automatic(
+                agent, v.messages, system_message, approx_tokens=request_pressure_tokens,
                 task_id=effective_task_id, trigger="pre_api",
                 **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
             )
@@ -1273,7 +1274,7 @@ def compress_after_tool_results(
         # future blocked turn can warn again.
         _clear_overflow_warn(agent)
         agent._safe_print("  ⟳ compacting context…")
-        from agent.compaction.turn.prefix import checkpoint_credit
+        from agent.compaction.turn.prefix import checkpoint_credit, compress_automatic
 
         previous_prefix = getattr(agent, "_prefix_result_token", None)
         _post_tool_input = messages
@@ -1286,8 +1287,8 @@ def compress_after_tool_results(
         _detached_steers = detach_undispatched_steer_rows(agent, messages)
         _post_tool_committed = False
         try:
-            messages, active_system_prompt = agent._compress_context(
-                messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
+            messages, active_system_prompt = compress_automatic(
+                agent, messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
             )
             if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
                 compression_attempts -= 1

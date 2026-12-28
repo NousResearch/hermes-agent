@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Callable
 import copy
 import logging
 from threading import Event
 
-from agent.compaction.turn.grace import automatic, fits
+from agent.compaction.turn.grace import automatic, fits, wire_tokens
 from agent.compaction.turn.provider import capabilities
 from agent.message_metadata import current_turn_token
 from agent.route_verdicts import route_visit
@@ -18,6 +20,38 @@ logger = logging.getLogger(__name__)
 # A worker inherits the context, not subsequent ContextVar writes. Share a
 # cancellation receipt only with this rejection's owner, outside rollback.
 _explicit_overflow: ContextVar[Event | None] = ContextVar("explicit_prefix_overflow", default=None)
+
+
+@dataclass
+class _Rollback:
+    generation: int | None = None
+
+
+_rollback: ContextVar[_Rollback | None] = ContextVar("prefix_rollback", default=None)
+
+
+def request_local_retry(generation):
+    if (receipt := _rollback.get()) is not None:
+        receipt.generation = generation
+
+
+def compress_automatic(agent, messages, system, **kwargs):
+    """Only a refused prefix commit needs a second, independently fenced local pass."""
+    from agent.compaction.attempt import _working_attempt_is_current
+
+    receipt = _Rollback()
+    handle = _rollback.set(receipt)
+    try:
+        result = agent._compress_context(messages, system, **kwargs)
+    finally:
+        _rollback.reset(handle)
+    if (receipt.generation is None or result[0] is not messages or agent._interrupt_requested
+            or prefix_aborted() or not _working_attempt_is_current(agent.context_compressor, receipt.generation)):
+        return result
+    # This turn already spent its prefix opportunity. The first lease and
+    # commit fence are released, and rollback restored the plaintext input.
+    kwargs["bypass_cooldown"] = True
+    return agent._compress_context(messages, system, **kwargs)
 
 
 def prefix_aborted() -> bool:
@@ -85,7 +119,6 @@ def _eligible(agent, seed, pressure):
 
 
 def _fit(agent, adapter, wire, *, replay=False):
-    from agent.compaction.turn.grace import wire_tokens
     from agent.prompt_cache_lifecycle.miss import sent_body
     from agent.turn_api_request import _output_reserve
 
@@ -114,7 +147,31 @@ def _select(agent, adapter, rows, cuts):
     return best
 
 
-def _attempt(agent, rows, root, factory, system, check):
+@dataclass(frozen=True, repr=False)
+class PrefixProof:
+    """Evidence owned by one summary attempt, never by a session or a row."""
+
+    generation: int
+    token: str
+    candidate: list
+    snapshot: list
+    before: int
+    after: int
+    discard: Callable[[list], list]
+
+    def matches(self, generation, candidate):
+        return (generation == self.generation and current_turn_token() == self.token
+                and self.candidate is candidate and candidate == self.snapshot
+                and 0 < self.after < self.before)
+
+    def publish(self, agent):
+        # A failed persistence transaction must not grant retry credit.
+        agent._prefix_discard = self.discard
+        agent._prefix_before_cost = self.before
+        agent._prefix_result_token = self.token
+
+
+def _attempt(agent, rows, root, factory, system, check, generation):
     from agent.compaction.turn.replay import recovery_projection
     from agent.prompt_cache_lifecycle.miss import sent_body
 
@@ -123,6 +180,7 @@ def _attempt(agent, rows, root, factory, system, check):
     if not adapter or not cuts:
         return None
     projected = recovery_projection(agent, rows)
+    original_cost = wire_tokens(sent_body(adapter.build(projected, False)))
     selected = _select(agent, adapter, projected, cuts)
     if selected is None:
         return None
@@ -132,7 +190,7 @@ def _attempt(agent, rows, root, factory, system, check):
     check()
     replacement = adapter.compact(copy.deepcopy(rows[:cut]), wire)
     check()
-    if not replacement or len(replacement) != cut:
+    if not replacement or len(replacement) != cut or replacement == rows[:cut]:
         return None
     # A checkpoint is metadata, never a replacement for the durable text.
     protected = ("role", "content", "message_uid", "tool_calls", "tool_call_id", "display_kind", "api_content")
@@ -143,14 +201,19 @@ def _attempt(agent, rows, root, factory, system, check):
     replay = adapter.build(recovery_projection(agent, candidate), False)
     if not _fit(agent, adapter, replay, replay=True) or not adapter.verifies(replacement, sent_body(replay)):
         return None
-    return candidate, adapter.discard
+    replay_cost = wire_tokens(sent_body(replay))
+    if not 0 < replay_cost < original_cost:
+        return None  # fitting alone is not progress (not even without SQLite)
+    return PrefixProof(generation, current_turn_token(), candidate, copy.deepcopy(candidate),
+                       original_cost, replay_cost, adapter.discard)
 
 
-def try_prefix(agent, rows, system, seed, pressure):
+def try_prefix(agent, rows, system, attempt, pressure):
     from agent.auxiliary_client import AuxiliaryExplicitCancellation, _aux_interrupt_cancel_requested
     from agent.compaction.attempt import _raise_if_stale_attempt
     from agent.compaction.replay import carrier
 
+    seed = attempt.seed
     token = current_turn_token()
     if (not token or token != getattr(agent, "_current_turn_token", None)
             or token == getattr(agent, "_prefix_attempt_token", None) or not _eligible(agent, seed, pressure)):
@@ -187,7 +250,7 @@ def try_prefix(agent, rows, system, seed, pressure):
     agent._prefix_attempt_token = token
     check()
     try:
-        result = _attempt(agent, rows, root, compact, system, check)
+        result = _attempt(agent, rows, root, compact, system, check, attempt.generation)
     except AuxiliaryExplicitCancellation:
         raise
     except Exception as exc:  # health: allow BLE001 -- SDK errors can embed private request bodies; log type only
@@ -199,10 +262,9 @@ def try_prefix(agent, rows, system, seed, pressure):
         return None
     from agent.compaction.turn.provider import mark_checkpoint
 
-    mark_checkpoint(compressor)
-    candidate, agent._prefix_discard = result
-    agent._prefix_result_token = token
-    return candidate
+    mark_checkpoint(compressor, pending=True)
+    attempt.prefix_proof = result
+    return result.candidate
 
 
 def prefix_result(agent):
@@ -226,6 +288,7 @@ def check_rebuilt(agent, rows, kwargs, original):
     body = sent_body(kwargs)
     before = sent_body(original)
     if (not adapter or any(body.get(k) != before.get(k) for k in ("messages", "input"))
+            or wire_tokens(body) >= agent._prefix_before_cost
             or not _fit(agent, adapter, kwargs, replay=True) or not adapter.verifies(rows, body)):
         raise PlaintextPressure(agent.context_compressor.context_length)
 

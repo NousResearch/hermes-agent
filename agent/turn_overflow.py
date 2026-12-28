@@ -207,10 +207,12 @@ class _Recovery(OverflowVerdict):
         from agent.conversation_compression import conversation_history_after_compression
         from agent.conversation_loop import _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _compression_deferred_result
 
+        from agent.compaction.turn.prefix import compress_automatic, prefix_aborted
+
         agent = self.agent
         before = self.messages
-        self.messages, self.active_system_prompt = agent._compress_context(
-            before, self.system_message, approx_tokens=request_tokens,
+        self.messages, self.active_system_prompt = compress_automatic(
+            agent, before, self.system_message, approx_tokens=request_tokens,
             task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
             overflow_reason=self.overflow_reason,
         )
@@ -219,7 +221,6 @@ class _Recovery(OverflowVerdict):
                 agent, self.messages, self.conversation_history
             )
             return self.stopped(_retry)
-        from agent.compaction.turn.prefix import prefix_aborted
         if prefix_aborted():
             # Rollback restored the original rows. A stale route proves
             # nothing about fit and must not authorize a gateway replay.

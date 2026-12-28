@@ -25,14 +25,30 @@ class ProviderCompaction:
     prefix: Callable[[Any, str], PrefixAdapter | None] | None = None
 
 
-def mark_checkpoint(compressor):
+def replay_cost(agent, rows, system):
+    """Price a provider's verified projection on fresh and restored transcripts."""
+    from agent.compaction.turn.grace import wire_tokens
+    from agent.prompt_cache_lifecycle.miss import sent_body
+
+    factory = capabilities(agent).prefix
+    adapter = factory(agent, system) if factory else None
+    if adapter is None:
+        return None
+    body = sent_body(adapter.build(rows, False))
+    if adapter.verifies(rows, body):
+        return wire_tokens(body) or None
+    return None
+
+
+def mark_checkpoint(compressor, *, pending=False):
     compressor._last_compression_made_progress = True
     compressor._last_compress_aborted = False
     compressor._last_compress_refused_would_grow = False
     compressor._last_summary_fallback_used = False
     compressor._last_feasibility_skip = False
     compressor._last_summary_error = None
-    compressor.note_native_compaction_checkpoint()
+    if not pending:  # the automatic path arms its usage latch at commit
+        compressor.note_native_compaction_checkpoint()
 
 
 def capabilities(agent: Any) -> ProviderCompaction:

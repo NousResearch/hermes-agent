@@ -1186,7 +1186,9 @@ def _skill_view_with_bump(args, **kw):
         if isinstance(parsed, dict) and parsed.get("success"):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
-            if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
+            # A review opens a skill to judge or patch it. Counting that as use would keep unused skills
+            # fresh for the curator and make every edit look like the skill had been used again.
+            if not is_background_review() and (resolved := parsed.get("name") or name):  # canonical name
                 from tools.skill_usage import bump_use  # health: allow PLC0415 -- optional telemetry stays inside best-effort boundary
                 # Viewing is actively loading the skill to act on it — that counts as use
                 # (the curator's stale timer keys off last_used_at).

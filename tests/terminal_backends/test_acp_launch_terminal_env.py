@@ -6,7 +6,7 @@ import pytest
 
 from gateway.session_acp_launch import ACP_LAUNCH_BINDING, active_launch_env, turn_scope
 from gateway.session_context import clear_session_vars, set_session_vars
-from terminal_backends.local import LocalEnvironment
+from terminal_backends.local import _HERMES_PROVIDER_ENV_FORCE_PREFIX, LocalEnvironment
 from terminal_backends.process_registry import ProcessRegistry
 
 LAUNCH = {'client': 'buzz-acp', 'env': {'BUZZ_PRIVATE_KEY': 'fixture-launch', 'BUZZ_RELAY_URL': 'wss://a.example.invalid'}}
@@ -81,6 +81,19 @@ def test_the_daemons_own_identity_stays_out_of_a_session(session, monkeypatch):
         assert _buzz(ProcessRegistry._spawn_env({'BUZZ_CONFIGURED': 'fixture'})) == LAUNCH['env']
     monkeypatch.setattr('terminal_backends.local_env_policy.get_session_env', lambda name, default='': default)
     assert _buzz(ProcessRegistry._spawn_env({})) == {}  # a session whose platform is not known
+
+
+def test_a_name_the_user_asked_for_still_reaches_a_session(session, monkeypatch):
+    """A registered passthrough and a forced name, as before; a turn with its own values gets those only."""
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
+    forced = {_HERMES_PROVIDER_ENV_FORCE_PREFIX + 'BUZZ_FORCED': 'fixture-forced'}
+    register_env_passthrough(['BUZZ_OTHER'])
+    try:
+        assert _buzz(ProcessRegistry._spawn_env(forced)) == {'BUZZ_OTHER': 'fixture-daemon', 'BUZZ_FORCED': 'fixture-forced'}
+        with _bound(session):
+            assert _buzz(ProcessRegistry._spawn_env(forced)) == LAUNCH['env']
+    finally:
+        clear_env_passthrough()
 
 
 def test_the_buzz_adapters_own_cli_keeps_its_settings(session):

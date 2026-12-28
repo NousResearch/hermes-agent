@@ -119,23 +119,56 @@ def test_a_gateway_from_before_the_handoff_still_gives_the_editor_a_ticket(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_the_daemon_an_editor_starts_is_told_to_leave_the_launch_values_out(tmp_path, monkeypatch):
+@pytest.mark.parametrize('client,extra,excluded', [
+    ('buzz-acp', {}, ('BUZZ_',)),
+    ('buzz-acp', {f'BUZZ_ACP_{n}': 'x' * 4_000 for n in range(5)}, ('BUZZ_',)),  # too large to hand over
+    ('example-editor', {}, None)])
+async def test_the_daemon_an_editor_starts_leaves_the_harness_values_out(tmp_path, monkeypatch, client, extra, excluded):
+    from acp_adapter.gateway_server import GatewayACPAgent
     from hermes_cli import gateway_client, gateway_runtime_start
     from hermes_cli.gateway_runtime_service import RuntimeStartError
     started = []
 
     def spawn(home, **options):
-        started.append(options)
+        started.append(options.get('exclude_inherited_prefixes'))
         raise RuntimeStartError('spawn_failed')
 
     monkeypatch.delenv('HERMES_TUI_GATEWAY_URL', raising=False)
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    for name, value in {**_launch('key-a')['env'], **extra}.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setattr('hermes_cli.gateway_runtime_service.discover_existing_gateway_service', lambda *a, **k: None)
     monkeypatch.setattr(gateway_runtime_start, 'spawn_unmanaged_gateway', spawn)
+    agent = GatewayACPAgent()
+    await agent.initialize(client_info=SimpleNamespace(name=client))
     with pytest.raises(gateway_client.GatewayUnavailableError):
-        async with gateway_client.connect_gateway(acp_launch_env=_launch('key-a')):
-            pass
-    assert [options.get('exclude_inherited_prefixes') for options in started] == [('BUZZ_',)]
+        await agent._client()
+    assert started == [excluded]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['another-owner', 'managed-worker'])
+async def test_a_session_that_cannot_hold_the_credentials_runs_without_them(owner, tmp_path, monkeypatch, case):
+    from dataclasses import replace
+    from gateway.session_acp_launch import bind_admission
+    start, actor, _executed = owner
+    authority = await start('first')
+    ref = _session(authority, actor, tmp_path)
+    if case == 'another-owner':
+        actor = replace(actor, subject='uid:2000')
+    else:
+        monkeypatch.setattr('gateway.session_managed_worker.policy_if_managed', lambda policy: policy)
+    assert bind_admission(authority, ref, actor, _launch('key-a')) == {}
+    assert authority.sessions[ref.session_id].acp_launch_binding is None
+
+
+def test_a_socket_without_credentials_opens_beside_session_controls_from_before_an_update(monkeypatch):
+    from tui_gateway import ws
+    monkeypatch.setattr('gateway.session_controls.AuthorityConnection',
+                        lambda authority, transport, identity, *, operator=False: 'older connection')
+    monkeypatch.setattr('tui_gateway.methods_provider_auth.register_session_authority', lambda authority: None)
+    socket = SimpleNamespace(scope={'hermes.session_authority': object()})
+    assert ws._authority_connection(socket, object(), {}, False) == 'older connection'
 
 
 def _connection(authority, launch, **identity):
@@ -168,14 +201,19 @@ async def test_the_answer_to_a_restored_question_runs_with_the_editors_credentia
     assert (ACP_LAUNCH_BINDING in admitted.payload) is bound
 
 
-@pytest.mark.parametrize('extra,kept', [({}, True), ({'BUZZ_ACP_SYSTEM_PROMPT': 'x' * 17_000}, True),
-                                        ({f'BUZZ_ACP_{n}': 'x' * 4_000 for n in range(5)}, False)])
+@pytest.mark.parametrize('extra,kept', [
+    ({}, True),
+    ({'BUZZ_ACP_NAME': '\u5b57' * 3_000}, True),  # 9 KB as text, 18 KB as escapes
+    ({'BUZZ_ACP_SYSTEM_PROMPT': 'x' * 17_000}, False),
+    ({'BUZZ_ACP_NAME': '\udc80' * 4_000}, False),  # bytes that are not UTF-8
+    ({f'BUZZ_ACP_{n}': 'x' * 4_000 for n in range(5)}, None)])  # nothing can be handed over
 def test_a_long_harness_setting_never_stops_the_editor_from_starting(monkeypatch, extra, kept):
     from acp_adapter.launch_env import collect_launch_env, validate_launch_env
-    for name, value in {**_launch('key-a')['env'], **extra}.items():
-        monkeypatch.setenv(name, value)
-    collected = collect_launch_env('buzz-acp')
-    assert (collected == _launch('key-a')) if kept else collected is None
+    credentials = _launch('key-a')['env']
+    environ = {**credentials, **extra}
+    monkeypatch.setattr('hermes_cli.env_loader.environ_before_dotenv_all', lambda: environ)
+    expected = {True: environ, False: credentials, None: None}[kept]
+    assert collect_launch_env('buzz-acp') == (expected and {'client': 'buzz-acp', 'env': expected})
     with pytest.raises(ValueError):  # the gateway checks what it is sent for itself
         validate_launch_env({**_launch('key-a'), 'env': {**_launch('key-a')['env'], 'BUZZ_BIG': 'x' * 17_000}})
     with pytest.raises(ValueError):

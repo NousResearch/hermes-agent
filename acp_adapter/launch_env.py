@@ -42,6 +42,20 @@ _POLICIES = {
 LAUNCH_ENV_PREFIXES = tuple(policy.prefix for policy in _POLICIES.values())
 
 
+def inherited_prefixes(client: str | None) -> tuple[str, ...]:
+    """What a gateway this client starts must not inherit, also when nothing is handed over to it."""
+    return (_POLICIES[client].prefix,) if client in _POLICIES else ()
+
+
+def _portable(value: str) -> bool:
+    """Short enough, and text: a byte that is not UTF-8 grows sixfold on the control socket."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return len(value) <= _MAX_VALUE_CHARS
+
+
 def collect_launch_env(client: str | None) -> LaunchEnvironment | None:
     """Read only a registered producer's inherited values, before profile dotenv overrides."""
     if (policy := _POLICIES.get(client)) is None:
@@ -52,11 +66,11 @@ def collect_launch_env(client: str | None) -> LaunchEnvironment | None:
     if not all(environ.get(name) for name in policy.required):
         return None
     launch = {"client": client, "env": {k: v for k, v in environ.items()
-                                        if policy.allows(k) and len(v) <= _MAX_VALUE_CHARS}}
+                                        if policy.allows(k) and _portable(v)}}
     try:
         return validate_launch_env(launch)
     except ValueError:
-        logger.warning("%s's launch environment is too large to hand over; its sessions run without it", client)
+        logger.warning("%s's launch environment cannot be handed over (too large or not text); its sessions run without it", client)
         return None
 
 
@@ -70,7 +84,7 @@ def validate_launch_env(value) -> LaunchEnvironment:
             or any(not isinstance(k, str) or not policy.allows(k)
                    or not isinstance(v, str) or "\0" in v for k, v in env.items())
             or not all(env.get(name) for name in policy.required)
-            or len(json.dumps(env, ensure_ascii=False).encode("utf-8", "replace")) > _MAX_ENV_BYTES):
+            or len(json.dumps(env, ensure_ascii=False).encode("utf-8")) > _MAX_ENV_BYTES):
         raise ValueError("invalid ACP launch environment")
     return {"client": client, "env": dict(env)}
 

@@ -1,15 +1,17 @@
 import { atom, type WritableAtom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { dispatchNativeNotification, notify, requestGatewayForAgent } = vi.hoisted(() => ({
+const { dispatchNativeNotification, notify, recordIaAction, requestGatewayForAgent } = vi.hoisted(() => ({
   dispatchNativeNotification: vi.fn(),
   notify: vi.fn(),
+  recordIaAction: vi.fn(),
   requestGatewayForAgent: vi.fn()
 }))
 
 vi.mock('@/app/routes', () => ({ INBOX_ROUTE: '/inbox' }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom<null | string>('local') }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent }))
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction }))
 vi.mock('@/store/profile', () => ({
   $activeGatewayProfile: atom('default'),
   $profiles: atom([]),
@@ -69,6 +71,34 @@ function serveList(items: InboxItem[]) {
   }))
 }
 
+/** Hold every `inbox.list` until the test answers that agent's oldest one; reads are acked at once. */
+function holdLists() {
+  const held: Array<{ profile: string; resolve: (response: unknown) => void }> = []
+  requestGatewayForAgent.mockImplementation((_, profile, method) =>
+    method === 'inbox.list' ? new Promise(resolve => held.push({ profile, resolve })) : Promise.resolve({})
+  )
+
+  return {
+    answer: (profile: string, ...items: InboxItem[]) => {
+      const index = held.findIndex(entry => entry.profile === profile)
+      expect(index, `a pending inbox.list for ${profile}`).not.toBe(-1)
+      const [entry] = held.splice(index, 1)
+      entry.resolve({ items, unread_count: items.filter(row => row.unread).length })
+    },
+    waiting: () => held.map(entry => entry.profile)
+  }
+}
+
+const alerts = () => notify.mock.calls.map(([alert]) => alert.title)
+
+const offline = (): never => {
+  throw new Error('socket hang up')
+}
+
+const unsupported = (): never => {
+  throw Object.assign(new Error('unknown method'), { code: -32601 })
+}
+
 beforeEach(() => {
   $profiles.set([])
   $fleetRoster.set(null)
@@ -79,6 +109,7 @@ beforeEach(() => {
   _resetInboxForTests()
   dispatchNativeNotification.mockReset()
   notify.mockReset()
+  recordIaAction.mockReset()
   requestGatewayForAgent.mockReset()
 })
 
@@ -212,25 +243,249 @@ describe('inbox store', () => {
     expect(notify).not.toHaveBeenCalled()
   })
 
-  it('announces no early result the user read while a slower owner was still answering', async () => {
+  it('shows and announces each agent as it answers, re-reading it while a slow sibling is still out', async () => {
+    setProfiles('default', 'slow')
+    const lists = holdLists()
+    const first = refreshInbox()
+    lists.answer('default')
+    // An empty first answer already opens the page and the sidebar entry.
+    await vi.waitFor(() => expect($inboxLoaded.get()).toBe(true))
+    expect($inboxAvailable.get()).toBe(true)
+    lists.answer('slow')
+    await first
+
+    const pending = refreshInbox()
+    lists.answer('default', item('one'))
+    await vi.waitFor(() => expect($inboxUnreadCount.get()).toBe(1))
+    expect(alerts()).toEqual(['Job one'])
+
+    // One follow-up for the agent still out, however often it is asked for; none held back for the other.
+    void refreshInbox()
+    void refreshInbox()
+    expect(lists.waiting()).toEqual(['slow', 'default'])
+    lists.answer('default', item('two'), item('one'))
+    await vi.waitFor(() => expect(alerts()).toEqual(['Job one', 'Job two']))
+    lists.answer('default', item('two'), item('one'))
+    lists.answer('slow', item('late'))
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['slow']))
+    lists.answer('slow', item('late'))
+    await pending
+
+    expect(lists.waiting()).toEqual([])
+    expect(alerts()).toEqual(['Job one', 'Job two', 'Job late'])
+    expect(dispatchNativeNotification).toHaveBeenCalledTimes(3)
+  })
+
+  it('counts one first proactive result when two agents finish in the same refresh', async () => {
     setProfiles('default', 'work')
     requestGatewayForAgent.mockResolvedValue({ items: [], unread_count: 0 })
     await refreshInbox()
+    requestGatewayForAgent.mockImplementation(async (_, profile) => ({ items: [item(profile)], unread_count: 1 }))
+    await refreshInbox()
+    expect(alerts()).toEqual(['Job default', 'Job work'])
+    expect(recordIaAction.mock.calls).toEqual([['ia.first_result.proactive', 'state']])
+  })
 
-    let release!: () => void
-    requestGatewayForAgent.mockImplementation((_, profile, method) =>
-      method === 'inbox.list' && profile === 'work'
-        ? new Promise(resolve => (release = () => resolve({ items: [], unread_count: 0 })))
-        : Promise.resolve({ items: [item('seen'), item('waiting')], unread_count: 2 })
-    )
+  it('reads the active agent first when slow agents could fill every slot, and hands on each freed slot', async () => {
+    $activeGatewayProfile.set('zed')
+    setProfiles('a', 'b', 'c', 'd', 'e', 'zed')
+    const lists = holdLists()
     const pending = refreshInbox()
-    await vi.waitFor(() => expect($inboxItems.get()).toHaveLength(2))
-    await markInboxItemRead($inboxItems.get().find(row => row.session_id === 'seen')!)
-    release()
-    await pending
+    expect(lists.waiting()).toEqual(['zed', 'a', 'b', 'c'])
+    lists.answer('zed', item('zed'))
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['a', 'b', 'c', 'd']))
+    expect($inboxUnreadCount.get()).toBe(1)
 
-    expect(notify.mock.calls.map(([alert]) => alert.title)).toEqual(['Job waiting'])
-    expect(dispatchNativeNotification.mock.calls.map(([alert]) => alert.title)).toEqual(['Job waiting'])
+    // A new request for a running agent waits its turn behind agents not read yet.
+    void refreshInbox(new Set(['a']))
+    lists.answer('a')
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['b', 'c', 'd', 'e']))
+    lists.answer('b')
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['c', 'd', 'e', 'a']))
+    for (const profile of ['c', 'd', 'e', 'a']) {
+      lists.answer(profile)
+    }
+    await pending
+    expect(lists.waiting()).toEqual([])
+  })
+
+  it("gives a freed slot to an agent not read yet before the active agent's follow-up", async () => {
+    setProfiles('a', 'b', 'c', 'default', 'work')
+    const lists = holdLists()
+    const pending = refreshInbox()
+    expect(lists.waiting()).toEqual(['default', 'a', 'b', 'c'])
+    void refreshInbox(new Set(['default']))
+    lists.answer('default')
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['a', 'b', 'c', 'work']))
+    lists.answer('work', item('fresh'))
+    await vi.waitFor(() => expect(lists.waiting()).toEqual(['a', 'b', 'c', 'default']))
+    expect($inboxUnreadCount.get()).toBe(1)
+    for (const profile of ['a', 'b', 'c', 'default']) {
+      lists.answer(profile)
+    }
+    await pending
+  })
+
+  it.each([
+    ['added', ['default', 'slow'], ['default', 'new', 'slow']],
+    ['removed', ['default', 'gone', 'slow'], ['default', 'slow']]
+  ])('raises an alert once when an agent is %s while another is still answering', async (_, before, after) => {
+    setProfiles(...before)
+    const lists = holdLists()
+    const answerAll = (...items: InboxItem[]) => {
+      for (const profile of lists.waiting()) {
+        lists.answer(profile, ...(profile === 'default' ? items : [item(`old-${profile}`)]))
+      }
+    }
+    const first = refreshInbox()
+    answerAll()
+    await first
+
+    const stale = refreshInbox()
+    lists.answer('default', item('done'))
+    await new Promise(resolve => setTimeout(resolve))
+    setProfiles(...after)
+    const next = refreshInbox()
+    // The old scope's leftovers and the new scope's reads all land now.
+    answerAll(item('done'))
+    answerAll(item('done'))
+    await Promise.all([stale, next])
+    const again = refreshInbox()
+    answerAll(item('done'))
+    await again
+
+    expect(alerts()).toEqual(['Job done'])
+    expect(dispatchNativeNotification).toHaveBeenCalledTimes(1)
+    expect($inboxUnreadCount.get()).toBe(after.length)
+
+    // An answer discarded by the change settles nothing: the new scope's read still alerts.
+    const discarded = refreshInbox()
+    setProfiles(...before)
+    const reread = refreshInbox()
+    answerAll(item('more'), item('done'))
+    answerAll(item('more'), item('done'))
+    await Promise.all([discarded, reread])
+    expect(alerts()).toEqual(['Job done', 'Job more'])
+  })
+
+  it('announces no run the user marked read while its own list was still answering', async () => {
+    serveList([item('seen', { running: true })])
+    await refreshInbox()
+    const lists = holdLists()
+    const pending = refreshInbox()
+    await markInboxItemRead($inboxItems.get()[0])
+    lists.answer('default', item('seen'), item('waiting'))
+    await pending
+    expect(alerts()).toEqual(['Job waiting'])
+  })
+
+  it('keeps the error up for a failed agent until that agent answers, whatever its siblings say', async () => {
+    setProfiles('default', 'work')
+    const answers: Record<string, () => unknown> = {
+      default: () => ({ items: [], unread_count: 0 }),
+      work: offline
+    }
+    requestGatewayForAgent.mockImplementation(async (_, profile) => answers[profile]())
+    await refreshInbox()
+    expect([$inboxAvailable.get(), $inboxLoaded.get(), $inboxLoadError.get()]).toEqual([true, true, true])
+
+    // Both down, then only `work` is re-read: `default` still owes an answer.
+    answers.default = offline
+    await refreshInbox()
+    answers.work = () => ({ items: [], unread_count: 0 })
+    await refreshInbox(new Set(['work']))
+    expect($inboxLoadError.get()).toBe(true)
+
+    // Rows win over the error; once they are gone the unanswered agent shows again.
+    answers.work = () => ({ items: [item('a')], unread_count: 1 })
+    await refreshInbox(new Set(['work']))
+    expect($inboxLoadError.get()).toBe(false)
+    answers.work = () => ({ items: [], unread_count: 0 })
+    await refreshInbox(new Set(['work']))
+    expect($inboxLoadError.get()).toBe(true)
+
+    answers.default = () => ({ items: [], unread_count: 0 })
+    await refreshInbox(new Set(['default']))
+    expect([$inboxLoaded.get(), $inboxLoadError.get()]).toEqual([true, false])
+  })
+
+  it('hides the Inbox only when every visible agent lacks inbox.list', async () => {
+    serveList([])
+    await refreshInbox()
+    $activeConnectionId.set('lab')
+    setProfiles('default', 'work')
+    const answers: Record<string, () => never> = { default: offline, work: unsupported }
+    requestGatewayForAgent.mockImplementation(async (_, profile) => answers[profile]())
+    await refreshInbox()
+    await refreshInbox(new Set(['work']))
+    expect([$inboxAvailable.get(), $inboxLoadError.get()]).toEqual([true, true])
+
+    // A later transient failure outdates an agent's own -32601 too.
+    answers.work = offline
+    await refreshInbox(new Set(['work']))
+    answers.default = unsupported
+    await refreshInbox(new Set(['default']))
+    expect([$inboxAvailable.get(), $inboxLoadError.get()]).toEqual([true, true])
+
+    answers.work = unsupported
+    await refreshInbox(new Set(['work']))
+    expect([$inboxAvailable.get(), $inboxLoadError.get()]).toEqual([false, false])
+  })
+
+  it('keeps Retry when the visible agents change while disconnected, dropping failures that left', async () => {
+    setProfiles('default', 'work')
+    requestGatewayForAgent.mockImplementation(async () => offline())
+    const stop = watchInbox()
+    try {
+      await vi.waitFor(() => expect($inboxLoadError.get()).toBe(true))
+      await refreshInbox()
+      $gatewayState.set('closed')
+      setProfiles('default', 'new', 'work')
+      expect([$inboxLoaded.get(), $inboxLoadError.get()]).toEqual([false, true])
+      setProfiles('new')
+      expect($inboxLoadError.get()).toBe(false)
+    } finally {
+      stop()
+    }
+  })
+
+  it('polls while several agents are visible even with change events, and stops at one', async () => {
+    vi.useFakeTimers()
+    resetLiveSync()
+    $changeEventsAvailable.set(true)
+    requestGatewayForAgent.mockResolvedValue({ items: [], unread_count: 0 })
+    const stop = watchInbox()
+    try {
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+      // The gateway may not watch `editor`, so its finished run can come with no change notice.
+      setProfiles('default', 'editor')
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockImplementation(async (_, profile) =>
+        profile === 'editor' ? { items: [item('quiet')], unread_count: 1 } : { items: [], unread_count: 0 }
+      )
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect($inboxUnreadCount.get()).toBe(1)
+      expect(alerts()).toEqual(['Job quiet'])
+
+      setProfiles('default')
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+
+      setProfiles('default', 'editor')
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+      stop()
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      resetLiveSync()
+      vi.useRealTimers()
+    }
   })
 
   it('notifies only for unread runs that finish after the first list (the baseline)', async () => {

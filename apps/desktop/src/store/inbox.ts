@@ -75,18 +75,20 @@ const TICK_COALESCE_MS = 1_500
 // unknown subagent ids), while keeping the first cron finish at TICK_COALESCE_MS.
 export const INBOX_TICK_MIN_GAP_MS = 5_000
 const INBOX_FOCUS_MIN_GAP_MS = 5_000
-// Older backends broadcast no change events: poll slowly instead.
+// Older backends broadcast no change events, and a gateway may not watch every
+// agent it serves: poll slowly instead (`syncPoll`).
 const BACKSTOP_POLL_MS = 60_000
 
 export const $inboxItems = atom<InboxRow[]>([])
 export const $inboxUnreadCount = atom(0)
-/** False until a backend answers `inbox.list`; false again on -32601 (older
- *  backend). Hides the sidebar entry rather than showing a dead page. */
+/** False until a backend answers `inbox.list`; false again once every visible
+ *  agent answers -32601 (older backend). Hides the sidebar entry rather than
+ *  showing a dead page. */
 export const $inboxAvailable = atom(false)
-/** True once the current scope's first list landed (the page's loading gate). */
+/** True once any visible agent's first list landed (the page's loading gate). */
 export const $inboxLoaded = atom(false)
-/** True when the current scope's first list failed (nothing to show yet), so
- *  the page offers Retry instead of loading forever. Cleared by a landed list. */
+/** True while there is nothing to show and a visible agent's last list failed, so
+ *  the page offers Retry instead of loading forever or claiming "No results yet". */
 export const $inboxLoadError = atom(false)
 
 interface OwnerPage {
@@ -156,24 +158,49 @@ let scope: InboxScope | undefined
 const pages = new Map<string, OwnerPage>()
 // Only one window per app raises new-result alerts; peers just mirror the list.
 let announces = true
-let inFlight: null | Promise<void> = null
-const requested = new Set<string>()
+// Visible agents whose last `inbox.list` failed: `failed` transiently, `unsupported`
+// for good (-32601). Only that agent's next answer, or leaving the scope, clears it.
+const failed = new Set<string>()
+const unsupported = new Set<string>()
 
-function publish(failed = false, missingMethod = false): void {
+/** One agent's list read. Requests made while it runs fold into one follow-up. */
+interface OwnerRead {
+  again: boolean
+  done: Promise<void>
+  followUp: boolean
+  settle: () => void
+  started: boolean
+}
+
+const reads = new Map<string, OwnerRead>()
+
+function publish(): void {
   const loaded = pages.size > 0
   const lists = [...pages.values()]
+  const empty = lists.every(page => !page.items.length)
 
   batch(() => {
     $inboxItems.set(lists.flatMap(page => page.items).sort((a, b) => b.delivered_at - a.delivered_at))
     $inboxUnreadCount.set(lists.reduce((sum, page) => sum + page.unreadCount, 0))
-    // An empty cache during a switch or a transient failure says nothing about support.
-    if (loaded || missingMethod) {
+    // An agent still loading or failing transiently says nothing about support.
+    if (loaded || scope?.profiles.every(profile => unsupported.has(profile))) {
       $inboxAvailable.set(loaded)
     }
 
     $inboxLoaded.set(loaded)
-    $inboxLoadError.set(!loaded && failed)
+    $inboxLoadError.set(empty && failed.size > 0)
   })
+}
+
+// A started read settles when its (now discarded) reply lands; the rest never start.
+function dropReads(): void {
+  for (const read of reads.values()) {
+    if (!read.started) {
+      read.settle()
+    }
+  }
+
+  reads.clear()
 }
 
 function enterScope(next: InboxScope): InboxScope {
@@ -181,16 +208,17 @@ function enterScope(next: InboxScope): InboxScope {
     return scope
   }
 
-  // Keep the baseline and optimistic writes of owners that remain visible.
-  for (const profile of pages.keys()) {
-    if (scope?.connectionId !== next.connectionId || !next.profiles.includes(profile)) {
-      pages.delete(profile)
+  // Keep the baseline, optimistic writes and last failure of owners that remain visible.
+  for (const owners of [pages, failed, unsupported]) {
+    for (const profile of owners.keys()) {
+      if (scope?.connectionId !== next.connectionId || !next.profiles.includes(profile)) {
+        owners.delete(profile)
+      }
     }
   }
 
   scope = next
-  requested.clear()
-  inFlight = null
+  dropReads()
   publish()
 
   return next
@@ -263,95 +291,117 @@ function commit(connectionId: null | string, profile: string, response: InboxLis
 // start the rest of an old machine's queue after the user switches away.
 const MAX_CONCURRENT_LISTS = 4
 
-async function fetchOnce(start: InboxScope, profiles: string[]): Promise<void> {
-  const hadResults = [...pages.values()].some(page => page.settled.size)
-  const fresh: InboxRow[] = []
-  let failed = false
-  let missingMethod = false
-  const queue = profiles.values()
+async function fetchOwner(start: InboxScope, profile: string): Promise<void> {
+  let fresh: InboxRow[]
+  let hadResults: boolean
 
-  const worker = async () => {
-    for (const profile of queue) {
-      if (scope !== start) {
-        return
-      }
+  try {
+    const response = await requestGatewayForAgent<InboxListResponse>(start.connectionId, profile, 'inbox.list', {
+      limit: INBOX_LIST_LIMIT
+    })
 
-      let response: InboxListResponse
-      try {
-        response = await requestGatewayForAgent<InboxListResponse>(start.connectionId, profile, 'inbox.list', {
-          limit: INBOX_LIST_LIMIT
-        })
-      } catch (error) {
-        if (!isLive(start)) {
-          return
-        }
-
-        if (isMissingRpcMethod(error)) {
-          missingMethod = true
-          pages.delete(profile)
-        } else {
-          // A transient error keeps this owner's last good page, if any.
-          failed = true
-        }
-        continue
-      }
-
-      if (!isLive(start)) {
-        return
-      }
-
-      fresh.push(...commit(start.connectionId, profile, response))
-      // A slow sibling must not strand the first results behind the loader.
-      if (profiles.length > 1 && !$inboxItems.get().length && response.items.length) {
-        publish()
-      }
+    if (!isLive(start)) {
+      return
     }
-  }
 
-  await Promise.all(Array.from({ length: Math.min(MAX_CONCURRENT_LISTS, profiles.length) }, worker))
+    hadResults = [...pages.values()].some(page => page.settled.size)
+    fresh = commit(start.connectionId, profile, response)
+    failed.delete(profile)
+    unsupported.delete(profile)
+  } catch (error) {
+    if (!isLive(start)) {
+      return
+    }
 
-  if (!isLive(start)) {
+    if (isMissingRpcMethod(error)) {
+      failed.delete(profile)
+      unsupported.add(profile)
+      pages.delete(profile)
+    } else {
+      // A transient error keeps this owner's last good page, if any.
+      failed.add(profile)
+      unsupported.delete(profile)
+    }
+
+    publish()
+
     return
   }
 
+  // `commit` just settled these runs: no await may come between it and the alert,
+  // or a scope change in the gap would lose the alert for good.
   if (announces && !hadResults && fresh.length) {
     recordIaAction('ia.first_result.proactive', 'state')
   }
 
-  // Early results are clickable before a slow sibling answers: ask the live page, not the fetched copy.
-  announce(fresh.filter(item => pages.get(item.profile)?.items.some(row => row.key === item.key && row.unread)))
-  publish(failed, missingMethod && !failed)
+  announce(fresh.filter(row => row.unread))
+  publish()
 }
 
-/** Coalesce a burst into one follow-up per affected owner. */
-export function refreshInbox(profiles?: ReadonlySet<string>): Promise<void> {
+async function runRead(start: InboxScope, profile: string, read: OwnerRead): Promise<void> {
+  try {
+    await fetchOwner(start, profile)
+  } finally {
+    if (scope !== start) {
+      read.settle()
+    } else {
+      reads.delete(profile)
+
+      if (read.again) {
+        // Back of the line, so a busy agent cannot keep a slot from the others.
+        reads.set(profile, { ...read, again: false, followUp: true, started: false })
+      } else {
+        read.settle()
+      }
+
+      startReads(start)
+    }
+  }
+}
+
+/** Fill the free slots, the active agent first so slow siblings cannot hold it back.
+ *  Its follow-ups wait their turn. */
+function startReads(start: InboxScope): void {
+  const active = $activeGatewayProfile.get()
+  const waiting = [...reads].filter(([, read]) => !read.started)
+  const free = MAX_CONCURRENT_LISTS - (reads.size - waiting.length)
+
+  waiting.sort(([a, ra], [b, rb]) => Number(b === active && !rb.followUp) - Number(a === active && !ra.followUp))
+
+  for (const [profile, read] of waiting.slice(0, free)) {
+    read.started = true
+    void runRead(start, profile, read)
+  }
+}
+
+/** Read the given visible agents (default: all), each on its own: an answer shows and
+ *  alerts as it lands. Resolves once every agent asked for has nothing left to read,
+ *  any follow-up included. */
+export async function refreshInbox(profiles?: ReadonlySet<string>): Promise<void> {
   const start = enterScope(currentScope())
+  const done: Promise<void>[] = []
 
   for (const profile of start.profiles) {
-    if (!profiles || profiles.has(profile)) {
-      requested.add(profile)
+    if (profiles && !profiles.has(profile)) {
+      continue
     }
+
+    let read = reads.get(profile)
+
+    if (!read) {
+      let settle!: () => void
+      const settled = new Promise<void>(resolve => (settle = resolve))
+      read = { again: false, done: settled, followUp: false, settle, started: false }
+      reads.set(profile, read)
+    } else if (read.started) {
+      read.again = true
+    }
+
+    done.push(read.done)
   }
 
-  if (inFlight || !requested.size) {
-    return inFlight ?? Promise.resolve()
-  }
-
-  inFlight = (async () => {
-    try {
-      while (scope === start && requested.size) {
-        const targets = [...requested]
-        requested.clear()
-        await fetchOnce(start, targets)
-      }
-    } finally {
-      if (scope === start) {
-        inFlight = null
-      }
-    }
-  })()
-
-  return inFlight
+  startReads(start)
+  await Promise.all(done)
 }
 
 function paintUnread(page: OwnerPage, key: string, unread: boolean): boolean {
@@ -450,9 +500,9 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, connectionId: null |
 
 /** Keep the inbox live for the window's life: refetch on gateway open and on
  *  scope change, on each (coalesced) `sessions.changed` tick that could touch
- *  an inbox run, and on a slow poll only while the backend cannot push change
- *  events. Call once at boot from each full-shell window; `announce` only in
- *  the one that owns alerts. */
+ *  an inbox run, and on a slow poll while the backend cannot push change events
+ *  or several agents are visible. Call once at boot from each full-shell
+ *  window; `announce` only in the one that owns alerts. */
 export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolean } = {}): () => void {
   announces = raiseAlerts
   let tickTimer: null | ReturnType<typeof setTimeout> = null
@@ -474,7 +524,10 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
       pollTimer = null
     }
 
-    if (open() && !$changeEventsAvailable.get()) {
+    // The gateway pushes changes only for its own agent and those it has already
+    // resolved for another call; reading a sibling's Inbox does not add it. With
+    // several agents in view, a sibling's finished run may get no notice at all.
+    if (open() && (!$changeEventsAvailable.get() || currentScope().profiles.length > 1)) {
       pollTimer = setInterval(refreshIfOpen, BACKSTOP_POLL_MS)
     }
   }
@@ -591,8 +644,9 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
 export function _resetInboxForTests(): void {
   scope = undefined
   pages.clear()
-  requested.clear()
-  inFlight = null
+  failed.clear()
+  unsupported.clear()
+  dropReads()
   announces = true
   $inboxAvailable.set(false)
   publish()

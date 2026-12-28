@@ -146,7 +146,7 @@ export function InboxView(props: InboxViewProps) {
   )
 
   const body =
-    !loaded && loadError ? (
+    loadError && items.length === 0 ? (
       <div className="grid h-full place-items-center px-6">
         <ErrorState title={copy.loadFailed}>
           <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
@@ -241,7 +241,7 @@ export function InboxView(props: InboxViewProps) {
       {...props}
       searchHidden={items.length === 0}
       searchTrailingAction={refreshControl}
-      tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
+      tabs={[{ id: 'all', label: copy.title, meta: loaded && !loadError ? items.length : null }]}
     >
       {body}
     </PageSearchShell>

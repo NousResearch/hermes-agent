@@ -179,7 +179,7 @@ class GatewayKanbanWatchersMixin:
         if not candidates:
             return
 
-        from gateway.platforms.base import BasePlatformAdapter
+        from gateway.platforms.base import BasePlatformAdapter, SendResult
         candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates)
         if not candidates:
             return
@@ -203,7 +203,17 @@ class GatewayKanbanWatchersMixin:
                     if Path(path).suffix.lower() in _VIDEO_EXTS:
                         await adapter.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
                     else:
-                        await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                        result = await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                        # Retry only an explicitly retry-safe connection failure. Replaying
+                        # the event would duplicate the ping and preceding attachments.
+                        if (isinstance(result, SendResult) and not result.success
+                                and result.retryable and result.error_kind == "transient"
+                                and result.retry_after is None and not result.raw_response
+                                and not result.message_id and not result.continuation_message_ids
+                                and not result.link_fallback):
+                            result = await adapter.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
+                        if isinstance(result, SendResult) and not result.success:
+                            logger.warning("kanban notifier: document upload failed (%s)", result.error_kind)
                 except Exception as exc:
                     logger.warning("kanban notifier: artifact upload (%s) failed: %s", path, exc)
 

@@ -217,7 +217,6 @@ export const es: Translations = {
 
   models: {
     modelsUsed: "Modelos utilizados",
-    estimatedCost: "Coste est.",
     tokens: "tokens",
     sessions: "sesiones",
     avgPerSession: "prom./sesión",

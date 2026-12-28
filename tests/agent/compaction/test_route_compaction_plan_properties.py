@@ -28,7 +28,7 @@ from agent.compaction.policy import CompactionPolicy
 from agent.compaction.session import CompactionSession
 from agent.compaction.turn.preflight_flow import _codex_native_auto_compaction, run_preflight_gate
 from agent.compaction.ui.display import compaction_banner
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 REPO = Path(__file__).resolve().parents[3]
 

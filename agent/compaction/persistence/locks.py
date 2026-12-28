@@ -1037,7 +1037,7 @@ def _stall_retry_routes(escalate_deterministic: bool) -> list:
     stall-class backoff has already burned a window in this session) the deterministic fallback summary."""
     routes = [route for route in (_facade().resolve_compression_fallback_route(),) if route is not None]
     if escalate_deterministic:
-        from agent.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
+        from agent.compaction.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
         routes.append(dict(DETERMINISTIC_SUMMARY_ROUTE))
     return routes
 
@@ -1148,7 +1148,7 @@ def _run_pinned_compression_retry(
     compressor = getattr(telemetry_agent, "context_compressor", None)
     streak_before = getattr(compressor, "_fallback_compression_streak", 0)
     try:
-        from agent.context_compressor import pin_summary_route
+        from agent.compaction.context_compressor import pin_summary_route
         with pin_summary_route(route):
             result_msgs, result_prompt = _facade().run_compress_context_with_progress_timeout(
                 worker=worker, messages=messages, system_prompt_fallback=system_prompt_fallback,

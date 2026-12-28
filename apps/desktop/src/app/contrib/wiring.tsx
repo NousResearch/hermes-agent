@@ -157,6 +157,7 @@ import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
+import { settingsEntryRoute } from '../settings/last-page'
 import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
@@ -1301,7 +1302,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             controls={
               <TitlebarControls
                 leftTools={leftTitlebarTools}
-                onOpenSettings={() => navigate(SETTINGS_ROUTE)}
+                onOpenSettings={() => navigate(settingsEntryRoute(location))}
                 tools={rightTitlebarTools}
               />
             }

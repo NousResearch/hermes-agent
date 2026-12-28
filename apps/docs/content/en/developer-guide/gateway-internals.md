@@ -696,6 +696,8 @@ fields. Dial `url` with `protocols` as the WebSocket subprotocols, from loopback
 `runtime.describe` for the owner's `session.create` contract, then `session.create` or
 `session.resume`. When `client_code_sha` and `endpoint.code_sha` differ, the gateway outlived
 `hermes update`: restart it (`hermes gateway restart`) rather than keep attaching to old code.
+`owner_install_gone: true` (present only when true) means an update deleted the files that gateway
+runs from: it still answers but cannot finish a turn, so restart it and do not treat it as ready.
 
 The ticket is the WebSocket's only credential. It is minted by the control socket's
 `session-ticket` verb (purpose `interactive`, scope `profile`) over the same-user socket, or the

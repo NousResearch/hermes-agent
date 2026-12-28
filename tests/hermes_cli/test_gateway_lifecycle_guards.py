@@ -157,6 +157,36 @@ def test_restart_refuses_on_the_published_active_agents_of_an_older_gateway(monk
     assert "1 active agent run(s)" in capsys.readouterr().out
 
 
+def test_restart_interrupts_only_a_gateway_whose_own_install_was_deleted(monkeypatch, recorded, tmp_path, capsys):
+    """#168592: a package update deletes the old package under its gateway. The live-session refusal then
+    protects turns that cannot finish; with the files still there it must keep refusing."""
+    import json
+    import shutil
+    root = tmp_path / "Hermes_1.0.0"
+    (root / "hermes_cli").mkdir(parents=True)
+    for name in ("hermes_bootstrap.py", "hermes_cli/main.py"):
+        (root / name).write_text("", encoding="utf-8")
+    (gw.get_hermes_home() / "gateway_state.json").write_text(
+        json.dumps({"argv": [str(root / "hermes_cli" / "main.py"), "gateway", "run"]}), encoding="utf-8")
+    _live_gateway(monkeypatch, _WORK)
+    monkeypatch.setattr(gw, "_guard_named_profile_under_multiplexer", lambda force=False: None)
+    monkeypatch.setattr(gw, "_installed_service_kind_for", lambda probe: "systemd")
+    monkeypatch.setattr(gw, "_reap_unsupervised_gateway_orphans", lambda: None)
+    restarts: list = []
+    monkeypatch.setattr(gw, "_service_call", lambda *a: restarts.append(a))
+    args = SimpleNamespace(all=False, system=False, force=False, interrupt=False)
+
+    (root / "hermes_cli" / "main.py").unlink()  # one file missing: a checkout mid-rewrite, not a deleted tree
+    with pytest.raises(SystemExit):
+        gw._cmd_restart(args)
+    assert restarts == []
+
+    shutil.rmtree(root)
+    gw._cmd_restart(args)
+    assert len(restarts) == 1
+    assert "install was deleted by an update" in capsys.readouterr().out
+
+
 def test_stop_all_leaves_another_homes_gateway_process_alone(monkeypatch, recorded, tmp_path):
     """``kill_gateway_processes(all_profiles=True)`` scans every gateway of this account; a scratch-home
     ``stop --all`` must not SIGTERM a gateway running on another Hermes home."""

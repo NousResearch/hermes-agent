@@ -31,6 +31,12 @@ def _verdict_payload(result) -> dict:
     # outlived ``hermes update`` and must restart it rather than re-attach.
     from hermes_cli.version_info import code_sha
     payload["client_code_sha"] = code_sha()
+    # Present only when true: a package update deleted the files this owner runs from, so it answers
+    # but cannot finish a turn (#168592). A client restarts it and never treats it as ready.
+    if result.endpoint and result.endpoint.code_sha != payload["client_code_sha"]:
+        from hermes_cli.gateway_owner_install import owner_install_gone
+        if owner_install_gone(result.endpoint.control_home or result.endpoint.profile_id):
+            payload["owner_install_gone"] = True
     return payload
 
 

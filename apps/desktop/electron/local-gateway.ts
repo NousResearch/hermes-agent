@@ -84,7 +84,7 @@ export function assertLocalGatewayAction(endpoint: GatewayEndpoint, action: stri
  *  restart is requested: `{ done }` settles when the restart client exits; null when none was requested.
  *  Never awaited to completion before re-discovery: a supervised restart waits for the old owner to
  *  drain, and a turn parked on approval/clarify there waits for an answer only this window can give. */
-export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: string; client: string }) => Promise<null | { done: Promise<void> }>
+export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: string; client: string }, installGone?: boolean) => Promise<null | { done: Promise<void> }>
 
 /** The profile whose `hermes --profile P gateway restart` replaces the process behind `endpoint`:
  *  the multiplexer root (`default`) for a served secondary, else the endpoint's own profile home. */
@@ -113,6 +113,14 @@ export async function runGatewayOwnerRestart(
   return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
 }
 
+/** One line for desktop.log. The CLI names a refusal first and prints unrelated startup hints on
+ *  stderr after it, so the last line alone hid why a restart was refused (#168592). */
+export function gatewayRestartReason(result: { stdout: string; stderr: string }): string {
+  const lines = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+
+  return [...new Set([lines(result.stdout)[0], [...lines(result.stdout), ...lines(result.stderr)].pop()])].filter(Boolean).join(' | ')
+}
+
 /** The Models page's "Restart Hermes" for the descriptor `connection` resolved to: restarts the owner
  *  only when it is this machine's gateway. Returns whether a restart ran. */
 export async function restartLocalGatewayBehind(
@@ -129,7 +137,7 @@ export async function restartLocalGatewayBehind(
 
 /** One restart per (owner process, stale gateway, client) per Desktop process. An owner a restart cannot move
  *  (a service unit pinned to another checkout) is then attached as-is instead of being restarted
- *  on every dial. */
+ *  on every dial. An owner whose install is gone cannot serve, so every dial restarts it. */
 export function createStaleGatewayRestarter(
   restart: (ownerProfile: string) => Promise<void>,
   log: (message: string) => void
@@ -138,7 +146,7 @@ export function createStaleGatewayRestarter(
   // a dial arriving after it finished attaches as-is.
   const restarts = new Map<string, { done: boolean; promise: Promise<void> }>()
 
-  return async (endpoint, stale) => {
+  return async (endpoint, stale, installGone = false) => {
     const key = `${gatewayOwnerProfile(endpoint)}\n${stale.gateway}\n${stale.client}`.toLowerCase()
     const pending = restarts.get(key)
 
@@ -146,13 +154,13 @@ export function createStaleGatewayRestarter(
       return { done: pending.promise }
     }
 
-    if (pending) {
+    if (pending && !installGone) {
       log(`[gateway] owner still runs ${stale.gateway} (this Hermes is ${stale.client}) after a restart; attaching as-is`)
 
       return null
     }
 
-    log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
+    log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}${installGone ? ' and its install was deleted' : ''}; restarting it`)
     const entry = { done: false, promise: restart(gatewayOwnerProfile(endpoint)).catch(() => undefined) }
     restarts.set(key, entry)
     void entry.promise.then(() => { entry.done = true })
@@ -221,7 +229,8 @@ function isRestartWait(payload: Record<string, any>): boolean {
 async function reensureDuringRestart(
   run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
   done: Promise<void>,
-  staleInstance: string
+  staleInstance: string,
+  installGone: boolean
 ): Promise<{ result: { code: number; stdout: string; stderr?: string }; payload: Record<string, any> }> {
   let finished = false
   void done.then(() => { finished = true })
@@ -234,7 +243,8 @@ async function reensureDuringRestart(
     const replaced = payload.state === 'ready' && payload.endpoint?.instance_id !== staleInstance
     const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
 
-    if (last || restartWait || replaced || refused) {return { result, payload }}
+    // An owner whose install is gone cannot finish the turn its restart waits for: only a replacement will do.
+    if (last || (restartWait && !installGone) || replaced || refused) {return { result, payload }}
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([done, new Promise(resolve => { timer = setTimeout(resolve, STALE_RESTART_POLL_MS) })])
     clearTimeout(timer)
@@ -259,14 +269,21 @@ export async function ensureLocalGateway(
   await beforeEnsure?.()
   let result = await run()
   let payload = parseGatewayEnsureOutput(result)
-  const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
+  const installGone = () => payload.owner_install_gone === true && (payload.state === 'ready' || isRestartWait(payload))
+  const gone = installGone()
+  const stale = restartStale && (gone || (result.code === 0 && payload.state === 'ready')) ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
   // take whatever answers the re-ensure.
-  const restart = stale ? await restartStale!(payload.endpoint, stale) : null
+  const restart = stale ? await restartStale!(payload.endpoint, stale, gone) : null
 
   if (restart) {
-    ({ result, payload } = await reensureDuringRestart(run, restart.done, payload.endpoint.instance_id))
+    ({ result, payload } = await reensureDuringRestart(run, restart.done, payload.endpoint.instance_id, gone))
+  }
+
+  // It answers, but its files are gone and no turn on it can finish: never report it as ready (#168592).
+  if (restartStale && installGone()) {
+    throw new Error('The running Hermes gateway belongs to a version an update removed, and it could not be restarted. Run hermes gateway restart --yes, then retry.')
   }
 
   // A graceful restart's after-turn wait still owns its turns (#139041): attach to it so a turn parked

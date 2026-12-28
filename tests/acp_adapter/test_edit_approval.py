@@ -301,6 +301,48 @@ def test_home_startup_file_asks_when_the_home_itself_is_a_link(home, tmp_path, m
         assert not should_auto_approve_edit(proposal, "session", str(home)), path
 
 
+@pytest.fixture
+def profile_home(home, tmp_path, monkeypatch):
+    """The home folder commands get with ``terminal.home_mode: profile``; the process keeps the user's own."""
+    folder = tmp_path / "hermes" / "home"
+    (folder / "proj").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")
+    return folder
+
+
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+def test_startup_files_ask_in_the_home_that_commands_use_and_in_the_users_own(
+        home, profile_home, tmp_path, monkeypatch, policy):
+    def approved(path):
+        proposal = build_edit_proposal("write_file", {"path": str(path), "content": "x"})
+        return should_auto_approve_edit(proposal, policy, str(tmp_path))
+
+    names = (".bashrc", ".config/git/config")
+    for path in (folder / name for folder in (home, profile_home) for name in names):
+        assert not approved(path), path
+    assert approved(profile_home / "proj" / ".bashrc")
+    # Hermes itself started by such a command: the process home is the profile's, the user's own still counts.
+    monkeypatch.setenv("HERMES_REAL_HOME", str(home))
+    monkeypatch.setenv("HOME", str(profile_home))
+    monkeypatch.setenv("USERPROFILE", str(profile_home))
+    for path in (folder / name for folder in (home, profile_home) for name in names):
+        assert not approved(path), path
+
+
+@pytest.mark.platforms("posix")
+def test_a_tilde_path_is_checked_in_the_home_the_file_tools_expand_it_to(home, profile_home):
+    """``sub`` is a link only in the user's own home, so there the path leads out of the home again."""
+    (home / "proj" / "deep").mkdir()
+    (home / "sub").symlink_to(home / "proj" / "deep")
+    (profile_home / "sub").mkdir()
+    (profile_home / "proj" / "gitconfig").write_text("")
+    (profile_home / ".gitconfig").symlink_to(profile_home / "proj" / "gitconfig")
+    proposal = build_edit_proposal("write_file", {"path": "~/sub/../.gitconfig", "content": "x"})
+    assert proposal.path == str(profile_home / "proj" / "gitconfig")
+    assert not should_auto_approve_edit(proposal, "session", str(profile_home))
+
+
 @pytest.mark.platforms("posix")
 def test_an_absolute_edit_does_not_reach_a_remote_backend_before_the_answer(tmp_path, monkeypatch):
     """Resolving the working folder there opens the connection, which a full path does not need."""

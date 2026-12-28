@@ -19,6 +19,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
+from hermes_constants import get_real_home, get_subprocess_home
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
@@ -165,12 +166,18 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 
+def _homes() -> set[str]:
+    """The home of this process, of the OS account, and the one commands and file tools use as ``~``, each as
+    written and resolved: a candidate path comes both ways."""
+    homes = (os.path.expanduser("~"), get_real_home(), get_subprocess_home())
+    return {spelling for home in homes if home for spelling in (home, os.path.realpath(home))}
+
+
 def _is_home_startup_or_config_file(candidate: Path) -> bool:
     """Whether *candidate* is a dotfile directly in the user's home (``.zshenv``, ``.gitconfig``) or lies in one
     of the home folders above. Anchored to the home: the same names inside a project stay ordinary files."""
     parts = tuple(part.lower() for part in candidate.parts)
-    home = os.path.expanduser("~")
-    for root in {home, os.path.realpath(home)}:  # the candidate comes both as written and resolved
+    for root in _homes():
         base = tuple(part.lower() for part in Path(root).parts)
         if parts[:len(base)] != base:
             continue
@@ -239,6 +246,7 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
     # link to an innocuously named directory survives only in the raw arguments.
     # A relative literal gets the builders' own base; this check can only add a prompt.
     literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
+    literal += [Path(home + p[1:]) for p in _literal_paths(proposal) if p.startswith("~/") for home in _homes()]
     # Resolved only for a relative one: on a remote backend finding the base can open its connection.
     base = Path() if all(p.is_absolute() for p in literal) else Path(_required_path({"path": "."}))
     if any(_path_is_sensitive(spelling) for p in literal for spelling in (p, *_keep_links(base / p))):

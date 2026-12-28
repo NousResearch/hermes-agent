@@ -70,10 +70,12 @@ def _docker_mounted_launch_folder():
     """The host folder Docker binds for an unset, empty or relative ``terminal.cwd``, taken from this process's
     cwd (``docker_mount_cwd_to_workspace``), or None. The agent sees its files, so references may too.
     A per-session container binds only a workspace its session registered, which a chat has not."""
-    from gateway.platforms.base import _docker_persistent_active
     from gateway.platforms.docker_media_paths import _cwd_mount_enabled, _mounted_workspace_cwd
+    from terminal_backends.config import _tenv, _tenv_bool
     from tools.terminal_tool import _resolve_config_cwd
-    if not (_docker_persistent_active() and _cwd_mount_enabled()):
+    # The terminal's own reading of these settings: another spelling must not widen what is read.
+    if not (_tenv("TERMINAL_ENV") == "docker" and _tenv_bool("TERMINAL_CONTAINER_PERSISTENT", "true")
+            and _cwd_mount_enabled()):
         return None
     _, launch_cwd = _resolve_config_cwd("docker", True)
     return next(map(str, _mounted_workspace_cwd(launch_cwd)), None) if launch_cwd else None

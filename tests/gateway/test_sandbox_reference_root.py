@@ -179,12 +179,14 @@ async def test_a_served_profiles_mounted_launch_folder_is_still_read(host, mount
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["home", "per-session", "ssh"])
+@pytest.mark.parametrize("case", ["home", "per-session", "per-session-spelling", "ssh"])
 async def test_a_launch_folder_docker_does_not_mount_is_not_read(host, mounting, monkeypatch, case):
     if case == "home":  # the terminal refuses to bind a home
         monkeypatch.chdir(host)
     elif case == "per-session":  # only a workspace the session itself registered is bound
         monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "false")
+    elif case == "per-session-spelling":  # the terminal does not read "on" as true
+        monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "on")
     else:
         monkeypatch.setenv("TERMINAL_ENV", "ssh")
     text = await _expand("@file:notes.txt")

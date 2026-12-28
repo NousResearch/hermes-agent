@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # that temporarily enter another profile cannot leak that profile's records into the import-time
 # home.
 EXECUTIONS_FILE: Optional[Path] = None
-MAX_TERMINAL_EXECUTIONS = 1000
+MAX_TERMINAL_EXECUTIONS = 1000  # used while ``cron.execution_retention`` is null
 HANDOFF_ADOPTION_GRACE_SECONDS = 30.0
 # Floor for the live-owner stale-claim bound (#115692); see _live_owner_stale_after_seconds.
 LIVE_OWNER_STALE_CLAIM_FLOOR_SECONDS = 7200.0
@@ -242,7 +242,24 @@ def touch_execution_progress(execution_id: str) -> bool:
         return cur.rowcount == 1
 
 
+def _terminal_execution_keep() -> int:
+    """``cron.execution_retention``; non-positive disables pruning. An unreadable or unusable setting
+    also skips it: pruning is permanent, so a config error must not apply a smaller cap."""
+    from hermes_cli.config_layers import read_yaml_layers
+    try:
+        # load_config() would serve defaults or stale settings for a broken file; this raises.
+        cron_config = read_yaml_layers(get_hermes_home(), strict_managed=True).get("cron") or {}
+        keep = cron_config.get("execution_retention")
+        # str() first: int() alone turns ``true`` and ``1.9`` into 1. SQLite binds at most 2**63 - 1.
+        return MAX_TERMINAL_EXECUTIONS if keep is None else min(int(str(keep)), 2**63 - 1)
+    except Exception:  # health: allow BLE001 -- an attempt's receipt must be booked whatever the config holds
+        return 0
+
+
 def _prune_unlocked(conn: sqlite3.Connection) -> None:
+    keep = _terminal_execution_keep()
+    if keep <= 0:
+        return
     conn.execute(
         """DELETE FROM executions WHERE id IN (
              SELECT id FROM executions
@@ -250,7 +267,7 @@ def _prune_unlocked(conn: sqlite3.Connection) -> None:
              ORDER BY julianday(finished_at) DESC, finished_at DESC,
                       julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT -1 OFFSET ?
            )""",
-        (max(0, int(MAX_TERMINAL_EXECUTIONS)),),
+        (keep,),
     )
 
 

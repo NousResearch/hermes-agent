@@ -9,6 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
+from hermes_constants import get_hermes_home
+
 
 def _point_ledger(monkeypatch, tmp_path):
     from cron import executions
@@ -185,6 +189,68 @@ def test_recently_finished_long_running_execution_survives_retention(
     assert finished["status"] == "completed"
     assert executions.get_execution(long_running["id"])["status"] == "completed"
     assert executions.get_execution(newer["id"]) is None
+
+
+@pytest.mark.parametrize("setting, kept", [
+    ("5", 5),  # above the built-in cap patched below
+    ("2", 2),
+    ("null", 3),
+    ("0", 8),  # nonpositive disables pruning, like cron.output_retention
+    ("-1", 8),
+    ("lots", 8),  # an unusable value never deletes history
+    ("true", 8),
+    ("1.9", 8),
+    (str(2**63), 8),  # past SQLite's integer range: every finish must still be booked
+])
+def test_execution_retention_setting_bounds_terminal_history(monkeypatch, tmp_path, setting, kept):
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 3)
+    (get_hermes_home() / "config.yaml").write_text(
+        f"cron:\n  execution_retention: {setting}\n", encoding="utf-8")
+    for index in range(8):
+        row = executions.create_execution(f"done-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True)
+
+    assert [row["job_id"] for row in executions.list_executions(limit=100)] == [
+        f"done-{index}" for index in range(7, 7 - kept, -1)]
+
+
+@pytest.mark.parametrize("loaded_before", [False, True])
+def test_broken_config_never_deletes_history(monkeypatch, tmp_path, loaded_before):
+    """The loader then serves built-in defaults or the last good settings; neither is the user's current cap."""
+    from hermes_cli.config import load_config
+
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 1)
+    config = get_hermes_home() / "config.yaml"
+    if loaded_before:
+        config.write_text("cron:\n  execution_retention: 1\n", encoding="utf-8")
+        assert load_config()["cron"]["execution_retention"] == 1
+    config.write_text("cron:\n  execution_retention: [\n", encoding="utf-8")
+    for index in range(3):
+        row = executions.create_execution(f"done-{index}", source="builtin")
+        assert executions.finish_execution(row["id"], success=True)["status"] == "completed"
+
+    assert len(executions.list_executions(limit=100)) == 3
+
+
+def test_broken_managed_config_never_deletes_history(monkeypatch, tmp_path):
+    executions = _point_ledger(monkeypatch, tmp_path)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    (get_hermes_home() / "config.yaml").write_text("cron:\n  execution_retention: 1\n", encoding="utf-8")
+
+    def finish(count):
+        for index in range(count):
+            row = executions.create_execution(f"done-{index}", source="builtin")
+            executions.finish_execution(row["id"], success=True)
+        return len(executions.list_executions(limit=100))
+
+    (managed / "config.yaml").write_text("cron:\n  execution_retention: 4\n", encoding="utf-8")
+    assert finish(5) == 4
+    (managed / "config.yaml").write_text("cron:\n  execution_retention: [\n", encoding="utf-8")
+    assert finish(2) == 6
 
 
 def test_corrupt_store_fails_closed_without_overwrite(monkeypatch, tmp_path):

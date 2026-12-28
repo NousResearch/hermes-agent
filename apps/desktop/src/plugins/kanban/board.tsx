@@ -76,9 +76,12 @@ import {
   estimateNew,
   fetchBoards,
   fetchProfiles,
+  fetchTaskContext,
   patchTask,
   profilesKey,
   rereadBoards,
+  routedToScope,
+  taskContextKey,
   taskKey,
   undoEdit,
   useKanbanScope
@@ -197,11 +200,9 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
         <Avatar name={task.assignee} size="1.125rem" />
       ) : null}
       {arc === 'running' && (
-        <Tip label={k.arcRunning}>
-          <span className="shrink-0 cursor-help">
-            <RunClock task={task} />
-          </span>
-        </Tip>
+        <span className="shrink-0 cursor-help">
+          <RunClock task={task} />
+        </span>
       )}
       {arc === 'stale' && (
         <Tip label={k.arcStale}>
@@ -250,7 +251,8 @@ function CardFooter({ arc, task }: { arc: ArcState | null; task: KanbanTask }) {
   )
 }
 
-function Card({
+export function Card({
+  boardSlug,
   columns,
   onDelete,
   onMove,
@@ -260,6 +262,7 @@ function Card({
   task,
   tenants
 }: {
+  boardSlug?: string
   columns: string[]
   onDelete: (id: string) => void
   onMove: (id: string, status: string) => void
@@ -275,50 +278,77 @@ function Card({
   const summary = task.latest_summary || task.body
   const fallback = useDefaultAssignee()
   const arc = arcState(task, fallback)
+  const scope = useKanbanScope()
+  const [contextOpen, setContextOpen] = useState(false)
+  const runId = task.current_run_id
+  const workerPid = task.worker_pid
+  const contextQuery = useQuery({
+    queryKey: taskContextKey(scope, boardSlug ?? '', task.id, runId, workerPid),
+    queryFn: () => fetchTaskContext(scope, boardSlug!, task.id, runId!, workerPid!),
+    enabled: query =>
+      contextOpen &&
+      arc === 'running' &&
+      Boolean(boardSlug && runId && runId > 0 && workerPid && workerPid > 0) &&
+      routedToScope(query),
+    retry: false,
+    staleTime: 0,
+    refetchInterval: contextOpen ? 15_000 : false
+  })
+  const reading = contextQuery.data
+  const contextTip =
+    reading?.available && !contextQuery.isError
+      ? k.contextUsage(
+          compactNumber(reading.context_used),
+          compactNumber(reading.context_max),
+          reading.context_estimated
+        )
+      : k.contextUnavailable
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <div
-          className={cn(
-            'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
-            // Hover matches the provider-picker rows: a quiet primary fill;
-            // selected = the theme's focus color (same as a focused input).
-            'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
-            selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
-            dragging && 'opacity-40'
-          )}
-          draggable
-          onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
-          onDragEnd={() => setDragging(false)}
-          onDragStart={event => {
-            event.dataTransfer.setData('text/plain', task.id)
-            event.dataTransfer.effectAllowed = 'move'
-            // Snapshot the drag image before dimming the source, so the ghost
-            // stays a solid card (dimming first would bake 40% into it).
-            event.dataTransfer.setDragImage(event.currentTarget, event.nativeEvent.offsetX, event.nativeEvent.offsetY)
-            setDragging(true)
-          }}
-          style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
-        >
-          {/* Machine-activity arc: animates ONLY while an agent is actually on
+      <Tip label={arc === 'running' ? `${k.arcRunning} · ${contextTip}` : null} onOpenChange={setContextOpen}>
+        <ContextMenuTrigger asChild>
+          <div
+            className={cn(
+              'group relative flex cursor-grab flex-col gap-2 rounded-md border border-(--ui-stroke-tertiary) border-l-2 bg-(--ui-bg-elevated) p-2.5',
+              // Hover matches the provider-picker rows: a quiet primary fill;
+              // selected = the theme's focus color (same as a focused input).
+              'transition-colors hover:bg-primary/[0.06] active:cursor-grabbing',
+              selected && 'border-(--dt-composer-ring) bg-[color-mix(in_srgb,var(--dt-composer-ring)_7%,transparent)]',
+              dragging && 'opacity-40'
+            )}
+            draggable
+            onClick={event => (event.metaKey || event.ctrlKey ? onToggleSelect(task.id) : onOpen(task.id))}
+            onDragEnd={() => setDragging(false)}
+            onDragStart={event => {
+              event.dataTransfer.setData('text/plain', task.id)
+              event.dataTransfer.effectAllowed = 'move'
+              // Snapshot the drag image before dimming the source, so the ghost
+              // stays a solid card (dimming first would bake 40% into it).
+              event.dataTransfer.setDragImage(event.currentTarget, event.nativeEvent.offsetX, event.nativeEvent.offsetY)
+              setDragging(true)
+            }}
+            style={{ '--kanban-tone': meta.tone, borderLeftColor: meta.tone } as CSSProperties}
+          >
+            {/* Machine-activity arc: animates ONLY while an agent is actually on
               the card (claimed + working; amber when the heartbeat is gone).
               Queued attachment is the footer's named-agent chip — a moving
               border on an idle card would lie. Hidden during drag/selection
               so those states stay legible. */}
-          {(arc === 'running' || arc === 'stale') && !dragging && !selected && (
-            <span aria-hidden className={cn('kanban-arc', arc === 'stale' && 'kanban-arc--stale')} />
-          )}
-          <KanbanCardBadges card={task} tenants={tenants} />
-          <span className="line-clamp-2 text-[0.8125rem] font-medium leading-snug text-foreground">
-            {task.title || task.id}
-          </span>
-          {summary && (
-            <span className="line-clamp-2 text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{summary}</span>
-          )}
-          <CardFooter arc={arc} task={task} />
-        </div>
-      </ContextMenuTrigger>
+            {(arc === 'running' || arc === 'stale') && !dragging && !selected && (
+              <span aria-hidden className={cn('kanban-arc', arc === 'stale' && 'kanban-arc--stale')} />
+            )}
+            <KanbanCardBadges card={task} tenants={tenants} />
+            <span className="line-clamp-2 text-[0.8125rem] font-medium leading-snug text-foreground">
+              {task.title || task.id}
+            </span>
+            {summary && (
+              <span className="line-clamp-2 text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{summary}</span>
+            )}
+            <CardFooter arc={arc} task={task} />
+          </div>
+        </ContextMenuTrigger>
+      </Tip>
       <ContextMenuContent>
         <ContextMenuItem onSelect={() => onOpen(task.id)}>
           <Codicon name="link-external" size="0.85rem" />
@@ -350,6 +380,7 @@ function Card({
 // ── column ───────────────────────────────────────────────────────────────────
 
 function Column({
+  boardSlug,
   collapsed,
   column,
   columns,
@@ -363,6 +394,7 @@ function Column({
   selected,
   tenants
 }: {
+  boardSlug?: string
   collapsed: boolean
   column: { name: string; tasks: KanbanTask[] }
   columns: string[]
@@ -490,6 +522,7 @@ function Column({
                 </div>
                 {tasks.map(task => (
                   <Card
+                    boardSlug={boardSlug}
                     columns={columns}
                     key={task.id}
                     onDelete={onDelete}
@@ -505,6 +538,7 @@ function Column({
             ))
           : column.tasks.map(task => (
               <Card
+                boardSlug={boardSlug}
                 columns={columns}
                 key={task.id}
                 onDelete={onDelete}
@@ -1420,6 +1454,7 @@ export function KanbanBoardPage() {
 
             return (
               <Column
+                boardSlug={filtered.board_slug}
                 collapsed={laneOverrides[col.name] ?? auto}
                 column={col}
                 columns={columnNames}

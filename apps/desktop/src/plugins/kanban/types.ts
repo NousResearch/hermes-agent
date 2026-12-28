@@ -24,6 +24,7 @@ export interface KanbanTask {
   /** Start of the CURRENT run row; null/absent when the task has no active
    *  run (or the backend predates it) — the clock falls back to started_at. */
   current_run_started_at?: null | number
+  current_run_id?: null | number
   worker_pid?: null | number
   last_heartbeat_at?: null | number
   /** Typed block reason set by the backend on kanban_block (one of
@@ -49,7 +50,20 @@ export interface KanbanBoard {
   now: number
   /** Set when the gateway answered with drawn fields only (`body` is then a preview). */
   cards?: 'compact'
+  /** The backend echoes the resolved board, including ambient/default requests. */
+  board_slug?: string
 }
+
+export type TaskContextUsage =
+  | { available: false }
+  | {
+      available: true
+      context_used: number
+      context_max: number
+      context_source: 'provider_usage' | 'provider_usage_plus_estimate' | 'local_estimate'
+      context_estimated: boolean
+      reported_at: number
+    }
 
 /** `GET /stats`: the counts the status bar reads (archived cards excluded). */
 export interface KanbanStats {

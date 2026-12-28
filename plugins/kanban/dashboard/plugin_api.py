@@ -240,7 +240,7 @@ def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None,
 # What a board card draws. Everything else about a task comes from ``GET /tasks/{id}``.
 _COMPACT_CARD_FIELDS = (
     "id", "title", "status", "assignee", "priority", "tenant", "created_at", "started_at", "last_heartbeat_at",
-    "block_kind")
+    "block_kind", "current_run_id", "worker_pid")
 
 
 def _compact_card(task: kanban_db.Task, latest_summary: Optional[str], **rollups: Any) -> dict[str, Any]:
@@ -363,6 +363,7 @@ def get_board(
     (``HERMES_KANBAN_BOARD`` env → on-disk ``current`` pointer → ``default``).
     ``cards=compact`` is opt-in and echoed back, so a client can tell it from an older gateway's full answer."""
     compact = cards == "compact"
+    board = board or kanban_db.get_current_board()
     with _board_conn(board) as (board, conn):
         tasks = kanban_db.list_tasks(
             conn, tenant=tenant, include_archived=include_archived,
@@ -426,6 +427,7 @@ def get_board(
         return {
             "columns": [{"name": name, "tasks": columns[name]} for name in columns], "tenants": tenants,
             "assignees": assignees, "latest_event_id": int(latest_event_id), "now": int(time.time()),
+            "board_slug": board,
             **({"cards": "compact"} if compact else {})}
 
 
@@ -485,6 +487,19 @@ def get_task(
                 {"id": c.id, "title": c.title, "status": c.status, "latest_summary": child_summaries.get(c.id), "result": c.result}
                 for c in children],
             "runs": [asdict(r) for r in kanban_db.list_runs(conn, task_id, state_type=run_state_type, state_name=run_state_name)]}
+
+
+@router.get("/tasks/{task_id}/context")
+def get_task_context(task_id: str, run_id: int = Query(..., gt=0),
+                     worker_pid: int = Query(..., gt=0), board: str = Query(..., min_length=1)):
+    """Last numeric occupancy published by this card's current worker."""
+    from hermes_cli.kanban_context_usage import current_worker_sample
+    resolved_board = _resolve_board(board)
+    if not resolved_board:
+        raise HTTPException(status_code=400, detail="context requests require an explicit board")
+    with _board_conn(resolved_board) as (_board, conn):
+        _require_task(conn, task_id)
+        return current_worker_sample(conn, task_id, run_id, worker_pid, now=int(time.time()))
 
 
 # --- POST /tasks ------------------------------------------------------------

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { $listedSessionStatusById } from '@/store/session-dot-state'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { arrangeAgentChats } from './agent-chat-order'
@@ -81,5 +84,19 @@ describe('status filter and status sort vs 300s is_active window (#175950)', () 
       'unread',
       'finished-recent'
     ])
+  })
+
+  it('drops a chat from Working when this window saw its turn end, before the list is read again', () => {
+    // Both rows were read mid-turn; only `here` ran in this window.
+    const rows = ['here', 'elsewhere'].map(id => chat(id, 100, { is_active: true, is_running: true }))
+    const working = () => ids(filterPortalSessions(rows, ['working'], $listedSessionStatusById.get()))
+    const state = { ...createClientSessionState('here'), busy: true }
+
+    publishSessionState('runtime', state)
+    expect(working()).toEqual(['here', 'elsewhere'])
+
+    publishSessionState('runtime', { ...state, busy: false })
+    expect(working()).toEqual(['elsewhere'])
+    clearAllSessionStates()
   })
 })

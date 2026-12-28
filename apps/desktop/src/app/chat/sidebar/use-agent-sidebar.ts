@@ -40,7 +40,7 @@ import {
   sessionOwnerRouteFromRow,
   sessionPinId
 } from '@/store/session'
-import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { $listedSessionStatusById, type SessionDotState } from '@/store/session-dot-state'
 import { distinctChatCount } from '@/store/session-messaging-pages'
 import { $unconfirmedPinWrites, isUnconfirmedPinWriteForRow } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
@@ -187,7 +187,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // status filter alone, so only they subscribe: otherwise every turn starting or ending anywhere
   // would re-render the whole sidebar.
   const readsStatus = ordering === 'status' || narrowingStatusFilter(statusFilter).length > 0
-  const dotStates = useStoreSelector($sessionDotStateById, states => (readsStatus ? states : NO_DOT_STATES))
+  const dotStates = useStoreSelector($listedSessionStatusById, states => (readsStatus ? states : NO_DOT_STATES))
   const statusOrArchivedFiltering = hasPortalSessionFilter(statusFilter, showArchived)
   const filtering = hasPortalSessionFilter(statusFilter, showArchived, hideMessaging)
   // Unsent new chats are never in `$sessions`; they ride one provisional row each

@@ -38,11 +38,14 @@ class CompletionItemsResult(Result):
 
 class CompletePathParams(ProfileParams):
     """``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /
-    ``session_id`` pick the directory the listing resolves against."""
+    ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its
+    ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder."""
 
     word: str | None = None
     cwd: str | None = None
     session_id: str | None = None
+    draft: bool | None = None
+    cwd_explicit: bool | None = None
 
 
 method("complete.path", params=CompletePathParams, result=CompletionItemsResult,

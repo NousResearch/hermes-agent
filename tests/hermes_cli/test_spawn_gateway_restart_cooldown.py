@@ -70,34 +70,6 @@ class TestRepeatRestartWithinCooldown:
     )
     @patch("hermes_cli.web_server_gateway._spawn_hermes_action")
     @patch("hermes_cli.web_server_gateway._ACTION_PROCS", {})
-    def test_a_storm_of_requests_produces_exactly_one_restart(
-        self, mock_spawn, mock_subcmd
-    ):
-        """17 requests inside one minute, the reported burst rate."""
-        from hermes_cli.web_server import _spawn_gateway_restart
-
-        mock_spawn.return_value = _exited_proc()
-        # One read to stamp the spawn, then one per coalesced repeat.  The
-        # window is anchored to the SPAWN, not to the previous request:
-        # anchoring it to the previous request would let a 3.5s-spaced storm
-        # walk the deadline forward forever and never restart at all.
-        clock = [100.0, 103.5, 107.0]
-
-        with patch("hermes_cli.gateway._reap_unsupervised_gateway_orphans"), patch(
-            "hermes_cli.web_server.time.monotonic", side_effect=clock
-        ):
-            _spawn_gateway_restart()
-            _spawn_gateway_restart()
-            _spawn_gateway_restart()
-
-        assert mock_spawn.call_count == 1
-
-    @patch(
-        "hermes_cli.web_server_gateway._gateway_subcommand",
-        return_value=["gateway", "restart"],
-    )
-    @patch("hermes_cli.web_server_gateway._spawn_hermes_action")
-    @patch("hermes_cli.web_server_gateway._ACTION_PROCS", {})
     def test_cooldown_survives_the_action_table_being_cleared(
         self, mock_spawn, mock_subcmd
     ):

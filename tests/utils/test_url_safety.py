@@ -503,6 +503,126 @@ class TestIPv4TranslatedIPv6SSRF:
             assert is_always_blocked_url("http://[::ffff:0:a9fe:a9fe]/") is True
 
 
+class TestNAT64WellKnownPrefixSSRF:
+    """DNS64 resolvers synthesize ``64:ff9b::x.x.x.x`` (RFC 6052 well-known prefix) for A-only
+    hostnames on NAT64 networks (carrier mobile data, dual-stack-lite consumer ISPs). CPython
+    flags the whole prefix ``is_reserved``, so every public site behind it was a false-positive
+    SSRF block; the embedded IPv4 must decide — on the pre-flight check, the metadata floor
+    (also with ``allow_private_urls`` on) and the connect-time transport check alike."""
+
+    @pytest.mark.parametrize("ip_str, embedded", [
+        ("64:ff9b::a9fe:a9fe", "169.254.169.254"),  # cloud metadata
+        ("64:ff9b::0a00:0001", "10.0.0.1"),          # RFC 1918
+        ("64:ff9b::7f00:0001", "127.0.0.1"),         # loopback
+        ("64:ff9b::c0a8:0001", "192.168.0.1"),       # RFC 1918
+        ("64:ff9b::6440:0001", "100.64.0.1"),        # CGNAT
+        ("64:ff9b::e000:0001", "224.0.0.1"),         # multicast
+        ("64:ff9b::", "0.0.0.0"),                    # unspecified
+    ])
+    def test_embedded_blocked_ranges_stay_blocked(self, ip_str, embedded):
+        ip = ipaddress.ip_address(ip_str)
+        assert _is_blocked_ip(ip) is True, f"{ip_str} (wraps {embedded}) must stay blocked"
+
+    def test_embedded_public_ipv4_is_allowed(self):
+        # 64:ff9b::808:808 wraps 8.8.8.8 — a public service reachable via NAT64.
+        assert _is_blocked_ip(ipaddress.ip_address("64:ff9b::808:808")) is False
+
+    def test_public_nat64_answer_passes_preflight(self):
+        with _resolves_to("64:ff9b::d896:141"):  # wraps 216.150.1.65
+            assert is_safe_url("https://example.com/") is True
+
+    def test_nat64_metadata_answer_hits_the_floor(self):
+        with _resolves_to("64:ff9b::a9fe:a9fe"):
+            assert is_always_blocked_url("http://imds.example/") is True
+
+    def test_nat64_metadata_stays_blocked_with_allow_private_urls(self, monkeypatch):
+        # The toggle skips _is_blocked_ip(); the floor must still unwrap NAT64.
+        monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
+        _reset_allow_private_cache()
+        try:
+            with _resolves_to("64:ff9b::a9fe:a9fe"):
+                assert is_safe_url("http://imds.example/") is False
+        finally:
+            _reset_allow_private_cache()
+
+    def test_literal_nat64_metadata_wrapper_hits_the_floor_without_dns(self):
+        # URL input need not come through DNS: the wrapper can be in the URL itself.
+        with patch("socket.getaddrinfo", side_effect=socket.gaierror("nope")):
+            assert is_always_blocked_url("http://[64:ff9b::a9fe:a9fe]/") is True
+
+    def test_connect_path_allows_public_nat64(self):
+        with _resolves_to("64:ff9b::d896:141"):
+            assert (
+                _resolved_http_connect_ips("example.com", 443, "https")
+                == ["64:ff9b::d896:141"]
+            )
+
+    def test_connect_path_blocks_nat64_metadata(self):
+        with _resolves_to("64:ff9b::a9fe:a9fe"):
+            with pytest.raises(SSRFConnectionBlocked, match="metadata"):
+                _resolved_http_connect_ips("example.com", 443, "https")
+
+
+# 169.254.169.254 (a9fe:a9fe) as each IPv6 form that delivers to an embedded IPv4 address.
+_EMBEDDED_METADATA_FORMS = [
+    pytest.param("64:ff9b::a9fe:a9fe", id="nat64-well-known"),
+    pytest.param("64:ff9b:1::a9fe:a9fe", id="nat64-local-use-96"),
+    pytest.param("64:ff9b:1:a9fe:a9:fe00::", id="nat64-local-use-48"),
+    pytest.param("64:ff9b:1:a9:fe:a9fe::", id="nat64-local-use-56"),
+    pytest.param("64:ff9b:1:0:a9:fea9:fe00:0", id="nat64-local-use-64"),
+    pytest.param("2002:a9fe:a9fe::1", id="6to4"),
+    pytest.param("::a9fe:a9fe", id="ipv4-compatible"),
+    pytest.param("2001:0:4136:e378:8000:63bf:5601:5601", id="teredo-client"),
+    pytest.param("2001:0:a9fe:a9fe:0:0:f7f7:f7f7", id="teredo-server"),
+]
+
+
+class TestEmbeddedIPv4MetadataFloor:
+    """The metadata floor holds with ``allow_private_urls`` on for every IPv6 form that carries
+    a metadata IPv4 address — as a URL literal, a DNS answer, and at connect time — while the
+    toggle keeps allowing ordinary addresses in the same forms."""
+
+    @pytest.fixture(autouse=True)
+    def _allow_private(self, monkeypatch):
+        monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "true")
+        _reset_allow_private_cache()
+        yield
+        _reset_allow_private_cache()
+
+    @pytest.mark.parametrize("ip_str", _EMBEDDED_METADATA_FORMS)
+    def test_literal_form_is_blocked(self, ip_str):
+        url = f"http://[{ip_str}]/latest/meta-data/"
+        assert is_safe_url(url) is False
+        assert is_always_blocked_url(url) is True
+
+    @pytest.mark.parametrize("ip_str", _EMBEDDED_METADATA_FORMS)
+    def test_dns_answer_is_blocked_before_and_at_connect(self, ip_str):
+        with _resolves_to(ip_str):
+            assert is_safe_url("http://imds.example/") is False
+            with pytest.raises(SSRFConnectionBlocked, match="metadata"):
+                _resolved_http_connect_ips("imds.example", 80, "http")
+
+    @pytest.mark.parametrize("ip_str", [
+        "64:ff9b:1::a00:1",      # local-use NAT64 of 10.0.0.1
+        "2002:a00:1::1",         # 6to4 of 10.0.0.1
+        "2002:808:808::1",       # 6to4 of 8.8.8.8
+        "::a00:1",               # IPv4-compatible 10.0.0.1
+        "2001:0:808:808:0:0:f7f7:f7f7",  # Teredo, server and client 8.8.8.8
+    ])
+    def test_toggle_still_allows_non_metadata_embeddings(self, ip_str):
+        assert is_safe_url(f"http://[{ip_str}]/") is True
+
+
+@pytest.mark.parametrize("ip_str", _EMBEDDED_METADATA_FORMS)
+def test_embedded_metadata_forms_blocked_without_the_toggle(ip_str, monkeypatch):
+    monkeypatch.setenv("HERMES_ALLOW_PRIVATE_URLS", "false")
+    _reset_allow_private_cache()
+    try:
+        assert is_safe_url(f"http://[{ip_str}]/") is False
+    finally:
+        _reset_allow_private_cache()
+
+
 class _FakeResponse:
     """Minimal stand-in for an httpx response as seen inside a response hook."""
 
@@ -583,6 +703,31 @@ class TestDeclaredFakeIpSentinelRanges:
         _reset_allow_private_cache()
         with patch("hermes_cli.config.read_raw_config", dict), _resolves_to("198.18.0.23"):
             assert is_safe_url("https://example.com/file.jpg") is False
+
+    @pytest.mark.parametrize(
+        ("declared", "ip", "allowed"),
+        [
+            # An IPv6 declaration keeps naming the NAT64 address itself...
+            (["64:ff9b::c612:0/112"], "64:ff9b::c612:1", True),
+            # ...and an IPv4 declaration matches the IPv4 the NAT64 address carries.
+            (["198.18.0.0/15"], "64:ff9b::c612:1", True),
+            # A declaration over the whole NAT64 prefix does not excuse an embedded RFC 1918 address.
+            (["64:ff9b::/96"], "64:ff9b::a00:5", False),
+        ],
+    )
+    def test_declaration_matches_nat64_answers(self, monkeypatch, declared, ip, allowed):
+        monkeypatch.setattr("hermes_cli.config.read_raw_config", lambda: {"security": {"fake_ip_ranges": declared}})
+        _reset_allow_private_cache()
+        try:
+            with _resolves_to(ip):
+                assert is_safe_url("https://example.com/") is allowed
+                if allowed:
+                    assert _resolved_http_connect_ips("example.com", 443, "https") == [ip]
+                else:
+                    with pytest.raises(SSRFConnectionBlocked):
+                        _resolved_http_connect_ips("example.com", 443, "https")
+        finally:
+            _reset_allow_private_cache()
 
     @pytest.mark.parametrize(
         ("declared", "ip"),

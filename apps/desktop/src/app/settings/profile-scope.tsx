@@ -1,10 +1,14 @@
 import { useStore } from '@nanostores/react'
-import { createContext, useContext, useEffect } from 'react'
+import { createContext, type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 
+import { AgentOrb } from '@/components/ui/agent-orb'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
+import { ChevronDown, Search } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey, profileLabel, refreshProfiles } from '@/store/profile'
+import { $connection } from '@/store/session'
 import {
   $settingsScopeEditsNonDefault,
   $settingsScopeOverride,
@@ -12,7 +16,6 @@ import {
   setSettingsScope
 } from '@/store/settings-scope'
 import type { ProfileInfo } from '@/types/hermes'
-
 export interface SettingsOwner {
   connectionId?: string
   profile: string
@@ -47,12 +50,24 @@ export function settingsScopeLabel(profile: Pick<ProfileInfo, 'bot_title' | 'dis
 }
 
 // One chip per profile; every chip is a concrete profile whose config the page edits.
-export function ScopeChip({ active, label, onSelect }: { active: boolean; label: string; onSelect: () => void }) {
+export function ScopeChip({
+  active,
+  connectionId,
+  label,
+  onSelect,
+  profileName
+}: {
+  active: boolean
+  connectionId?: null | string
+  label: string
+  onSelect: () => void
+  profileName?: string
+}) {
   return (
     <button
       aria-pressed={active}
       className={cn(
-        'rounded-full border px-3 py-1 text-[length:var(--conversation-caption-font-size)] transition',
+        'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[length:var(--conversation-caption-font-size)] transition',
         active
           ? 'border-(--ui-stroke-secondary) bg-(--ui-bg-tertiary) text-(--ui-text-primary)'
           : 'border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover)'
@@ -61,8 +76,247 @@ export function ScopeChip({ active, label, onSelect }: { active: boolean; label:
       onClick={onSelect}
       type="button"
     >
-      {label}
+      {profileName ? <AgentOrb connectionId={connectionId} profile={profileName} size={18} /> : null}
+      <span className="truncate">{label}</span>
     </button>
+  )
+}
+
+const INLINE_SCOPE_LIMIT = 4
+const OVERFLOW_SCOPE_LIMIT = 12
+const OVERFLOW_INLINE_COUNT = 3
+
+function AgentScopeSearchList({
+  badgeForProfile,
+  connectionId,
+  listboxLabel,
+  onSelect,
+  placeholder,
+  profiles,
+  selected
+}: {
+  badgeForProfile?: (profileName: string) => string | undefined
+  connectionId?: null | string
+  listboxLabel: string
+  onSelect: (name: string) => void
+  placeholder: string
+  profiles: readonly ProfileInfo[]
+  selected: string
+}) {
+  const [query, setQuery] = useState('')
+  const [highlighted, setHighlighted] = useState(0)
+  const needle = query.trim().toLowerCase()
+  const filtered = useMemo(
+    () =>
+      needle
+        ? profiles.filter(profile => {
+            const label = settingsScopeLabel(profile).toLowerCase()
+
+            return label.includes(needle) || profile.name.toLowerCase().includes(needle)
+          })
+        : profiles,
+    [needle, profiles]
+  )
+  const activeIndex = filtered.length > 0 ? Math.min(highlighted, filtered.length - 1) : -1
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (!filtered.length) {
+      return
+    }
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      setHighlighted(index => (index + 1) % filtered.length)
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault()
+      setHighlighted(index => (index - 1 + filtered.length) % filtered.length)
+    } else if (event.key === 'Enter' && activeIndex >= 0) {
+      event.preventDefault()
+      onSelect(filtered[activeIndex].name)
+    }
+  }
+
+  return (
+    <div className="portal-scope-popover" data-slot="scope-agent-list">
+      <div className="portal-scope-search">
+        <Search aria-hidden className="size-3.5 shrink-0 text-(--ui-text-tertiary)" />
+        <input
+          aria-label={placeholder}
+          autoFocus
+          className="portal-scope-search-input"
+          onChange={event => {
+            setQuery(event.target.value)
+            setHighlighted(0)
+          }}
+          onKeyDown={handleKeyDown}
+          placeholder={placeholder}
+          type="text"
+          value={query}
+        />
+      </div>
+      <div aria-label={listboxLabel} className="portal-scope-options" role="listbox">
+        {filtered.length === 0 ? (
+          <p className="portal-scope-empty">No matching agents</p>
+        ) : (
+          filtered.map((profile, index) => {
+            const isActive = normalizeProfileKey(profile.name) === selected
+            const badge = badgeForProfile?.(profile.name)
+
+            return (
+              <button
+                aria-selected={isActive}
+                className="portal-scope-option"
+                data-active={isActive ? 'true' : undefined}
+                data-highlighted={index === activeIndex ? 'true' : undefined}
+                key={profile.name}
+                onClick={() => onSelect(profile.name)}
+                onMouseEnter={() => setHighlighted(index)}
+                role="option"
+                type="button"
+              >
+                <AgentOrb connectionId={connectionId} profile={profile.name} size={18} />
+                <span className="min-w-0 flex-1 truncate">{settingsScopeLabel(profile)}</span>
+                {badge ? <span className="portal-scope-badge">{badge}</span> : null}
+              </button>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
+}
+
+function OverflowAgentPicker({
+  badgeForProfile,
+  connectionId,
+  listboxLabel,
+  profiles,
+  selected
+}: {
+  badgeForProfile?: (profileName: string) => string | undefined
+  connectionId?: null | string
+  listboxLabel: string
+  profiles: readonly ProfileInfo[]
+  selected: string
+}) {
+  const [open, setOpen] = useState(false)
+  const inline = profiles.slice(0, OVERFLOW_INLINE_COUNT)
+  const overflow = profiles.slice(OVERFLOW_INLINE_COUNT)
+  const selectedOverflow = overflow.find(profile => normalizeProfileKey(profile.name) === selected)
+  const remainingCount = selectedOverflow ? Math.max(overflow.length - 1, 0) : overflow.length
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5" data-scope-mode="overflow">
+      {inline.map(profile => (
+        <ScopeChip
+          active={normalizeProfileKey(profile.name) === selected}
+          connectionId={connectionId}
+          key={profile.name}
+          label={settingsScopeLabel(profile)}
+          onSelect={() => setSettingsScope(profile.name)}
+          profileName={profile.name}
+        />
+      ))}
+      <Popover onOpenChange={setOpen} open={open}>
+        <PopoverTrigger asChild>
+          <button
+            aria-expanded={open}
+            className={cn(
+              'inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[length:var(--conversation-caption-font-size)] transition',
+              selectedOverflow
+                ? 'border-(--ui-stroke-secondary) bg-(--ui-bg-tertiary) text-(--ui-text-primary)'
+                : 'border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover)'
+            )}
+            data-active={selectedOverflow ? 'true' : undefined}
+            data-scope-overflow="true"
+            data-slot="scope-chip"
+            type="button"
+          >
+            {selectedOverflow ? (
+              <>
+                <AgentOrb connectionId={connectionId} profile={selectedOverflow.name} size={18} />
+                <span className="truncate">
+                  {remainingCount > 0
+                    ? `${settingsScopeLabel(selectedOverflow)} (+${remainingCount})`
+                    : settingsScopeLabel(selectedOverflow)}
+                </span>
+              </>
+            ) : (
+              <span>{`+${overflow.length} more`}</span>
+            )}
+            <ChevronDown aria-hidden className="size-3.5 shrink-0 opacity-70" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-72 p-0">
+          <AgentScopeSearchList
+            badgeForProfile={badgeForProfile}
+            connectionId={connectionId}
+            listboxLabel={listboxLabel}
+            onSelect={name => {
+              setSettingsScope(name)
+              setOpen(false)
+            }}
+            placeholder={`Search ${overflow.length} agents…`}
+            profiles={overflow}
+            selected={selected}
+          />
+        </PopoverContent>
+      </Popover>
+    </div>
+  )
+}
+
+function ComboboxAgentPicker({
+  badgeForProfile,
+  connectionId,
+  listboxLabel,
+  profiles,
+  selected,
+  selectedName,
+  selectedProfileName
+}: {
+  badgeForProfile?: (profileName: string) => string | undefined
+  connectionId?: null | string
+  listboxLabel: string
+  profiles: readonly ProfileInfo[]
+  selected: string
+  selectedName: string
+  selectedProfileName: string
+}) {
+  const [open, setOpen] = useState(false)
+
+  return (
+    <div data-scope-mode="combobox">
+      <Popover onOpenChange={setOpen} open={open}>
+        <PopoverTrigger asChild>
+          <button
+            aria-expanded={open}
+            className="portal-scope-combobox-trigger"
+            data-slot="scope-combobox-trigger"
+            type="button"
+          >
+            <AgentOrb connectionId={connectionId} profile={selectedProfileName} size={18} />
+            <span className="min-w-0 flex-1 truncate text-left">{selectedName}</span>
+            <span className="portal-scope-combobox-count">{`${profiles.length} agents`}</span>
+            <ChevronDown aria-hidden className="size-3.5 shrink-0 opacity-70" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent align="start" className="w-80 p-0">
+          <AgentScopeSearchList
+            badgeForProfile={badgeForProfile}
+            connectionId={connectionId}
+            listboxLabel={listboxLabel}
+            onSelect={name => {
+              setSettingsScope(name)
+              setOpen(false)
+            }}
+            placeholder={`Search ${profiles.length} agents…`}
+            profiles={profiles}
+            selected={selected}
+          />
+        </PopoverContent>
+      </Popover>
+    </div>
   )
 }
 
@@ -72,8 +326,15 @@ export function ScopeChip({ active, label, onSelect }: { active: boolean; label:
  *  ($settingsScopeOverride) so the selection persists across pages. Hidden with
  *  fewer than two profiles, so single-profile users never see it and every
  *  request keeps its unscoped default shape. */
-export function SettingsProfileScope({ className }: { className?: string }) {
+export function SettingsProfileScope({
+  badgeForProfile,
+  className
+}: {
+  badgeForProfile?: (profileName: string) => string | undefined
+  className?: string
+}) {
   const owner = useSettingsOwner()
+  const activeConnectionId = useStore($connection)?.connectionId ?? null
   const { t } = useI18n()
   const scope = t.settings.profileScope
   const override = useStore($settingsScopeOverride)
@@ -85,6 +346,7 @@ export function SettingsProfileScope({ className }: { className?: string }) {
   // user has never seen called that.
   const selectedLabel = profiles.find(profile => normalizeProfileKey(profile.name) === selected)
   const selectedName = selectedLabel ? settingsScopeLabel(selectedLabel) : selected
+  const selectedProfileName = selectedLabel?.name ?? selected
 
   // Refresh lazily so a profile created elsewhere shows up; the cached list
   // paints immediately. Best-effort — a failure keeps the cached roster.
@@ -99,20 +361,42 @@ export function SettingsProfileScope({ className }: { className?: string }) {
   }
 
   return (
-    <div className={cn('grid gap-2', className)}>
+    <div className={cn('grid gap-2', className)} data-slot="settings-profile-scope">
       <div className="text-[length:var(--conversation-caption-font-size)] font-medium text-(--ui-text-secondary)">
         {scope.appliesTo}
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        {profiles.map(profile => (
-          <ScopeChip
-            active={normalizeProfileKey(profile.name) === selected}
-            key={profile.name}
-            label={settingsScopeLabel(profile)}
-            onSelect={() => setSettingsScope(profile.name)}
-          />
-        ))}
-      </div>
+      {profiles.length <= INLINE_SCOPE_LIMIT ? (
+        <div className="flex flex-wrap gap-1.5" data-scope-mode="inline">
+          {profiles.map(profile => (
+            <ScopeChip
+              active={normalizeProfileKey(profile.name) === selected}
+              connectionId={activeConnectionId}
+              key={profile.name}
+              label={settingsScopeLabel(profile)}
+              onSelect={() => setSettingsScope(profile.name)}
+              profileName={profile.name}
+            />
+          ))}
+        </div>
+      ) : profiles.length <= OVERFLOW_SCOPE_LIMIT ? (
+        <OverflowAgentPicker
+          badgeForProfile={badgeForProfile}
+          connectionId={activeConnectionId}
+          listboxLabel={scope.appliesTo}
+          profiles={profiles}
+          selected={selected}
+        />
+      ) : (
+        <ComboboxAgentPicker
+          badgeForProfile={badgeForProfile}
+          connectionId={activeConnectionId}
+          listboxLabel={scope.appliesTo}
+          profiles={profiles}
+          selected={selected}
+          selectedName={selectedName}
+          selectedProfileName={selectedProfileName}
+        />
+      )}
       {/* Note truth table (override × non-default target, per the store's
           $settingsScopeEditsNonDefault): non-default target → loud accented
           note whether or not an override is set (the bot-active misdirect);

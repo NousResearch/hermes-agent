@@ -67,11 +67,15 @@ jobs:
       # the runner's vCPUs with a shared file/AST index. A frontend-only PR (`inputs.python`
       # false) runs only desktop-design-tokens. Every selected guard runs to completion even
       # if another fails, emitting grouped output, exact rule IDs and GitHub annotations.
+      # A pull request judges what its diff against the base tip can affect (`--changed`: a
+      # guard whose own code or baseline changed still runs whole; rules in
+      # scripts/code_health/scope.py); a push runs every guard on the whole tree.
       - name: Run static guards
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: >-
-          just check --only ${{ inputs.python
-            && 'footguns,detached-spawns,install-root,backend-imports,config-writers,config-readers,profile-create-entry,tool-discovery,packaged-imports,os-marker-fakes,desktop-design-tokens,shims'
+          just check ${{ inputs.event_name == 'pull_request' && '--changed --base HEAD^1' || '--full' }}
+          --only ${{ inputs.python
+            && 'footguns,detached-spawns,install-root,backend-imports,config-writers,config-readers,dotenv-readers,profile-create-entry,tool-discovery,packaged-imports,os-marker-fakes,desktop-design-tokens,shims'
             || 'desktop-design-tokens' }}
 
       # ── Advisory footgun-family reports (pull requests, python lane) ──────────────────────
@@ -107,10 +111,16 @@ jobs:
       # bare ``open()`` / ``read_text()`` / ``write_text()`` calls that default to the locale
       # encoding on Windows). No --exit-zero, no || true: the exit code fails the job, which
       # fails the required-check gate.
+      # A pull request checks its changed files (every file when a ruff config or the pin moved);
+      # the ruff + ty diff gate below still reports the whole tree.
       - name: ruff check --config ruff.toml .
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && inputs.python }}
         run: |
-          ruff check --config ruff.toml .
+          if [ "${{ inputs.event_name }}" = pull_request ]; then
+            just check --only ruff --changed --base HEAD^1
+          else
+            ruff check --config ruff.toml .
+          fi
 
       # ── Blocking code-health ratchet (pull requests, Python and TypeScript) ───────────────
 

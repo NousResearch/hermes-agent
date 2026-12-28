@@ -84,7 +84,7 @@ def _read_profile_yaml(profile_dir) -> dict:
     def load():
         import hermes_yaml as yaml
         meta_path = profile_dir / "profile.yaml"
-        return (yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}) if meta_path.is_file() else {}
+        return (yaml.safe_load(meta_path.read_text(encoding="utf-8-sig")) or {}) if meta_path.is_file() else {}
     loaded = _try(load, {})
     return loaded if isinstance(loaded, dict) else {}
 
@@ -147,10 +147,31 @@ def _display_count_field(persistence, session_id) -> dict:
         return {}
 
 
+def _session_row_summary(row: dict, *, tip_row: dict | None = None, resolved_id=None, persistence=None) -> dict:
+    """Compact session.list row; ``tip_row``/``resolved_id`` come from the compression tip.
+    ``persistence`` adds ``live_message_count`` (see ``_display_count_field``)."""
+    tip_row = tip_row or row
+    return {"id": row["id"], **({} if resolved_id is None else {"resolved_id": resolved_id}),
+            "title": row.get("title") or "", "preview": tip_row.get("preview") or "",
+            "started_at": row.get("started_at") or 0, "message_count": tip_row.get("message_count") or 0,
+            "source": row.get("source") or "",
+            # Durable lineage root for compressed conversations — the same field REST
+            # projects (api_server._session_response); RPC consumers (desktop pinning /
+            # lineage dedup) group on it. #66663.
+            "_lineage_root_id": row.get("_lineage_root_id"),
+            # Shared read state with REST /api/sessions (#171466): the durable
+            # last_read_at watermark (lineage-stamped) and the derived unread flag.
+            "unread": bool(tip_row.get("unread", row.get("unread", False))),
+            "last_read_at": row.get("last_read_at"),
+            **({} if persistence is None
+               else _display_count_field(persistence, row["id"] if resolved_id is None else resolved_id))}
+
+
 def _canonical_session_row(persistence, profile_path):
     """Summary of the profile's canonical "Bot Chat" row (identity is the NAME), or None.
-    Lineages via ``get_compression_tip`` (NOT the resume walker's unmarked-child fallback);
-    worker sources count as absent. ``id`` is the registry row, ``resolved_id`` the live tip.
+    Follow the local receipt across resets and otherwise only compression edges;
+    worker sources count as absent. ``id`` is the logical owner, ``resolved_id`` the live tip,
+    ``earlier_ids`` every other id the chat was stored under (a client can still show it by one).
 
     The canonical chat's identity is the NAME: the session titled exactly "Bot Chat" on this profile (core
     UNIQUE(title) makes it a registry of at most one row). Complements ``last_session``: that field answers
@@ -171,15 +192,22 @@ def _canonical_session_row(persistence, profile_path):
         # real predicate through unarchive_recoverable_session on a short-lived writable handle.
         if row.archived and not _resurrect_recoverable_canonical(persistence, profile_path, session_id):
             return None
-        tip = _try(lambda: persistence.lineage.tip(session_id), None) or session_id
+        from bots.live_delivery import bot_chat_target
+        head = bot_chat_target(persistence, session_id)
+        row = persistence.sessions.get(head.owner) or row
+        tip = head.tip
         tip_row = persistence.sessions.get(tip) or row
         started = row.started_at or 0
+        segments = dict.fromkeys([*persistence.lineage.lineage(head.owner),
+                                  *persistence.bindings.conversation_ids(head.owner)])
         return {
-            "id": session_id, "resolved_id": tip, "root_title": row.title or "",
-            "title": tip_row.title or "", "preview": _latest_message_preview(persistence, tip),
+            "id": head.owner, "resolved_id": tip, "root_title": row.title or "",
+            "title": head.display_title(row.title, row.end_reason, tip_row.title),
+            "preview": _latest_message_preview(persistence, tip),
             "started_at": tip_row.started_at or started,
             "last_active": tip_row.last_activity_at or tip_row.started_at or started,
-            "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip)}
+            "message_count": tip_row.message_count or 0, **_display_count_field(persistence, tip),
+            "earlier_ids": [sid for sid in segments if sid not in (head.owner, tip)]}
     except Exception:
         return None
 
@@ -272,9 +300,11 @@ def _profile_ui_meta_fields(row: dict, profile_dir) -> None:
 def _(rid, params: dict) -> dict:
     """List Hermes profiles. ``include_sessions`` (default true) adds ``last_session`` /
     ``worker_session`` / ``canonical_session`` so a roster paints previews without N calls."""
+    from hermes_cli.gateway_connections import local_machine_display_name
     from hermes_cli.isolated_scope import scope_to_launch_profile
     from hermes_cli.profiles import list_profiles
     include_sessions = is_truthy_value(params.get("include_sessions", True))
+    machine_name = local_machine_display_name()
     out = []
     # Roster polls this every 5s: ``skill_count`` is the last known value, refreshed off-request.
     for p in scope_to_launch_profile(list_profiles(lazy_skill_count=True), lambda info: info.name):
@@ -285,6 +315,10 @@ def _(rid, params: dict) -> dict:
         if include_sessions:
             _profile_session_fields(row, p.path)
         _profile_ui_meta_fields(row, Path(str(p.path)))
+        bot_title = str(getattr(p, "bot_title", "") or "").strip()
+        if machine_name and row["name"] == "default" and not row["display_name"].strip() and not bot_title:
+            row["display_name"] = machine_name
+            row["display_name_from_machine"] = True
         out.append(row)
     # bot_mode_protocol: this backend injects the Bot Mode teammate-messaging protocol into every
     # session, so clients must not append it to SOUL.md. install_id (same value as /api/status)
@@ -366,7 +400,11 @@ def _(rid, params: dict) -> dict:
             for md in (iter_skill_index_files(skills_root, "SKILL.md") if skills_root.is_dir() else ())]
         toolsets_out, pinned_set = _describe_toolsets(cfg)
         soul_path = profile_dir / "SOUL.md"
-        soul = _try(lambda: soul_path.read_text(encoding="utf-8", errors="replace") if soul_path.is_file() else "", "")
+        # A failed read is an error, never "": an editor would save that empty text over the real file.
+        try:
+            soul = soul_path.read_text(encoding="utf-8-sig", errors="replace") if soul_path.is_file() else ""
+        except OSError as e:
+            raise OSError(f"Could not read SOUL.md: {e}") from e
         mcp_cfg = cfg.get("mcp_servers")
         mcp_out = _try(lambda m=mcp_cfg: [
             {"name": str(srv_name), "enabled": _mcp_entry_enabled(entry),
@@ -552,7 +590,8 @@ def _profile_group_selection_context(profile_dir, target_model):
     """The largest measured context among this profile's affected group members. The store is read through a
     reader's handle, which ``persisted_anchor_tokens`` does not read through, so the anchor read here is applied
     the way that helper applies it."""
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, _serialize, anchored_context_tokens
+    from agent.compaction.context_accounting import _serialize, anchored_context_tokens
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     from hermes_cli.model_selection_guards import SelectionContext
     from persistence.conversation.sessions import SessionQuery, SessionWindow
     from persistence_assembly import open_persistence_reader, profile_scope, store_exists

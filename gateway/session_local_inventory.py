@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from persistence.core.answering import awaited_task, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -171,8 +172,13 @@ def _agent_inventory_key(agent):
     ) if isinstance(tools, (list, tuple)) else None
     compressor = getattr(agent, 'context_compressor', None)
     enabled = getattr(agent, 'enabled_toolsets', None)
+    from agent.voice_turn_route import next_turn_view
+    view = next_turn_view(agent)  # what ``session_inventory`` names the provider from
+    # By content, never ``id(agent)``: an agent rebuilt with the same tools and prompt shows the same banner.
     return (
-        id(agent), tool_names, getattr(agent, '_cached_system_prompt', '') or '',
+        getattr(view, 'provider', None), getattr(view, 'requested_provider', None),
+        getattr(view, 'base_url', None), getattr(view, 'model', None),
+        tool_names, getattr(agent, '_cached_system_prompt', '') or '',
         getattr(agent, 'provider', None), getattr(agent, 'requested_provider', None),
         getattr(agent, 'base_url', None), getattr(agent, 'model', None),
         getattr(compressor, 'context_length', None) if compressor is not None else None,
@@ -261,8 +267,8 @@ def session_inventory(authority, policy, agent, cwd):
     with owner_scope(authority):
         config = policy.config(authority, secrets=False) if policy is not None else {}
         if agent is not None:
-            from agent.voice_turn_route import session_runtime_view
-            info["provider"] = _session_provider(session_runtime_view(agent), config if policy is not None else None)
+            from agent.voice_turn_route import next_turn_view
+            info["provider"] = _session_provider(next_turn_view(agent), config if policy is not None else None)
             info["tools"] = _grouped(getattr(agent, "tools", None))
             info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""
             compressor = getattr(agent, "context_compressor", None)
@@ -302,8 +308,11 @@ def session_inventory(authority, policy, agent, cwd):
     return info
 
 
-async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S) -> tuple[dict, bool]:
+async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S,
+                                    serve_stale: bool = False) -> tuple[dict, bool]:
     """Reuse banner/toolset inventory within *max_age_s* and coalesce concurrent builds (#165070).
+    *serve_stale*: an expired entry for the same key answers at once while the rebuild refreshes the
+    cache in the background (#166279).
 
     Returns ``(inventory, from_cache)`` so callers can overlay cheap volatile fields on cache hits.
     """
@@ -331,7 +340,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
 
         async def _build():
             try:
-                result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
+                result = await to_thread(session_inventory, authority, policy, agent, cwd)
                 post_key = _inventory_cache_key(authority, policy, agent, cwd)
                 if post_key == key or not schemas_loaded_before:
                     cache[post_key] = (time.monotonic(), copy.deepcopy(result))
@@ -343,17 +352,80 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
                 if inflight.get(key) is task:
                     inflight.pop(key, None)
 
-        task = loop.create_task(_build())
+        # Nobody awaits the rebuild behind a stale answer: it is not answering this client.
+        task = loop.create_task(_build() if entry is not None and serve_stale else awaited_task(_build()))
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
+    if entry is not None and serve_stale:
+        return copy.deepcopy(entry[1]), True
     return copy.deepcopy(await asyncio.shield(task)), False
 
 
-async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
+_ANSWER_WITHOUT_INVENTORY_AFTER_S = 0.2  # an ordinary build fits in; one slow tool check does not
+_INVENTORY_PUBLISH_TRIES = 3
+# What a late inventory carries. Never the route, folder or branch: a newer frame may have moved those since.
+_LATE_INVENTORY_FIELDS = ('tools', 'skills', 'mcp_servers', 'enabled_toolsets', 'tool_availability', 'version',
+                          'release_date')
+
+
+async def _publish_inventory_when_built(authority, ref):
+    """Send *ref*'s viewers the inventory a resume reply went out without, as ``session.info``. One built
+    before the policy, agent, config or tool state moved is dropped and built again, never sent."""
+    from gateway.session_local import publish_local_session_info
+    from gateway.session_policy import policy_for_source
+
+    def state(live):
+        policy, agent = policy_for_source(authority.runner, live.source), authority.agent(ref)
+        cwd = getattr(policy, 'cwd', None)
+        return policy, agent, cwd, _inventory_cache_key(authority, policy, agent, cwd)
+
+    for _ in range(_INVENTORY_PUBLISH_TRIES):
+        live = authority.sessions.get(ref.session_id)
+        if live is None or not live.subscribers:
+            return
+        policy, agent, cwd, key = state(live)
+        inventory, _hit = await _cached_session_inventory(authority, policy, agent, cwd)
+        if authority.sessions.get(ref.session_id) is live and state(live)[3] == key:
+            late = {name: inventory[name] for name in _LATE_INVENTORY_FIELDS if name in inventory}
+            await asyncio.to_thread(publish_local_session_info, authority, ref, late)
+            return
+
+
+def _publish_inventory_later(authority, ref) -> None:
+    """One pending late inventory per session, whatever the number of viewers opening it."""
+    pending = authority.__dict__.setdefault('_inventory_late', {})
+    if ref.session_id in pending:
+        return
+    task = pending[ref.session_id] = asyncio.get_running_loop().create_task(
+        _publish_inventory_when_built(authority, ref))
+
+    def _done(done):
+        pending.pop(ref.session_id, None)
+        if not done.cancelled() and done.exception() is not None:  # a banner, never worth more than a line
+            logger.debug('late session inventory failed for %s', ref.session_id, exc_info=done.exception())
+
+    task.add_done_callback(_done)
+
+
+def _quick_inventory(authority, policy, agent, cwd) -> dict:
+    """What a reply without the full inventory still says: every field that needs no tool check, no skills
+    walk and no MCP status."""
+    if agent is not None:
+        fields = agent_inventory(agent)
+    else:
+        config = policy.config(authority, secrets=False) if policy is not None else {}
+        fields = {"provider": str((config.get("model") or {}).get("provider") or "")}
+    return {**fields, **volatile_inventory(cwd)}
+
+
+async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume: bool = False,
+                        inventory_may_follow: bool = False):
     """``local_session_info`` plus main's inventory, every read off the owner loop. The inventory is
     cached and single-flight (:func:`_cached_session_inventory`); a cache hit still overlays fresh
     :func:`volatile_inventory`. *live_reconnect*: a live same-epoch WS reconnect, which reuses the
-    inventory for the longer reconnect window (#165070).
+    inventory for the longer reconnect window (#165070). *resume*: never wait on a rebuild when an
+    expired inventory for the same key exists (#166279). *inventory_may_follow*: the client needs no banner
+    to show the chat or to send in it, so a slow build is left out here and follows as ``session.info``.
 
     A delete or prune can retire *ref* between the caller's ``authorize`` and the off-loop read; that
     answers ``not_found`` (a ``KeyError`` here would escape the RPC)."""
@@ -374,10 +446,19 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False):
                 raise AuthorityRefusal('not_found') from None
             raise
 
-    info, usage = await asyncio.to_thread(_read_local_and_usage)
+    info, usage = await to_thread(_read_local_and_usage)
     cwd = info.get("cwd")
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
-    inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s)
+    build = _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s, serve_stale=resume)
+    if inventory_may_follow:
+        build = asyncio.get_running_loop().create_task(awaited_task(build))
+        build.add_done_callback(_consume_unobserved)
+        await asyncio.wait({build}, timeout=_ANSWER_WITHOUT_INVENTORY_AFTER_S)
+        if not build.done():
+            _publish_inventory_later(authority, ref)
+            quick = await to_thread(_quick_inventory, authority, policy, agent, cwd)
+            return {**quick, **info, **({'usage': usage} if usage is not None else {})}
+    inventory, from_cache = await build
     if from_cache:
         inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
     if info.get('tool_count') is None:
@@ -394,8 +475,8 @@ def agent_inventory(agent) -> dict:
     length. Cheap attribute reads, safe on the agent thread at turn end."""
     info: dict = {}
     with contextlib.suppress(Exception):
-        from agent.voice_turn_route import session_runtime_view
-        info["provider"] = _session_provider(session_runtime_view(agent))
+        from agent.voice_turn_route import next_turn_view
+        info["provider"] = _session_provider(next_turn_view(agent))
     with contextlib.suppress(Exception):
         info["tools"] = _grouped(getattr(agent, "tools", None))
     info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""

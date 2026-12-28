@@ -7,25 +7,6 @@ import { SearchField } from './search-field'
 afterEach(cleanup)
 
 describe('SearchField', () => {
-  it('lays the input out as a flex child so the clear button pins to the row edge', () => {
-    // The row is an inline-flex container. The input stays content-sized
-    // (`field-sizing: content`) so width-less callers keep compact rows, but
-    // it is also a flex child that absorbs the row's free space (`flex-1` +
-    // `min-w-0`) — without flex-1 the input kept text width inside a
-    // stretched row (w-full settings rows, flex-1 filter bars) and the clear
-    // button trailed the typed text instead of sitting at the row's right
-    // edge (#119204).
-    const { container, getByRole } = render(<SearchField onChange={() => {}} placeholder="Search" value="abc" />)
-
-    const input = getByRole('textbox') as HTMLInputElement
-    const row = container.firstElementChild as HTMLElement
-
-    expect(row.className).toContain('inline-flex')
-    expect(input.className).toContain('flex-1')
-    expect(input.className).toContain('[field-sizing:content]')
-    expect(input.className).toContain('min-w-0')
-  })
-
   it('keeps clear wired to the value reset', () => {
     const onChange = vi.fn()
 

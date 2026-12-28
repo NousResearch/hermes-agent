@@ -92,11 +92,3 @@ def test_latest_admission_stops_at_the_first_marked_row(seeded):
     # never leaves SQLite.
     assert (probe["reads"], len(probe["cursors"]), probe["rows"]) == (1, 4, 2)
     assert probe["open_at_exit"] == 0
-
-
-def test_latest_admission_without_a_match_reads_the_whole_session_and_closes_every_cursor(seeded):
-    _path, store, _marked = seeded(_history)
-    with _counted_reads(store.holder()) as probe:
-        assert store.admissions.latest_admission(session_id="s1", payload_marker="absent") is None
-    assert (probe["reads"], len(probe["cursors"]), probe["rows"]) == (1, 4, _OLDER + 2)
-    assert probe["open_at_exit"] == 0

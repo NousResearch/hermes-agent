@@ -8,17 +8,10 @@
  * surface.
  */
 
-import { forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
+import { forgetBotChatUnread, forgetSessionUnread, host, queryClient } from '@hermes/plugin-sdk'
 
 import { isBackfilledFacePng } from './avatar-image'
-import {
-  $focusedBotOwner,
-  $openBotChat,
-  $selectedBot,
-  clearSelectedRosterBot,
-  focusedRosterOwner,
-  rosterWatermarks
-} from './bot-state'
+import { $focusedBotOwner, $openBotChat, $selectedBot, clearSelectedRosterBot, focusedRosterOwner } from './bot-state'
 import { ensureBotProfile } from './canonical-chat'
 import {
   $botMeta,
@@ -35,6 +28,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
+import { botUnreadConnection, botUnreadKey, botUnreadProfile, rosterWatermarks } from './remote-roster'
 import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './routing'
 import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
@@ -53,6 +47,11 @@ const avatarPushInflight = new Set<string>()
 // Rows whose server avatar is only the plugin's own face raster: nothing to
 // paint, so the roster must not re-fetch it on every tick.
 const avatarFaceOnly = new Set<string>()
+// A cache entry is not proof the asset still matches it: the same profile can
+// be edited from another window (the Agents tab writes the asset directly), so
+// the first roster tick of a session re-reads the asset once and replaces a
+// stale data URL. Without this the roster reloads the pre-edit image forever.
+const avatarValidated = new Set<string>()
 
 /** Asset RPC for a row of the ACTIVE source's roster (#102978, #99336, #102913). These rows
  *  came back from the active gateway's own `profiles.list`, which reads every
@@ -185,11 +184,15 @@ export function pullServerAvatars(roster: RosterRow[]) {
       continue
     }
 
-    if ($botMeta.get()[key]?.image) {
+    // A cached data URL is only skipped once this session has confirmed it
+    // still matches the asset — see `avatarValidated`.
+    if ($botMeta.get()[key]?.image && avatarValidated.has(key)) {
       continue
     }
 
     avatarFetchInflight.add(key)
+
+    const requestedAt = Date.now()
 
     const assetRequest = requestAssetOnActiveSource<ProfilesGetAssetResult>(bot, 'profiles.get_asset', {
       name: bot.name,
@@ -198,6 +201,17 @@ export function pullServerAvatars(roster: RosterRow[]) {
 
     assetRequest
       .then(res => {
+        // A save that landed while this read was in flight is newer than its
+        // answer: never put the old photo back. Any save stamps the fence (a
+        // pin or rename too), so leave the row unread and ask again next pass.
+        if ((botMetaWriteAt.get(key) || 0) >= requestedAt) {
+          return
+        }
+
+        // A definitive answer — including "no asset" — is what closes this
+        // row for the session; a transport failure must stay retryable.
+        avatarValidated.add(key)
+
         if (res?.found && res.data) {
           const current = $botMeta.get()
           const mine = current[key] || {}
@@ -212,19 +226,24 @@ export function pullServerAvatars(roster: RosterRow[]) {
             return
           }
 
-          $botMeta.set({
-            ...current,
-            [key]: {
-              ...mine,
-              image: res.data
-            }
-          })
-          persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
+          if (res.data !== mine.image) {
+            $botMeta.set({
+              ...current,
+              [key]: {
+                ...mine,
+                image: res.data
+              }
+            })
+            void persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
+          }
+
           mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
         }
       })
       .catch(() => undefined)
-      .finally(() => avatarFetchInflight.delete(key))
+      .finally(() => {
+        avatarFetchInflight.delete(key)
+      })
   }
 }
 
@@ -517,6 +536,22 @@ interface CliExecResult {
   output?: string
 }
 
+function forgetBotUnread(bot: RosterRow) {
+  // The marker may be filed under either end of the compression lineage.
+  const ids = [bot.canonical_session?.id, bot.canonical_session?.resolved_id]
+  const profile = botUnreadProfile(bot)
+  const connection = botUnreadConnection(bot)
+
+  if (connection) {
+    forgetBotChatUnread(profile, connection)
+  }
+
+  // Only the active gateway can own a raw live-edge marker.
+  if (!bot.remoteSource) {
+    forgetSessionUnread(ids, profile)
+  }
+}
+
 /** Permanently delete a bot's Hermes profile, then remove plugin-local state
  * that would otherwise leave stale appearance/unread data behind.
  *
@@ -573,12 +608,11 @@ export async function deleteBot(bot: RosterRow) {
     /* profile is deleted; stale local appearance is harmless if storage fails */
   }
 
-  // Both ids: the marker may have been filed under either tip of the chat's
-  // compression lineage.
-  forgetSessionUnread([bot.canonical_session?.id, bot.canonical_session?.resolved_id], bot.name)
-  rosterWatermarks.delete(botSelectionKey(bot))
+  forgetBotUnread(bot)
+  rosterWatermarks.delete(botUnreadKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
+  avatarValidated.delete(botMetaKey(bot))
   avatarPushInflight.delete(botMetaKey(bot))
 
   if ($selectedBot.get() === botSelectionKey(bot)) {

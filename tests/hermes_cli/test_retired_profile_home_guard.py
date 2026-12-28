@@ -24,7 +24,7 @@ import pytest
 from hermes_cli import profiles, profiles_initialization
 from hermes_cli.backup import run_import
 from hermes_constants import (
-    TOMBSTONE_INCOMPLETE, mark_named_profile_deleted, named_profile_is_deleted, profile_tombstone_path,
+    TOMBSTONE_DELETED, TOMBSTONE_INCOMPLETE, mark_named_profile_deleted, named_profile_is_deleted, profile_tombstone_path,
     restoring_profile_homes,
 )
 
@@ -237,6 +237,21 @@ def test_an_existing_home_still_gets_eexist_from_an_exist_ok_mkdir(root):
         home.mkdir()
 
 
+def test_a_custom_root_home_spelled_with_dotdot_guards_its_real_root(tmp_path, monkeypatch):
+    """HERMES_HOME=<root>/profiles/x/../w is a profile of <root>, so <root>'s retired homes stay retired."""
+    custom_root = tmp_path / "deployment"
+    (custom_root / "profiles" / "x").mkdir(parents=True)
+    (custom_root / "profiles" / "w").mkdir()
+    (custom_root / "config.yaml").write_text("")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+    monkeypatch.setenv("HERMES_HOME", f"{custom_root}/profiles/x/../w")
+    dead = custom_root / "profiles" / "dead"
+    mark_named_profile_deleted(dead)
+    with pytest.raises(FileNotFoundError):
+        os.mkdir(dead)
+    assert not dead.exists()
+
+
 def test_the_guard_is_installed_once_however_often_the_module_is_reloaded(tmp_path):
     """Test files reload hermes_constants; a reload adds no second hook, and the guard still refuses a
     retired home (and leaves a live path alone) after the reloads."""
@@ -388,19 +403,40 @@ def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, mon
     assert named_profile_is_deleted(home.with_name("gone"))
 
 
+def _damaged_record_backup(tmp_path, name):
+    archive = _backup(tmp_path, {"config.yaml": "model: {}\n", f"profiles/.deleted/{name}": "deleted\n"})
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(f"profiles/.deleted/{name}")
+    raw = bytearray(archive.read_bytes())
+    raw[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF  # stored: Bad CRC-32
+    archive.write_bytes(bytes(raw))
+    return archive
+
+
 def test_a_damaged_record_of_a_profile_live_here_does_not_block_the_restore(root, tmp_path, monkeypatch):
     """The integrity pre-flight checks what the restore restores: a damaged record the restore would skip,
     for a profile live here, does not refuse the backup."""
     with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
         home = profiles.create_profile("worker", no_alias=True, no_skills=True)
-    archive = _backup(tmp_path, {"config.yaml": "model: {}\n", "profiles/.deleted/worker": "deleted\n"})
-    with zipfile.ZipFile(archive) as zf:
-        info = zf.getinfo("profiles/.deleted/worker")
-    raw = bytearray(archive.read_bytes())
-    raw[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF  # stored: Bad CRC-32
-    archive.write_bytes(bytes(raw))
-    assert _import(archive, monkeypatch) != 1
+    assert _import(_damaged_record_backup(tmp_path, "worker"), monkeypatch) != 1
     assert profiles.profile_exists("worker") and not named_profile_is_deleted(home)
+
+
+def test_a_record_the_pre_flight_skipped_is_never_restored(root, tmp_path, monkeypatch):
+    """A delete lands between the pre-flight and the restore: the restore still skips the record the
+    pre-flight did not check, instead of reaching it after other writes."""
+    import hermes_cli.backup as backup_impl
+    with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+    real = backup_impl._import_members
+
+    def delete_first(*args, **kwargs):
+        mark_named_profile_deleted(home)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backup_impl, "_import_members", delete_first)
+    assert _import(_damaged_record_backup(tmp_path, "worker"), monkeypatch) != 1
+    assert profile_tombstone_path(home).read_bytes() == TOMBSTONE_DELETED  # this host's record, not the damaged one
 
 
 def test_a_keep_host_restore_leaves_the_records_of_this_host(root, tmp_path, monkeypatch, capsys):
@@ -422,11 +458,35 @@ def test_the_steps_after_a_restore_are_still_guarded(root, tmp_path, monkeypatch
     assert errors and not home.exists()
 
 
+@pytest.mark.platforms("any")
+@pytest.mark.parametrize("spelling", ["{p}/live/../worker", "{r}/../{rn}/profiles/worker"])
+def test_a_path_through_dotdot_is_refused(root, spelling):
+    """A ``HERMES_HOME`` may carry ``..`` (#122513), so a writer's path to the retired home may too."""
+    home = _retire("worker", "delete")
+    (home.parent / "live").mkdir()
+    with pytest.raises(FileNotFoundError):
+        os.mkdir(spelling.format(p=home.parent, r=root, rn=root.name))
+    assert not home.exists()
+
+
+@pytest.mark.platforms("posix")
+def test_a_dotdot_mkdir_into_a_live_home_survives_a_removed_cwd(root, tmp_path, monkeypatch):
+    """A long-running process whose cwd was removed still makes dirs through ``..`` in a live home."""
+    _retire("worker", "delete")
+    (root / "profiles" / "live").mkdir()
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    os.mkdir(f"{root}/profiles/live/../live/logs")
+    assert (root / "profiles" / "live" / "logs").is_dir()
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.require_symlinks
-def test_a_dotdot_path_is_left_to_mkdir(root, tmp_path):
+def test_a_dotdot_after_a_symlink_leaves_this_root(root, tmp_path):
     """``mkdir`` resolves ``..`` after the symlink before it: ``profiles/link/../worker`` names a directory
-    in the link's target tree, not the retired home, so the guard does not guess."""
+    in the link's target tree, not the retired home, so it is not refused."""
     home = _retire("worker", "delete")
     (tmp_path / "ws" / "sub").mkdir(parents=True)
     (home.parent / "link").symlink_to(tmp_path / "ws" / "sub", target_is_directory=True)

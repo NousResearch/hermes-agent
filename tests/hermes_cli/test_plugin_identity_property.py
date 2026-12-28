@@ -85,10 +85,11 @@ def _loader_verdicts(home: Path, enabled: list, disabled: list) -> dict[Path, st
         IN_BOTH_LISTS, collect_directory_manifests, gate_manifest, resolve_manifest_winners,
     )
     verdicts = {}
-    for manifest in resolve_manifest_winners(collect_directory_manifests(home)).values():
+    winners = resolve_manifest_winners(collect_directory_manifests(home))
+    for manifest in winners.values():
         if manifest.source != "user":
             continue
-        gate = gate_manifest(manifest, set(disabled), set(enabled))
+        gate = gate_manifest(manifest, set(disabled), set(enabled), frozenset(winners))
         verdicts[Path(str(manifest.path))] = ("load" if gate.action == "load" else
                                          "disabled" if gate.error in ("disabled via config", IN_BOTH_LISTS) else "off")
     return verdicts

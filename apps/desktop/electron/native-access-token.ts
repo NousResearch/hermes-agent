@@ -1,4 +1,5 @@
-import type { NativeTokenSet } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet } from './native-oauth'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 export interface NativeAccessTokenOptions {
   forceRefresh?: boolean
@@ -20,6 +21,8 @@ export interface NativeAccessTokenCoordinatorDeps {
    */
   bootstrapTokens?: (baseUrl: string) => Promise<NativeTokenSet | null>
   clearTokens: (baseUrl: string) => void
+  /** Shared stores must compare the flight's original set under the writer lock. */
+  commitRefresh?: (baseUrl: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) => void
   isRefreshAuthRejection: (error: unknown) => boolean
   /** An auth rejection the caller must see as itself rather than as "not signed in" (a Cloud
    *  machine's refused Nous login names its reason): cleared like any other, then thrown. */
@@ -67,6 +70,16 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
     refreshFlights.delete(baseUrl)
   }
 
+  function commitRefresh(baseUrl: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+    if (deps.commitRefresh) {
+      deps.commitRefresh(baseUrl, expected, next)
+    } else if (next) {
+      deps.storeTokens(baseUrl, next)
+    } else {
+      deps.clearTokens(baseUrl)
+    }
+  }
+
   async function ensure(rawBaseUrl: string, options: NativeAccessTokenOptions = {}): Promise<string | null> {
     const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
     const existingFlight = refreshFlights.get(baseUrl)
@@ -78,7 +91,7 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
     const tokens = deps.loadTokens(baseUrl)
 
     if (!tokens) {
-      return deps.bootstrapTokens ? runFlight(baseUrl, () => deps.bootstrapTokens!(baseUrl), false) : null
+      return deps.bootstrapTokens ? runFlight(baseUrl, () => deps.bootstrapTokens!(baseUrl), null) : null
     }
 
     const nowSeconds = deps.nowSeconds?.() ?? Math.floor(Date.now() / 1_000)
@@ -90,12 +103,12 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
     }
 
     if (!(deps.canRefresh ? deps.canRefresh(tokens, baseUrl) : Boolean(tokens.refreshToken))) {
-      deps.clearTokens(baseUrl)
+      commitRefresh(baseUrl, tokens, null)
 
       return null
     }
 
-    return runFlight(baseUrl, () => deps.refreshTokens(baseUrl, tokens, { forced }), true)
+    return runFlight(baseUrl, () => deps.refreshTokens(baseUrl, tokens, { forced }), tokens)
   }
 
   // One flight per host: a refresh of the stored set, or a bootstrap when
@@ -104,7 +117,7 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
   async function runFlight(
     baseUrl: string,
     mint: () => Promise<NativeTokenSet | null>,
-    clearOnRejection: boolean
+    expected: NativeTokenSet | null
   ): Promise<string | null> {
     const flightEpoch = epochFor(baseUrl)
 
@@ -123,8 +136,8 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
         assertCurrent()
 
         if (deps.isRefreshAuthRejection(error)) {
-          if (clearOnRejection) {
-            deps.clearTokens(baseUrl)
+          if (expected) {
+            commitRefresh(baseUrl, expected, null)
           }
 
           if (deps.isSurfacedRejection?.(error)) {
@@ -142,7 +155,16 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
       }
 
       assertCurrent()
-      deps.storeTokens(baseUrl, rotated)
+      if (expected?.refreshToken && !rotated.loginId) {
+        if (!expected.loginId) {
+          rotated.legacyKey = nativeLoginKey(expected)
+        } else if (rotated.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
+          // A refresh continues the same login, so a reply that names none (a
+          // proxy dropped the header) keeps its id. A Cloud pass is another login.
+          rotated.loginId = expected.loginId
+        }
+      }
+      commitRefresh(baseUrl, expected, rotated)
 
       return rotated.accessToken
     })()
@@ -166,9 +188,14 @@ export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordi
       beginExplicitAuthChange(baseUrl)
       deps.storeTokens(baseUrl, tokens)
     },
-    clearTokens: (rawBaseUrl: string) => {
+    clearTokens: (rawBaseUrl: string, logout?: string) => {
       const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
-      beginExplicitAuthChange(baseUrl)
+      if (logout === undefined || nativeLoginKey(deps.loadTokens(baseUrl)) === logout) {
+        beginExplicitAuthChange(baseUrl)
+      }
+      if (logout !== undefined) {
+        return deps.commitRefresh?.(baseUrl, null, null, logout)
+      }
       deps.clearTokens(baseUrl)
     }
   }

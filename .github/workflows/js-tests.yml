@@ -77,11 +77,16 @@ jobs:
       # The ~/.cache/electron download cache stays out of the key on purpose.
       # ``pnpm install`` is skipped on a hit, so nothing reads that cache. It only
       # makes the archive larger.
+      #
+      # Restore here, save right after the install below: a pull request only
+      # restores (its tree would land in its own scope, where nothing but that
+      # PR reads it), and the saved tree is the install's, before any check
+      # writes into it.
       - name: Restore node_modules
         id: node-modules-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
+          path: &node-modules-trees |
             node_modules
             apps/*/node_modules
             ui-tui/node_modules
@@ -92,10 +97,10 @@ jobs:
 
       # Vitest records each file's duration and result under
       # node_modules/.vite/vitest and orders the next run from it, longest first.
-      # The run that misses the cache writes it before the post step saves the
-      # tree, so every hit until the next lockfile change replays that one run's
-      # order: the slowest jsdom suites all start cold together and starve the
-      # rest past their 15s timeout. Drop it so each run orders from scratch.
+      # A tree saved after the checks would replay that one run's order on every
+      # hit until the next lockfile change: the slowest jsdom suites all start
+      # cold together and starve the rest past their 15s timeout. The save below
+      # runs before the checks; this drops history from trees saved earlier.
       - name: Drop vitest run history from the restored tree
         run: rm -rf node_modules/.vite/vitest apps/*/node_modules/.vite/vitest ui-tui/node_modules/.vite/vitest ui-tui/packages/*/node_modules/.vite/vitest tests-js/node_modules/.vite/vitest web/node_modules/.vite/vitest
 
@@ -122,6 +127,13 @@ jobs:
 
       - name: Prepare locked Electron runtime before parallel checks
         run: just electron-runtime
+
+      - name: Save node_modules
+        if: github.event_name != 'pull_request' && steps.node-modules-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *node-modules-trees
+          key: ${{ steps.node-modules-cache.outputs.cache-primary-key }}
 
       # The WhatsApp bridge is a standalone npm package, outside the root
       # workspaces, so run-workspace-checks never sees it. Two of its suites
@@ -153,6 +165,24 @@ jobs:
             echo "base=" >> "$GITHUB_OUTPUT"
           fi
 
+      # Typechecks are incremental (scripts/build/run-tsrs.mjs `withIncremental`): the checker's
+      # build info for each project lives under node_modules/.cache/hermes-tsbuildinfo (web's
+      # `-b` build under web/node_modules/.tmp). Restoring the newest one main saved lets a run
+      # re-check only the files that differ from it; the checker hashes every input, so a stale
+      # file costs time, never a verdict. One key per shard: each shard typechecks its own set.
+      - name: Restore TypeScript build info
+        id: tsbuildinfo-cache
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &tsbuildinfo |
+            node_modules/.cache/hermes-tsbuildinfo
+            web/node_modules/.tmp
+          key: tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-shard${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          restore-keys: |
+            tsbuildinfo-${{ runner.os }}-${{ runner.arch }}-shard${{ matrix.shard }}-${{ hashFiles('pnpm-lock.yaml') }}-
+
       # Every check runs at the same time. The step fails only after all of
       # them finish. There are two reasons this is not ``pnpm -r run check``.
       #
@@ -174,6 +204,16 @@ jobs:
         env:
           OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
         run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+
+      # Pull requests only read it: a PR's cache is visible to that PR alone.
+      - name: Save TypeScript build info
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *tsbuildinfo
+          key: ${{ steps.tsbuildinfo-cache.outputs.cache-primary-key }}
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

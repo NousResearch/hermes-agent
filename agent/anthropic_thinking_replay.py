@@ -15,6 +15,9 @@ could suppress a valid block and resend the bad one.
 
 Recovery covers every native model, including last-turn-only ones: their latest turn still carries
 signed blocks in ordered carriers, which the old ``reasoning_details``-only repair left in place.
+
+Chat Completions routes share the store for sealed ``reasoning_details`` entries: OpenRouter refuses them
+once routing reaches another endpoint than the one that made them.
 """
 
 from __future__ import annotations
@@ -23,10 +26,10 @@ import hashlib
 import logging
 from typing import Any
 
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
-_MODEL_CONFIG_KEY = "_anthropic_rejected_thinking"
 _THINKING_TYPES = frozenset({"thinking", "redacted_thinking"})
 _CARRIERS = ("reasoning_details", "anthropic_content_blocks", "_anthropic_content_blocks")
 
@@ -52,6 +55,14 @@ def tracks_rejected_thinking(agent: Any) -> bool:
     ) in SIGNED_REPLAY_ROUTES
 
 
+def _sealed_details(message: Any) -> set[str]:
+    """Fingerprints of a message's encrypted or signed ``reasoning_details`` entries. Hashed apart from
+    ``_fingerprint``: a refusal here says nothing about replaying the same block to Anthropic itself."""
+    details = message.get("reasoning_details") if isinstance(message, dict) else None
+    sealed = (d.get("data") or d.get("signature") for d in details if isinstance(d, dict)) if isinstance(details, list) else ()
+    return {hashlib.sha256(f"chat\0{v}".encode("utf-8", "replace")).hexdigest() for v in sealed if v}
+
+
 def rejected_thinking_fingerprints(session_db: Any, session_id: Any, *, persistence: Any = None) -> set[str]:
     """The persisted rejection fingerprints of ``session_id``."""
     from agent.agent_init_session import writer_interface
@@ -61,7 +72,7 @@ def rejected_thinking_fingerprints(session_db: Any, session_id: Any, *, persiste
     if not session_id or not callable(getter):
         return set()
     try:
-        raw = getter(session_id, _MODEL_CONFIG_KEY, [])
+        raw = getter(session_id, ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY, [])
     except Exception:
         logger.debug("Anthropic thinking suppression restore failed", exc_info=True)
         return set()
@@ -107,7 +118,7 @@ def _persist(agent: Any, rejected: set[str]) -> None:
     if not session_id or not callable(patcher):
         return
     try:
-        patcher(session_id, {_MODEL_CONFIG_KEY: sorted(rejected)})
+        patcher(session_id, {ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY: sorted(rejected)})
     except Exception:
         logger.debug("Anthropic thinking suppression persist failed", exc_info=True)
 
@@ -168,11 +179,18 @@ def strip_rejected_thinking(message: Any, rejected: set[str] | None) -> int:
 
 def apply_rejected_thinking_suppression(agent: Any, messages: Any) -> int:
     """Filter rejected thinking from a request copy rebuilt from canonical history."""
-    if not isinstance(messages, list) or not tracks_rejected_thinking(agent):
+    chat = getattr(agent, "api_mode", None) == "chat_completions"
+    if not isinstance(messages, list) or not (chat or tracks_rejected_thinking(agent)):
         return 0
+    if chat and not any(map(_sealed_details, messages)):
+        return 0  # nothing sealed to compare: most chats never read the store
     rejected = _rejected(agent)
     if not rejected:
         return 0
+    if chat:
+        # The whole list goes, exactly as the repair sent it.
+        return sum(message.pop("reasoning_details", None) is not None
+                   for message in messages if _sealed_details(message) & rejected)
     return sum(strip_rejected_thinking(message, rejected) for message in messages)
 
 
@@ -191,7 +209,7 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
     }
     # The provider-visible history changed while the canonical content fingerprint did
     # not, so a previous prompt-token anchor is no longer valid for this request shape.
-    from agent.usage_anchor import set_usage_anchor
+    from agent.compaction.context_accounting import set_usage_anchor
 
     set_usage_anchor(agent, None)
     if not current:
@@ -204,18 +222,25 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
     return sum(strip_rejected_thinking(message, rejected) for message in api_messages)
 
 
-def carry_rejected_thinking_to_session(agent: Any, old_session_id: str) -> None:
-    """Compression publishes the child with the session's initial model_config while its retained
-    tail still holds the rejected canonical rows; carry the fingerprints onto ``agent.session_id``."""
-    cached = getattr(agent, "_anthropic_rejected_thinking", None)
-    if isinstance(cached, tuple) and cached[0] == old_session_id:
-        rejected = set(cached[1])
-    else:
-        from agent.agent_init_session import agent_interface
-        rejected = rejected_thinking_fingerprints(getattr(agent, "_session_db", None), old_session_id,
-                                                  persistence=agent_interface(agent))
-    if not rejected:
-        return
-    rejected |= _rejected(agent)
-    _bind(agent, getattr(agent, "session_id", None), rejected)
-    _persist(agent, rejected)
+def drop_rejected_details(agent: Any, api_messages: Any) -> int:
+    """Drop ``reasoning_details`` from the refused request's retry copy. On Chat Completions the sealed
+    entries it carried stay suppressed, so later turns are not refused again; newer ones still replay."""
+    if getattr(agent, "api_mode", None) == "chat_completions":
+        current = {fingerprint for message in api_messages for fingerprint in _sealed_details(message)}
+        if current:
+            from agent.compaction.context_accounting import set_usage_anchor
+            set_usage_anchor(agent, None)
+            rejected = _rejected(agent)
+            rejected.update(current)
+            _persist(agent, rejected)
+    return sum(message.pop("reasoning_details", None) is not None for message in api_messages if isinstance(message, dict))
+
+
+def inherit_rejected_thinking(fork: Any, parent: Any) -> None:
+    """A same-route fork replays *parent*'s history without the entries it already had refused (same request
+    prefix). A copy: what the fork learns never reaches the parent. Call again after moving the fork to another
+    ``session_id``, which the set is keyed by."""
+    from agent.agent_init_session import agent_interface
+    session_id = getattr(fork, "session_id", None)
+    _bind(fork, session_id, set(session_rejected_thinking(
+        parent, getattr(parent, "_session_db", None), session_id, persistence=agent_interface(parent))))

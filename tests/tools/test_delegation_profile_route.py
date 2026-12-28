@@ -267,10 +267,10 @@ class _ProfileProvider:
         return {"profile": "coder"}
 
 
-def _resolve_coder_task():
+def _resolve_coder_task(**requested):
     from agent.subagents.routes import resolve_task_routes
     with patch("agent.subagents.routes._active_provider", return_value=_ProfileProvider()):
-        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent())
+        return resolve_task_routes([{"goal": "work as coder"}], {}, _parent(), requested)
 
 
 def test_profile_route_is_refused_under_a_managed_worker_config_snapshot(two_profiles, monkeypatch):
@@ -320,6 +320,20 @@ def test_profile_pinned_to_a_missing_acp_command_is_refused_at_routing(two_profi
     (route,), error = _resolve_coder_task()
     assert error is None and route.creds == {}
     assert "hermes-test-missing-acp-binary" in (route.error or "") and "coder" in route.error
+
+
+@pytest.mark.parametrize("named, runs", [("z.ai", True), ("zai", True), ("custom", False), ("openrouter", False)])
+def test_a_call_may_name_a_profile_routes_provider_as_its_profile_does(two_profiles, named, runs):
+    """The profile's own spelling (``z.ai``) and the runtime id it resolves to both name its route; the launching
+    parent's provider does not."""
+    _, coder = two_profiles
+    _set_config(coder, model={"provider": "z.ai", "default": "glm-5"})
+    (coder / ".env").write_text("GLM_API_KEY=coder-key\nGLM_BASE_URL=http://127.0.0.1:9/v1\n", encoding="utf-8")
+    routes, error = _resolve_coder_task(provider=named)
+    if runs:
+        assert error is None and routes[0].error is None and routes[0].creds["provider"] == "zai"
+    else:
+        assert routes == [] and "'zai'" in error and "No subagent was started" in error
 
 
 def test_one_profile_under_two_labels_resolves_once_and_keeps_each_label(two_profiles):
@@ -381,7 +395,17 @@ def test_profile_child_uses_the_target_profiles_persistent_container(two_profile
         clear_session_vars(tokens)
 
 
-def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(two_profiles):
+@pytest.fixture
+def room_profiles(two_profiles, monkeypatch):
+    from gateway import run as gateway_run
+
+    launch, _ = two_profiles
+    # The gateway snapshots its launch home on first import, possibly in an earlier pooled test.
+    monkeypatch.setattr(gateway_run, "_hermes_home", launch)
+    return two_profiles
+
+
+def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(room_profiles):
     """A Group Chat member turn (room policy ``smart``) delegating to ``coder`` (``approvals.mode: manual``):
     the child's dangerous command is gated at ``manual`` inside its profile scope, while the member's own
     turn keeps the room's ``smart``."""
@@ -390,7 +414,7 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
     from approval import context as approval_context
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     seen = {}
@@ -420,7 +444,7 @@ def test_routed_child_in_a_room_turn_is_gated_by_its_own_stricter_approval_mode(
         reset_room_execution_policy(token)
 
 
-def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two_profiles, monkeypatch):
+def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(room_profiles, monkeypatch):
     """A 'session' grant on the member's terminal must not authorize a different profile's terminal."""
     from gateway.hosted_room_execution_policy import (
         RoomExecutionPolicy, bind_room_execution_policy, execution_policy_mapping, reset_room_execution_policy)
@@ -429,7 +453,7 @@ def test_room_members_session_grant_cannot_preapprove_a_profile_routed_child(two
     from approval.detection.patterns import detect_dangerous_command
     from agent.subagents.child_run import _ChildRun
 
-    launch, coder = two_profiles
+    launch, coder = room_profiles
     _set_config(launch, approvals={"mode": "smart"})
     _set_config(coder, approvals={"mode": "manual"})
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")

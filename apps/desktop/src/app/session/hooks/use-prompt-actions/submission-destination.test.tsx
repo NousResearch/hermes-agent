@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
+import type * as Gateway from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -82,6 +83,163 @@ afterEach(() => {
 })
 
 describe('submission intent destinations', () => {
+  it('refuses an older queued draft with too many images before staging or submitting it', async () => {
+    const { deps, requestGateway } = setup()
+    $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)
+
+    const attachments = Array.from({ length: 11 }, (_, index) => ({
+      id: String(index),
+      kind: 'image' as const,
+      label: 'photo.png',
+      path: '/cache/photo.png'
+    }))
+
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      expect(await result.current('queued images', { attachments, fromQueue: true })).toBe(false)
+    })
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
+    expect(requestGateway.mock.calls.some(call => call[0] === 'prompt.submit')).toBe(false)
+    expect(storedJournal()).toEqual({})
+  })
+
+  it.each([
+    { command: '/example-command', known: true, method: 'slash.exec' },
+    { command: '/config', known: true, method: 'config.get' },
+    { command: '/example-command', known: false, method: 'slash.exec' }
+  ])('routes a draft\'s first $command after its create moved the profile (owner known: $known)', async ({ command, known, method }) => {
+    const { deps, requestGateway } = setup()
+    deps.activeSessionIdRef.current = null
+    deps.selectedStoredSessionIdRef.current = null
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    deps.createBackendSessionForSend.mockImplementation(async () => {
+      $activeGatewayProfile.set('work')
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)
+      deps.activeSessionIdRef.current = 'runtime-new'
+      deps.selectedStoredSessionIdRef.current = 'stored-new'
+      $sessionStates.set({ 'runtime-new': { ...createClientSessionState(), storedSessionId: 'stored-new' } })
+      $sessions.set(known ? ([{ connection_id: 'local', id: 'stored-new', profile: 'work' }] as never) : [])
+
+      return 'runtime-new' as never
+    })
+    wire.request.mockResolvedValue({ output: 'ok' })
+    const appendSessionTextMessage = vi.fn()
+
+    const { result } = renderHook(() =>
+      useSlashCommand({
+        ...deps,
+        appendSessionTextMessage,
+        branchCurrentSession: async () => true,
+        handleSkinCommand: () => '',
+        handoffSession: async () => ({ ok: true }),
+        openMemoryGraph: vi.fn(),
+        openPickedSession: vi.fn(),
+        refreshSessions: async () => undefined,
+        startFreshSessionDraft: vi.fn(),
+        submitPromptText: vi.fn(async () => true)
+      })
+    )
+
+    await act(async () => {
+      await result.current(command)
+    })
+
+    const refusal = expect.stringContaining('Submission destination changed')
+    const sent = wire.request.mock.calls.filter(([, , sentMethod]) => sentMethod === method)
+    expect(requestGateway.mock.calls.filter(([sentMethod]) => sentMethod === method)).toEqual([])
+
+    if (known) {
+      expect(sent).toEqual([['local', 'work', method, expect.objectContaining({ session_id: 'runtime-new' })]])
+      expect(appendSessionTextMessage).not.toHaveBeenCalledWith('runtime-new', 'system', refusal, 'stored-new')
+    } else {
+      expect(sent).toEqual([])
+      expect(appendSessionTextMessage).toHaveBeenCalledWith('runtime-new', 'system', refusal, 'stored-new')
+    }
+  })
+
+  it('wakes a sleeping tile owner for attachment staging before prompt.submit', async () => {
+    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const gateway = await vi.importActual<typeof Gateway>('@/store/gateway')
+    const { deps } = setup()
+    const owner = { connectionId: 'owl', profile: 'research' }
+    const original = window.hermesDesktop
+    const { HermesGateway } = await import('@/hermes')
+    const getConnectionFor = vi.fn(async () => ({ port: 6161, profile: owner.profile, token: 'fixture' }))
+    window.hermesDesktop = { ...original, getConnectionFor, getGatewayWsUrlFor: async () => 'ws://localhost:6161/ws' } as never
+    let connected = false
+    vi.spyOn(HermesGateway.prototype, 'connect').mockImplementation(async () => { connected = true })
+    vi.spyOn(HermesGateway.prototype, 'connectionState', 'get').mockImplementation(() => connected ? 'open' : 'closed')
+    const request = vi.spyOn(HermesGateway.prototype, 'request').mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+      (method === 'prompt.submit' ? { admission_id: params?.submission_id, status: 'started' } : { status: 'complete' }) as never
+    )
+    $sessions.set([{ id: 'stored-a', connection_id: owner.connectionId, profile: owner.profile }] as never)
+    $connectionsRegistry.set({
+      connections: [{ id: 'owl', kind: 'cloud', label: 'Owl', cloudAccountId: 'acct', cloudMachineId: 'm1' }],
+      primary: 'local', secureTokenStorage: true, version: 2
+    } as never)
+    wire.request.mockImplementation(gateway.requestGatewayForAgent)
+    const send = renderHook(() => useSubmitPrompt({
+      ...deps,
+      syncAttachmentsForSubmit: async (sessionId, attachments, options) => {
+        await options!.requestGateway!('file.attach', { session_id: sessionId })
+        return { sessionId, attachments }
+      }
+    }))
+    try {
+      await expect(gateway.requestGatewayForAgent('owl', 'research', 'session.usage')).rejects.toThrow(/asleep/)
+      expect(getConnectionFor).not.toHaveBeenCalled()
+      await act(async () => {
+        expect(await send.result.current('read', { attachments: [{ id: 'a', kind: 'file', label: 'a.txt', path: '/a.txt' }] })).toBe(true)
+      })
+      expect(getConnectionFor).toHaveBeenCalledWith({ ...owner, wake: true })
+      expect(request.mock.calls.map(([method]) => method)).toEqual(['file.attach', 'prompt.submit'])
+    } finally {
+      gateway.closeSecondaryGateways()
+      $connectionsRegistry.set(null)
+      window.hermesDesktop = original
+    }
+  })
+
+  it('queues the first /queue of a draft on the owner its create published', async () => {
+    const { deps } = setup()
+    const wsUrl = 'ws://localhost/ws?native_dial=1'
+    deps.activeSessionIdRef.current = null
+    deps.selectedStoredSessionIdRef.current = null
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default', wsUrl } as never)
+    deps.createBackendSessionForSend.mockImplementation(async () => {
+      $activeGatewayProfile.set('work')
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'work', wsUrl } as never)
+      $sessionStates.set({ 'runtime-new': { ...createClientSessionState(), storedSessionId: 'stored-new' } })
+      $sessions.set([{ connection_id: 'local', id: 'stored-new', profile: 'work' }] as never)
+
+      return 'runtime-new' as never
+    })
+    const submitPromptText = vi.fn(async (_text: string, _options?: { destination?: { owner?: unknown } }) => true)
+
+    const { result } = renderHook(() =>
+      useSlashCommand({
+        ...deps,
+        appendSessionTextMessage: vi.fn(),
+        branchCurrentSession: async () => true,
+        handleSkinCommand: () => '',
+        handoffSession: async () => ({ ok: true }),
+        openMemoryGraph: vi.fn(),
+        openPickedSession: vi.fn(),
+        refreshSessions: async () => undefined,
+        startFreshSessionDraft: vi.fn(),
+        submitPromptText
+      })
+    )
+
+    await act(async () => {
+      await result.current('/queue hello')
+    })
+
+    expect(submitPromptText).toHaveBeenCalledOnce()
+    expect(submitPromptText.mock.calls[0]?.[1]?.destination?.owner).toEqual({ connectionId: 'local', profile: 'work' })
+  })
+
   // N7 (ported from #135061): two panes in one window are enough. The owner replays a known
   // submission id as `terminal`, so a new message adopting the uncertain send's id would vanish.
   it('separate mounted composers submit identical text as distinct intents while an explicit retry retains its payload', async () => {
@@ -329,7 +487,8 @@ describe('submission intent destinations', () => {
 
     expect(calls).toHaveLength(2)
     expect(calls[1][1]).toEqual(calls[0][1])
-    expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledTimes(2)
+    // Text-only sends have nothing to upload, and the retained retry reuses its staged entry.
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
     await act(async () => {
       expect(await result.current('retry me')).toBe(true)
     })
@@ -396,6 +555,7 @@ describe('submission intent destinations', () => {
           handleSkinCommand: () => '',
           handoffSession: async () => ({ ok: true }),
           openMemoryGraph: vi.fn(),
+          openPickedSession: vi.fn(),
           refreshSessions: async () => undefined,
           startFreshSessionDraft: vi.fn()
         })
@@ -418,7 +578,8 @@ describe('submission intent destinations', () => {
     })
     expect(accepted.size).toBe(1)
     expect(deps.createBackendSessionForSend).toHaveBeenCalledTimes(1)
-    expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledTimes(1)
+    // Nothing to upload on either attempt; the retry reuses the journaled entry.
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
     expect(expansions).toBe(slash ? 1 : 0)
   })
 
@@ -530,10 +691,12 @@ describe('submission intent destinations', () => {
     $sessions.set([{ id: 'stored-a', connection_id: 'owner-a', profile: 'alice' }] as never)
     const gate = deferred<{ sessionId: string; attachments: [] }>()
     deps.syncAttachmentsForSubmit.mockImplementation(() => gate.promise)
+    // Something to upload, so preprocessing awaits (a text-only send never waits there).
+    const file = { id: 'file-a', kind: 'file' as const, label: 'notes.txt', path: '/work/notes.txt' }
     const { result } = renderHook(() => useSubmitPrompt(deps))
     let pending!: Promise<boolean>
     act(() => {
-      pending = result.current('private text')
+      pending = result.current('private text', { attachments: [file] as never })
     })
     $sessions.set([{ id: 'stored-a', connection_id: 'owner-b', profile: 'bob' }] as never)
     $activeGatewayProfile.set('bob')
@@ -543,7 +706,7 @@ describe('submission intent destinations', () => {
     })
     expect(deps.syncAttachmentsForSubmit).toHaveBeenCalledWith(
       'runtime-a',
-      [],
+      [file],
       expect.objectContaining({
         storedSessionId: 'stored-a',
         requestGateway: expect.any(Function)
@@ -633,6 +796,7 @@ describe('submission intent destinations', () => {
         handleSkinCommand: () => '',
         handoffSession: async () => ({ ok: true }),
         openMemoryGraph: vi.fn(),
+        openPickedSession: vi.fn(),
         refreshSessions: async () => undefined,
         startFreshSessionDraft: vi.fn()
       })

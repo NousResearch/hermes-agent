@@ -203,3 +203,99 @@ def test_keepalive_binds_launch_scope_for_multiplexed_pool_refresh(tmp_path, mon
         set_multiplex_active(previous_multiplex)
 
     assert seen == ["https://inference.example/v1"]
+
+
+def test_keepalive_reports_relogin_required_to_auth_health_monitor(monkeypatch):
+    """#145231: terminal keepalive refresh failures notify with canonical REFRESH_REJECTED."""
+    from types import SimpleNamespace
+    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, STATUS_OK
+    from hermes_cli.auth import AuthError
+    from hermes_cli.provider_auth_health import StaleReason
+
+    reported: list[tuple[str, object, str]] = []
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: None)
+    monkeypatch.setattr(keepalive, "get_provider_auth_state", lambda _p: {"access_token": "tok"})
+    monkeypatch.setattr(
+        "hermes_cli.auth_nous.get_nous_auth_status_local",
+        lambda: {"error": "Invalid refresh token"},
+    )
+    monkeypatch.setattr(
+        "hermes_cli.provider_auth_monitor.report_provider_auth_failure",
+        lambda provider, *, reason=StaleReason.API_REJECTED_401, detail="": reported.append((provider, reason, detail)),
+    )
+
+    # Singleton: terminal relogin_required error notifies immediately with REFRESH_REJECTED + canonical detail.
+    def _raise_relogin(**_kw):
+        raise AuthError("No access token found for Nous Portal login.", code="invalid_grant", relogin_required=True)
+
+    monkeypatch.setattr(keepalive, "resolve_nous_runtime_credentials", _raise_relogin)
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == [("nous", StaleReason.REFRESH_REJECTED, "Invalid refresh token")]
+
+    # Singleton: transient (relogin_required=False) error must NOT emit a stale-auth failure.
+    reported.clear()
+
+    def _raise_transient(**_kw):
+        raise AuthError("Upstream 503", code="http_503", relogin_required=False)
+
+    monkeypatch.setattr(keepalive, "resolve_nous_runtime_credentials", _raise_transient)
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == []
+
+    # Pool path: all-DEAD pool on select() -> None notifies; EXHAUSTED-only pool stays silent.
+    class _Pool:
+        def __init__(self, entries, selected=None, peek_entry=None):
+            self._entries = entries
+            self._selected = selected
+            self._peek = peek_entry
+
+        def has_credentials(self):
+            return bool(self._entries)
+
+        def select(self):
+            return self._selected
+
+        def peek(self):
+            return self._peek
+
+        def entries(self):
+            return list(self._entries)
+
+        def try_refresh_current(self):
+            return None
+
+    dead = SimpleNamespace(
+        access_token="tok", expires_at="2000-01-01T00:00:00+00:00",
+        agent_key="", agent_key_expires_at=None, scope="inference:invoke", last_status=STATUS_DEAD,
+    )
+    exhausted = SimpleNamespace(last_status=STATUS_EXHAUSTED)
+    healthy = SimpleNamespace(last_status=STATUS_OK)
+
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _Pool([dead], selected=None, peek_entry=None))
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == [("nous", StaleReason.REFRESH_REJECTED, "Invalid refresh token")]
+
+    reported.clear()
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _Pool([exhausted], selected=None, peek_entry=None))
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == []
+
+    # Pool path: try_refresh_current() -> None notifies when all-DEAD and peek() is None, silent when a healthy sibling survives.
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _Pool([dead], selected=dead, peek_entry=None))
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == [("nous", StaleReason.REFRESH_REJECTED, "Invalid refresh token")]
+
+    reported.clear()
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _Pool([dead, healthy], selected=dead, peek_entry=healthy))
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == []
+
+    # Pool path: terminal recovery removes the last device_code row (pool emptied) -> still notifies.
+    class _EmptyingPool(_Pool):
+        def try_refresh_current(self):
+            self._entries.clear()
+            self._peek = None
+
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _EmptyingPool([dead], selected=dead, peek_entry=dead))
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == [("nous", StaleReason.REFRESH_REJECTED, "Invalid refresh token")]

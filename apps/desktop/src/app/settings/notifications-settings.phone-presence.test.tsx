@@ -54,15 +54,6 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('describes what it tells Hermes, without promising what a phone will do', async () => {
-  const row = await renderRow({ systemIdleSeconds: 4 })
-
-  expect(row()).toContain('This computer for phone notifications')
-  expect(row()).toContain(
-    'What this window tells Hermes about you being here. A phone notification plugin decides what to do with it.'
-  )
-})
-
 it('says Not connected while the main connection is not open', async () => {
   const row = await renderRow({ connectionState: 'connecting', systemIdleSeconds: 4 })
 

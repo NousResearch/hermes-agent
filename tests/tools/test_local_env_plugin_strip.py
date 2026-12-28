@@ -119,6 +119,10 @@ def test_execute_code_and_remote_passthrough_drop_declared_keys_even_when_opted_
         STRIP_KEYS[0]: None, lower: None, KEPT_KEY: "kept"}
     forwarded, _unset = resolve_passthrough_env(hermes_env_loader=dict)
     assert forwarded == {KEPT_KEY: "kept"}
+    # docker_forward_env is the operator's explicit opt-in: it still forwards a declared key
+    # (an iterator, as the signature's Iterable allows, must not be consumed before the check).
+    forwarded, _unset = resolve_passthrough_env(explicit_forward=iter([STRIP_KEYS[0]]), hermes_env_loader=dict)
+    assert forwarded == {STRIP_KEYS[0]: "s0", KEPT_KEY: "kept"}
     # A name only the routed profile's scope holds takes the scoped-additions path.
     from agent import secret_scope
 

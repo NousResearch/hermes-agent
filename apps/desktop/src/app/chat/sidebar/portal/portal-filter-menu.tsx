@@ -29,7 +29,6 @@ import {
   toggleSidebarStatusFilter
 } from '@/store/layout'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
-import { $sessionsHaveCost } from '@/store/sidebar-archive'
 import {
   $sidebarEffectiveHideMessaging,
   $sidebarMessagingEligible,
@@ -66,6 +65,16 @@ export function resetPortalSidebarFilters(via?: DesktopActionVia): void {
   }
 }
 
+/** Whether the sidebar's filter & sort view differs from its default, i.e. the list is narrowed or reordered. */
+export function usePortalFilterCustomized(): boolean {
+  const ordering = effectivePortalOrdering(useStore($sidebarOrdering))
+  const statusFilter = useStore($sidebarStatusFilter)
+  const showArchived = useStore($sidebarShowArchived)
+  const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+
+  return isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+}
+
 /** Redesign sidebar filter & sort menu (HADESK-247): reuses the shared sidebar sort/status/archived
  *  stores and localized copy so choices stay consistent across Classic and Redesign. */
 export function PortalFilterMenu() {
@@ -76,15 +85,13 @@ export function PortalFilterMenu() {
   const showArchived = useStore($sidebarShowArchived)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
-  const hasCost = useStore($sessionsHaveCost)
-  const customized = isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
+  const customized = usePortalFilterCustomized()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
     { icon: 'add', id: 'created', label: f.created },
     { icon: 'pulse', id: 'status', label: f.status },
-    { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
-    ...(hasCost || ordering === 'cost' ? [{ icon: 'credit-card', id: 'cost' as const, label: f.cost }] : [])
+    { icon: 'symbol-numeric', id: 'tokens', label: f.tokens }
   ]
   const statuses: FilterOption<SessionStatusBucket>[] = [
     { dot: sessionDotClassName('needs-input'), id: 'needs-input', label: f.needsInput },
@@ -205,7 +212,6 @@ export function PortalActiveFilterBar() {
   }
 
   const orderLabels: Record<SidebarOrdering, string> = {
-    cost: f.cost,
     created: f.created,
     manual: f.manual,
     status: f.status,

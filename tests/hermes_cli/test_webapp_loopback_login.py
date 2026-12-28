@@ -314,19 +314,18 @@ def test_gated_non_loopback_webapp_password_and_oauth_login_still_work(loopback_
     assert browser.get("/api/profiles").status_code == 200
 
 
-def test_standalone_loopback_dashboard_is_unaffected(loopback_webapp, monkeypatch):
-    """Off the Webapp surface, standalone loopback dashboard keeps main's behavior."""
+def test_standalone_loopback_dashboard_is_launch_link_only(loopback_webapp, monkeypatch):
+    """The standalone loopback dashboard, like the loopback Webapp, opens only through a launch link:
+    no browser sign-in cookie on a loopback origin shared across ports."""
     monkeypatch.setattr(loopback_webapp.server.app.state, "ui_surface", "dashboard")
     browser = loopback_webapp.browser()
 
     page = browser.get("/login")
     assert page.status_code == 200
-    assert '<form class="provider-form" data-provider="basic"' in page.text
-    assert "Open with hermes webapp" not in page.text
-
+    assert '<form class="provider-form"' not in page.text
+    assert "hermes dashboard" in page.text and "hermes webapp" not in page.text
     token_headers = {"X-Hermes-Session-Token": _TOKEN}
-    providers = browser.get("/api/auth/providers", headers=token_headers).json()["providers"]
-    assert {p["name"] for p in providers} == {"basic", "stub"}
+    assert browser.get("/api/auth/providers", headers=token_headers).json()["providers"] == []
 
     assert browser.get("/api/profiles").status_code == 401
     assert browser.get("/api/profiles", headers=token_headers).status_code == 200

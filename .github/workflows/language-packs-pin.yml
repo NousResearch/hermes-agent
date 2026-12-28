@@ -1,0 +1,52 @@
+name: Language pack catalog update
+on:
+  schedule:
+    - cron: '17 */8 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: language-packs-pin
+  cancel-in-progress: false
+jobs:
+  propose:
+    if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.LANGUAGE_PACKS_PIN == 'on'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: trusted-automation
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/get-app-token
+            .github/actions/retry
+            scripts/bundles/language_packs.py
+            scripts/ci/language_packs_pin.py
+          sparse-checkout-cone-mode: false
+      # The native staging helper parses YAML; install before any token exists.
+      # Without scripts/bundles/language_packs.py on main the script refuses to propose.
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+      - name: Install ruamel.yaml
+        uses: ./.github/actions/retry
+        with:
+          command: pip install ruamel.yaml==0.18.17
+      - name: Require the protected App
+        env:
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
+        run: ': "${APP_CLIENT_ID:?Missing trusted-automation App client ID}"'
+      - name: Get GitHub App token
+        id: app-token
+        uses: ./.github/actions/get-app-token
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: NousResearch
+          repositories: hermes-agent
+      - name: Stage-check, close stale proposals, propose a newer public catalog version
+        if: steps.app-token.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: python3 scripts/ci/language_packs_pin.py

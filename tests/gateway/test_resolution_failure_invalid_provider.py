@@ -55,3 +55,24 @@ def test_a_credential_failure_still_offers_the_key_fix():
     _, surface = _surface(AuthError("API key rejected", provider="openrouter", code="invalid_api_key"), Platform.LOCAL)
 
     assert (surface["layer"], surface["code"]) == ("auth", "auth_permanent")
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ("missing_external_process_cli",
+     "Vendor CLI needs the `vendor` command, and Hermes can't find it. Install Vendor, then try again."),
+    ("pool_signed_out",
+     "Every login in this profile's 'vendor-cli' credential pool is signed out or out of rotation. Sign one in again."),
+])
+def test_an_unusable_provider_cli_login_names_its_own_fix_in_a_chat_not_a_sign_in(code, reason):
+    """A messaging chat on an external-process provider whose CLI isn't installed on the gateway host, or whose
+    pooled logins are all signed out, gets the resolver's install or sign-in sentence; "use /login" fixes
+    neither (hermes-agent#150427)."""
+    from gateway.config import Platform
+    from hermes_cli.auth import AuthError
+
+    wrapped = RuntimeError("resolution failed")
+    wrapped.__cause__ = AuthError(reason, provider="vendor-cli", code=code, relogin_required=code == "pool_signed_out")
+    from gateway.run_turn_runner import _resolution_failure_reply
+
+    text, _, retryable = _resolution_failure_reply(wrapped, Platform.TELEGRAM)
+    assert text == f"⚠️ {reason}" and "/login" not in text and retryable is False

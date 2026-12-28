@@ -14,6 +14,7 @@ import time
 import uuid
 from datetime import datetime, timezone, UTC
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
+from urllib.parse import urlparse
 from hermes_cli.auth_constants import (
     AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
     _FORM_JSON_HEADERS, _minimax_err, httpx,
@@ -66,6 +67,19 @@ def _minimax_pkce_pair() -> tuple:
     return verifier, challenge, secrets.token_urlsafe(16)
 
 
+def _normalize_minimax_verification_uri(uri: str) -> str:
+    """Rewrite the stale ``www.minimax.io/oauth-authorize`` approval URL, keeping the query.
+
+    MiniMax still returns that host, which now redirects to its marketing page; the approval page
+    lives on ``platform.minimax.io``. Any other URL is returned unchanged.
+    """
+    parsed = urlparse(uri)
+    if (parsed.scheme in {"http", "https"} and parsed.netloc.lower() == "www.minimax.io"
+            and parsed.path.rstrip("/") == "/oauth-authorize"):
+        return parsed._replace(netloc="platform.minimax.io").geturl()
+    return uri
+
+
 def _minimax_request_user_code(
     client: httpx.Client, *, portal_base_url: str, client_id: str, code_challenge: str, state: str
 ) -> dict[str, Any]:
@@ -87,6 +101,7 @@ def _minimax_request_user_code(
             raise _minimax_err(f"MiniMax OAuth response missing field: {field}", "authorization_incomplete")
     if payload.get("state") != state:
         raise _minimax_err("MiniMax OAuth state mismatch (possible CSRF).", "state_mismatch")
+    payload["verification_uri"] = _normalize_minimax_verification_uri(str(payload["verification_uri"]))
     return payload
 
 
@@ -323,7 +338,8 @@ def build_minimax_oauth_token_provider() -> Callable[[], str]:
     """Zero-arg callable yielding a fresh MiniMax access token.
 
     The Anthropic SDK caches ``api_key`` at construction; MiniMax tokens live ~15 minutes, so a
-    static bearer would start 401-ing mid-session.
+    static bearer would start 401-ing mid-session. Every provider built for one Hermes home reads that home's
+    auth store, so they share one ``cache_identity``, which is read without minting a token.
     """
     def _provide() -> str:
         token = _minimax_fresh_state().get("access_token")
@@ -332,7 +348,8 @@ def build_minimax_oauth_token_provider() -> Callable[[], str]:
         return token
 
     from agent.credential_source import MINIMAX_OAUTH, tag_credential_source
-    return tag_credential_source(_provide, MINIMAX_OAUTH)
+    from hermes_constants import get_hermes_home
+    return tag_credential_source(_provide, MINIMAX_OAUTH, identity=f"{MINIMAX_OAUTH}:{get_hermes_home()}")
 
 
 def resolve_minimax_oauth_runtime_credentials(

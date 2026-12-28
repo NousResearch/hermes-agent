@@ -135,7 +135,10 @@ def transition(tmp_path):
     )
     (package / "main.py").write_text("")
     (package / "update_cmd_config.py").write_text("_LAST_SIBLING_SNAPSHOTS = {}\n")
-    (package / "update_cmd_posix_pause.py").write_text("adopt_left_pending = lambda token: None\n")
+    (package / "update_cmd_posix_pause.py").write_text(
+        "adopt_left_pending = lambda token: None\n"
+        "adopt_kept_live_isolated = lambda token: None\n"
+    )
     (package / "update_inventory.py").write_text(
         "from types import SimpleNamespace\nRuntimeRecord = UpdatePlan = SimpleNamespace\n"
     )
@@ -795,9 +798,9 @@ def test_windows_completion_child_gets_a_non_interactive_stdin(transition):
 @pytest.mark.live_system_guard_bypass
 def test_interrupt_reaps_completion_descendants_before_return(transition, monkeypatch):
     import io
-    import psutil
     import time
     from hermes_cli import update_completion
+    from tests.waiting import kill_if_alive, pid_gone
 
     root, _git, _old, _new, request = transition
     (root / "hermes_cli/update_completion.py").write_text(
@@ -822,15 +825,14 @@ def test_interrupt_reaps_completion_descendants_before_return(transition, monkey
         assert pids
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
-            if not psutil.pid_exists(pids[0]) or psutil.Process(pids[0]).status() == psutil.STATUS_ZOMBIE:
+            if pid_gone(pids[0]):
                 break
             time.sleep(0.02)
         else:
             pytest.fail("completion descendant survived parent cancellation")
     finally:
         for pid in pids:
-            if psutil.pid_exists(pid):
-                psutil.Process(pid).kill()
+            kill_if_alive(pid)
 
 
 @pytest.mark.platforms("windows")

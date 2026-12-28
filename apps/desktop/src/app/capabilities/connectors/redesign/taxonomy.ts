@@ -9,6 +9,8 @@ import type { ConnectorCardModel } from '../types'
  * slug (`stripe_mcp`) and a local server (`stripe`) land on the same app.
  */
 export type ConnectionCategoryId =
+  | 'google'
+  | 'model-providers'
   | 'work-productivity'
   | 'design-content'
   | 'money'
@@ -24,6 +26,8 @@ export type ConnectionCategoryKey = ConnectionCategoryId | 'other'
 export type ConnectionInterfaceMode = 'simple' | 'advanced'
 
 export type ConnectionSubgroupId =
+  | 'google-workspace'
+  | 'ai-subscriptions'
   | 'docs-files'
   | 'communication'
   | 'projects-tasks'
@@ -47,8 +51,11 @@ export type ConnectionSubgroupId =
   | 'outdoors-fitness'
   | 'docs-knowledge'
 
-/** Figma `1538:13131`: the Simple interface's category order. */
+/** Figma `1538:13131`: the Simple interface's category order. Google leads both orders (product
+ *  ruling: the most-used set of apps), then the model providers a sign-in adds to the model picker. */
 export const SIMPLE_CATEGORY_ORDER = [
+  'google',
+  'model-providers',
   'work-productivity',
   'design-content',
   'money',
@@ -61,6 +68,8 @@ export const SIMPLE_CATEGORY_ORDER = [
 
 /** Figma `1538:13131` & `1524:26133`: the Advanced interface's category order. */
 export const ADVANCED_CATEGORY_ORDER = [
+  'google',
+  'model-providers',
   'engineering',
   'work-productivity',
   'design-content',
@@ -73,6 +82,8 @@ export const ADVANCED_CATEGORY_ORDER = [
 
 /** Figma `1538:13131`: how many apps each category previews on the main page. */
 const CATEGORY_PREVIEW_LIMITS = {
+  google: 6,
+  'model-providers': 4,
   'customers-growth': 4,
   'data-analytics': 4,
   'design-content': 4,
@@ -82,6 +93,11 @@ const CATEGORY_PREVIEW_LIMITS = {
   'travel-fitness': 4,
   'work-productivity': 6
 } as const satisfies Record<ConnectionCategoryId, number>
+
+/** Categories the unfiltered main page draws above Suggested, right under Connected. */
+const LEAD_CATEGORIES: ReadonlySet<ConnectionCategoryId> = new Set(['google'])
+
+export const isLeadCategory = (category: ConnectionCategoryId): boolean => LEAD_CATEGORIES.has(category)
 
 export function categoryOrderForMode(mode: ConnectionInterfaceMode): readonly ConnectionCategoryId[] {
   return mode === 'advanced' ? ADVANCED_CATEGORY_ORDER : SIMPLE_CATEGORY_ORDER
@@ -140,6 +156,29 @@ const app = (
 ): AppSpec => ({ name, slug, ...extra })
 
 const CATEGORY_SPECS: readonly CategorySpec[] = [
+  {
+    id: 'google',
+    previewLimit: 6,
+    subgroups: [
+      {
+        id: 'google-workspace',
+        apps: [
+          app('Gmail', 'gmail'),
+          app('Google Calendar', 'googlecalendar', { aliases: ['google-calendar'] }),
+          app('Google Drive', 'googledrive', { aliases: ['google-drive'] }),
+          app('Google Docs', 'googledocs', { aliases: ['google-docs'] }),
+          app('Google Sheets', 'googlesheets', { aliases: ['google-sheets'] }),
+          app('Google Slides', 'googleslides', { aliases: ['google-slides'] }),
+          app('Google Tasks', 'googletasks', { aliases: ['google-tasks'] })
+        ]
+      }
+    ]
+  },
+  {
+    id: 'model-providers',
+    previewLimit: 4,
+    subgroups: [{ id: 'ai-subscriptions', apps: [app('ChatGPT', 'chatgpt', { aliases: ['openai-codex'] })] }]
+  },
   {
     id: 'work-productivity',
     previewLimit: 6,

@@ -19,6 +19,7 @@ import {
   type TerminalGatewayOwner,
   type TerminalGatewayTarget
 } from './terminal-gateway-target'
+import { stripTerminalIdentity } from './terminal-identity-env'
 import { createTerminalOutputGate } from './terminal-output-gate'
 import { applyWindowsMsysBashEnvDefaults } from './windows-msys-bash-env'
 import { buildWindowsInteractiveCommand } from './windows-remote-lifecycle'
@@ -188,6 +189,8 @@ export function registerTerminalIpc({
     delete env.NO_COLOR
     delete env.FORCE_COLOR
     delete env.COLORFGBG
+
+    stripTerminalIdentity(env)
 
     env.COLORTERM = 'truecolor'
     env.LC_CTYPE = terminalLcCtype(env)
@@ -460,7 +463,11 @@ export function registerTerminalIpc({
       return false
     }
 
-    sessionInfo.pty.write(String(data || ''))
+    try {
+      sessionInfo.pty.write(String(data || ''))
+    } catch {
+      return false
+    }
 
     return true
   })
@@ -475,7 +482,11 @@ export function registerTerminalIpc({
     const cols = Math.max(2, Number.parseInt(String(size?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(size?.rows || 24), 10) || 24)
 
-    sessionInfo.pty.resize(cols, rows)
+    try {
+      sessionInfo.pty.resize(cols, rows)
+    } catch {
+      return false
+    }
 
     return true
   })

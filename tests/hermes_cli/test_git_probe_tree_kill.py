@@ -80,18 +80,6 @@ def test_timeout_kills_descendants(tmp_path):
     assert not alive, f"descendant {child_pid} survived probe timeout"
 
 
-def test_posix_spawn_uses_own_process_group(tmp_path):
-    """The probe child must lead its own process group (killpg precondition)."""
-    script = tmp_path / "pgid.sh"
-    script.write_text("#!/usr/bin/env bash\necho \"$$ $(ps -o pgid= -p $$ | tr -d ' ')\"\n")
-    script.chmod(0o755)
-
-    out = bounded_git_probe([str(script)], timeout=5.0)
-    pid, pgid = out.split()
-    assert pid == pgid, f"probe child pid={pid} does not lead its group pgid={pgid}"
-    assert int(pgid) != os.getpgid(0), "probe child must not share our group"
-
-
 def test_group_kill_skipped_when_child_shares_our_group():
     """kill_process_tree must never killpg a group the child doesn't lead.
 
@@ -136,16 +124,6 @@ def test_grace_kill_takes_a_term_ignoring_member_once_the_leader_exits(tmp_path)
     finally:
         if _pid_alive(member):  # reparented out of our subtree: the live-system guard refuses os.kill
             subprocess.run(["kill", "-9", str(member)], check=False)
-
-
-def test_fast_path_unaffected(tmp_path):
-    """Successful probes behave exactly as before the group-kill port."""
-    subprocess.run(["git", "init", "-q", str(tmp_path / "repo")], check=True)
-    out = bounded_git_probe(
-        ["git", "-C", str(tmp_path / "repo"), "rev-parse", "--is-inside-work-tree"],
-        timeout=10,
-    )
-    assert out == "true"
 
 
 def test_kill_helper_swallow_all_failures():

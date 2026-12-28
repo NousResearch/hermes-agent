@@ -3,6 +3,7 @@ import { BrowserWindow, ipcMain } from 'electron'
 import { LOCAL_CONNECTION_ID } from './connection-registry'
 import type { GatewayServiceStatus } from './gateway-service-types'
 import { runGatewayEnsure } from './local-gateway'
+import { sendToEveryWindow } from './presence'
 import type { WindowConnectionRoute } from './window-connection-route'
 
 export type { GatewayServiceStatus } from './gateway-service-types'
@@ -132,11 +133,7 @@ interface Options {
 }
 
 function broadcastToWindows(status: GatewayServiceStatus) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) {
-      win.webContents.send('hermes:gateway-service:changed', status)
-    }
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:gateway-service:changed', status)
 }
 
 /** This machine's gateway login service. Local only: IPC refuses any window not on the local gateway. */

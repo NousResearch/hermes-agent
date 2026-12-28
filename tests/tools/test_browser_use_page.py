@@ -199,15 +199,16 @@ page_list(); act(); print('then:', js("log.textContent"), '.')
         assert "DONE" not in out["output"] and out["output"].count("is now") == 2 and "log:  ." in out["output"], out
         assert "then: hit" in out["output"], out
 
-    def test_rows_a_filtered_list_left_out_still_tell_a_row_apart(self, page):
+    @pytest.mark.parametrize("change, relist", [("b.textContent = 'Delete row 3'", ""), ("b.textContent = 'Delete row 1'", "page_list('Other')"), ("b.remove()", "")])
+    def test_rows_a_filtered_list_left_out_still_tell_a_row_apart(self, page, change, relist):
         out = page("""
 js("document.body.innerHTML = `<button id=a onclick=\\"log.textContent='hit'\\">Delete row 1</button><button id=b>Delete row 2</button><p id=log></p>`")
 kept = re.search(r'^([a-z]{5}\\d+) button', page_list(find='row 1'), re.MULTILINE)[1]
-js("a.textContent = 'Delete row 2'; b.textContent = 'Delete row 3'")
+js("a.textContent = 'Delete row 2'; CHANGE"); RELIST
 try: click_ref(kept)
 except RuntimeError as e: print(e)
 print('log', js("log.textContent"), '.')
-""")
+""".replace("CHANGE", change).replace("RELIST", relist))
         assert "is now button" in out["output"] and "log  ." in out["output"], out
 
     @pytest.mark.parametrize("html, change, then", [
@@ -226,6 +227,7 @@ print('log', js("log.textContent"), '.')
         ("<input id=a role=combobox aria-label=Destination onfocus='a.ariaLabel = `Destination, type to search`'>", "", "fill"),
         ("<input id=a name=q placeholder='Search for shoes'>", "a.placeholder = 'Search for hats'", "fill"),
         ("<button id=a>2 replies</button>", "a.textContent = '1 reply'", "click"),
+        ("<button id=a>Cart (2)</button><button id=b>Cart (2)</button>", "a.textContent = b.textContent = 'Cart (3)'", "click"),
         ("<button id=a>1.2K likes</button>", "a.textContent = '1.3K likes'", "click"),
         ("<button id=a>Show password</button>", "a.textContent = 'Hide password'", "click"),
         ("<button id=a onclick='a.textContent = a.textContent == `Follow` ? `Following` : `Follow`'>Follow</button>", "a.click(); a.click()", "click"),

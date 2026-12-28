@@ -511,6 +511,8 @@ export const jaRedesign: RedesignOverlay = {
       showAllCount: count => `${count} 件のチャットをすべて表示`
     },
     row: {
+      pinFailed: 'チャットをピン留めできませんでした',
+      unpinFailed: 'チャットのピン留めを解除できませんでした',
       ownedByProfile: profile => `エージェント: ${profile}`,
       copyIdFailed: 'チャット ID をコピーできませんでした',
       sessionActions: 'チャットの操作',

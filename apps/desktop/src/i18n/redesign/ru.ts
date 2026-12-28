@@ -576,6 +576,8 @@ export const ruRedesign: RedesignOverlay = {
       showAllCount: count => `Показать все чаты (${count})`
     },
     row: {
+      pinFailed: 'Не удалось закрепить чат',
+      unpinFailed: 'Не удалось открепить чат',
       ownedByProfile: profile => `Агент: ${profile}`,
       copyIdFailed: 'Не удалось скопировать ID чата',
       sessionActions: 'Действия с чатом',

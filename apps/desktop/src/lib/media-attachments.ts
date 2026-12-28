@@ -17,11 +17,14 @@ const MEDIA_BUFFER_MAX_BYTES = 64 * 1024 * 1024
 
 const CLIP_MIME_EXTENSIONS = new Map([
   ['audio/aac', 'aac'], ['audio/aiff', 'aiff'], ['audio/amr', 'amr'], ['audio/flac', 'flac'],
-  ['audio/mp4', 'm4a'], ['audio/mpeg', 'mp3'], ['audio/ogg', 'ogg'], ['audio/opus', 'opus'],
-  ['audio/wav', 'wav'], ['audio/webm', 'weba'], ['audio/x-m4a', 'm4a'], ['audio/x-wav', 'wav'],
-  ['video/3gpp', '3gp'], ['video/mp4', 'mp4'], ['video/mpeg', 'mpeg'], ['video/quicktime', 'mov'],
-  ['video/webm', 'webm'], ['video/x-flv', 'flv'], ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'],
-  ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
+  ['audio/m4a', 'm4a'], ['audio/mp3', 'mp3'], ['audio/mp4', 'm4a'], ['audio/mpeg', 'mp3'],
+  ['audio/ogg', 'ogg'], ['audio/opus', 'opus'], ['audio/vnd.wave', 'wav'], ['audio/wav', 'wav'],
+  ['audio/wave', 'wav'], ['audio/webm', 'weba'], ['audio/x-aac', 'aac'], ['audio/x-aiff', 'aiff'],
+  ['audio/x-flac', 'flac'], ['audio/x-m4a', 'm4a'], ['audio/x-mpeg', 'mp3'], ['audio/x-pn-wav', 'wav'],
+  ['audio/x-wav', 'wav'],
+  ['video/3gpp', '3gp'], ['video/avi', 'avi'], ['video/mp4', 'mp4'], ['video/mpeg', 'mpeg'],
+  ['video/msvideo', 'avi'], ['video/quicktime', 'mov'], ['video/webm', 'webm'], ['video/x-flv', 'flv'],
+  ['video/x-m4v', 'm4v'], ['video/x-matroska', 'mkv'], ['video/x-ms-wmv', 'wmv'], ['video/x-msvideo', 'avi']
 ])
 
 /** Both the gateway and Desktop need a real clip extension, even for a nameless clipboard File. */
@@ -61,7 +64,9 @@ export function mediaAttachmentKind(path: string): MediaAttachmentKind | null {
   return AUDIO_EXTENSIONS.includes(ext) ? 'audio' : VIDEO_EXTENSIONS.includes(ext) ? 'video' : null
 }
 
-/** A dropped or pasted File that is a clip, by name first, then by MIME. Never a folder. */
+/** A dropped or pasted File that is a clip, by name first, then by supported clip MIME. Never a folder.
+ * Non-PCM audio/video MIME types like `audio/midi` or `audio/x-mpegurl` return null so they fall
+ * through to regular `file.attach` (`@file:`) instead of being rejected by clip staging. */
 export function droppedMediaKind(file: File, filePath: string, isDirectory?: boolean): MediaAttachmentKind | null {
   if (isDirectory) {
     return null
@@ -73,9 +78,14 @@ export function droppedMediaKind(file: File, filePath: string, isDirectory?: boo
     return byName
   }
 
-  const mime = file.type.toLowerCase()
+  const baseMime = file.type.split(';')[0]!.trim().toLowerCase()
+  const extByMime = CLIP_MIME_EXTENSIONS.get(baseMime)
 
-  return mime.startsWith('audio/') ? 'audio' : mime.startsWith('video/') ? 'video' : null
+  if (!extByMime) {
+    return null
+  }
+
+  return AUDIO_EXTENSIONS.includes(extByMime) ? 'audio' : 'video'
 }
 
 export function isMediaAttachmentKind(kind: string): kind is MediaAttachmentKind {

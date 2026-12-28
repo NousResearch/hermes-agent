@@ -992,8 +992,8 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     never proof the request cannot shrink, so it must not end the turn as ``compression_exhausted`` (the
     gateway resets the session on that); a block that can be re-armed every turn (``unread_rows``) defers
     a bounded number of consecutive overflow turns. Only those deferrals count; a lock wait, a self-clearing
-    pause, a committed pass, an answered turn or a session switch clears the streak; a pass that committed
-    nothing does not."""
+    pause, a committed compaction on any path, an answered request (with usage or without) or a session-state
+    reset clears the streak; a pass that committed nothing does not (``note_overflow_progress``)."""
     if not signal:
         return None
     from agent.compaction.decision import CompactionSnapshot, self_clearing
@@ -1022,17 +1022,66 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     if not decision.is_benign_deferral:
         return None
     agent._overflow_deferral_streak = streak + 1 if storage_block else 0
-    agent._overflow_deferral_session = agent.session_id
+    agent._overflow_deferral_session = _session_stamp(agent)
     return "lock" if decision.action == "defer_lock" else "transient_block"
 
 
+def _session_stamp(agent: Any) -> tuple[Any, int]:
+    """The session *and* the session-state reset that overflow bookkeeping was recorded in. The id alone
+    is not enough: switching to another chat and back (``/resume``) returns to the same id, but every
+    switch goes through ``reset_session_state``, which advances the epoch."""
+    return agent.session_id, int(vars(agent).get("_session_reset_epoch", 0) or 0)
+
+
 def _overflow_deferral_streak(agent: Any) -> int:
-    """Consecutive ``unread_rows`` overflow deferrals counted in the agent's current session. A run counted
-    in another session (``/new``, ``/resume``, ``/branch`` switched it since) is not this session's run."""
+    """Consecutive ``unread_rows`` overflow deferrals counted since the agent's last session-state reset. A
+    run counted before a ``/new``, ``/resume`` or ``/branch`` (or before a switch away and back) is not this
+    session's run."""
     state = vars(agent)
-    if state.get("_overflow_deferral_session") != agent.session_id:
+    if state.get("_overflow_deferral_session") != _session_stamp(agent):
         return 0
     return int(state.get("_overflow_deferral_streak") or 0)
+
+
+def note_overflow_progress(agent: Any) -> None:
+    """The conversation moved forward: a compaction committed or the provider answered a request. Ends any
+    run of ``unread_rows`` overflow deferrals and forgets a request resent through a summary cooldown.
+    Called by the one place each event happens (the compaction commit and the accepted-response ledger),
+    so every compaction path and every reply, with usage or without, clears the same state."""
+    agent._overflow_deferral_streak = 0
+    agent._overflow_cooldown_resend = None
+
+
+def _note_cooldown_resend(agent: Any, cooldown: Any) -> None:
+    """A provider-rejected request is resent during a summary cooldown because the local estimate says it
+    now fits. Remember the window it was judged against and when the cooldown lapses."""
+    remaining = cooldown.get("remaining_seconds") if isinstance(cooldown, dict) else None
+    seconds = float(remaining) if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) else 0.0
+    window = int(agent.context_compressor.context_length or 0)
+    agent._overflow_cooldown_resend = (_session_stamp(agent), window, time.monotonic() + max(0.0, seconds))
+
+
+def cooldown_resend_deferral(
+    agent: Any, messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int,
+) -> Optional[dict[str, Any]]:
+    """The provider rejected again a request that was resent during a summary cooldown on a local fit
+    estimate. While the cooldown holds and the provider stated no smaller window than the one the resend
+    was judged against, compressing now would buy the summary calls the cooldown exists to prevent, and
+    exhausting would reset a chat that only has to wait: defer the turn (``transient_block``). Returns the
+    deferred turn result, or None when recovery should proceed. Consumes the record either way."""
+    record = vars(agent).get("_overflow_cooldown_resend")
+    agent._overflow_cooldown_resend = None
+    if not isinstance(record, tuple) or len(record) != 3:
+        return None
+    stamp, window, cooldown_until = record
+    if stamp != _session_stamp(agent) or time.monotonic() >= cooldown_until:
+        return None
+    if int(agent.context_compressor.context_length or 0) < window:
+        return None  # the provider stated a smaller window: compressing to it is real progress
+    from agent.conversation_loop import _compression_deferred_result
+
+    agent._persist_session(messages, conversation_history)
+    return _compression_deferred_result(agent, messages, api_call_count, reason="transient_block")
 
 
 def _overflow_noop_deferral(
@@ -1205,11 +1254,9 @@ def run_preflight_compression(
                     v.pending_moa_prepared_request = None
             else:
                 _reset_retry_state_after_compaction(agent)
-                _committed = _compaction_committed(agent, v.messages, _pre_api_input)
-                if _committed:
-                    agent._overflow_deferral_streak = 0
                 turn_compaction_guard.note_compaction(
-                    agent, elective=not provider_overflow_preflight, committed=_committed,
+                    agent, elective=not provider_overflow_preflight,
+                    committed=_compaction_committed(agent, v.messages, _pre_api_input),
                 )
                 # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
                 # in-place compaction returns list(messages), so including staged rows here would
@@ -1271,6 +1318,10 @@ def run_preflight_compression(
                 agent, v, request_pressure_tokens,
                 _noop_signal or _admission[1] or _cooldown_block_reason(_compression_cooldown),
             ) or _exhausted_result())
+        if _compression_cooldown:
+            # Sent on a local estimate: a second rejection while the cooldown holds defers rather than
+            # compressing through it (``cooldown_resend_deferral``).
+            _note_cooldown_resend(agent, _compression_cooldown)
         v._provider_overflow_recovery_pending = False
     return _done("fallthrough")
 

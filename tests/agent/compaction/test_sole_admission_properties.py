@@ -326,7 +326,7 @@ def test_overflow_over_the_window_in_cooldown_defers_without_a_summary_call(wind
     assert host.persisted  # the turn's rows survive the deferral
 
 
-_STEPS = st.sampled_from(["unread_rows", "lock", "cooldown:60", "structural_backoff:30", "commit", "abort", "switch"])
+_STEPS = st.sampled_from(["unread_rows", "lock", "cooldown:60", "structural_backoff:30", "abort", "switch"])
 
 
 @_CONSUMER_SETTINGS
@@ -334,9 +334,10 @@ _STEPS = st.sampled_from(["unread_rows", "lock", "cooldown:60", "structural_back
 @example(window=64_000, steps=["unread_rows", "unread_rows", "abort", "unread_rows"])
 @example(window=64_000, steps=["unread_rows", "unread_rows", "switch", "unread_rows", "unread_rows", "unread_rows"])
 def test_unread_rows_deferrals_count_one_unbroken_run_in_one_session(window: int, steps: list[str]) -> None:
-    """Reference model of the overflow deferral cap. Only consecutive ``unread_rows`` overflow turns spend it; a
-    committed pass, a lock wait, a self-clearing pause or a session boundary starts a new run, and a pass that
-    committed nothing does not."""
+    """Reference model of the overflow deferral cap on the pre-API overflow gate. Only consecutive
+    ``unread_rows`` overflow turns spend it; a lock wait, a self-clearing pause or a session boundary starts a
+    new run, and a pass that committed nothing does not. (Committed compactions and answered requests are
+    driven through a real agent below.)"""
     compressor = _real_compressor(window)
     host = _overflow_host(compressor)
     tokens = compressor.context_length + 1
@@ -347,10 +348,7 @@ def test_unread_rows_deferrals_count_one_unbroken_run_in_one_session(window: int
             run = 0
             continue
         verdict = _overflow_turn(host, tokens, step)
-        if step == "commit":
-            assert verdict.action == "continue"
-            run = 0
-        elif step == "abort":
+        if step == "abort":
             assert verdict.action == "continue"  # nothing committed: the run stands
         elif step == "unread_rows":
             run += 1
@@ -363,22 +361,212 @@ def test_unread_rows_deferrals_count_one_unbroken_run_in_one_session(window: int
             assert _deferred(verdict), (steps, verdict.result)
 
 
+def _switch_session(agent: Any, session_id: str) -> None:
+    """What ``/new``, ``/resume`` and ``/branch`` do: set the id, then reset the session-scoped state."""
+    old = agent.session_id
+    agent.session_id = session_id
+    agent.reset_session_state(old_session_id=old)
+
+
 def test_a_session_boundary_restarts_the_overflow_deferral_run(real_agent: Any) -> None:
-    """Two ``unread_rows`` deferrals in one session must not let the next session's first one exhaust (the
-    gateway resets the session on exhaustion): ``/new``, ``/resume`` and ``/branch`` go through
-    ``reset_session_state`` with the new id."""
+    """Deferrals spent before a session switch never count after it (the gateway resets the session on
+    exhaustion), including on returning to the same chat: A → B → A starts A on a fresh run, whether or not
+    anything was deferred in B. The cap itself still holds within one stretch."""
     from agent.compaction.turn.preflight_flow import overflow_noop_deferral_reason
 
     agent = real_agent
     window = agent.context_compressor.context_length
-    for _ in range(OVERFLOW_DEFERRAL_CAP):
-        assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") == "transient_block"
-    old = agent.session_id
-    agent.session_id = f"{old}-next"
-    agent.reset_session_state(old_session_id=old)
-    for _ in range(OVERFLOW_DEFERRAL_CAP):
-        assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") == "transient_block"
-    assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") is None  # control: the cap still holds
+    sessions = iter(range(10**6))
+
+    @_AGENT_SETTINGS
+    @given(before=st.integers(1, OVERFLOW_DEFERRAL_CAP), elsewhere=st.integers(0, OVERFLOW_DEFERRAL_CAP),
+           round_trip=st.booleans())
+    @example(before=OVERFLOW_DEFERRAL_CAP, elsewhere=0, round_trip=True)
+    def check(before: int, elsewhere: int, round_trip: bool) -> None:
+        first = f"chat-{next(sessions)}"
+        _switch_session(agent, first)
+        for _ in range(before):
+            assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") == "transient_block"
+        _switch_session(agent, f"{first}-other")
+        for _ in range(elsewhere):
+            assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") == "transient_block"
+        if round_trip:
+            _switch_session(agent, first)  # back to the chat that spent ``before`` deferrals
+        elif elsewhere:
+            _switch_session(agent, f"{first}-third")
+        for _ in range(OVERFLOW_DEFERRAL_CAP):
+            assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") == "transient_block"
+        assert overflow_noop_deferral_reason(agent, window + 1, "unread_rows") is None  # control: the cap holds
+
+    check()
+
+
+# -- every committed compaction and every answered request ends the run ----------------------------------
+
+
+_PROGRESS_STEPS = st.sampled_from(["unread", "commit", "noop", "answer_usage", "answer_bare", "refused_bare"])
+
+
+def _usage(prompt: int) -> SimpleNamespace:
+    """A provider ``usage`` block in the OpenAI chat-completions shape."""
+    return SimpleNamespace(prompt_tokens=prompt, completion_tokens=8, total_tokens=prompt + 8,
+                           prompt_tokens_details=None, completion_tokens_details=None)
+
+
+def test_every_committed_compaction_and_every_answer_end_the_deferral_run(real_agent: Any) -> None:
+    """Reference model on a real agent. The ``unread_rows`` run restarts at every committed compaction (the
+    real ``_compress_context`` commit, whichever caller asked) and every accepted reply, with ``usage`` or
+    without; a compaction that committed nothing and a refused reply leave it standing."""
+    from agent.compaction.turn.preflight_flow import overflow_noop_deferral_reason
+    from agent.turn_usage import record_response_usage
+
+    agent = real_agent
+    cc = agent.context_compressor
+    cc._generate_summary = lambda *_a, **_kw: cc._with_summary_prefix("what happened so far")
+    window = cc.context_length
+    sessions = iter(range(10**6))
+
+    @_AGENT_SETTINGS
+    @given(steps=st.lists(_PROGRESS_STEPS, min_size=1, max_size=10))
+    @example(steps=["unread", "unread", "commit", "unread", "unread", "unread"])
+    @example(steps=["unread", "unread", "answer_bare", "unread", "unread", "unread"])
+    @example(steps=["unread", "unread", "noop", "unread"])
+    @example(steps=["unread", "unread", "refused_bare", "unread"])
+    def check(steps: list[str]) -> None:
+        _switch_session(agent, f"progress-{next(sessions)}")
+        cc._session_id = agent.session_id
+        run = 0
+        for step in steps:
+            if step == "unread":
+                run += 1
+                reason = overflow_noop_deferral_reason(agent, window + 1, "unread_rows")
+                if run > OVERFLOW_DEFERRAL_CAP:
+                    assert reason is None, steps
+                    return
+                assert reason == "transient_block", steps
+            elif step in ("commit", "noop"):
+                rows = _messages(30 if step == "commit" else 1)
+                agent._compress_context(rows, "sys", approx_tokens=window, task_id="t", trigger="overflow")
+                committed = agent._last_compression_outcome is not None and (
+                    agent._last_compression_outcome.status == "committed")
+                assert committed is (step == "commit"), (step, agent._last_compression_outcome)
+                if committed:
+                    run = 0
+                cc._structural_no_op_backoff_until = 0.0  # time passes: the no-op's own backoff lapses
+            else:
+                usage = _usage(1_000) if step == "answer_usage" else None
+                record_response_usage(
+                    agent, SimpleNamespace(usage=usage, model="test-model"), messages=_messages(2), api_call_count=1,
+                    api_duration=0.1, compression_attempts=0, max_compression_attempts=3,
+                    accepted=step != "refused_bare",
+                )
+                if step != "refused_bare":
+                    run = 0
+
+    check()
+
+
+# -- a second rejection after a cooldown resend ----------------------------------------------------------
+
+
+def _preflight_real(agent: Any, request_tokens: int) -> Any:
+    """The pre-API gate of a provider-proven overflow turn, on a real agent."""
+    from agent.compaction.turn.preflight_flow import PreflightGateVerdict, TurnCompactionGuard, run_preflight_compression
+
+    rows = _messages(30)
+    verdict = PreflightGateVerdict(
+        action="fallthrough", pending_moa_prepared_request=None, messages=rows, active_system_prompt="sys",
+        conversation_history=list(rows), api_call_count=1, compression_attempts=0, final_response=None,
+        failed=False, _turn_exit_reason=None, _compression_timeout_exhausted=False,
+        _preflight_compression_blocked=False, _provider_overflow_recovery_pending=True, _last_preflight_pressure=None,
+    )
+    return run_preflight_compression(
+        agent, verdict, compressor=agent.context_compressor, request_pressure_tokens=request_tokens,
+        provider_overflow_preflight=True, defer_preflight=lambda _t: False, moa_prepared_request=None,
+        system_message="sys", user_message="ask", max_compression_attempts=3, effective_task_id="t",
+        turn_compaction_guard=TurnCompactionGuard(),
+    )
+
+
+def _rejected_again(agent: Any, error_text: str, request_tokens: int) -> Any:
+    """The provider rejects the resent request: real classification, real context-length recovery."""
+    from agent.error_classifier import classify_api_error
+    from agent.turn_overflow import recover_from_overflow
+    from agent.turn_retry_state import TurnRetryState
+
+    error = RuntimeError(error_text)
+    cc = agent.context_compressor
+    classified = classify_api_error(error, provider=agent.provider, model=agent.model, approx_tokens=request_tokens,
+                                    context_length=cc.context_length, num_messages=31, base_url=agent.base_url)
+    rows = _messages(30)
+    return recover_from_overflow(
+        agent, error, classified, TurnRetryState(), status_code=400, error_msg=error_text,
+        wrapped_output_cap_budget=None, messages=rows, api_messages=rows, system_message="sys",
+        active_system_prompt="sys", conversation_history=list(rows), approx_tokens=request_tokens,
+        compression_attempts=0, max_compression_attempts=3, api_call_count=2, effective_task_id="t",
+    )
+
+
+def test_a_second_rejection_after_a_cooldown_resend_defers_without_buying_summaries(real_agent: Any) -> None:
+    """During a summary cooldown, a provider-rejected request that fits by the local estimate is resent. If
+    the provider rejects it again without stating a smaller window, the turn defers (benign, never
+    exhausted) and buys no summary. Controls that must compress as before: the provider stated a smaller
+    window, a request was answered in between, no cooldown was active, or the session changed."""
+    agent = real_agent
+    # A hosted route: a local single-slot server's unexplained rejection takes its own retryable path.
+    agent.base_url = "https://models.example.test/v1"
+    cc = agent.context_compressor
+    passes: list[str] = []
+
+    def compact(messages: Any, system: Any, **kwargs: Any) -> tuple[Any, Any]:
+        passes.append(kwargs.get("trigger", ""))
+        return messages, system
+
+    agent._compress_context = compact
+    sessions = iter(range(10**6))
+
+    @_AGENT_SETTINGS
+    @given(window=st.integers(64_000, 200_000), share=st.floats(0.55, 0.7),
+           control=st.sampled_from(["none", "smaller_limit", "answered", "no_cooldown", "switched"]))
+    @example(window=64_000, share=0.625, control="none")
+    def check(window: int, share: float, control: str) -> None:
+        _switch_session(agent, f"resend-{next(sessions)}")
+        cc._session_id = agent.session_id
+        cc.update_model(agent.model, window, base_url=agent.base_url, provider=agent.provider)
+        assert cc.context_length == window
+        assert cc.get_active_compression_failure_cooldown() is None
+        passes.clear()
+        if control != "no_cooldown":
+            cc._record_compression_failure_cooldown(600.0, "summary model unavailable")
+        tokens = max(cc.threshold_tokens, int(window * share))
+        first = _preflight_real(agent, tokens)
+        if control == "no_cooldown":
+            assert first.action == "continue" and passes  # nothing held the pass back: it ran, nothing resent
+            passes.clear()
+        else:
+            assert first.action == "fallthrough" and first.result is None
+            assert passes == []
+        if control == "answered":
+            from agent.turn_usage import record_response_usage
+
+            record_response_usage(agent, SimpleNamespace(usage=None, model="test-model"), messages=_messages(2),
+                                  api_call_count=1, api_duration=0.1, compression_attempts=0,
+                                  max_compression_attempts=3)
+        if control == "switched":
+            _switch_session(agent, f"{agent.session_id}-other")
+        error = ("This model's maximum context length is 32000 tokens." if control == "smaller_limit"
+                 else "Request rejected: context length exceeded.")
+        verdict = _rejected_again(agent, error, tokens)
+        result = verdict.result or {}
+        if control == "none":
+            assert verdict.action == "return" and result.get("compression_deferred") is True, (verdict.action, result)
+            assert not result.get("compression_exhausted")
+            assert passes == [], "a summary was bought through the cooldown"
+        else:
+            assert passes, (control, verdict.action, result)
+            assert not result.get("compression_deferred"), (control, result)
+
+    check()
 
 
 # -- a latch that lapses between two reads ---------------------------------------------------------------

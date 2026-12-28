@@ -318,6 +318,11 @@ reads only its own environment, never the processes above it, so a `-q` you type
 is always yours. Under a pseudo-terminal such a Hermes-launched `-q` still runs single-query instead
 of opening an interactive session. A command that deliberately strips the stamp is not caught.
 
+`hermes -z` is the scripted one-shot: with nobody to answer a prompt, a run that you or your script starts
+approves flagged commands and `execute_code` scripts without asking (the hardline blocklist and `approvals.deny`
+still apply). A `hermes -z` that a Hermes turn ran follows `single_query_mode` like a `-q`, so by default it
+blocks them. Set `approvals.single_query_mode: approve` if your agent's own one-shot runs need them.
+
 A push to any other branch still runs, so cron jobs and woken turns keep pushing their work branches.
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.

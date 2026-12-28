@@ -56,6 +56,7 @@ from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from gateway.session_finite import hermes_launched_turn, unattended_turn
 
 logger = logging.getLogger(__name__)
 
@@ -468,11 +469,11 @@ def _bypass_honoured(approval_mode: str) -> bool:
 
 def _yolo_active() -> bool:
     """CLI ``--yolo`` (process-scoped, frozen at import) or gateway ``/yolo``
-    (session-scoped). Hardline / deny-rule floors run BEFORE this everywhere."""
+    (session-scoped), or a `hermes -z` no Hermes turn launched (a launched one follows
+    ``approvals.single_query_mode``). Hardline / deny-rule floors run BEFORE this everywhere."""
     if _YOLO_MODE_FROZEN or is_current_session_yolo_enabled():
         return True
-    from gateway.session_finite import unattended_turn
-    return unattended_turn()
+    return unattended_turn() and not hermes_launched_turn()
 
 
 def _permanent_set() -> set:
@@ -1010,7 +1011,7 @@ _SINGLE_QUERY_CTX = _Unattended(
 # background process or delegate ran, or a Kanban worker, is that turn's request, not theirs.
 _HERMES_LAUNCHED_SINGLE_QUERY_CTX = _Unattended(
     "single_query", "single_query_mode",
-    "this single-query run (-q) was started by a Hermes turn, not by a user present to approve it",
+    "this one-shot run (-q or -z) was started by a Hermes turn, not by a user present to approve it",
     "in single-query mode", "this single-query run is intentionally trusted",
 )
 _CRON_CTX = _Unattended(

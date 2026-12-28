@@ -84,6 +84,7 @@ from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitiz
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
+from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -2623,20 +2624,11 @@ class MatrixAdapter(BasePlatformAdapter):
         return None
 
     async def _get_room_member_count(self, room_id: str) -> Optional[int]:
-        """state_store first (cached), then a direct joined_members API query."""
-        state_store = getattr(self._client, "state_store", None) if self._client else None
-        if state_store:
-            with suppress(Exception):
-                members = await state_store.get_members(room_id)
-                if members is not None:
-                    return len(members)
-        client = getattr(self, "_client", None)  # object.__new__-built test doubles may lack it
-        if client is not None and hasattr(client, "joined_members"):
-            with suppress(Exception):
-                resp = await client.joined_members(room_id)
-                if getattr(resp, "members", None) is not None:
-                    return len(resp.members)
-        return None
+        return await room_member_count(getattr(self, "_client", None), room_id)  # test doubles may lack it
+
+    async def is_joined_member(self, room_id: str, user_id: str) -> bool:
+        """Whether the homeserver confirms *user_id* is in *room_id* now (``/resume --cross-room``)."""
+        return await is_joined_member(self._client, room_id, user_id)
 
     async def _get_room_state_value(self, room_id: str, event_type: str, key: str) -> Optional[str]:
         """Fetch a stripped string field from a room state event, or None."""

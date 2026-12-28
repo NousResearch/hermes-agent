@@ -378,7 +378,7 @@ async def test_matrix_cross_room_resume_reaches_only_the_callers_own_session(liv
     runner.session_store.switch_session.return_value = entry_a
     runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
     _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": SENDER,
-                                   "chat_id": PROJECT_A_ROOM_ID}})
+                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group"}})
 
     result = await runner._handle_resume_command(_event("/resume --cross-room Project A Plan", caller_b))
 
@@ -545,3 +545,66 @@ async def test_matrix_same_room_resume_follows_the_room_session_key(per_user):
 
     assert visible is not per_user
     assert _switched_to(runner) == ([] if per_user else ["session-alice"])
+
+
+class _RoomAMembers(_FakeMatrixClient):
+    """A homeserver that lists *joined* in Project A, or refuses the read when it is None. The state
+    store still names the sender as a member: only the server knows who is in the room now."""
+
+    def __init__(self, joined):
+        super().__init__()
+        self.joined = joined
+
+    async def get_joined_members(self, room_id):
+        if self.joined is None or str(room_id) != PROJECT_A_ROOM_ID:
+            raise PermissionError("not in the room")
+        return {user: SimpleNamespace(displayname="") for user in self.joined}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+@pytest.mark.parametrize("joined, still_in", [([SENDER, BOB], True), ([BOB], False), (None, False)],
+                         ids=["still-joined", "left", "unreadable"])
+@pytest.mark.parametrize("chat_type, thread, per_user, room_keyed", [
+    ("group", "$auto", True, True),  # an auto-created thread is shared by default
+    ("group", None, False, True),
+    ("dm", None, True, True),
+    ("", None, True, True),  # a row without a chat type could be any of these
+    ("group", None, True, False),  # a per-user key: only the caller's own turns
+])
+async def test_matrix_cross_room_resume_of_a_session_the_caller_opened_for_a_room_needs_membership(
+        live, joined, still_in, chat_type, thread, per_user, room_keyed):
+    """The opener of a room-keyed session reaches it from another room while they are still in its
+    room: it also holds what the other members wrote, including after the opener left."""
+    opened = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC),
+                     chat_type=chat_type, thread_id=thread)
+    caller = _room_b_caller(SENDER)
+    current, wanted = _entry(caller, "session-b", "Project B Plan"), _entry(opened, "session-a", "Plan")
+    runner = _make_runner(caller, [current, wanted] if live else [current])
+    runner.config.group_sessions_per_user = per_user
+    adapter = _make_adapter()
+    adapter._client = _RoomAMembers(joined)
+    runner.adapters = {Platform.MATRIX: adapter}
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": SENDER, "thread_id": thread,
+                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": chat_type}})
+
+    await runner._handle_resume_command(_event("/resume --cross-room Plan", caller))
+
+    assert _switched_to(runner) == (["session-a"] if still_in or not room_keyed else [])
+
+
+@pytest.mark.asyncio
+async def test_matrix_cross_room_resume_from_another_thread_of_the_same_room_asks_no_membership():
+    """Writing in the room already shows the caller is in it, so an unreadable list changes nothing."""
+    opened = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), thread_id="$auto")
+    caller = replace(opened, thread_id="$other")
+    runner = _make_runner(caller, [_entry(caller, "session-now", "Now"), _entry(opened, "session-a", "Plan")])
+    adapter = _make_adapter()
+    adapter._client = _RoomAMembers(None)
+    runner.adapters = {Platform.MATRIX: adapter}
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+
+    await runner._handle_resume_command(_event("/resume --cross-room Plan", caller))
+
+    assert _switched_to(runner) == ["session-a"]

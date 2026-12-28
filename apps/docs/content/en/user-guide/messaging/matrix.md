@@ -159,8 +159,10 @@ current Matrix room/session scope, and `/resume` will not silently resume a
 named session from another Matrix room unless you explicitly use
 `/resume --cross-room <session name>`. `--cross-room` reaches only your own
 Matrix sessions and, where the current room or one of its threads shares one
-session between its members, those sessions; resuming another user's session
-with it needs a configured slash-command admin
+session between its members, those sessions. A DM, a shared room and, by default,
+a thread have one session for all members, so to bring one you opened into
+another room you must still be a member of its room. Resuming another user's session with
+`--cross-room` needs a configured slash-command admin
 (`group_allow_admin_from` in a room, `allow_admin_from` in a DM).
 
 `MATRIX_SESSION_SCOPE=room` controls the room/thread lane. The existing

@@ -597,7 +597,8 @@ class GatewaySessionCommandsMixin:
         lifts the ROOM/thread boundary, not the participant one.  Allowed for a configured admin,
         the caller's own Matrix session in any room, or a session of THIS room keyed on the room
         rather than on a participant (a DM room, a shared room or thread): its stored user is only
-        who opened it, or ``system:*`` for a /handoff or cron thread.  A room's DM-era sessions stay
+        who opened it, or ``system:*`` for a /handoff or cron thread.  So the opener of one in
+        ANOTHER room must still be joined there.  A room's DM-era sessions stay
         out of reach once it is a group: members who joined later were not part of them."""
         if self._resume_caller_is_admin(source):
             return True
@@ -620,11 +621,20 @@ class GatewaySessionCommandsMixin:
                 chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"))
         if origin.platform != Platform.MATRIX:
             return False
+        same_room = bool(origin.chat_id) and origin.chat_id == source.chat_id
+        chat_type = _sattr(origin, "chat_type").strip().lower()
         if _sattr(origin, "user_id") == caller:
-            return True
-        if not origin.chat_id or origin.chat_id != source.chat_id:
+            # A per-user key holds the caller's turns only. Any other (or unknown) key can hold what
+            # the room's members wrote, before and after the opener left.
+            if same_room or (chat_type and chat_type not in _DM_CHAT_TYPES
+                             and not self._is_shared_session_source(origin)):
+                return True
+            adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            is_joined = getattr(adapter, "is_joined_member", None)
+            return bool(origin.chat_id and is_joined) and await is_joined(origin.chat_id, caller)
+        if not same_room:
             return False
-        if _sattr(origin, "chat_type").lower() in _DM_CHAT_TYPES:
+        if chat_type in _DM_CHAT_TYPES:
             return _sattr(source, "chat_type").lower() in _DM_CHAT_TYPES
         return self._is_shared_session_source(origin)
 

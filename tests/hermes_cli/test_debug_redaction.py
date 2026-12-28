@@ -64,6 +64,13 @@ def test_ordinary_log_text_is_untouched(line):
     assert redact_debug_support_text(line) == line
 
 
+@pytest.mark.parametrize("end", ["", ".", "...", ". Retrying", ", then"])
+def test_email_is_masked_wherever_the_sentence_ends(end):
+    assert redact_debug_support_text(f"Signed in as ada@mail.example.com{end}") == f"Signed in as [REDACTED_EMAIL]{end}"
+    unit = f"Unit user@1000.service{end}"
+    assert redact_debug_support_text(unit) == unit
+
+
 def test_key_name_stays_readable():
     assert redact_debug_support_text(f"conn ok password={V} retries=3") == \
         "conn ok password=[REDACTED] retries=3"

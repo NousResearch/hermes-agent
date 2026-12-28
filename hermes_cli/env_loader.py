@@ -740,6 +740,16 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
         return values
 
     own = layer(own_path)
+    if own_path is not None:
+        from hermes_cli.varlock_overlay import resolve_varlock_values
+
+        vl_values = resolve_varlock_values(home)
+        if vl_values:
+            protected = {"HERMES_HOME"} | set(source_overrides or {})
+            for name, value in vl_values.items():
+                if name not in protected:
+                    own[name] = value
+                    lookup_env[name] = value
     if source_fill:
         for name, value in source_fill.items():
             if not cleaned_credential(name, own.get(name, "")):

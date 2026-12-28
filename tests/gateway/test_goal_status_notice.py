@@ -5,10 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.config import Platform
-from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 
 
 class FakeAdapter:
@@ -30,14 +28,6 @@ class FakeAdapter:
 
     def register_post_delivery_callback(self, session_key, callback, *, generation=None):
         self.callbacks[session_key] = (generation, callback)
-
-
-def _goal_continuation_event(source, goal="finish the task"):
-    return MessageEvent(
-        text=CONTINUATION_PROMPT_TEMPLATE.format(goal=goal),
-        message_type=MessageType.TEXT,
-        source=source,
-    )
 
 
 @pytest.mark.asyncio
@@ -78,5 +68,3 @@ async def test_goal_status_notice_defers_until_post_delivery_callback():
             "metadata": {"thread_id": "thread-123"},
         }
     ]
-
-

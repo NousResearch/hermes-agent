@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { uploadComposerAttachment } from '.'
@@ -142,5 +143,57 @@ describe('uploadComposerAttachment local cross-platform staging', () => {
     })
     expect(requestGateway).not.toHaveBeenCalledWith('image.attach', expect.anything())
     expect(uploaded.path).toBe('/root/tmp/photo.jpg')
+  })
+})
+
+describe('uploadComposerAttachment audio and video clips', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('queues a local clip by path with media.attach, never as a file reference', async () => {
+    const requestGateway = vi.fn(async () => ({ attached: true, kind: 'audio', path: '/abs/beeps.wav' }) as never)
+
+    const next = await uploadComposerAttachment(
+      { id: 'audio:/abs/beeps.wav', kind: 'audio', label: 'beeps.wav', path: '/abs/beeps.wav' },
+      { remote: false, requestGateway, sessionId: RUNTIME_SESSION_ID }
+    )
+
+    expect(requestGateway).toHaveBeenCalledWith('media.attach', { path: '/abs/beeps.wav', session_id: RUNTIME_SESSION_ID })
+    expect(next).toMatchObject({ attachedSessionId: RUNTIME_SESSION_ID, kind: 'audio', path: '/abs/beeps.wav' })
+    expect(next.refText).toBeUndefined()
+  })
+
+  it('sends the clip bytes with media.attach_bytes to a remote gateway', async () => {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl: vi.fn(async () => 'data:video/mp4;base64,Y2xpcA==') }
+    })
+
+    const requestGateway = vi.fn(async () => ({ attached: true, kind: 'video', path: '/gw/media/clip.mp4' }) as never)
+
+    const next = await uploadComposerAttachment(
+      { id: 'video:/abs/clip.mp4', kind: 'video', label: 'clip.mp4', path: '/abs/clip.mp4' },
+      { remote: true, requestGateway, sessionId: RUNTIME_SESSION_ID }
+    )
+
+    expect(requestGateway).toHaveBeenCalledWith('media.attach_bytes', {
+      content_base64: 'Y2xpcA==',
+      filename: 'clip.mp4',
+      session_id: RUNTIME_SESSION_ID
+    })
+    expect(next.path).toBe('/gw/media/clip.mp4')
+  })
+
+  it('reports the gateway refusal instead of dropping the clip', async () => {
+    const requestGateway = vi.fn(async () => ({ attached: false, message: 'clip is longer than 20 minutes' }) as never)
+
+    await expect(
+      uploadComposerAttachment(
+        { id: 'audio:/abs/long.mp3', kind: 'audio', label: 'long.mp3', path: '/abs/long.mp3' },
+        { remote: false, requestGateway, sessionId: RUNTIME_SESSION_ID }
+      )
+    ).rejects.toThrow('clip is longer than 20 minutes')
   })
 })

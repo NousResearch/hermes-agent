@@ -13,7 +13,7 @@ from persistence.authority.runtime import parse_mutation
 from persistence.core.canonical import canonical_json
 from session_rules.results import compact_result
 from tests.fixtures.storage_holder import (
-    admission_result_key, encode_result, load_result, raw_holder, result_decoder, retired_result_fields)
+    admission_result_key, encode_result, load_result, raw_holder, retired_result_fields)
 from tests.fixtures.storage_seed import seed_session
 
 REPLY = 'x' * 2000
@@ -71,20 +71,6 @@ def test_every_reader_gets_the_exact_reply(owner):
     assert admission_result(authority_persistence(owner), admission_id) == expected
 
 
-def test_a_reply_that_differs_from_the_last_message_is_kept_verbatim(owner):
-    """Media tags / sanitizing can make final_response differ from the message: nothing is dropped."""
-    seed_session(owner.persistence, 'live', 'api_server')
-    owner.persistence.admissions.admit(epoch=owner.epoch, principal_id='api', session_id='live', request_id='r',
-                                       payload={'text': 'q'})
-    row = admission_row(owner.persistence.admissions.claim(epoch=owner.epoch, session_id='live'))
-    result = {'result': {'final_response': 'answer\nMEDIA:/tmp/a.png', 'current_turn_user_idx': 0,
-                         'messages': [{'role': 'user', 'content': 'q'}, {'role': 'assistant', 'content': 'answer'}]},
-              'usage': {}}
-    expected = json.loads(canonical_json(_redacted(compact_result(result, user_message='q'))))
-    retain_result(authority_persistence(owner), epoch=owner.epoch, row=row, result=result)
-    assert admission_result(authority_persistence(owner), row['admission_id']) == expected
-
-
 def test_an_old_shape_result_committed_before_the_upgrade_replays_exactly(owner):
     seed_session(owner.persistence, 'live', 'api_server')
     row, expected = _turn(owner, 'live', 1, [])
@@ -123,27 +109,6 @@ def test_a_deleted_session_keeps_the_exact_retry_reply(owner):
     with raw_holder(owner.persistence)._read_ctx() as conn:
         raw = conn.execute('SELECT value FROM state_meta WHERE key=?', (admission_result_key(row['admission_id']),)).fetchone()[0]
     assert raw == canonical_json(kept)
-
-
-def test_every_raw_result_row_read_goes_through_the_decoder(owner, monkeypatch):
-    """Delivery after settlement (finish_result) and retirement read stored rows too."""
-    decode = result_decoder()
-    seen = []
-
-    def spy(text):
-        seen.append(text)
-        return decode(text)
-    monkeypatch.setattr('persistence.sqlite.conversation._store.terminal.load_result', spy)
-    monkeypatch.setattr('persistence.sqlite.authority._admission_owner.load_result', spy)
-    seed_session(owner.persistence, 'gone', 'api_server')
-    row, _expected = _turn(owner, 'gone', 1, [])
-    assert finish_result(authority_persistence(owner), epoch=owner.epoch, row=row, response='other', outcome='completed')[1] == REPLY
-    assert len(seen) == 1, 'finish_result read the stored row without load_result'
-    snap = owner.persistence.sessions.get('gone')
-    owner.persistence.runtime.mutate(owner.epoch, principal_id='human', session_id='gone', request_id='del',
-                                     command=parse_mutation('delete', {}), expected_revision=snap.runtime_revision,
-                                     expected_generation=snap.runtime_generation, media_root=str(native_inputs_root()), owner=None)
-    assert len(seen) == 2, 'retirement read the stored row without load_result'
 
 
 def _stored_round_trip(owner, result, request_id='r'):

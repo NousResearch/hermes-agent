@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import conversation_compression as cc
+from agent.compaction import conversation_compression as cc
 from gateway.run import _seed_hygiene_system_prompt
 
 STORED = "You are Hermes.\n\n## Skills (mandatory)\n<available_skills>\n- a: b\n</available_skills>"
@@ -101,8 +101,8 @@ def test_compression_agent_refreshes_auto_ttl_after_context_engine_start(monkeyp
         runtime["platform"] = platform
     with (
         patch("plugins.context_engine.load_context_engine", return_value=Engine()),
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         if kind == "hygiene":

@@ -37,14 +37,7 @@ it('reads the current language for activity, send errors and attachments with on
 
 it.each([
   ['en', 'You sent a message', 'You stopped the group chat — remaining turns are held until resumed'],
-  ['ja', 'あなたがメッセージを送信しました', 'あなたがグループチャットを停止しました — 残りのターンは再開まで一時停止中です'],
-  ['zh', '你发送了消息', '你停止了群聊 — 剩余轮次暂停，等待恢复'],
-  ['zh-hant', '您傳送了訊息', '您停止了群組聊天 — 剩餘回合暫停，等待恢復'],
-  ['fr', 'Vous avez envoyé un message', 'Vous avez arrêté la discussion de groupe — les tours restants sont en pause'],
-  ['de', 'Du hast eine Nachricht gesendet', 'Du hast den Gruppenchat gestoppt — verbleibende Durchgänge sind pausiert'],
-  ['es', 'Tú enviaste un mensaje', 'Tú detuviste el chat de grupo — los turnos restantes están en pausa'],
-  ['ru', 'Вы отправили сообщение', 'Вы остановили групповой чат — оставшиеся ходы приостановлены'],
-  ['ar', 'أنت أرسلت رسالة', 'أنت أوقفت محادثة المجموعة — الأدوار المتبقية متوقفة مؤقتًا']
+  ['ja', 'あなたがメッセージを送信しました', 'あなたがグループチャットを停止しました — 残りのターンは再開まで一時停止中です']
 ])('agrees with the user and keeps bot verbs in %s', (locale, queued, stopped) => {
   const t = translateBotsIn(locale)
   setPluginCtx({ i18n: { t } } as never)

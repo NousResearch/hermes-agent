@@ -12,19 +12,7 @@ import asyncio
 
 import pytest
 
-from gateway.config import Platform
-from gateway.session import SessionSource
-from gateway.wake import deliver_wake, adapter_supports_push
-
-
-class PushAdapter:
-    """Default adapter shape — no supports_async_delivery attribute."""
-
-    def __init__(self):
-        self.handled = []
-
-    async def handle_message(self, event):
-        self.handled.append(event)
+from gateway.wake import deliver_wake
 
 
 class ApiServerLikeAdapter:
@@ -38,19 +26,6 @@ class ApiServerLikeAdapter:
 
     async def handle_message(self, event):  # pragma: no cover — must NOT be hit
         raise AssertionError("non-push adapter must not receive handle_message wakes")
-
-
-def _source():
-    return SessionSource(
-        platform=Platform.TELEGRAM,
-        chat_id="chat-1",
-        chat_type="group",
-    )
-
-
-def test_adapter_supports_push_default_true():
-    assert adapter_supports_push(PushAdapter()) is True
-    assert adapter_supports_push(ApiServerLikeAdapter()) is False
 
 
 async def _serve(handler):
@@ -188,5 +163,3 @@ def test_persist_delegation_delivery_raises_without_db():
         asyncio.run(persist_delegation_delivery(
             NoDbAdapter(), text="x", session_id="sid",
         ))
-
-

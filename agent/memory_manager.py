@@ -14,22 +14,27 @@ import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional
 
-from agent.redact import redact_for_egress
+from agent import redact as _redact
+from agent.redact import REDACTION_UNAVAILABLE, redact_for_egress
+from agent.redact_secret_sources import REDACTED_SECRET_SOURCE_VALUE, secret_source_values
+from agent.redact_vault_values import REDACTED_VAULT_VALUE, vault_scope, vault_values
 
-from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
+from agent.memory_caller_scope import SessionHistory, bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block, provider_visible_messages
+from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
-from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
+from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, SessionMemory, ctx_bound, spawn_context_thread
 from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
-from tools.hook_output_spill import get_spill_config, spill_if_oversized
+from agent.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -40,6 +45,16 @@ _LEGACY_PRE_COMPRESS_API_VERSION = 1
 # shutdown_all() drain bound; workers are daemon threads so a wedged provider never
 # blocks interpreter exit.
 _SYNC_DRAIN_TIMEOUT_S = 5.0
+# How long a session boundary or shutdown waits for a finished turn's transcript to be scrubbed. Local CPU
+# work, seconds for a very long chat; cutting it short would drop that turn's write.
+_REDACTION_WAIT_S = 30.0
+# The background scrub works this long, then lets other threads run for as long as it worked (see _ScrubMemo).
+# One that outlasts its first slice is a whole-chat scrub: it lets the turn that queued it finish first.
+_SCRUB_SLICE_S = 0.001
+_SCRUB_HEAD_START_S = 0.5
+# The most a scrub's delay is made up to the provider before it is read again (see MemoryManager._catch_up).
+_CATCH_UP_CAP_S = 2.0
+_SYNC_THREAD = "mem-sync"
 _EXTERNAL_PREFETCH_TIMEOUT_S = 8.0
 # A background provider call (sync_turn / queue_prefetch) running longer than this is treated as
 # stuck. Well above the shutdown drain bound and the prefetch timeout so a slow-but-healthy backend
@@ -53,6 +68,9 @@ _MAX_STUCK_CALLS = 4
 # While the gate is closed, one call per interval goes through, so a recovered backend proves itself
 # without waiting for an orphan to return.
 _PROBE_INTERVAL_S = 60.0
+# Recall over this many characters spills once ``memory.prefetch_spill_enabled`` opts in and
+# hooks.output_spill sets no ``max_chars``. Recall rides every later request, so it stays below the hook default.
+_RECALL_SPILL_CHARS = 10_000
 # Hard cap on calls in flight per (home, provider), orphans included: failed probes pin one more thread
 # each, so admission (probes too) stops here and a backend that stays wedged pins a bounded number.
 _MAX_INFLIGHT_CALLS = 16
@@ -98,7 +116,81 @@ def _scrub(text: str, *, urls: bool = True) -> str:
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+]{16,}")
 
 
-def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
+def _copy_containers(value: Any) -> Any:
+    """``value`` with every dict/list/tuple copied and every leaf shared, so another thread can read it
+    while the live transcript keeps changing. Strings are immutable: no text is copied."""
+    if isinstance(value, dict):
+        return {k: _copy_containers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        items = [_copy_containers(v) for v in value]
+        return tuple(items) if isinstance(value, tuple) else items
+    return value
+
+
+def _registered_secrets() -> tuple[tuple[str, str], ...]:
+    """``(exact value, its mask)`` for every secret registered for the calling profile right now."""
+    return (*((v, REDACTED_VAULT_VALUE) for v in vault_values(vault_scope())),
+            *((v, REDACTED_SECRET_SOURCE_VALUE) for v in secret_source_values(hermes_home_key())))
+
+
+class _ScrubMemo:
+    """What the previous turn's scrub made of each string, so a turn scrubs only the text it added.
+
+    Holds the last hand-off only (rows dropped by compaction go with it), and only while the inputs of the
+    scrub besides the text stay the same: registered secrets, plugin token patterns and, for the second
+    pass, the learned tokens. Used by one thread, the manager's redaction worker.
+
+    A first scrub of a long chat is seconds of pure CPU. Run flat out, it makes every step of the turn that
+    is finishing (and of other chats) wait for the interpreter lock, and the chat stays busy as if the scrub
+    still ran in front of it. So it starts after the turn and steps aside each ``_SCRUB_SLICE_S`` of work,
+    until ``hurry`` is set: someone is waiting for the scrub itself."""
+
+    def __init__(self) -> None:
+        self.hurry = threading.Event()
+        self._worked = self._head_start = 0.0
+        self._inputs: tuple[Any, ...] = ()
+        self._last: dict[str, tuple[Any, dict[str, Any]]] = {}
+
+    def begin(self, *inputs: Any) -> None:
+        self._worked, self._head_start = 0.0, _SCRUB_HEAD_START_S
+        if inputs != self._inputs:
+            self._inputs, self._last = inputs, {}
+
+    def wrap(self, name: str, fix: Callable[[str], Any], key: Any = None) -> Callable[[str], Any]:
+        """``fix`` answering from the previous hand-off's ``name`` pass when ``key`` is unchanged."""
+        old_key, old = self._last.get(name, (None, {}))
+        if old_key != key:
+            old = {}
+        new: dict[str, Any] = {}
+        self._last[name] = (key, new)
+
+        def recall(text: str) -> Any:
+            result = new.get(text) or old.get(text)
+            if result is None:
+                if self._worked >= _SCRUB_SLICE_S:
+                    self.hurry.wait(self._head_start or self._worked)
+                    self._worked = self._head_start = 0.0
+                started = time.monotonic()
+                result = fix(text)
+                self._worked += time.monotonic() - started
+            if result[0] != REDACTION_UNAVAILABLE:  # a scrub that failed is tried again next turn
+                new[text] = result
+            return result
+        return recall
+
+
+@dataclass
+class _Handoff:
+    """The newest turn on its way to the providers; the workers' FIFO order covers the ones before it."""
+
+    scrubbed: Future
+    queued_at: float
+    scrubbed_at: float = 0.0
+    last_task: Optional[Future] = None  # the newest background task queued since: its write, then its prefetch
+
+
+def _redact_for_provider(*values: Any, urls: bool = True, secrets: tuple[tuple[str, str], ...] = (),
+                         memo: Optional[_ScrubMemo] = None) -> Any:
     """Copies of ``values`` with every string scrubbed before it reaches a memory provider.
 
     Providers archive whatever they are handed (#115104), so each manager fan-out (turn sync, recall
@@ -108,6 +200,8 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
     hand-off is then masked everywhere in it, so a key detected in a tool result is also caught where the
     model repeats it bare in prose. Never mutates the caller's objects: unchanged values come back as-is,
     changed containers as shallow copies. One value in → one value out; several → a tuple.
+    ``secrets`` are masked first, for a caller that scrubs later than it was handed the text; ``memo``
+    skips strings the previous call already scrubbed.
     """
     learned: set = set()
 
@@ -124,24 +218,42 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
             return tuple(items) if isinstance(value, tuple) else items
         return value
 
+    def scrub_text(text: str) -> tuple[str, set]:
+        """The scrubbed text and the tokens masking it removed."""
+        out = text
+        for value, mask in secrets:
+            if value in out:
+                out = out.replace(value, mask)
+        out = _scrub(out, urls=urls)
+        return out, (set(_TOKEN_RE.findall(text)) - set(_TOKEN_RE.findall(out)) if out != text else set())
+
+    first_pass: Callable[[str], Any] = scrub_text
+    if memo is not None:
+        memo.begin(urls, secrets, _redact._PREFIX_RE)
+        first_pass = memo.wrap("scrub", scrub_text)
+
     def scrub(text: str) -> str:
-        out = _scrub(text, urls=urls)
-        if out != text:
-            learned.update(set(_TOKEN_RE.findall(text)) - set(_TOKEN_RE.findall(out)))
+        out, tokens = first_pass(text)
+        learned.update(tokens)
         return out
 
     scrubbed = [walk(v, scrub) for v in values]
     if learned:
         pattern = re.compile("|".join(re.escape(t) for t in sorted(learned, key=len, reverse=True)))
-        scrubbed = [walk(v, lambda t: pattern.sub("[redacted]", t) if pattern.search(t) else t) for v in scrubbed]
+
+        def mask_learned(text: str) -> tuple[str]:
+            return (pattern.sub("[redacted]", text) if pattern.search(text) else text,)
+
+        second_pass = mask_learned if memo is None else memo.wrap("learned", mask_learned, key=frozenset(learned))
+        scrubbed = [walk(v, lambda t: second_pass(t)[0]) for v in scrubbed]
     return scrubbed[0] if len(scrubbed) == 1 else tuple(scrubbed)
 
 
 def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
-    """Scrubbed copies of whole transcript rows for a provider; a ``pre_llm_call`` veto's typed text
-    (display-only metadata) never leaves the host."""
-    from agent.message_metadata import without_withheld_prompts
-    return None if messages is None else list(_redact_for_provider(without_withheld_prompts(messages)))
+    """Scrubbed copies of whole transcript rows safe to hand to a memory provider."""
+    if messages is None:
+        return None
+    return list(_redact_for_provider(provider_visible_messages(messages)))
 
 
 class _StuckCallGate:
@@ -227,6 +339,13 @@ class MemoryManager:
         # the builtin-only path spawns no threads; one worker serializes a provider's writes.
         self._sync_executor: Optional[ThreadPoolExecutor] = None
         self._sync_executor_lock = threading.Lock()
+        # A turn's transcript is scrubbed on a thread of its own: not the turn's (it kept the chat busy for
+        # seconds after the reply, #175168), nor the sync worker (a boundary waits for the scrub, never for a
+        # hung provider). ``_overdue``: a task that outlasted ``_catch_up``; nothing waits behind it again.
+        self._redaction_executor: Optional[ThreadPoolExecutor] = None
+        self._scrub_memo = _ScrubMemo()
+        self._handoff: Optional[_Handoff] = None
+        self._overdue: Optional[Future] = None
         # Futures by durability class ("write" / "prefetch") so shutdown can drain FIFO
         # within a bound, then report exactly what it abandoned.
         self._background_futures: dict[Future, str] = {}
@@ -241,6 +360,8 @@ class MemoryManager:
         # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
         # construction path keeps writing.
         self._agent_context = "primary"
+        self._history: SessionHistory | None = None
+        self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
 
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
@@ -305,7 +426,7 @@ class MemoryManager:
             # Recall is provider-ranked: keep it whole unless this profile opts in.
             # Snapshot both gates at registration, never re-read them mid-conversation.
             memory = load_config().get("memory", {})
-            spill_config = get_spill_config()
+            spill_config = get_spill_config(default_max_chars=_RECALL_SPILL_CHARS)
             if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
                 # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
                 spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
@@ -319,7 +440,7 @@ class MemoryManager:
         # ``clarify``, ``delegate_task``). Reject it here, at the door, so it never enters the routing table
         # at all — matching the built-ins-always-win invariant used by the TTS/browser/search provider
         # registries. See #40466.
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.toolsets import _HERMES_CORE_TOOLS
 
         for raw_schema in schemas:
             schema = normalize_tool_schema(raw_schema)
@@ -366,6 +487,7 @@ class MemoryManager:
         clean_query = self._strip_skill_scaffolding(query)
         if not clean_query or not self._owner_allows("prefetch"):
             return ""
+        self._catch_up()
         clean_query = _redact_for_provider(clean_query)
         parts = self._each_provider(
             "prefetch failed (non-fatal)", lambda p: self._prefetch_provider(p, clean_query, session_id=session_id),
@@ -419,7 +541,7 @@ class MemoryManager:
             # Opt-in spill limits recall replayed with the user turn's api_content;
             # the registration snapshot leaves provider-ranked results intact by default.
             result = spill_if_oversized(
-                result, session_id=session_id, source=f"{provider.name} memory prefetch",
+                result, session_id=session_id, source=f"{provider.name} memory prefetch output",
                 config=self._external_prefetch_spill_config,
             )
         return result
@@ -439,7 +561,7 @@ class MemoryManager:
 
     def queue_prefetch_all(self, query: str, *, session_id: str = "") -> None:
         """Queue background prefetch on all providers for the next turn (see ``sync_all``)."""
-        if self._fork_turn_hooks_suppressed():
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_followups():
             return
         providers = list(self._providers)
         clean_query = self._strip_skill_scaffolding(query) if providers else None
@@ -469,34 +591,89 @@ class MemoryManager:
 
         Everything forwarded is provider egress: turn strings AND the ``messages`` transcript slice
         (tool outputs included) go through ``_redact_for_provider`` so secrets are never archived
-        verbatim in a provider's store (#115104).
+        verbatim in a provider's store (#115104). That scrub reads the whole chat, so it runs off this
+        thread too, on a copy taken here; if it fails, nothing is handed over.
         """
-        if self._fork_turn_hooks_suppressed():
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admit_turn(assistant_content):
             return
         providers = list(self._providers)
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
         if not clean_user_content or not self._owner_allows("sync_turn"):
             return
-        clean_user_content, assistant_content, redacted_messages = _redact_for_provider(
-            clean_user_content, assistant_content, messages)
-        optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
+        queued_at = time.monotonic()
+        scrubbed = self._submit_redaction(partial(
+            _redact_for_provider, clean_user_content, assistant_content, _copy_containers(messages),
+            secrets=_registered_secrets(), memo=self._scrub_memo))
 
-        def _sync(provider: MemoryProvider) -> None:
-            kwargs: dict[str, Any] = {"session_id": session_id}
-            for keyword, value in optional_kwargs.items():
-                if value is not None and self._provider_sync_accepts(provider, keyword):
-                    kwargs[keyword] = value
-            self._call_unless_stalled(
-                provider, lambda: provider.sync_turn(clean_user_content, assistant_content, **kwargs))
+        def _deliver() -> None:
+            try:
+                user, assistant, redacted_messages = scrubbed.result()
+            except Exception as e:  # fails closed: an unscrubbed turn never reaches a provider
+                logger.warning("Memory sync skipped, the turn could not be scrubbed: %s", e, exc_info=True)
+                return
+            optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
 
-        self._submit_background(
-            lambda: self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)
-        )
+            def _sync(provider: MemoryProvider) -> None:
+                kwargs: dict[str, Any] = {"session_id": session_id}
+                for keyword, value in optional_kwargs.items():
+                    if value is not None and self._provider_sync_accepts(provider, keyword):
+                        kwargs[keyword] = value
+                self._call_unless_stalled(provider, lambda: provider.sync_turn(user, assistant, **kwargs))
 
-    def _submit_background(self, fn, *, kind: str = "write") -> None:
+            self._each_provider("sync_turn failed", _sync, level=logging.WARNING, providers=providers)
+
+        handoff = self._handoff = _Handoff(scrubbed, queued_at)
+        scrubbed.add_done_callback(lambda _: setattr(handoff, "scrubbed_at", time.monotonic()))
+        self._submit_background(_deliver)
+
+    def _submit_redaction(self, scrub: Callable[[], Any]) -> Future:
+        """Run ``scrub`` on the redaction worker under the caller's contextvars; inline without one."""
+        try:
+            with self._sync_executor_lock:
+                if self._redaction_executor is None and not self._shutting_down:
+                    from agent.daemon_pool import DaemonThreadPoolExecutor
+                    self._redaction_executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="mem-redact")
+                if self._redaction_executor is not None:
+                    return self._redaction_executor.submit(ctx_bound(scrub))
+        except RuntimeError as e:  # no thread to be had
+            logger.warning("Memory redaction worker unavailable, scrubbing inline: %s", e)
+        done: Future = Future()
+        try:
+            done.set_result(scrub())
+        except Exception as e:  # health: allow BLE001 -- carried by the future; _deliver logs it with its traceback
+            done.set_exception(e)
+        return done
+
+    def _finish_scrub(self, handoff: _Handoff) -> None:
+        """Wait for the turn's scrub, at full speed."""
+        self._scrub_memo.hurry.set()
+        try:
+            wait((handoff.scrubbed,), timeout=_REDACTION_WAIT_S)
+        finally:
+            self._scrub_memo.hurry.clear()
+
+    def _catch_up(self) -> None:
+        """Call before anything but the background worker reads or writes a provider: the turn that ended before
+        must have got as far as if it had been scrubbed before it ended, or the model is told a fact the user
+        just corrected. Finishes the scrub, then gives the queued write and prefetch the time the scrub took
+        from them. Free when that work is done; a provider that hangs costs ``_CATCH_UP_CAP_S`` once."""
+        handoff, now = self._handoff, time.monotonic()
+        if handoff is None or threading.current_thread().name.startswith(_SYNC_THREAD):
+            return
+        if not handoff.scrubbed.done():
+            self._finish_scrub(handoff)
+        task = handoff.last_task
+        if task is not None and (self._overdue is None or self._overdue.done()):
+            lost = min(now, handoff.scrubbed_at or now) - handoff.queued_at
+            wait((task,), timeout=min(lost, _CATCH_UP_CAP_S))
+            self._overdue = None if task.done() else task
+        if self._handoff is handoff:
+            self._handoff = None
+
+    def _submit_background(self, fn, *, kind: str = "write") -> Optional[Future]:
         """Queue ``fn`` on the serialized worker (created lazily; None once shutting down) and track its
         durability class. Runs under the caller's contextvars (``ctx_bound``). If the executor is
-        unavailable outside shutdown, run inline — the historical fail-safe."""
+        unavailable outside shutdown, run inline — the historical fail-safe. Returns the queued task."""
         fn = ctx_bound(in_owner_home(self._bound_scope, fn))
         executor = None if self._shutting_down else self._sync_executor
         if executor is None and not self._shutting_down:
@@ -504,8 +681,8 @@ class MemoryManager:
                 if self._sync_executor is None and not self._shutting_down:
                     try:
                         # Daemon workers: a wedged provider must never block interpreter exit.
-                        from tools.daemon_pool import DaemonThreadPoolExecutor
-                        self._sync_executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="mem-sync")
+                        from agent.daemon_pool import DaemonThreadPoolExecutor
+                        self._sync_executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix=_SYNC_THREAD)
                     except Exception as e:  # pragma: no cover - resource exhaustion
                         logger.warning("Failed to create memory sync executor: %s", e)
                 executor = self._sync_executor
@@ -516,21 +693,24 @@ class MemoryManager:
             with self._sync_executor_lock:
                 if self._shutting_down:
                     logger.warning("Memory manager is shutting down; rejecting late %s task", kind)
-                    return
+                    return None
                 if executor is not None:
                     future = executor.submit(fn)
                     self._background_futures[future] = kind
+                    if self._handoff is not None:
+                        self._handoff.last_task = future
         except RuntimeError:
             if self._shutting_down:
                 logger.warning("Memory manager shut down during %s submission; task rejected", kind)
-                return
+                return None
         if future is not None:
             future.add_done_callback(self._forget_background_future)
-            return
+            return future
         try:
             fn()
         except Exception as e:  # pragma: no cover - fn guards internally
             logger.debug("Inline memory background task failed: %s", e)
+        return None
 
     def _call_unless_stalled(self, provider: MemoryProvider, call: Callable[[], Any]) -> None:
         """Run a background provider call unless _BACKGROUND_GATE skips it (the provider has stuck calls);
@@ -566,6 +746,8 @@ class MemoryManager:
     def _forget_background_future(self, future: Future) -> None:
         with self._sync_executor_lock:
             self._background_futures.pop(future, None)
+            if self._handoff is not None and self._handoff.last_task is future:
+                self._handoff = None  # holds a scrubbed copy of the chat: gone once delivered
 
     def flush_pending(self, timeout: Optional[float] = None) -> bool:
         """Block until queued sync/prefetch work has drained (False on timeout).
@@ -573,16 +755,19 @@ class MemoryManager:
         executor = self._sync_executor
         if executor is None:
             return True
+        self._scrub_memo.hurry.set()
         try:
             executor.submit(lambda: None).result(timeout=timeout)
         except Exception as e:
             return isinstance(e, RuntimeError)  # executor already shut down — nothing pending
+        finally:
+            self._scrub_memo.hurry.clear()
         return True
 
     def get_all_tool_schemas(self) -> list[dict[str, Any]]:
         """Collect deduplicated tool schemas from all providers; reserved core tool names are
         skipped because :meth:`add_provider` refuses to route them."""
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.toolsets import _HERMES_CORE_TOOLS
 
         schemas: list[dict[str, Any]] = []
         seen = set()
@@ -621,6 +806,7 @@ class MemoryManager:
         accepted = self._tool_call_keywords(provider)
         if accepted is not None:
             kwargs = {k: v for k, v in kwargs.items() if k in accepted}
+        self._catch_up()
         args = _redact_for_provider(args, urls=False)  # the provider may fetch a URL argument
         from hermes_cli.observability.shared_metrics_loop import record_provider_memory_call
         try:
@@ -635,6 +821,7 @@ class MemoryManager:
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
         if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_turn_start"):
             return
+        self._catch_up()
         # previous_message is earlier user text, so it is scrubbed with the message (one learned-token set). The rest
         # are identity/runtime values, raw as in sync_all: masking a phone-number author_id merges two senders.
         if "previous_message" in kwargs:
@@ -652,10 +839,12 @@ class MemoryManager:
         self._each_provider("on_turn_start failed", _tick)
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
-        if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_session_end"):
+        if (self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_session_end(messages)
+                or not self._owner_allows("on_session_end")):
             return
-        messages = _redact_messages_for_egress(messages or [])
-        self._each_provider("on_session_end failed", lambda p: p.on_session_end(messages), level=logging.WARNING,
+        self._catch_up()
+        redacted = _redact_messages_for_egress(messages or []) or []
+        self._each_provider("on_session_end failed", lambda p: p.on_session_end(redacted), level=logging.WARNING,
                             exc_info=True)
 
     def commit_session_boundary_async(self, messages: list[dict[str, Any]], *, new_session_id: str,
@@ -698,6 +887,9 @@ class MemoryManager:
         (``/undo``): same id, truncated transcript."""
         if not new_session_id or not self._owner_allows("on_session_switch"):
             return
+        self._catch_up()
+        if self._history is not None:
+            self._history.session_id = new_session_id
         if rewound:  # forward only when set so it never pollutes providers' **kwargs
             kwargs["rewound"] = True
         self._each_provider(
@@ -733,11 +925,13 @@ class MemoryManager:
             if require_checkpoint:  # the caller keeps the uncompressed transcript
                 raise RuntimeError("Memory pre-compress checkpoint refused; see `hermes logs errors`")
             return ""
+        self._catch_up()
         parts = []
         checkpoint_succeeded = False
-        from agent.message_metadata import without_withheld_prompts
         messages, evidence_messages = _redact_for_provider(
-            without_withheld_prompts(messages or []), without_withheld_prompts(evidence_messages))
+            provider_visible_messages(messages or []),
+            provider_visible_messages(evidence_messages),
+        )
         for provider in self._providers:
             version = self._checkpoint_api_version(provider)
             if version is None:
@@ -778,6 +972,7 @@ class MemoryManager:
         """Notify external providers when the built-in memory tool writes (skips builtin, the source)."""
         if not self._owner_allows("on_memory_write"):
             return
+        self._catch_up()
         content, metadata = _redact_for_provider(content, dict(metadata or {}))
 
         def _notify(provider: MemoryProvider) -> None:
@@ -808,27 +1003,36 @@ class MemoryManager:
         return isinstance(result, dict) and result.get("success") is True and result.get("staged") is not True
 
     def notify_memory_tool_write(self, tool_result: Any, tool_args: dict[str, Any], *,
-                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None) -> None:
+                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None,
+                                 scope_version: Optional[str] = None) -> None:
         """Mirror a built-in memory tool call to external providers.
 
         Gates on a committed write, expands single-op and batched ``operations`` shapes, keeps only
-        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``.
+        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``. An add
+        the store reports as already present changed nothing and is not mirrored, so repeated
+        identical writes reach a provider once. ``scope_version`` is the target's committed content
+        version after the write (``MemoryStore.committed_version``).
         ``previous_content`` comes only from the committed store result, never the search
         argument: a partial provider registry cannot safely resolve that argument itself.
         """
         if not self._memory_tool_result_succeeded(tool_result):
             return
         result = json.loads(tool_result) if isinstance(tool_result, str) else tool_result
+        if result.get("unchanged") is True:
+            return
         target = str(tool_args.get("target") or "memory")
         operations = tool_args.get("operations")
         batched = isinstance(operations, list) and bool(operations)
+        unchanged = set(result.get("unchanged_operations") or ()) if batched else set()
         for index, op in enumerate(operations if batched else [tool_args], start=1):
             action = str(op.get("action") or "") if isinstance(op, dict) else ""
-            if action not in self._MIRRORED_MEMORY_ACTIONS:
+            if action not in self._MIRRORED_MEMORY_ACTIONS or index in unchanged:
                 continue
             try:
                 metadata = dict(build_metadata() if build_metadata else {})
                 metadata.pop("previous_content", None)
+                if scope_version:
+                    metadata["scope_version"] = scope_version
                 old_text = op.get("old_text")
                 if old_text:
                     metadata["old_text"] = str(old_text)
@@ -861,6 +1065,7 @@ class MemoryManager:
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
         if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_delegation"):
             return
+        self._catch_up()
         task, result = _redact_for_provider(task, result)
         self._each_provider(
             "on_delegation failed",
@@ -890,6 +1095,9 @@ class MemoryManager:
     def shutdown_all(self) -> None:
         """Drain the background executor (bounded), then shut providers down in reverse order."""
         self._drain_sync_executor()
+        if self._history is not None:
+            self._history.session_id = ""
+            self._history = None
         self._each_provider("shutdown failed", lambda p: p.shutdown(), level=logging.WARNING,
                             providers=self._providers[::-1])
 
@@ -903,14 +1111,18 @@ class MemoryManager:
         """Give queued FIFO work a bounded chance, then abandon explicitly."""
         with self._sync_executor_lock:
             self._shutting_down = True
-            executor = self._sync_executor
-            self._sync_executor = None
+            executor, redaction_executor = self._sync_executor, self._redaction_executor
+            self._sync_executor = self._redaction_executor = None
             tracked = dict(self._background_futures)
             self._shutdown_drain_state = {
                 "status": "draining" if executor is not None else "drained",
                 "abandoned_writes": 0, "abandoned_prefetches": 0,
                 "active_tasks": sum(not future.done() for future in tracked),
             }
+        if redaction_executor is not None:
+            redaction_executor.shutdown(wait=False)
+            if self._handoff is not None:
+                self._finish_scrub(self._handoff)  # its own bound: the drain below times the providers only
         if executor is None:
             return
 
@@ -956,9 +1168,21 @@ class MemoryManager:
         self._bound_scope = bound_scope(kwargs["hermes_home"], kwargs.get("agent_identity"))
         _context = kwargs.get("agent_context")
         self._agent_context = _context if isinstance(_context, str) and _context.strip() else "primary"
+        self._cron_retention = CronRunRetention(self._agent_context)
         # One instance, one profile: never rebind an instance another profile's manager bound (#140058).
         for provider in [p for p in self._providers if p.name != "builtin"]:
             if not claim_instance(provider, kwargs["hermes_home"], manager=self):
                 self._drop_provider(provider)
+        if self._history is not None:
+            self._history.session_id = ""
+        self._history = (SessionHistory(session_id, kwargs["hermes_home"], _redact_for_provider)
+                         if self._agent_context == "primary" else None)
+        if self._history is not None:
+            store = SessionMemory(self._history.read)
+            observers: list[MemoryProvider] = [
+                p for p in self._providers
+                if getattr(type(p), "bind_store", MemoryProvider.bind_store) is not MemoryProvider.bind_store
+            ]
+            self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)

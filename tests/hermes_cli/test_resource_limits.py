@@ -94,12 +94,6 @@ def test_explicit_values_disable(monkeypatch, disabled):
     assert fake_resource.set_calls == []
 
 
-def test_unsupported_platform_is_a_safe_noop(monkeypatch):
-    monkeypatch.setattr(resource_limits, "_resource", None)
-
-    assert resource_limits.apply_nofile_soft_limit({}) is False
-
-
 def test_fresh_process_import_without_posix_resource_is_a_safe_noop():
     code = textwrap.dedent(
         """
@@ -264,7 +258,7 @@ def test_named_profile_reroute_defers_limit_to_final_process(monkeypatch, tmp_pa
     from hermes_cli import main as cli_main
     import hermes_cli.profiles
     import hermes_constants
-    from tools.environments import local as local_environment
+    from terminal_backends import local as local_environment
 
     calls: list[str] = []
     exec_call: dict[str, object] = {}

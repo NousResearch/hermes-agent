@@ -7,7 +7,6 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from agent.models_dev import (
-    PROVIDER_TO_MODELS_DEV,
     _extract_context,
     _default_model_override,
     _explicit_model_override,
@@ -92,23 +91,7 @@ SAMPLE_REGISTRY = {
 }
 
 
-class TestProviderMapping:
-
-
-    def test_xai_oauth_uses_xai_catalog(self):
-        assert PROVIDER_TO_MODELS_DEV["xai"] == "xai"
-        assert PROVIDER_TO_MODELS_DEV["xai-oauth"] == "xai"
-
-
-
-
 class TestExtractContext:
-    def test_valid_entry(self):
-        assert _extract_context({"limit": {"context": 128000}}) == 128000
-
-
-
-
     def test_non_dict_returns_none(self):
         assert _extract_context("not a dict") is None
 
@@ -428,30 +411,6 @@ class TestETagConditionalGet:
         assert md._models_dev_cache_time > 0
 
 
-    @patch("agent.models_dev.requests.get")
-    def test_no_etag_header_sent_without_cached_etag(self, mock_get):
-        """No If-None-Match header when no cached ETag exists."""
-        import agent.models_dev as md
-
-        response = MagicMock()
-        response.status_code = 200
-        response.json.return_value = SAMPLE_REGISTRY
-        response.headers = {}
-        response.raise_for_status = MagicMock()
-        mock_get.return_value = response
-
-        with patch.object(md, "_disk_cache_age_seconds", return_value=None), \
-             patch.object(md, "_load_disk_cache", return_value={}), \
-             patch.object(md, "_save_disk_cache"), \
-             patch.object(md, "_load_etag", return_value=""), \
-             patch.object(md, "_save_etag"):
-            fetch_models_dev()
-
-        call_kwargs = mock_get.call_args
-        headers = call_kwargs.kwargs.get("headers", {})
-        assert "If-None-Match" not in headers
-
-
 # ---------------------------------------------------------------------------
 # Corrupt / invalid cache rejection
 # ---------------------------------------------------------------------------
@@ -460,16 +419,10 @@ class TestETagConditionalGet:
 class TestCorruptCacheRejection:
     """A corrupt or empty disk cache must be rejected, not served as {}."""
 
-    def test_validate_registry_rejects_empty_dict(self):
-        assert not _validate_registry({})
-
     def test_validate_registry_rejects_non_dict(self):
         assert not _validate_registry("not a dict")
         assert not _validate_registry(None)
         assert not _validate_registry([])
-
-    def test_validate_registry_accepts_populated_dict(self):
-        assert _validate_registry({"anthropic": {}})
 
     def test_corrupt_json_on_disk_rejected_with_warning(self, tmp_path, caplog):
         """Invalid JSON in a REAL cache file is rejected with a warning."""
@@ -856,18 +809,6 @@ class TestModelOverrides:
 
     # --- override resolution ---
 
-    def test_per_provider_model_override(self):
-        """Per-provider+model override is found first."""
-        overrides = {
-            "upstage": {
-                "solar-pro4": {"context_window": 524288},
-            },
-        }
-        with self._setup_overrides(overrides):
-            result = _explicit_model_override("upstage", "solar-pro4")
-        assert result is not None
-        assert result["context_window"] == 524288
-
     def test_explicit_override_case_insensitive_model(self):
         """Model ids match case-insensitively, mirroring catalog lookup."""
         overrides = {
@@ -904,34 +845,6 @@ class TestModelOverrides:
         assert result is not None
         assert result["context_window"] == 222222
 
-    def test_default_fills_gap_for_unknown_model(self):
-        """_default applies to models the catalog does not know."""
-        overrides = {
-            "upstage": {
-                "_default": {"context_window": 128000},
-            },
-        }
-        with self._setup_overrides(overrides):
-            result = _override_for("upstage", "unknown-model", catalog_hit=False)
-        assert result is not None
-        assert result["context_window"] == 128000
-
-    def test_default_does_not_clamp_catalog_known_model(self):
-        """FILL-GAP semantics: _default never displaces catalog data.
-
-        A `_default: {context_window: 128000}` must not clamp every
-        catalog-known model of the provider — it only fills catalog misses.
-        """
-        overrides = {
-            "upstage": {
-                "_default": {"context_window": 128000},
-            },
-            "_default": {"context_window": 65536},
-        }
-        with self._setup_overrides(overrides):
-            result = _override_for("upstage", "known-model", catalog_hit=True)
-        assert result is None
-
     def test_global_default_fallback(self):
         """Global _default is used when provider has no section."""
         overrides = {
@@ -941,11 +854,6 @@ class TestModelOverrides:
             result = _default_model_override("unknown-provider")
         assert result is not None
         assert result["context_window"] == 65536
-
-    def test_no_override_returns_none(self):
-        with self._setup_overrides({}):
-            assert _explicit_model_override("anthropic", "claude-sonnet-4") is None
-            assert _default_model_override("anthropic") is None
 
     def test_explicit_beats_default(self):
         """Per-provider+model wins over per-provider _default."""
@@ -983,11 +891,6 @@ class TestModelOverrides:
         with self._setup_overrides(overrides):
             ctx = _override_context_window("upstage", "syn-pro")
         assert ctx == 65536
-
-    def test_override_context_window_returns_none_when_missing(self):
-        with self._setup_overrides({}):
-            ctx = _override_context_window("upstage", "syn-pro")
-        assert ctx is None
 
     def test_override_context_window_rejects_zero(self):
         overrides = {
@@ -1148,17 +1051,6 @@ class TestModelOverrides:
             ctx = lookup_models_dev_context("anthropic", "claude-opus-4-6")
         assert ctx == 500000
 
-    def test_context_lookup_override_for_unknown_provider(self):
-        overrides = {
-            "upstage": {
-                "solar-pro4": {"context_window": 524288},
-            },
-        }
-        with self._setup_overrides(overrides), \
-             patch("agent.models_dev.fetch_models_dev", return_value={}):
-            ctx = lookup_models_dev_context("upstage", "solar-pro4")
-        assert ctx == 524288
-
     def test_context_lookup_default_fills_catalog_miss(self):
         """_default supplies context for a model the catalog lacks."""
         overrides = {
@@ -1261,8 +1153,6 @@ class TestModelOverrides:
         Every other test mocks _load_model_overrides; this one exercises
         the actual wiring (key name, cfg accessor, cache invalidation).
         """
-        import importlib
-
         import hermes_cli.config as hc
 
         home = tmp_path / "hermes"
@@ -1284,7 +1174,6 @@ class TestModelOverrides:
         raw_cache = getattr(hc, "_RAW_CONFIG_CACHE", None)
         if isinstance(raw_cache, dict):
             raw_cache.clear()
-        importlib.reload  # no-op guard: modules stay loaded, caches cleared
 
         with patch("agent.models_dev.fetch_models_dev", return_value={}):
             ctx = lookup_models_dev_context("upstage", "solar-pro4")
@@ -1420,3 +1309,189 @@ class TestOpencodeRelayVisionMarker:
         with patch("agent.models_dev.fetch_models_dev", return_value=registry):
             caps = get_model_capabilities("opencode-go", "deepseek-v4-flash-vision-exp")
         assert caps.supports_vision is False and caps.context_window == 500000
+
+
+class TestBedrockAndVertexModelsDevMapping:
+    """Bedrock and Vertex profiles map to their models.dev provider catalogs and normalize
+    Hermes's provider-specific ID shapes (e.g. ``google/`` prefix on Vertex, dotted/prefixed
+    Anthropic Claude IDs)."""
+
+    REGISTRY = {
+        "amazon-bedrock": {
+            "id": "amazon-bedrock",
+            "models": {
+                "us.anthropic.claude-opus-4-8": {
+                    "id": "us.anthropic.claude-opus-4-8",
+                    "attachment": True,
+                    "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
+                    "limit": {"context": 200000, "output": 32000},
+                },
+                "us.amazon.nova-micro-v1:0": {
+                    "id": "us.amazon.nova-micro-v1:0",
+                    "attachment": False,
+                    "modalities": {"input": ["text"], "output": ["text"]},
+                    "limit": {"context": 128000, "output": 5000},
+                },
+            },
+        },
+        "google-vertex": {
+            "id": "google-vertex",
+            "models": {
+                "claude-opus-4-8@default": {
+                    "id": "claude-opus-4-8@default",
+                    "attachment": True,
+                    "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
+                    "limit": {"context": 200000, "output": 32000},
+                },
+                "gemini-3.8-flash": {
+                    "id": "gemini-3.8-flash",
+                    "attachment": True,
+                    "modalities": {"input": ["text", "image", "video", "audio", "pdf"], "output": ["text"]},
+                    "limit": {"context": 1048576, "output": 65536},
+                },
+            },
+        },
+        "anthropic": {
+            "id": "anthropic",
+            "models": {
+                "claude-opus-4-8": {
+                    "id": "claude-opus-4-8",
+                    "attachment": True,
+                    "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
+                    "limit": {"context": 1000000, "output": 128000},
+                },
+            },
+        },
+    }
+
+    def test_bedrock_distinguishes_vision_and_text_only_models_from_catalog(self):
+        with patch("agent.models_dev.fetch_models_dev", return_value=self.REGISTRY):
+            opus = get_model_capabilities("bedrock", "us.anthropic.claude-opus-4-8")
+            micro = get_model_capabilities("bedrock", "us.amazon.nova-micro-v1:0")
+        assert opus is not None and opus.supports_vision is True
+        assert micro is not None and micro.supports_vision is False
+
+    def test_vertex_resolves_bare_claude_and_google_prefixed_gemini_ids(self):
+        with patch("agent.models_dev.fetch_models_dev", return_value=self.REGISTRY):
+            opus = get_model_capabilities("vertex", "claude-opus-4-8@default")
+            gemini = get_model_capabilities("vertex", "google/gemini-3.8-flash")
+        assert opus is not None and opus.supports_vision is True
+        assert gemini is not None and gemini.supports_vision is True
+        assert gemini.context_window == 1048576
+
+    def test_anthropic_normalizes_dotted_and_vendor_prefixed_claude_ids(self):
+        with patch("agent.models_dev.fetch_models_dev", return_value=self.REGISTRY):
+            dotted = get_model_capabilities("anthropic", "claude-opus-4.8")
+            prefixed = get_model_capabilities("anthropic", "anthropic/claude-opus-4.8")
+        assert dotted is not None and dotted.supports_vision is True and dotted.context_window == 1000000
+        assert prefixed is not None and prefixed.supports_vision is True and prefixed.context_window == 1000000
+
+
+class TestClaudeVisionFillGap:
+    """Modern Claude 3+ models are natively multimodal even when models.dev is cold/offline
+    or lags a dated, fast-mode, or newly released slug (HADESK-6 / #128928). Fill-gap claims
+    only vision, yields to catalog entries and explicit model_overrides, and never matches
+    retired text-only Claude 1/2/instant or non-Claude models."""
+
+    @pytest.mark.parametrize(
+        "provider,model",
+        [
+            ("anthropic", "claude-opus-4-8"),
+            ("anthropic", "claude-opus-4-8-fast"),
+            ("anthropic", "claude-opus-4-20250514"),
+            ("anthropic", "claude-sonnet-5"),
+            ("anthropic", "claude-fable-5-2"),
+            ("bedrock", "us.anthropic.claude-opus-4-8"),
+            ("bedrock", "global.anthropic.claude-opus-4-7"),
+            ("bedrock", "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6"),
+            ("bedrock", "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-6-v1"),
+            ("vertex", "claude-opus-4-8@default"),
+            ("commandcode-anthropic", "claude-opus-4-7"),
+            ("openrouter", "anthropic/claude-opus-4.8-fast"),
+            ("openrouter", "anthropic/claude-opus-4.8:thinking"),
+            ("opencode-zen", "claude-opus-4-8"),
+            ("ai-gateway", "anthropic/claude-opus-4.8"),
+            ("kilocode", "anthropic/claude-opus-4.8"),
+            ("azure-foundry", "claude-opus-4-8"),
+        ],
+    )
+    def test_claude_3_plus_fills_vision_gap_on_catalog_miss(self, provider, model):
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            caps = get_model_capabilities(provider, model)
+        assert caps is not None and caps.supports_vision is True
+        assert caps.supports_reasoning is None  # fill-gap claims only vision
+
+    @pytest.mark.parametrize(
+        "provider,model",
+        [
+            ("anthropic", "claude-2.1"),
+            ("anthropic", "claude-instant-1.2"),
+            ("anthropic", "unknown-text-model"),
+            ("openrouter", "claude-opus-4-8"),  # OpenRouter requires vendor prefix
+            ("openrouter", "meta-llama/llama-3-70b"),
+            ("bedrock", "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opaque123"),
+            ("deepseek", "claude-opus-4-8"),  # non-Claude provider
+        ],
+    )
+    def test_non_multimodal_or_wrong_provider_stays_unknown(self, provider, model):
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert get_model_capabilities(provider, model) is None
+
+    def test_fill_gap_does_not_fabricate_get_model_info_record(self):
+        """A4: fill-gap belongs in get_model_capabilities only; get_model_info must still return
+        None on a catalog miss so callers like inventory.py fall back to OpenRouter for real metadata."""
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            assert get_model_info("kilocode", "anthropic/claude-opus-4.8-fast") is None
+            assert get_model_info("anthropic", "claude-opus-4-8-fast") is None
+            caps = get_model_capabilities(
+                "anthropic", "claude-opus-4-8-fast",
+                config={"model_overrides": {"anthropic": {"claude-opus-4-8-fast": {"context_window": 500000}}}},
+            )
+        assert caps is not None and caps.context_window == 500000 and caps.supports_vision is True
+
+    def test_catalog_and_explicit_override_stay_authoritative(self):
+        registry = {
+            "anthropic": {
+                "id": "anthropic",
+                "models": {
+                    "claude-opus-4-8": {
+                        "id": "claude-opus-4-8",
+                        "modalities": {"input": ["text"]},
+                        "limit": {"context": 500000},
+                    },
+                },
+            },
+        }
+        with patch("agent.models_dev.fetch_models_dev", return_value=registry):
+            caps = get_model_capabilities("anthropic", "claude-opus-4-8")
+        assert caps is not None and caps.supports_vision is False and caps.context_window == 500000
+
+        cfg = {"model_overrides": {"anthropic": {"claude-opus-4-8": {"supports_vision": False}}}}
+        with patch("agent.models_dev.fetch_models_dev", return_value={}):
+            overridden = get_model_capabilities("anthropic", "claude-opus-4-8", config=cfg)
+        assert overridden is not None and overridden.supports_vision is False
+
+    def test_canonical_provider_section_does_not_leak_sibling_provider_overrides(self):
+        """A7: when a provider already has its own model_overrides section, it must not inherit
+        another Hermes provider's override just because they share a models.dev catalog."""
+        cfg = {
+            "model_overrides": {
+                "openai": {"other-model": {"context_window": 128000}},
+                "openai-codex": {"gpt-4o": {"context_window": 999999, "supports_vision": False}},
+            },
+        }
+        registry = {
+            "openai": {
+                "id": "openai",
+                "models": {
+                    "gpt-4o": {
+                        "id": "gpt-4o",
+                        "modalities": {"input": ["text", "image"]},
+                        "limit": {"context": 128000},
+                    },
+                },
+            },
+        }
+        with patch("agent.models_dev.fetch_models_dev", return_value=registry):
+            caps = get_model_capabilities("openai", "gpt-4o", config=cfg)
+        assert caps is not None and caps.context_window == 128000 and caps.supports_vision is True

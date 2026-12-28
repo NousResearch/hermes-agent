@@ -86,7 +86,7 @@ def _fs_path(raw_path: str, *, cwd: str | None = None, decode_fallback: bool = T
             raw = _file_url_path(raw)
         elif os.name == "nt":
             # MEDIA links can reuse Git Bash paths; native Path would read /c/ as C:\c\.
-            from tools.environments.local import _msys_to_windows_path
+            from terminal_backends.local import _msys_to_windows_path
 
             raw = _msys_to_windows_path(raw)
         candidate = _resolve_fs_candidate(raw, cwd=cwd)
@@ -170,7 +170,7 @@ def _in_fallback_sandbox(target: Path, workspace_key: str) -> bool:
     whether or not its directory exists: reads fall through to the shared copies when the session's
     file or its whole sandbox is gone, and a Save that did would change another sandbox's file."""
     from gateway.platforms.docker_media_paths import _docker_sandbox_dir_candidates
-    from tools.environments.base import get_sandbox_dir
+    from terminal_backends.environment import get_sandbox_dir
 
     base = get_sandbox_dir() / "docker"
     names = _docker_sandbox_dir_candidates("", workspace_key)
@@ -204,7 +204,7 @@ def _agent_path_scope(profile_home: Path | None = None) -> Iterator[None]:
         get_hermes_home_override, get_process_hermes_home, reset_hermes_home_override,
         set_hermes_home_override,
     )
-    from tools.terminal_scope import get_terminal_scope, install_profile_terminal_scope, reset_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope, install_profile_terminal_scope, reset_terminal_scope
 
     home_token = scope_token = None
     if profile_home is not None and Path(profile_home).resolve() != get_hermes_home().resolve():
@@ -245,7 +245,7 @@ def _agent_container_path(
         return None
     try:
         from hermes_cli.config import get_hermes_home
-        from tools.terminal_scope import (
+        from terminal_backends.terminal_scope import (
             build_profile_terminal_scope, get_terminal_scope, reset_terminal_scope,
         )
         from agent.runtime_scope import bind_terminal_policy
@@ -327,7 +327,7 @@ def _is_unmapped_container_path(raw: str, *, profile_home: Path | None = None) -
         return False
     try:
         from gateway.platforms.base import _docker_env_active, _parse_docker_volume_mounts
-        from tools.environments.local import _msys_to_windows_path
+        from terminal_backends.local import _msys_to_windows_path
 
         with _agent_path_scope(profile_home):
             if not _docker_env_active() or _msys_to_windows_path(raw) != raw:
@@ -364,6 +364,24 @@ def _ensure_managed_root(raw_path: str | Path) -> Path:
 
 def _path_is_under(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
+
+
+def _refuse_symlink_publish_outside(candidate: Path, root: Path) -> None:
+    """403 when a write would publish through a symlink to a path outside *root*.
+
+    A dangling link does not exist, so the missing-file branch would otherwise
+    judge the link's own name. ``atomic_replace`` then renames onto ``realpath``,
+    which is the missing target.
+    """
+    try:
+        is_link = candidate.is_symlink()
+    except OSError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if not is_link:
+        return
+    publish = Path(os.path.realpath(candidate))
+    if not _path_is_under(root, publish):
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
 
 
 def _path_text(raw_path: str | None) -> str:
@@ -432,7 +450,8 @@ def _managed_files_policy(request: Optional[Request], *, create_root: bool = Tru
 
 def _resolve_managed_path(
     raw_path: str | None, request: Request, *, for_write: bool = False, create_root: bool = True,
-    for_agent_read: bool = False,
+    for_agent_read: bool = False, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
 ) -> tuple[ManagedFilesPolicy, Path, str]:
     policy = _managed_files_policy(request, create_root=create_root)
     text = _path_text(raw_path)
@@ -443,7 +462,12 @@ def _resolve_managed_path(
         # Agent-emitted container paths (/workspace/...) resolve to their host
         # bind mount before the root checks, so the locked-root refusal below
         # still governs the translated target (#85238). A readable host path wins.
-        translated = _agent_container_path(text)
+        # The translation runs in the REQUESTED profile's scope: a container
+        # path names the sandbox of the profile that owns the session, not the
+        # gateway's launch profile (whose sandbox holds a different file).
+        translated = _agent_container_path(
+            text, profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+        )
         if translated is not None:
             text = str(translated)
 
@@ -462,6 +486,9 @@ def _resolve_managed_path(
 
     if ".." in candidate.parts:
         raise HTTPException(status_code=400, detail="Path cannot contain '..'")
+
+    if for_write and root is not None:
+        _refuse_symlink_publish_outside(candidate, root)
 
     if for_write and not candidate.exists():
         parent = _canonical_path(candidate.parent)
@@ -503,7 +530,8 @@ def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> Pa
 def _managed_file_entry(
     policy: ManagedFilesPolicy, target: Path, *, skip_missing: bool = False
 ) -> dict[str, Any] | None:
-    """Describe an entry; listings may skip vanished files, while writes stay strict."""
+    """Describe an entry. ``skip_missing`` (listings) leaves out a vanished file and a link that leaves
+    the locked root, so one such entry does not hide its neighbours; writes stay strict."""
     try:
         resolved = target.resolve()
     except (OSError, RuntimeError):
@@ -538,6 +566,8 @@ def _managed_file_entry(
             pass
 
     if policy.locked_root is not None and not _path_is_under(policy.locked_root, resolved):
+        if skip_missing:
+            return None
         raise HTTPException(status_code=403, detail="Path outside managed files root")
 
     if st is None:

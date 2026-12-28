@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 
-from pm.environments import install_state_dir, runtime_facts_path
+from pm.environments import install_state_dir, runtime_facts_path, site_packages
 from pm.lock import Facts
 import pytest
 
@@ -32,9 +32,10 @@ def _committed(root, *anchors, recorded):
     shutil.rmtree(root / "venv")  # past the migration: only PM generations remain
     (root / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     venv = install_state_dir(root) / "environments" / "previous" / "venv"
-    site = venv / "lib" / "python3.11" / "site-packages"
-    site.mkdir(parents=True)
+    venv.mkdir(parents=True)
     (venv / "pyvenv.cfg").write_text("home = fixture\n")
+    site = site_packages(venv)
+    site.mkdir(parents=True)
     for anchor in anchors:
         (site / anchor).mkdir()
     Facts(runtime_facts_path(root)).record_state("venv", "stamp:old", recorded, environment=venv)
@@ -86,3 +87,40 @@ def test_an_empty_alias_whose_anchor_is_core_does_not_rebuild_a_healthy_generati
     pm.sync_venv([], explicit=True)
 
     assert sorted(_recorded(legacy_tree)) == ["all", "telegram"]
+
+
+@pytest.mark.platforms("windows")
+def test_windows_sync_carries_plain_matrix_from_an_incomplete_ledger(legacy_tree):
+    """#173005: PM must keep the installed SDK even if the ledger only records [all]."""
+    from pathlib import Path
+
+    import pm
+
+    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", recorded=["all"])
+    # Use the real platform gates, not the fixture's ungated dependency table.
+    shutil.copyfile(Path(__file__).resolve().parents[2] / "pyproject.toml", legacy_tree / "pyproject.toml")
+
+    pm.sync_venv(["slack"], explicit=True)
+
+    recorded = _recorded(legacy_tree)
+    assert "matrix" in recorded
+    assert "matrix-e2ee" not in recorded
+
+
+def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree):
+    """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop python-olm."""
+    import tomllib
+    from pathlib import Path
+
+    import pm
+
+    real = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8-sig"))
+    matrix = {name: real["project"]["optional-dependencies"][name] for name in ("matrix", "matrix-e2ee")}
+    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", "olm", "unpaddedbase64",
+               "Crypto", "base58", recorded=["all", "matrix"])
+    (legacy_tree / "pyproject.toml").write_text(
+        PYPROJECT + "".join(f"{name}={json.dumps(specs)}\n" for name, specs in matrix.items()), encoding="utf-8")
+
+    pm.sync_venv(["slack"], explicit=True)
+
+    assert "matrix-e2ee" in set(_recorded(legacy_tree) or ()), _recorded(legacy_tree)

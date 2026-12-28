@@ -25,14 +25,9 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from agent.deadline import poll_until
-from agent.shell_hooks import (
-    _TOOL_EVENTS as _TOOL_SCOPED_EVENTS,
-    _ToolMatcherMixin,
-    _forget_home_registrations,
-    _home_key,
-    _payload_fields,
-    _utc_now_iso,
-)
+from agent.shell_hooks.registry import _forget_home_registrations, _home_key
+from agent.shell_hooks.spec import _TOOL_EVENTS as _TOOL_SCOPED_EVENTS, _ToolMatcherMixin
+from agent.shell_hooks.wire import _payload_fields, _utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -299,6 +294,7 @@ def _worker_loop() -> None:
             logger.warning("outbound webhook delivery crashed (target=%s)", label, exc_info=True)
         finally:
             _delivery_queue.task_done()
+        del delivery  # a worker waiting for the next delivery must not pin the last payload
 
 
 class _NoRedirectHandler(urlrequest.HTTPRedirectHandler):

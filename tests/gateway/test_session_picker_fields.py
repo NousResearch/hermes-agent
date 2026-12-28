@@ -36,6 +36,13 @@ async def test_live_rows_carry_picker_fields_and_filter_by_workspace(tmp_path, m
         assert row['last_reply'] == 'in the parser'
         assert (row['cwd'], row['workspace'], row['pinned']) == (str(tmp_path), str(tmp_path), False)
         assert row['last_active_at'] >= session_row(db, target)['started_at']
+        assert (row['unread'], row['last_read_at']) == (False, None)  # no device has opened it (#171466)
+        db.sessions.set_read(target, False)
+        [row] = await listing(picker=True)
+        assert (row['unread'], row['last_read_at']) == (True, 0)
+        db.sessions.set_read(target)
+        [row] = await listing(picker=True)
+        assert row['unread'] is False and row['last_read_at'] > 0
         assert [r['session_id'] for r in await listing(workspace=str(tmp_path), picker=True)] == [ref.session_id]
         assert await listing(workspace=str(tmp_path / 'elsewhere')) == []
         assert 'error' in await owner.dispatch({'id': 2, 'method': 'session.list',
@@ -78,6 +85,7 @@ async def test_stored_rows_carry_picker_fields_and_filter_by_repo_root(tmp_path,
         assert (row['id'], row['workspace'], row['git_branch'], row['cwd']) == (
             'in-repo', str(repo), 'main', str(repo / 'pkg'))
         assert (row['preview'], row['last_reply']) == ('in-repo question', 'in-repo answer')
+        assert (row['unread'], row['last_read_at']) == (False, None)
         everything = await native.dispatch({'id': 2, 'method': 'session.list', 'params': {'scope': 'stored'}})
         assert {r['id'] for r in everything['result']['sessions']} == {'in-repo', 'elsewhere'}
     finally:

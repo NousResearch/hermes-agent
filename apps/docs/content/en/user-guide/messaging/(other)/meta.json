@@ -1,0 +1,20 @@
+{
+  "title": "Other",
+  "pages": [
+    "../a2a",
+    "../homeassistant",
+    "../mattermost",
+    "../matrix",
+    "../bluebubbles",
+    "../buzz",
+    "../photon",
+    "../google_chat",
+    "../line",
+    "../simplex",
+    "../ntfy",
+    "../irc",
+    "../open-webui",
+    "../relay",
+    "../webhooks"
+  ]
+}

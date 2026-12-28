@@ -429,6 +429,13 @@ and writers of non-session tables. The SQLite backend's store holder (`StoreHold
 This avoids the "convoy effect" where SQLite's deterministic internal backoff
 causes all competing writers to retry at the same intervals.
 
+On Windows, the shared writer and pooled readers open with `cached_statements=0`.
+This prevents a worker from reusing another thread's prepared statement while
+keeping the writer mutex and the bounded read pool. It mitigates a suspected
+[CPython SQLite race](https://github.com/python/cpython/issues/160699) in
+[reports of native gateway crashes](https://github.com/NousResearch/hermes-agent/issues/178060).
+Each execution pays the cost of preparing its SQL again.
+
 ```
 _WRITE_PATIENCE_S, _TRANSCRIPT_WRITE_PATIENCE_S, _ACTIVITY_WRITE_PATIENCE_S = 20.0, 60.0, 0.5
 _WRITE_RETRY_MIN_S, _WRITE_RETRY_MAX_S = 0.020, 0.150

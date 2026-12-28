@@ -180,18 +180,24 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         return pending if isinstance(pending, str) and pending.strip() else None
 
-def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") -> tuple[bool, bool]:
+def _request_stop(
+    subagent_id: str, *, agent: Any = None, surface: str = "TUI", by: str = "user",
+) -> tuple[bool, bool]:
     """``(stopped, never_starts)``. The stop flag is set under the registry lock, so ``never_starts`` is a
     guarantee: the record was still queued and its run had not claimed its start (:func:`_claim_queued_start`),
     so that run will see the flag and never start. A starting run (claimed, still leasing its credential) is
     refused by :func:`_register_subagent` instead. *agent*: the child the caller authorized, stopped even if its
-    public id now names another child (only its own queued record can make ``never_starts`` true)."""
+    public id now names another child (only its own queued record can make ``never_starts`` true). *by*: who asked
+    (``user``: Stop button, /agents overlay, ``subagent.interrupt``; ``parent``: the owning model's own stop).
+    ``_build_result_entry`` names it, so the parent does not re-dispatch cancelled work. It is stamped on the child
+    because the loop clears its interrupt state on every exit path."""
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id) or {}
         found = record.get("agent")
         agent = found if agent is None else agent
         if agent is None:
             return False, False
+        agent._delegate_stopped_by = by
         agent._delegate_stop_requested = True  # read where a run that never started settles its record
         never_starts = found is agent and record.get("status") == "queued" and not record.get("start_claimed")
     try:
@@ -378,7 +384,8 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
         )
     return payload
 
-def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any) -> str:
+def _handle_control_action(action: str, subagent_id: Optional[str], message: Optional[str], parent_agent: Any,
+                           *, by: str = "parent") -> str:
     """Synchronous control plane for delegate_task: list/steer/stop. Runs in-turn (never backgrounded) over the same
     registry the TUI overlay drives, scoped so a conversation can only control its own spawn tree."""
     if action == "list":
@@ -421,7 +428,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                           "and spawn a corrected task, or steer it once action='list' shows it running.")
     never_starts = False
     if action == "stop":
-        ok, never_starts = _request_stop(sid, agent=record.get("agent"))
+        ok, never_starts = _request_stop(sid, agent=record.get("agent"), by=by)
     else:
         ok = steer_subagent(sid, (message or "").strip())
     if ok and never_starts:

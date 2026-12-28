@@ -137,6 +137,9 @@ class TestDocumentNameLength:
         if "." in name and len(ext) <= 32:
             assert comp.endswith("." + ext)
 
+    def test_a_lone_surrogate_does_not_lose_the_file(self):
+        assert os.path.basename(cache_document_from_bytes(b"x", "a\udcff.pdf")).endswith("_a_.pdf")
+
     def test_normal_names_are_untouched(self):
         path = cache_document_from_bytes(b"x", "季度报表 2026.docx")
         assert os.path.basename(path).endswith("_季度报表 2026.docx")

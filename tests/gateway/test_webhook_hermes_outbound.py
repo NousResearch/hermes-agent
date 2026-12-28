@@ -1,8 +1,12 @@
 """Hermes -> Hermes: a ``hooks.outbound`` delivery is accepted by Hermes's own inbound webhook route (#127471).
 
 The delivery is built by the real ``agent.outbound_webhooks._build_delivery`` and POSTed with the
-headers ``_deliver`` sends on each attempt.
+headers ``_deliver`` sends.
 """
+import asyncio
+import contextlib
+from types import SimpleNamespace
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -38,8 +42,7 @@ async def _post_all(adapter: WebhookAdapter, *deliveries: dict) -> list:
     out = []
     async with TestClient(TestServer(_app(adapter))) as cli:
         for delivery in deliveries:
-            resp = await cli.post("/webhooks/r", data=delivery["body"],
-                                  headers=outbound_webhooks._attempt_headers(delivery))
+            resp = await cli.post("/webhooks/r", data=delivery["body"], headers=delivery["headers"])
             body = await resp.json() if resp.content_type == "application/json" else {}
             out.append((resp.status, body.get("status")))
     return out
@@ -49,17 +52,27 @@ async def _post_all(adapter: WebhookAdapter, *deliveries: dict) -> list:
 @pytest.mark.asyncio
 async def test_outbound_delivery_accepted_by_inbound_route(route):
     delivery = _delivery(SECRET)
+    delivery["headers"] = outbound_webhooks._signed_headers(delivery)
     # The body-only GitHub-style header stays for existing third-party receivers.
-    assert outbound_webhooks._attempt_headers(delivery)["X-Hermes-Signature-256"].startswith("sha256=")
+    assert delivery["headers"]["X-Hermes-Signature-256"].startswith("sha256=")
     [(status, _)] = await _post_all(_adapter(route), delivery)
     assert status == 202
 
 
 @pytest.mark.asyncio
-async def test_sender_retry_is_deduped_by_delivery_id():
-    # The sender retries the SAME delivery dict (MAX_DELIVERY_ATTEMPTS); the receiver must not run it twice.
-    delivery = _delivery(SECRET, "d-retry")
-    first, second = await _post_all(_adapter({"signature": "generic"}), delivery, delivery)
+async def test_sender_retry_after_a_lost_answer_is_not_run_twice(monkeypatch):
+    """The receiver accepts, the answer is lost, the sender retries a second later: one turn, not two."""
+    sent = []
+
+    def lose_first_answer(req, timeout):
+        sent.append({"body": req.data, "headers": dict(req.header_items())})
+        if len(sent) == 1:
+            raise TimeoutError("answer lost")
+        return contextlib.nullcontext(SimpleNamespace(status=200))
+
+    monkeypatch.setattr(outbound_webhooks, "_opener", SimpleNamespace(open=lose_first_answer))
+    await asyncio.to_thread(outbound_webhooks._deliver, _delivery(SECRET, "d-retry"))
+    assert len(sent) == 2
+    first, second = await _post_all(_adapter({"signature": "generic"}), *sent)
     assert first[0] == 202
     assert second == (200, "duplicate")
-

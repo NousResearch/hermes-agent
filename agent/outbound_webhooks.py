@@ -256,8 +256,8 @@ def _serialize_payload(event: str, kwargs: dict[str, Any], delivery_id: str) -> 
 
 
 def _build_delivery(event: str, target: WebhookTarget, body: bytes, delivery_id: str) -> dict[str, Any]:
-    # X-Request-ID repeats the delivery id under the header inbound webhook routes dedupe on, so the
-    # sender's retry (MAX_DELIVERY_ATTEMPTS) of the same delivery is reported duplicate, not run twice.
+    # X-Request-ID repeats the delivery id for receivers that dedupe retries on a request id: an
+    # unsigned loopback route here, an older Hermes, a third party.
     headers = {
         "Content-Type": "application/json", "User-Agent": "Hermes-Agent-Outbound-Webhook",
         "X-Hermes-Event": event, "X-Hermes-Delivery": delivery_id, "X-Request-ID": delivery_id,
@@ -269,11 +269,12 @@ def _build_delivery(event: str, target: WebhookTarget, body: bytes, delivery_id:
             "timeout": target.timeout, "secret": target.secret}
 
 
-def _attempt_headers(delivery: dict[str, Any]) -> dict[str, str]:
-    """Headers for one POST attempt.  Generic V2 (HMAC of "<timestamp>.<body>") is the timestamp-bound
-    scheme a Hermes inbound route accepts (body-only MACs are rejected as replayable, #154153), so
-    Hermes -> Hermes works (#127471); it is signed per attempt so a backed-up queue never sends a
-    timestamp already outside the receiver's replay window."""
+def _signed_headers(delivery: dict[str, Any]) -> dict[str, str]:
+    """Headers for one delivery, taken when sending starts.  Generic V2 (HMAC of "<timestamp>.<body>")
+    is the timestamp-bound scheme a Hermes inbound route accepts (body-only MACs are rejected as
+    replayable, #154153), so Hermes -> Hermes works (#127471).  Not signed at enqueue: a backed-up queue
+    would send a timestamp already outside the receiver's replay window.  Not re-signed per retry: the
+    receiver identifies a delivery by that timestamp and body, so a fresh one would run it twice."""
     if not delivery.get("secret"):
         return delivery["headers"]
     from hermes_cli.webhook import generic_v2_signature_headers
@@ -328,8 +329,9 @@ def _deliver(delivery: dict[str, Any]) -> None:
     """POST with bounded retries: retry on connection errors and 5xx; 4xx and 3xx are final."""
     event, label = delivery["event"], delivery["label"]
     last_error = ""
+    headers = _signed_headers(delivery)
     for attempt in range(1, MAX_DELIVERY_ATTEMPTS + 1):
-        req = urlrequest.Request(delivery["url"], data=delivery["body"], headers=_attempt_headers(delivery), method="POST")
+        req = urlrequest.Request(delivery["url"], data=delivery["body"], headers=headers, method="POST")
         try:
             with _opener.open(req, timeout=delivery["timeout"]) as resp:
                 status = getattr(resp, "status", 200)

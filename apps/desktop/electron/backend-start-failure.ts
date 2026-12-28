@@ -257,7 +257,10 @@ export const SAVED_STATE_REFUSED = 'incompatible_saved_state'
  * startup screen offers a Retry that clears a latch, so the reconnect stays retryable.
  */
 export function isSavedStateRefusedBoot(error: unknown, context: { canonicalReattach: boolean }): boolean {
-  return !context.canonicalReattach && (error as { reasonCode?: unknown } | null | undefined)?.reasonCode === SAVED_STATE_REFUSED
+  return (
+    !context.canonicalReattach &&
+    (error as { reasonCode?: unknown } | null | undefined)?.reasonCode === SAVED_STATE_REFUSED
+  )
 }
 
 export interface BootProgressUpdateLike {

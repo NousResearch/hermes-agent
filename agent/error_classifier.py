@@ -877,6 +877,7 @@ class _Ctx:
         self.error_type = type(self.error).__name__
         self.error_code = _extract_error_code(self.body)
         self.code = self.error_code.lower()
+        self.bare_type = "" if "error" in self.body else str(self.body.get("type") or "").strip().lower()
         if self.rate_limit_error is not None:
             self.headers = _headers_of(self.rate_limit_error) or {}
         else:
@@ -1129,17 +1130,16 @@ def _moa_special_cases(c: _Ctx) -> Optional[Verdict]:
     return next((verdict for kind, verdict in typed if isinstance(c.error, kind)), None)
 
 
-def _by_error_code(c: _Ctx) -> Optional[Verdict]:
-    """Structured error codes from the response body."""
+def _by_error_code(c: _Ctx, last_resort: bool = False) -> Optional[Verdict]:
+    """Structured error codes from the response body. An unwrapped stream error's bare type counts here only when it
+    names billing: any other is generic, so the message is read first and the type only as the ``last_resort``."""
     # Request-validation failure as plain-text ``event: error`` SSE data behind
     # HTTP 200: retrying cannot succeed, a configured fallback still may.
     if c.code == PROVIDER_STREAM_NON_JSON_ERROR_CODE and "request validation failed:" in c.msg:
         return _V_FORMAT_ERROR
-    verdict = _ERROR_CODE_VERDICTS.get(c.code)
-    if verdict is None:
-        family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
-        verdict = _PROVIDER_CODE_VERDICTS.get(family, {}).get(c.code)
-    return verdict
+    code = c.code or (c.bare_type if last_resort or c.bare_type in _BILLING_ERROR_CODES else "")
+    family = _PROVIDER_CODE_FAMILIES.get(c.provider_slug, c.provider_slug)
+    return _ERROR_CODE_VERDICTS.get(code) or _PROVIDER_CODE_VERDICTS.get(family, {}).get(code)
 
 
 def _by_message(c: _Ctx) -> Optional[Verdict]:
@@ -1207,10 +1207,10 @@ def _by_status(c: _Ctx) -> Optional[Verdict]:
 
 # Stage order: plugin hooks → the provider's own profile hook → provider-specific special cases →
 # HTTP status → MoA shapes → structured error code → message patterns → SSL → disconnect +
-# large session → transport types → unknown (retryable with backoff).
+# large session → transport types → bare stream error type → unknown (retryable with backoff).
 _STAGES: Sequence[Callable[[_Ctx], Optional[Verdict]]] = (
     _plugin_verdict, _profile_verdict, _provider_special_cases, _by_status, _moa_special_cases,
-    _by_error_code, _by_message, _by_transport,
+    _by_error_code, _by_message, _by_transport, lambda c: _by_error_code(c, last_resort=True),
 )
 
 

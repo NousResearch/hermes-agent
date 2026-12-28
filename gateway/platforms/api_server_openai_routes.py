@@ -794,7 +794,7 @@ class OpenAICompatRoutesMixin:
         actually served it (fallback included), from the runtime the turn recorded; ``planned``
         (``_planned_response_model``) when none was recorded. A turn that only ran because the
         client asked for the advertised agent name records no runtime, so keeps that name."""
-        model = self._result_runtime(result, usage).get("model")
+        model = self._result_runtime(result, usage).get("model")  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
         return model if isinstance(model, str) and model else planned
 
     def _requested_model_not_found(self, result: Any, selection: Optional[str]) -> Optional[dict[str, Any]]:
@@ -808,6 +808,12 @@ class OpenAICompatRoutesMixin:
             f"The model '{selection}' does not exist or is not available on this Hermes deployment.",
             param="model", code="model_not_found")
 
+    def _stream_finish_error(self, result: Any, selection: Optional[str], err_msg: Any, agent_error: Any) -> Optional[dict]:
+        """The ``error`` on a chat stream's final frame: the provider refused the requested model, else ``err_msg``."""
+        if (not_found := self._requested_model_not_found(result, selection)) is not None:
+            return not_found["error"]
+        return {"message": err_msg, "type": type(agent_error).__name__ if agent_error else "agent_error"} if err_msg else None
+
     def _honored_selection(
         self, route: Optional[dict[str, Any]], selection: dict[str, Any], *,
         session_id: Optional[str], gateway_session_key: Optional[str], accepted: bool = False,
@@ -816,7 +822,7 @@ class OpenAICompatRoutesMixin:
         honored request model, unless a session ``/model`` override wins (``_select_agent_runtime``).
         ``selection`` is the request's overrides (``run_kwargs``) or, with ``accepted``, an admitted
         turn's settings: those were fixed at acceptance, so a later ``/model`` never rewrites them."""
-        if not accepted and self._session_model_override_for(gateway_session_key or session_id):
+        if not accepted and self._session_model_override_for(gateway_session_key or session_id):  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
             return None
         if isinstance(route, dict) and isinstance(route.get("model"), str) and route["model"]:
             return route["model"]
@@ -831,19 +837,19 @@ class OpenAICompatRoutesMixin:
         and the fallback when no runtime was recorded: session ``/model`` > route > honored
         request model, else the advertised agent name, never an unhonored value (#118254).
         ``selection`` is ``_honored_selection``, which decides model_not_found errors."""
-        requested = requested if isinstance(requested, str) and requested else self._model_name
-        if requested == self._model_name:
+        requested = requested if isinstance(requested, str) and requested else self._model_name  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        if requested == self._model_name:  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
             return requested, None
         chosen = self._honored_selection(
             route, selection, session_id=session_id, gateway_session_key=gateway_session_key,
             accepted=accepted)
         if chosen:
             return chosen, chosen
-        session_override = self._session_model_override_for(gateway_session_key or session_id)
+        session_override = self._session_model_override_for(gateway_session_key or session_id)  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
         if session_override:
             from hermes_cli.model_switch import resolve_effective_model
-            return resolve_effective_model(session_override, None, self._model_name), None
-        return self._model_name, None
+            return resolve_effective_model(session_override, None, self._model_name), None  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
+        return self._model_name, None  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
 
     def _request_runtime_kwargs(self, body: Any, route, overrides: dict[str, Any]) -> dict[str, Any]:
         """``requested_runtime`` / ``route_source`` for a turn whose request named a model, so the
@@ -852,7 +858,7 @@ class OpenAICompatRoutesMixin:
         from gateway.platforms.api_server import _clean_request_string
         raw = _clean_request_string(body.get("model")) if isinstance(body, dict) else None
         if not (route or overrides.get("requested_model") or overrides.get("requested_provider")
-                or (raw and raw != self._model_name)):
+                or (raw and raw != self._model_name)):  # ty: ignore[missing-attribute]  # APIServerAdapter mixin
             return {}
         source = ("model_routes" if route else "raw_request"
                   if overrides.get("requested_model") or overrides.get("requested_provider") else "global")
@@ -1344,12 +1350,9 @@ class OpenAICompatRoutesMixin:
                 if tail:
                     await response.write(_sse_frame(_chunk({"content": tail if appended else _transformed_notice() + tail})))
             if finish_reason != "stop":
-                if (not_found := self._requested_model_not_found(result, selection)) is not None:
-                    finish_chunk["error"] = not_found["error"]
-                elif err_msg and not presentation_muted:
-                    finish_chunk["error"] = {
-                        "message": err_msg,
-                        "type": type(agent_error).__name__ if agent_error else "agent_error"}
+                error = self._stream_finish_error(result, selection, "" if presentation_muted else err_msg, agent_error)
+                if error is not None:
+                    finish_chunk["error"] = error
                 finish_chunk["hermes"] = _hermes_extras(
                     completed, is_partial, is_failed, "" if presentation_muted else err_msg, finish_reason,
                     budget_exhausted=budget_exhausted)

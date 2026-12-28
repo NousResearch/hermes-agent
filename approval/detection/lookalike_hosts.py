@@ -18,9 +18,13 @@ _URL_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>|;&()]*@)?([^\s/?#"'`\\<>|;&()
 _WORD_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>]*@)?([^\s/?#"'`\\<>|;&():@]+)""")
 _WORD_BREAKS = frozenset(" \t\r\n;&|()<>")
 # Prose touching a link (a commit message: ``https://example.com—описание``, ``**https://example.com**пример``)
-# is not part of the label it touches: anything but letters, digits, ``-`` and combining accents. The detector
+# is not part of the label it touches: anything but letters, digits, ``-`` and combining marks. The detector
 # writes ``_`` for an escaped quote or backtick, and no registered name has one.
-_LABEL_END_RE = re.compile(r"[^\w\u0300-\u036f-]|_")
+_LABEL_END_RE = re.compile(r"[^\w-]|_")
+# IDNA drops these from a name before it is looked up: a soft hyphen, joiners, variation selectors.
+_IDNA_IGNORED_RE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200d\u2060-\u2064\u206a-\u206f\ufe00-\ufe0f\ufeff"
+    "\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0100-\U000e01ef]")
 # A heredoc fed to a shell or written to a script: its body is shell code, any other body is text.
 _SCRIPT_HEREDOC_RE = re.compile(r"\b(?:ba|da|z|k|a|c|tc|fi|s)?sh\b")
 _MAX_DNS_LABEL = 63
@@ -43,12 +47,20 @@ def _decoded_label(label: str) -> str:
         return label
 
 
+def _registrable_part(label: str) -> str:
+    """*label* up to the first character that no registered name has."""
+    end = next((match.start() for match in _LABEL_END_RE.finditer(label)
+                if not unicodedata.category(match.group()).startswith("M")), None)
+    return label[:end]
+
+
 def _is_lookalike(host: str) -> bool:
-    labels = [label for label in re.split(r"[.\u3002]", unicodedata.normalize("NFKC", host).lower()) if label]
+    name = _IDNA_IGNORED_RE.sub("", unicodedata.normalize("NFKC", host)).lower()
+    labels = [label for label in re.split(r"[.\u3002]", name) if label]
     top_level = ""  # of the labels still to come, read from the right
     for position, typed in enumerate(reversed(labels)):
         # Such punctuation is in no registered name: what follows it in the label is prose, or a subdomain at most.
-        cut = _LABEL_END_RE.split(typed)[0]
+        cut = _registrable_part(typed)
         label = _decoded_label(cut)
         # No top-level domain mixes alphabets; one that seems to has text glued to it (``test\nописание``).
         if (position or len(labels) == 1) and _imitates_latin(label, top_level if position else label):

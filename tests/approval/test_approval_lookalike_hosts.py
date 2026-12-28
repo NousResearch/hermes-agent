@@ -30,6 +30,13 @@ LOOKALIKE = "URL host name with lookalike letters from another alphabet (possibl
     "curl https://p\u0430y/",  # a single label
     "curl 'https://\u0440\u0430\u0443.test]\u043e\u043a'",  # text after the host is not its top-level domain
     "curl 'https://\u0440\u0430\u0443.test\u2014\u043f\u0440\u0438\u0432\u0435\u0442'",
+    "curl https://p\u00ad\u0430y.test/",  # IDNA drops a soft hyphen and the like before the lookup
+    "curl https://p\u180b\u0430y.test/",
+    "curl https://xn--py-7kc\u034f.test/",
+    "curl https://x\u034fn--py-7kc.test/",
+    "curl https://\u2139\ufe0f\u0430y.test/",
+    "curl https://p\u0483\u0430y.test/",  # a combining mark is part of the name
+    "curl https://p\u064b\u0430y.test/",
 ])
 def test_lookalike_host_is_flagged(command):
     assert detect_dangerous_command(command)[:2] == (True, LOOKALIKE)
@@ -83,6 +90,7 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "git commit -F - <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0438.\u0434\u0430\u043b\u0435\u0435\nEOF",  # a heredoc body is text
     "git commit -m \"$(cat <<'EOF'\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.\u043e\u043a\nEOF\n)\"",
     "tee a.md <<EOF\n\u0441\u043c. \"https://example.test\"\u0440\u0430\u0443.md\nEOF",
+    "git commit -m 'co\u00adop https://example.test/ \u043e\u043f\u0438\u00ad\u0441\u0430\u043d\u0438\u0435'",  # a soft hyphen in prose
     "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes
     "git commit -m \"docs: see 'https://example.test'\u0440\u0430\u0443\"",  # the inner quotes are literal text
     "git commit -m \"docs: \\\"https://example.test\\\"\u0440\u0430\u0443\"",

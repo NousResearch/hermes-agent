@@ -52,8 +52,19 @@ const CONTROL_KEYS: ReadonlySet<string> = new Set([
   'voice.max_recording_seconds'
 ])
 
+/** Names for what people ask for most that has no row of its own (the main model, API keys, how the app
+ *  looks), and the page to open. Only ever a link. */
+const PAGE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['appearance', 'appearance'],
+  ['display.skin', 'appearance'],
+  ['model', 'model'],
+  ['model.default', 'model'],
+  ['model.provider', 'model'],
+  ['providers', 'providers']
+])
+
 export interface SettingPlace {
-  /** The Settings section that holds it (`config:<section>`). */
+  /** The Settings section that holds it (`config:<section>`), or `providers` for API keys. */
   section: string
   /** The row to land on; absent when that page draws the key inside another control. */
   field?: string
@@ -67,7 +78,13 @@ export function settingPlace(key: string): SettingPlace | null {
     return { field: key, section: section.id }
   }
 
-  return /^(?:approvals|security)\./.test(key) ? { section: 'safety' } : null
+  if (/^(?:approvals|security)\./.test(key)) {
+    return { section: 'safety' }
+  }
+
+  const page = PAGE_KEYS.get(key)
+
+  return page ? { section: page } : null
 }
 
 /** Whether a key may be a live control in a chat reply at all (`fitsChat` still has a say). */
@@ -95,7 +112,10 @@ export function fitsChat(key: string, field: ConfigFieldSchema, value: unknown):
 
 /** The link that opens a key's row in Settings: *owner*'s own page when it is known, else the app's. */
 export function settingHref(place: SettingPlace, owner?: { connectionId: string; profile: string } | null): string {
-  const params = new URLSearchParams({ tab: `config:${place.section}` })
+  const params = new URLSearchParams(
+    place.section === 'providers' ? { pview: 'keys', tab: 'providers' } : { tab: `config:${place.section}` }
+  )
+
   const page = place.field && configSubpageForField(place.section, place.field)
 
   if (page) {

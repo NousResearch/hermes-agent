@@ -1,6 +1,6 @@
 ---
 name: hermes-agent
-description: "Use, configure, theme, extend, and orchestrate Hermes Agent."
+description: "Change how you or this app behave; set up and extend Hermes."
 version: 3.3.0
 author: Hermes Agent + Teknium
 license: MIT
@@ -31,6 +31,38 @@ What makes Hermes different:
 **Docs:** https://hermesagent.com/docs/
 
 **Answer setup questions in the user's terms.** The commands and paths below are for you. Lead with what you can do and the next step the user needs to take. Give technical details when asked or necessary. If the request is ambiguous, ask one short question and stop. Do not make the user choose between internal concepts. For example, if someone asks to bring their bots over, the entire first reply can be: “Let’s start with one. Paste its instructions here without secrets, or tell me what it does, and I’ll help recreate it.” Don't list bot types, explain storage, promise to transfer history or assume an importer.
+
+## Change or find a setting
+
+When the user wants something about you or the app to be different from now on, it is almost always a real setting. Promising it, or saving it to memory, changes nothing. An instruction for one answer or one task is not a setting.
+
+1. Find the key below, else in `references/configuration.md`, else `hermes config get <section>`.
+2. Asked to change it, or complaining about it: run `hermes config set <key> <value>`, and change nothing they did not ask for. Asked where it is: change nothing. Link rows: never change them unasked; the user picks on that page.
+3. In Desktop and the Webapp (your instructions mention `::preview`), always end the reply with the setting itself, on its own line after a blank line, in place of a command or a menu path. The app draws the real switch or link there. Copy this form exactly and change only the key; one line per setting, at most three:
+
+   `::setting{key="display.show_reasoning"}`
+
+   In the CLI, TUI and messaging apps it prints as raw text, so leave it out.
+
+| They mean | Key |
+|---|---|
+| showing or hiding your thinking (a display switch, nothing private) | `display.show_reasoning` |
+| replies read aloud | `voice.auto_tts` (set it, and say that the app's own switch, drawn beside it, is theirs to flip) |
+| long spoken answers; greeting at the start of a call | `voice.concise_responses`; `voice.greeting` |
+| voice notes repeated back; recording cut off (seconds) | `stt.echo_transcripts`; `voice.max_recording_seconds` |
+| being remembered between chats; a profile of them | `memory.memory_enabled`; `memory.user_profile_enabled` |
+| how much is remembered (characters): notes; about them | `memory.memory_char_limit`; `memory.user_char_limit` |
+| wrong local time | `timezone` (`Europe/Paris`) |
+| commands stopped too early (seconds) | `terminal.timeout` |
+| helpers at once; time each gets (seconds) | `delegation.max_concurrent_children`; `delegation.child_timeout_seconds` |
+| long chats shortened too soon (0-1); newest messages kept | `compression.threshold`; `compression.protect_last_n` |
+| how much of a file, or of command output, you read | `file_read_max_chars`; `tool_output.max_bytes` |
+| the app looking for projects | `desktop.repo_scan_enabled` |
+| **Link:** main model; backup model | `model.default`; `fallback_providers` |
+| **Link:** API keys and sign-ins | `providers` |
+| **Link:** speaking voice or engine; dictation engine | `tts.provider`; `stt.provider` |
+| **Link:** permission prompts; hiding secrets | `approvals.mode`; `security.redact_secrets` |
+| **Link:** personality; dark mode, text size, theme | `display.personality`; `appearance` |
 
 ## Scope & Verification
 
@@ -119,15 +151,6 @@ need more than their docs page. For everything else Hermes ships, fetch
 `llms.txt` and it maps the question to the page that answers it.
 
 Two theming rules that hold even without loading the reference: **you apply skins yourself** (`hermes config set display.skin <name>` — every surface repaints live within ~a second; don't tell the user to run `/skin`), and **to tweak one color, edit the ACTIVE skin** (`hermes skin set <key> <hex>`) — never fork `default`, which drops the palette and resets the background.
-
-## Show a setting in the chat (Desktop and Webapp only)
-
-When the user asks where a setting is, or you just changed one with `hermes config set`, put the real control in your reply instead of describing menus: `::setting{key="display.show_reasoning"}` alone on its own line, a blank line before it. The app draws its own label, current value, control and an Open in Settings link.
-
-- One line per setting, at most three, with the exact `config.yaml` key: `voice.auto_tts` (read replies aloud), `memory.memory_char_limit` and `memory.user_char_limit` (how much is remembered), `memory.memory_enabled`, `compression.threshold`.
-- Showing it changes nothing. Asked to change it? Run `hermes config set` first, then show it. In Desktop, `voice.auto_tts` also draws the app's own read-aloud switch, which only the user can flip: say so.
-- Only everyday switches, numbers and fixed choices become a control. Approvals, security, credentials, paths, typed text, and any provider, engine, model or voice show as a link to their Settings page: say "open it here", not "flip it here".
-- Only when your instructions mention `::preview`; in the CLI, TUI and messaging apps the line prints as raw text.
 
 ## Spawning Additional Hermes Instances
 

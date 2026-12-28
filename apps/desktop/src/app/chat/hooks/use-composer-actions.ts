@@ -1,3 +1,4 @@
+import { CHAT_IMAGE_EXTENSION_BY_MIME, CHAT_IMAGE_MIME_BY_EXTENSION } from '@hermes/shared'
 import { useCallback } from 'react'
 
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
@@ -17,6 +18,7 @@ import {
   type MediaAttachmentKind,
   mediaAttachmentKind
 } from '@/lib/media-attachments'
+import { fileExtension } from '@/lib/preview-file-target'
 import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import {
@@ -39,30 +41,20 @@ import { type DropFailure, dropWarning } from './drop-warning'
 
 const MEDIA_MIME = /^(audio|video)\//i
 const LINK_SHORTCUT = /\.(url|webloc)$/i
-// Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
-// hermes_cli/web_routers/chat_image_decode.py). Promoting SVG/ICO/TIFF from a mixed file picker would
-// fail on Send instead of attaching them as @file: references.
-const SENDABLE_IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp)$/i
 
 const BLOB_MIME_EXTENSION: Record<string, string> = {
-  'image/bmp': '.bmp',
-  'image/gif': '.gif',
-  'image/jpeg': '.jpg',
-  'image/png': '.png',
+  ...CHAT_IMAGE_EXTENSION_BY_MIME,
   'image/svg+xml': '.svg',
   'image/tiff': '.tiff',
-  'image/webp': '.webp',
   'image/x-icon': '.ico'
 }
 
-function blobExtension(blob: Blob): string | undefined {
-  const mime = normalize(blob.type.split(';')[0])
-
-  return BLOB_MIME_EXTENSION[mime]
+function blobMime(blob: Blob): string {
+  return normalize(blob.type.split(';', 1)[0])
 }
 
 function isSendableImagePath(filePath: string): boolean {
-  return SENDABLE_IMAGE_EXTENSION_PATTERN.test(filePath)
+  return Boolean(CHAT_IMAGE_MIME_BY_EXTENSION[fileExtension(filePath)])
 }
 
 /** A dropped File the composer sends as an image; never a folder, which has no bytes. */
@@ -71,7 +63,7 @@ export function isDroppedImage(file: File, filePath: string, isDirectory?: boole
     return false
   }
 
-  return isSendableImagePath(filePath) || isSendableImagePath(file.name) || isSendableImagePath(blobExtension(file) ?? '')
+  return isSendableImagePath(filePath) || isSendableImagePath(file.name) || Boolean(CHAT_IMAGE_EXTENSION_BY_MIME[blobMime(file)])
 }
 
 /**
@@ -153,22 +145,17 @@ export async function stageDroppedFilePath(candidate: DroppedFile, clip: Buffere
     return ''
   }
 
+  // A staged image is read back by suffix, including when an edit starts with a nameless blob.
+  const ext = isSendableImagePath(file.name) ? undefined : CHAT_IMAGE_EXTENSION_BY_MIME[blobMime(file)]
   if (desktop.stageFileForAttach) {
-    return desktop.stageFileForAttach(file)
+    const upload = ext ? new File([file], `${file.name || 'image'}${ext}`, { type: file.type }) : file
+    return desktop.stageFileForAttach(upload)
   }
 
   checkAttachmentBufferSize(file, clip ? 'clip' : 'file')
-  if (clip) {
-    return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), clip.extension, file.name)
-  }
-
-  // Nameless or extensionless virtual image drops (e.g. pasted/dragged PNG blobs in edit mode)
-  // need their MIME-inferred extension so the gateway's image upload endpoint accepts them.
-  if (isDroppedImage(file, '', candidate.isDirectory) && !isSendableImagePath(file.name)) {
-    const ext = blobExtension(file)
-    if (ext) {
-      return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), ext, file.name)
-    }
+  const extension = clip?.extension ?? ext
+  if (extension) {
+    return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), extension, file.name)
   }
 
   if (!desktop.saveAttachmentBuffer) {
@@ -690,7 +677,7 @@ export function useComposerActions({
 
         const data = new Uint8Array(buffer)
         const name = blob instanceof File ? blob.name : undefined
-        const savedPath = await window.hermesDesktop?.saveImageBuffer(data, blobExtension(blob) || '.png', name)
+        const savedPath = await window.hermesDesktop?.saveImageBuffer(data, BLOB_MIME_EXTENSION[blobMime(blob)] || '.png', name)
 
         if (!savedPath) {
           notify({ kind: 'error', title: copy.imageAttach, message: copy.imageWriteFailed })

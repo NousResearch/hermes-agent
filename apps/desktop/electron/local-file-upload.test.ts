@@ -162,6 +162,8 @@ function multipartFile({ body, headers }: Seen) {
 
 test.each([
   [IMAGE, 'shot.png', 'image/png'],
+  [IMAGE, 'photo.HEIC', 'image/heic'],
+  [IMAGE, 'photo.avif', 'image/avif'],
   [CLIP, 'clip.mp4', 'video/mp4']
 ])('%s streams the file itself to a gateway that takes it', async (route, name, mime) => {
   const { data, file } = write(name, BIG)

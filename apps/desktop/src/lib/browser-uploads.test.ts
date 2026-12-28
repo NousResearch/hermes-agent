@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useComposerDrop } from '@/app/chat/composer/hooks/use-composer-drop'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
-import { useComposerActions } from '@/app/chat/hooks/use-composer-actions'
+import { stageDroppedFilePath, useComposerActions } from '@/app/chat/hooks/use-composer-actions'
 import { mainComposerScope } from '@/store/composer'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -26,7 +26,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function png(size: number): Uint8Array {
+function png(size: number): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(size)
   bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -119,6 +119,37 @@ describe('browser upload routing', () => {
     expect.soft(uploads.map(url => url.pathname)).toEqual(change === 'refresh' ? [relay, relay] : [relay])
     expect(labels).toEqual(change === 'refresh' ? ['one.mp4', 'two.mp4'] : [])
   })
+
+  it.each(['heic', 'heif', 'avif'])('sends a dropped %s photo through the image converter', async ext => {
+    const { uploads } = await onMini()
+    const { result } = renderHook(() => useComposerActions({ activeSessionId: 'a', currentCwd: '', requestGateway: vi.fn() }))
+    const file = new File(['photo'], `photo.${ext}`, { type: `image/${ext}` })
+
+    await act(async () => {
+      await result.current.attachDroppedItems([{ file, path: '' }])
+    })
+
+    expect(uploads.map(url => url.pathname)).toEqual(['/api/relay/mini/api/chat/image-upload'])
+    expect(mainComposerScope.$attachments.get()[0]?.kind).toBe('image')
+  })
+
+  it.each([['', 'image.png'], ['clipboard', 'clipboard.png'], ['photo.JPEG', 'photo.JPEG']])(
+    'stages an edit image named "%s" with a readable image suffix',
+    async (name, expected) => {
+      await onMini()
+      const post = vi.fn(async (_url: URL, _init: RequestInit) => Response.json({ path: '/uploads/photo' }))
+      vi.stubGlobal('fetch', post)
+      const file = new File([png(8)], name, { type: 'image/png' })
+
+      await stageDroppedFilePath({ file, path: '' })
+
+      const [url, init] = post.mock.calls[0]!
+      expect(url.pathname).toBe('/api/relay/mini/api/chat/file-upload')
+      const staged = (init.body as FormData).get('file') as File
+      expect(staged.name).toBe(expected)
+      expect(new Uint8Array(await staged.arrayBuffer())).toEqual(png(8))
+    }
+  )
 
   it('keeps the gateway and profile from before image and clip encoding', async () => {
     const { desktop, local, uploads } = await onMini()

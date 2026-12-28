@@ -13,8 +13,11 @@ profile's encoding itself is untouched so Ollama/vLLM/GLM users keep thinking-of
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from openai import InternalServerError
 
+from agent import auxiliary_client, auxiliary_reasoning_floor
 from agent.auxiliary_client import async_call_llm, call_llm
 
 _RELAY_400 = (
@@ -158,3 +161,32 @@ def test_non_reasoning_conflict_400_not_classified_as_reasoning_rejection(messag
     err.status_code = 400
     verdict = classify_api_error(err, provider="nous", model="google/gemini-4-neon")
     assert verdict.reason != FailoverReason.reasoning_mandatory
+
+
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Jinja Exception: Unsupported reasoning_effort: none. Expected one of: low, medium, high, xhigh.", "low"),
+        ("Jinja Exception: Unsupported reasoning_effort: none. Expected one of: very_low, medium, high.", "none"),
+        ("Jinja Exception: Unsupported format: csv. Expected one of: low, high.", "none"),
+        ("Internal server error", "none"),
+    ],
+)
+def test_auxiliary_500_uses_low_only_when_advertised(async_mode, message, expected, monkeypatch):
+    """#173097: repair the first rejected request and remember a successful repair for the next call."""
+    monkeypatch.setattr(auxiliary_reasoning_floor, "_FLOORED_ROUTES", set())
+    monkeypatch.setattr(auxiliary_client, "_TRANSIENT_RETRY_BACKOFF_BASE", 0)
+    client = MagicMock()
+    client.base_url = "https://relay.example/v1"
+    response = httpx.Response(500, request=httpx.Request("POST", client.base_url + "/chat/completions"))
+    body = {"code": 500, "message": message}
+    error = InternalServerError(f"Error code: 500 - {{'error': {body!r}}}", response=response, body=body)
+    create = AsyncMock if async_mode else MagicMock
+    client.chat.completions.create = create(side_effect=[error, {"ok": True}, {"ok": True}])
+
+    assert _call(async_mode, client) == {"ok": True}
+    assert _call(async_mode, client) == {"ok": True}
+    requests = [call.kwargs for call in client.chat.completions.create.call_args_list]
+    assert [request["reasoning_effort"] for request in requests] == ["none", expected, expected]
+    assert all(request["extra_body"]["response_format"] == {"type": "json_object"} for request in requests)

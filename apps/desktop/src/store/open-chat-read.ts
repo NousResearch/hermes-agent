@@ -11,7 +11,13 @@ import { $routeOverlayOpen, $workspaceIsPage } from '@/app/routes'
 import { isPaneVisible } from '@/components/pane-shell/tree/store'
 
 import { mainChatShowing, visibleChatStores } from './presence-view'
-import { $cronSessions, $messagingSessions, $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $selectedStoredSessionId,
+  $sessions,
+  sessionMatchesStoredId
+} from './session'
 import { $focusedStoredSessionId, TILE_PANE_PREFIX } from './session-focus'
 import { $workingSessionIds } from './session-states'
 import { isFocusedChat, isOwnedByFocusedTile } from './session-unread'

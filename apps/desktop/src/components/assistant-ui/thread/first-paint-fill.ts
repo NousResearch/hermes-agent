@@ -68,5 +68,14 @@ export function useFirstPaintFill(
     if (budget !== null) {
       setRenderBudget(budget)
     }
-  }, [growable, initialScrollHeight, loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget])
+  }, [
+    growable,
+    initialScrollHeight,
+    loadSettledRef,
+    loadTargetRef,
+    paneBudget,
+    renderBudget,
+    scrollRef,
+    setRenderBudget
+  ])
 }

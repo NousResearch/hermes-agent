@@ -762,6 +762,8 @@ The Microsoft Teams platform adapter (Bot Framework / Azure AD), distinct from t
 
 ### Raft
 
+Read by the `raft` Hermes Labs plugin; see [Raft](../user-guide/messaging/raft.md).
+
 | Variable | Description |
 |----------|-------------|
 | `RAFT_PROFILE` | Raft agent profile slug — auto-enables the adapter when set. |

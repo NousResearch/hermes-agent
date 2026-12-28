@@ -115,6 +115,8 @@ export interface ApprovalReq {
   kind?: string
   /** A batched `schedule` card's jobs, each of which can be left out; absent = one job. */
   jobs?: ApprovalJob[]
+  /** A job Hermes suggested: a message typed over the card is sent instead of answering it. */
+  optional?: boolean
   /** Server→client request id; the answer is the response frame for it. */
   requestId: string
   smartDenied?: boolean

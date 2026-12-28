@@ -15,6 +15,8 @@ from gateway.session_producer_lifecycle import (
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
+from gateway.session_private_reply import bind_later_lane
+from gateway.session_worker_return import claimed_execution
 from agent.stream_diag import claimed_turn_trace
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
@@ -349,6 +351,16 @@ async def execute_admission(authority, ref, row):
         return await _execute_claimed(authority, ref, row)
 
 
+def _private_lane_gone(authority, row):
+    """End a private command nobody can be answered privately any more: not run, and nothing sent."""
+    text = ('This command was not run: its answer was meant for one person only, and Hermes restarted and can no '
+            'longer reach them privately. Send it again.')
+    authority.pending_results[row['admission_id']] = {
+        'result': {'final_response': text, 'messages': [], 'failed': True, 'completed': False, 'error': text},
+        'usage': {}}
+    return text
+
+
 async def _execute_claimed(authority, ref, row):
     raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
@@ -387,6 +399,9 @@ async def _execute_claimed(authority, ref, row):
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
     event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
+    if raw is None and not bind_later_lane(
+            authority.runner._adapter_for_source(event.source), row['payload'], event) and not native:
+        return _private_lane_gone(authority, row)
     event._admission_id = row['admission_id']
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
@@ -402,6 +417,7 @@ async def _execute_claimed(authority, ref, row):
     from gateway.session_api_turn import api_execution, prepare_api_execution
     from gateway.session_results import execution_result
     is_api = live.source.platform == Platform.API_SERVER
+    event._drain_claim = (authority, ref, row)  # for that drain gate (gateway/session_claim_return.py)
     if not (event.internal or is_api or live.source.platform == Platform.LOCAL):
         # The claim on a chat route (native or a viewer's submit): a /new before the turn resolves
         # its session must not move it onto the fresh conversation (main's /new cancelled its task).
@@ -424,6 +440,7 @@ async def _execute_claimed(authority, ref, row):
     captured = {}
     result_token = execution_result.set(captured)
     token = executing_admission.set(True)
+    claim_token = claimed_execution.set((authority, ref.session_id, row['generation'], []))
     # This drain, not the handler's unwind, releases the turn's crash marker (see below).
     event._turn_marker_handoff = True
     handed = False
@@ -487,6 +504,7 @@ async def _execute_claimed(authority, ref, row):
             _take_post_delivery(authority, row['admission_id'], event, route)
         if not handed:
             await _release_turn_marker(authority, event)
+        claimed_execution.reset(claim_token)
         executing_admission.reset(token)
         execution_result.reset(result_token)
         api_execution.reset(api_token)

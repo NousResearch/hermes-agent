@@ -25,6 +25,7 @@ import { useNavigate } from 'react-router'
 
 import type { ProfileScope } from '@/api/client'
 import { CodeEditor } from '@/components/chat/code-editor'
+import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ColorSwatches } from '@/components/ui/color-swatches'
@@ -62,6 +63,7 @@ import {
   reorderCommitHaptic,
   reorderStepHaptic
 } from '@/lib/reorder'
+import { saveProfileSoul } from '@/lib/save-profile-soul'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { clearProfileBackend } from '@/sdk/profile-backend'
@@ -801,6 +803,9 @@ function EditSoulDialog({
   const { t } = useI18n()
   const p = t.profiles
   const [content, setContent] = useState('')
+  const [original, setOriginal] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [reload, setReload] = useState(0)
   const [missing, setMissing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -813,12 +818,15 @@ function EditSoulDialog({
     let cancelled = false
     setLoading(true)
     setContent('')
+    setOriginal('')
+    setConflict(false)
     setMissing(false)
 
     getProfileSoul(profileName, scope)
       .then(soul => {
         if (!cancelled) {
           setContent(soul.content)
+          setOriginal(soul.content)
           setMissing(soul.exists === false)
         }
       })
@@ -826,17 +834,25 @@ function EditSoulDialog({
       .finally(() => !cancelled && setLoading(false))
 
     return () => void (cancelled = true)
-  }, [p, profileName, scope])
+  }, [p, profileName, reload, scope])
 
-  const save = async () => {
+  const save = async (overwrite = false) => {
     if (!profileName) {
       return
     }
 
     setSaving(true)
+    setConflict(false)
 
     try {
-      await updateProfileSoul(profileName, content, scope)
+      if (overwrite) {
+        await updateProfileSoul(profileName, content, scope)
+      } else if ((await saveProfileSoul(profileName, content, original, scope)) === 'conflict') {
+        setConflict(true)
+
+        return
+      }
+
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
       onClose()
     } catch (err) {
@@ -858,6 +874,13 @@ function EditSoulDialog({
           </DialogTitle>
         </DialogHeader>
         {missing && <p className="text-xs text-muted-foreground">{p.soulMissing}</p>}
+        {conflict && (
+          <DiskChangedNotice
+            className="rounded"
+            onDiscard={() => setReload(value => value + 1)}
+            onOverwrite={() => void save(true)}
+          />
+        )}
         <div className="h-80">
           {!loading && profileName && (
             <CodeEditor

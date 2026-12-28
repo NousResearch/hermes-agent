@@ -302,6 +302,15 @@ def _import_and_publish(layer, plugin_dir: Path, source: str, base_name: str, mo
         layer.errors[plugin_dir.name] = error
 
 
+def forget_home(home_digest: str) -> None:
+    """Drop the packages of a home that is gone, imported and completed; its layer goes with them."""
+    prefix = f"_hermes_user_provider_{home_digest}_"
+    for name in [m for m in list(sys.modules) if m.startswith(prefix)]:
+        sys.modules.pop(name, None)
+    for name in [m for m in list(_completed) if m.startswith(prefix)]:
+        _completed.pop(name, None)
+
+
 def withdraw(layer, base_name: str) -> None:
     """Disabling is an empty publication, not a failed import. Forget the tree so it can return unchanged."""
     import providers as P

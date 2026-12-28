@@ -3,7 +3,7 @@
 The idle trigger (``agent/turn_context.py``, opt-in via
 ``compression.idle_compact_after_seconds``) does not compress anything
 itself — it routes through ``agent._compress_context`` (the forwarder to
-``agent.conversation_compression.compress_context``), which owns ALL of the
+``agent.compaction.conversation_compression.compress_context``), which owns ALL of the
 automatic-compaction guards:
 
 - the per-session compression lock (added after the idle-compaction PR was

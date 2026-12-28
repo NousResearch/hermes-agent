@@ -209,6 +209,8 @@ class FsWriteText(BaseModel):
     content: str
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
+    #: *content* carries the file's own line endings: write it as is, with no newline translation.
+    exact: bool = False
 
 
 class ReportExportBody(BaseModel):

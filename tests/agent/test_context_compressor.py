@@ -21,7 +21,7 @@ from agent.context_compressor import (
     _sum_clarify,
     _is_summary_access_or_quota_error,
 )
-from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+from agent.compaction.stubs import _COMPRESSION_MARKER_PREFIX
 from tests.fakes.fake_llm_provider import Error, Hang, Raw, Text
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -3219,7 +3219,7 @@ class TestPreLlmFeasibilityCheck:
                 compressor.compress(list(msgs), force=False)
             mock_gen.assert_not_called()
             # Mirror the boundary wrapper's bookkeeping
-            # (agent/conversation_compression.py: record_completed_compaction
+            # (agent/compaction/conversation_compression.py: record_completed_compaction
             # call after a made-progress boundary).
             assert compressor._last_compression_made_progress is True
             compressor.record_completed_compaction(

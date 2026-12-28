@@ -1,7 +1,16 @@
 import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree, noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
+import {
+  $activeTreeGroup,
+  $collapsedTreeSides,
+  $dismissedPanes,
+  $hiddenTreePanes,
+  $layoutTree,
+  isPaneVisible,
+  noteActiveTreeGroup,
+  revealTreePane
+} from '@/components/pane-shell/tree/store'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 
 import { $selectedStoredSessionId, $sessions, lineageAliases } from './session'
@@ -61,6 +70,35 @@ const rememberContentPane = () => {
 $activeTreeGroup.subscribe(rememberContentPane)
 $layoutTree.listen(rememberContentPane)
 
+/** The conversation in front, plugin workspaces (a group chat) included: the pane being worked in, or
+ *  the one worked in last while chrome has focus, as long as it is on screen. */
+export const $frontContentPane = computed(
+  [$activeTreeGroup, $layoutTree, $lastApprovalContentPane, $dismissedPanes, $hiddenTreePanes, $collapsedTreeSides],
+  (groupId, tree, remembered, dismissed, hidden): null | string => {
+    const active = tree && groupId ? findGroup(tree, groupId)?.active : undefined
+    const visible = (paneId?: null | string) => (paneId && isPaneVisible(paneId) ? paneId : undefined)
+
+    // A preview fronting the remembered pane's group covers it without leaving it.
+    const covered = (paneId: null | string) => {
+      if (!paneId || !tree || hidden.has(paneId) || dismissed.has(paneId)) {
+        return undefined
+      }
+
+      const front = findGroupOfPane(tree, paneId)?.active
+
+      return front && !isApprovalContentPane(front) && visible(front) ? paneId : undefined
+    }
+
+    return (
+      (isApprovalContentPane(active) && visible(active)) ||
+      visible(remembered) ||
+      covered(remembered) ||
+      visible(tree ? findGroupOfPane(tree, 'workspace')?.active : undefined) ||
+      null
+    )
+  }
+)
+
 export const $focusedTreePaneId = computed(
   [$activeTreeGroup, $layoutTree, $workspaceMode, $lastContentPane],
   (groupId, tree, workspaceMode, lastContentPane) => {
@@ -80,7 +118,9 @@ export const $focusedTreePaneId = computed(
 
     // Bot chats are tiles, never the primary selection. Sidebar roster focus
     // must not publish a null session and let the Bots home reclaim the chat.
-    if (workspaceMode === 'bots' && tree) {
+    // With no zone noted (a reload, or a chat-list click then a tab switch), the
+    // tab on screen in main's zone is the chat in front, not main's hidden one.
+    if ((workspaceMode === 'bots' || !groupId) && tree) {
       const mainActive = findGroupOfPane(tree, 'workspace')?.active
 
       if (mainActive?.startsWith(TILE_PANE_PREFIX)) {

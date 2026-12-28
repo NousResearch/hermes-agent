@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tu
 from urllib.parse import urlparse, parse_qs, urlunparse
 
 from agent.served_model import install_llm_response_hook
-from agent.conversation_compression_deadline import compression_call_clock
+from agent.compaction.persistence.locks import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
@@ -40,7 +40,7 @@ from agent.auxiliary_custom_credentials import (
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
-from agent.auxiliary_fallback_recovery import reapply_repairs
+from agent.auxiliary_fallback_recovery import entry_pins, reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
@@ -128,7 +128,7 @@ def aux_probe_mode():
 
 from agent.credential_pool import load_pool
 from agent.credential_pool_model_cooldowns import pool_failure_reason
-from agent.credential_pool_plugin import external_process_client_credentials, main_pool_row
+from agent.credential_pool_plugin import carry_pool_entry, client_login, client_pool_entry, external_process_client_credentials, main_pool_row, remember_pool_entry
 from agent.custom_entry_pool import builtin_pool_address, custom_header_name, entry_scoped_pool, pool_for_aux_provider, runtime_header_name
 from agent.message_metadata import data_use_requirement, without_data_use
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
@@ -1603,10 +1603,7 @@ def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], respo
         if not isinstance(json_schema, dict) or "schema" not in json_schema:
             return
         schema = json_schema["schema"]
-    elif format_type == "json_object":
-        # Anthropic SDK has no schema-less JSON mode; only ``json_schema``.
-        schema = {"type": "object"}
-    else:
+    else:  # json_object too: Anthropic refuses a bare object schema, so send none (the caller parses the text)
         return
     output_config = anthropic_kwargs.get("output_config")
     if not isinstance(output_config, dict):
@@ -1687,10 +1684,10 @@ class _AnthropicCompletionsAdapter:
         # (already TRANSLATED to native fields — raw would 400 on strict gateways) and ``_`` Hermes plumbing.
         # The Messages body is built from a fixed allow-list of kwargs (``timeout`` included, below): an
         # unlisted kwarg is dropped, so a schema contract became prompt compliance (#85626 review, point 2).
-        top_level_response_format = kwargs.get("response_format")
-        if top_level_response_format is not None:
-            _translate_anthropic_response_format(anthropic_kwargs, top_level_response_format)
         caller_extra_body = kwargs.get("extra_body")
+        extra_has_rf = isinstance(caller_extra_body, dict) and "response_format" in caller_extra_body
+        if not extra_has_rf and (top_rf := kwargs.get("response_format")) is not None:
+            _translate_anthropic_response_format(anthropic_kwargs, top_rf)
         if caller_extra_body and isinstance(caller_extra_body, dict):
             _translate_anthropic_response_format(anthropic_kwargs, caller_extra_body.get("response_format"))
             passthrough = {
@@ -1846,6 +1843,7 @@ def _maybe_wrap_anthropic(
         return client_obj
     try:
         from agent.anthropic_adapter import build_anthropic_client
+        from agent.anthropic_credentials import anthropic_route_is_oauth
     except ImportError:
         logger.warning(
             "Endpoint %s speaks Anthropic Messages but the anthropic SDK is "
@@ -1862,11 +1860,10 @@ def _maybe_wrap_anthropic(
         )
         return client_obj
     logger.debug(
-        "Auxiliary transport: wrapping client in AnthropicAuxiliaryClient "
-        "(model=%s, base_url=%s, api_mode=%s)",
+        "Auxiliary transport: wrapping client in AnthropicAuxiliaryClient (model=%s, base_url=%s, api_mode=%s)",
         model, base_url[:60] if base_url else "", api_mode or "auto-detected",
     )
-    return AnthropicAuxiliaryClient(real_client, model, api_key, base_url, is_oauth=False)
+    return AnthropicAuxiliaryClient(real_client, model, api_key, base_url, is_oauth=anthropic_route_is_oauth(base_url, api_key))
 
 
 def _read_nous_auth() -> Optional[dict]:
@@ -2286,7 +2283,7 @@ def _describe_openrouter_unavailable(model: str | None = None) -> str:
     return "no usable OpenRouter credentials found"
 
 
-def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
+def _try_nous(vision: bool = False, model: Optional[str] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     nous = _read_nous_auth()
     runtime = _resolve_nous_runtime_api(force_refresh=False)
     if runtime is None and not nous:
@@ -2310,18 +2307,18 @@ def _try_nous(vision: bool = False) -> tuple[Optional[OpenAI], Optional[str]]:
             (nous or {}).get("inference_base_url") or _scoped_key_env("NOUS_INFERENCE_BASE_URL") or _NOUS_DEFAULT_BASE_URL
         ).rstrip("/")
     with contextlib.suppress(Exception):
-        from agent.nous_rate_guard import nous_rate_limit_remaining
+        from agent.nous_rate_guard import nous_rate_limit_remaining, on_chatgpt_plan
         from hermes_cli.anon_auth import is_anonymous_request
         anonymous = is_anonymous_request("nous", api_key)
         remaining = nous_rate_limit_remaining(anonymous=anonymous)
-        if remaining is not None and remaining > 0:
+        if remaining and remaining > 0 and not on_chatgpt_plan(api_key, _normalize_resolved_model(model, "nous")):
             logger.debug("Auxiliary: skipping Nous Portal (rate-limited, resets in %.0fs)", remaining)
             # The health marker is provider-wide, so a full-length anonymous cooldown would
             # outlive signing in mid-cooldown; bound it instead of re-resolving credentials
             # (auth store lock, pool read) on every auxiliary call for the cooldown's duration.
-            _mark_provider_unhealthy(
-                "nous", ttl=min(remaining, 60.0) if anonymous else remaining,
-                reason="Nous Portal rate-limited", level=logging.INFO)
+            if not on_chatgpt_plan(api_key, "openai/"):  # it would hide the user's plan models too
+                _mark_provider_unhealthy("nous", ttl=min(remaining, 60.0) if anonymous else remaining,
+                                         reason="Nous Portal rate-limited", level=logging.INFO)
             return None, None
     lane = "vision" if vision else "text"
     # The free tier's host serves exactly one model, for every lane: asking it for the Portal's
@@ -3195,8 +3192,9 @@ def _is_structured_output_rejection(exc: Exception) -> bool:
     if status is not None and status not in {400, 422}:
         return False
     err_lower = str(exc).lower()
-    # vLLM grammar-backend failures name the translated parameter, not ours.
-    if _contains_any(err_lower, ("guided_grammar", "xgrammar", "compile_grammar_error")):
+    # vLLM names the translated parameter; Anthropic names a schema it can't compile by path.
+    if _contains_any(err_lower, ("guided_grammar", "xgrammar",  # health: allow HX014 -- one more phrasing of an existing rung
+                                 "compile_grammar_error", "output_config.format")):
         return True
     if "extra inputs are not permitted" in err_lower and (
         "response_format" in err_lower or "output_config" in err_lower
@@ -3411,7 +3409,7 @@ def _recoverable_pool_provider(
     runtime = _normalize_main_runtime(main_runtime)
     rt_base = str(runtime.get("base_url") or "")
     rt_key = runtime.get("api_key")
-    client_key = getattr(client, "api_key", None)
+    client_key = client_login(client)
     # Only the SESSION's own key is shielded, and only when it was sent somewhere other than the
     # session's origin (scheme+host+port — a port or HTTPS→HTTP change is a different trust boundary).
     # An independently owned auxiliary pool keeps rotating at its own origin.
@@ -3424,8 +3422,7 @@ def _recoverable_pool_provider(
         return None
     if normalized not in {"", "auto", "custom"}:  # a pinned ``custom:<name>`` keeps its entry's identity
         return pinned if (pinned := str(resolved_provider or "").strip().lower()).startswith("custom:") else normalized
-    known = _provider_for_host(base, _POOL_PROVIDER_BY_HOST)
-    if known is not None:
+    if known := client_pool_entry(client)[0] or _provider_for_host(base, _POOL_PROVIDER_BY_HOST):
         return known
     # Providers outside the table (e.g. opencode-go): match base URL against registered
     # api_key providers so pool rotation works for them too.
@@ -3449,12 +3446,13 @@ def _recoverable_pool_provider(
     return None
 
 
-def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str = "",
+def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str = "", failed_entry_id: str = "",
                            verdict: Optional[aux_errors.ClassifiedError] = None, base_url: str = "") -> bool:
     """Try same-provider credential-pool recovery for auxiliary calls.
 
     ``failed_api_key`` lets mark_exhausted_and_rotate identify the right pool entry even if another process already
-    rotated (current() would be None). ``base_url``: where the failed request went (a custom entry rotates its rows bound there).
+    rotated (current() would be None); ``failed_entry_id`` does for a client that hides its login (``remember_pool_entry``).
+    ``base_url``: where the failed request went (a custom entry rotates its rows bound there).
     """
     normalized = _normalize_aux_provider(provider)
     try:
@@ -3476,7 +3474,7 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
             # The whole exception text as message: a wait in ``detail`` still sizes the bench (#131360).
             error_context={**extract_api_error_context(exc), "message": str(exc), "status_code": status_code},
             failure_reason=pool_failure_reason(verdict.reason, verdict.error_context, verdict.billing_unverified),
-            api_key_hint=failed_api_key or None, model=verdict.model or None,
+            model=verdict.model or None, **({"credential_id": failed_entry_id} if failed_entry_id else {"api_key_hint": failed_api_key or None}),
         )
         if next_entry is None:
             return False
@@ -3806,9 +3804,9 @@ def _plan_fallback_candidate(
         task_config=task_config, apply_fast_lane=apply_fast_lane, **request,
     )
 
-    def _rebuild(provider: str, client: Any, model: Optional[str]) -> tuple[_FallbackDestination, dict[str, Any]]:
+    def _rebuild(provider: str, client: Any, model: Optional[str], base_url: Optional[str] = None) -> tuple[_FallbackDestination, dict[str, Any]]:
         retry_destination = _FallbackDestination(
-            provider, destination.base_url or str(getattr(client, "base_url", "") or ""),
+            provider, base_url or destination.base_url or str(getattr(client, "base_url", "") or ""),
             destination.api_mode, model or destination.model,
         )
         return retry_destination, _fallback_request_kwargs(retry_destination, **common)
@@ -3833,55 +3831,6 @@ def _quarantine_fallback_candidate(
                    task or "call", tag, fb_label, why, fb_err)
 
 
-def _plan_fallback_auth_retry(
-    destination: _FallbackDestination,
-    rebuild: Callable[[str, Any, Optional[str]], tuple[_FallbackDestination, dict[str, Any]]], *,
-    async_mode: bool,
-    failed_api_key: str = "",
-) -> tuple[str, Optional[tuple[Any, dict[str, Any], _FallbackDestination]]]:
-    """After an auth error on a fallback candidate: refresh credentials and rebuild the request.
-    Returns ``(refresh_provider, retry)``; ``retry`` = ``(client, kwargs, destination)`` or None."""
-    fb_provider = _auth_refresh_provider_for_route(destination.provider, destination.base_url)
-    refresh_kwargs = {"failed_api_key": failed_api_key} if fb_provider == "anthropic" else {}
-    if fb_provider not in {"auto", "", None} and _refresh_provider_credentials(fb_provider, **refresh_kwargs):
-        retry_client, retry_model = _get_cached_client(
-            fb_provider, destination.model, **({"async_mode": True} if async_mode else {}),
-            base_url=destination.base_url or None, api_mode=destination.api_mode,
-        )
-        if retry_client is not None:
-            retry_destination, retry_kwargs = rebuild(fb_provider, retry_client, retry_model)
-            return fb_provider, (retry_client, retry_kwargs, retry_destination)
-    return fb_provider, None
-
-
-def _fallback_candidate_ladder(fb_client: Any, fb_kwargs: dict[str, Any], destination: _FallbackDestination,
-                               rebuild: Callable[..., Any], *, task: Optional[str], fb_label: str, tag: str, async_mode: bool):
-    """One fallback candidate, shared by the sync and async helpers: on an auth error refresh its
-    credentials and retry once with a rebuilt client; if that also auth-fails, quarantine the
-    provider and return None so the caller moves on. Any other failure another candidate could
-    avoid also quarantines and returns None so the ordered chain advances (#106367); other errors raise."""
-    resp, failure, repairs = yield _LadderStep("attempt", (fb_client, fb_kwargs, destination))
-    fb_provider = destination.provider
-    if failure is not None and aux_errors.auth_refresh(failure.verdict):
-        fb_provider, retry = _plan_fallback_auth_retry(
-            destination, rebuild, async_mode=async_mode, failed_api_key=getattr(fb_client, "api_key", ""))
-        if retry is not None:  # re-apply the first attempt's strips; a failure after any strip is after a spent rung
-            resp, failure, more = yield _LadderStep("attempt", (retry[0], reapply_repairs(retry[1], repairs), retry[2]))
-            destination, repairs = retry[2], (*repairs, *more)  # a failure from here is the refreshed destination's
-        if failure is not None and (retry is None or aux_errors.auth_refresh(failure.verdict)):
-            _quarantine_fallback_candidate(task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag)
-            return None
-    if failure is None:
-        return resp
-    reason = aux_errors.fallback_label(failure, rung_spent=bool(repairs))
-    if reason is None:
-        raise failure.error
-    _quarantine_fallback_candidate(
-        task, fb_label, fb_provider, failure.error, base_url=destination.base_url, tag=tag, reason=reason,
-        model=failure.verdict.model or destination.model)
-    return None
-
-
 def _candidate_classification_provider(fb_client: Any, fb_model: Optional[str], fb_label: str,
                                        task: Optional[str]) -> str:
     destination = _fallback_destination(task, fb_client, fb_model, fb_label)
@@ -3891,9 +3840,9 @@ def _candidate_classification_provider(fb_client: Any, fb_model: Optional[str], 
 def _call_fallback_candidate_sync(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str], messages: list,
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
-    effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict],
+    effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict], refused: tuple = (),
 ) -> Optional[Any]:
-    """Call one fallback candidate with stale-credential recovery (``_fallback_candidate_ladder``).
+    """Call one fallback candidate with credential recovery (``candidate_ladder``; ``refused``: see there).
 
     ``effective_timeout`` is the task-level deadline; a configured-chain candidate with its own ``timeout``
     entry gets that instead, so a fallback tuned differently from the primary is allowed its own budget
@@ -3918,22 +3867,23 @@ def _call_fallback_candidate_sync(
             ),
             task,
         )
-    from agent.auxiliary_fallback_recovery import send_with_parameter_rungs
+    from agent.auxiliary_fallback_recovery import candidate_ladder, send_with_parameter_rungs
 
     def _attempt(step: _LadderStep) -> Any:
         client, request_kwargs, dest = step.args
         return send_with_parameter_rungs(
             lambda c, kw: _send(c, kw, dest), client, request_kwargs, task=task, provider=provider,
             base_url=dest.base_url)
-    return _drive_ladder(_fallback_candidate_ladder(
-        fb_client, fb_kwargs, destination, rebuild, task=task, fb_label=fb_label, tag="", async_mode=False),
-        _attempt)
+    return _drive_ladder(candidate_ladder(
+        fb_client, fb_kwargs, destination, rebuild, task=task, fb_label=fb_label, async_mode=False,
+        provider=provider, pins=getattr(fb_client, "_hermes_fallback_pins", None), refused=refused), _attempt)
 
 
 async def _call_fallback_candidate_async(
     fb_client: Any, fb_model: Optional[str], fb_label: str, *, task: Optional[str], messages: list,
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     effective_timeout: float, effective_extra_body: dict, reasoning_config: Optional[dict], classify_as: str,
+    pins: Optional[tuple[str, bool]] = None, refused: tuple = (),
 ) -> Optional[Any]:
     """Async mirror of :func:`_call_fallback_candidate_sync` (no fast-lane cap on this wire)."""
     destination, fb_kwargs, rebuild = _plan_fallback_candidate(
@@ -3952,15 +3902,16 @@ async def _call_fallback_candidate_async(
                                           create=lambda req: _acreate_with_progress(client, req, task, provider=provider)),
             task,
         )
-    from agent.auxiliary_fallback_recovery import send_with_parameter_rungs_async
+    from agent.auxiliary_fallback_recovery import candidate_ladder, send_with_parameter_rungs_async
 
     async def _attempt(step: _LadderStep) -> Any:
         client, request_kwargs, dest = step.args
         return await send_with_parameter_rungs_async(
             lambda c, kw: _send(c, kw, dest), client, request_kwargs, task=task, provider=provider,
             base_url=dest.base_url)
-    return await _drive_ladder_async(_fallback_candidate_ladder(
-        fb_client, fb_kwargs, destination, rebuild, task=task, fb_label=fb_label, tag=" (async)", async_mode=True), _attempt)
+    return await _drive_ladder_async(candidate_ladder(
+        fb_client, fb_kwargs, destination, rebuild, task=task, fb_label=fb_label, async_mode=True,
+        provider=provider, pins=pins, refused=refused), _attempt)
 
 
 def _try_payment_fallback(
@@ -4078,7 +4029,7 @@ def _try_main_agent_model_fallback(
 # ── Context-window screening for runtime fallback chains (issue #52392) ── When the runtime auxiliary
 # fallback chain selects a candidate that is reachable but has a context window smaller than the compression
 # task requires, the call errors out instead of continuing to the next, viable candidate. The startup
-# feasibility check in ``agent.conversation_compression.check_compression_model_feasibility`` already
+# feasibility check in ``agent.compaction.conversation_compression.check_compression_model_feasibility`` already
 # filters too-small auxiliary models at startup, but the runtime fallback chain
 # (``_try_configured_fallback_chain`` and ``_try_main_fallback_chain``) does not apply the same filter, so
 # compression can stop at the first alive door even if the room behind it is too small. The helpers below
@@ -4206,6 +4157,7 @@ def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optio
     if client is not None:
         with contextlib.suppress(Exception):
             client._hermes_fallback_destination = _fallback_destination_from_entry(entry, client, resolved_model)
+            client._hermes_fallback_pins = entry_pins(entry)
     return client, resolved_model
 
 
@@ -4466,7 +4418,7 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
         return AsyncBedrockAuxiliaryClient(sync_client), model
     async_cls = getattr(type(sync_client), "HERMES_ASYNC_CLIENT", None)
     if callable(async_cls):
-        return async_cls(sync_client), model
+        return carry_pool_entry(sync_client, async_cls(sync_client)), model
     # ACP shims (subprocess, not an HTTP pool) are already async-safe and opt out of the wrapper.
     if _client_declares(sync_client, "HERMES_SKIP_ASYNC_WRAP"):
         return sync_client, model
@@ -4728,6 +4680,8 @@ def _resolve_auto_branch(req: _ResolveRequest) -> _ResolveResult:
             routed_client._hermes_aux_effective_provider = effective_provider
             if routed_client is not client:  # the async rebuild keeps the provider discovery built the client for
                 _tag_backend(routed_client, getattr(client, "_hermes_aux_backend_provider", None))
+                if (pins := getattr(client, "_hermes_fallback_pins", None)) is not None:
+                    routed_client._hermes_fallback_pins = pins
         except (AttributeError, TypeError):
             logger.debug("Auxiliary client %s cannot retain effective provider %s",
                          type(routed_client).__name__, effective_provider)
@@ -4750,7 +4704,7 @@ def _resolve_nous_branch(req: _ResolveRequest) -> _ResolveResult:
     model = req.model
     # Vision: caller flag, _PROVIDER_VISION_MODELS override, or a known vision id.
     client, default = _try_nous(vision=(req.is_vision or model in _PROVIDER_VISION_MODELS.values()
-                                        or (model or "").strip().lower() == "mimo-v2-omni"))
+                                        or (model or "").strip().lower() == "mimo-v2-omni"), model=model)
     if client is None:
         logger.debug("resolve_provider_client: nous requested but Nous Portal not configured (run: hermes auth)")
         return None, None
@@ -4994,7 +4948,7 @@ def _api_key_profile_supplied_client(provider: str, *, auxiliary_chain: bool = F
     if auxiliary_chain:
         client_kwargs = {**client_kwargs, "auxiliary_chain": True}
     try:
-        return install_llm_response_hook(profile.create_client(**client_kwargs))
+        return remember_pool_entry(install_llm_response_hook(profile.create_client(**client_kwargs)), provider, client_kwargs.get("api_key"))
     except Exception:
         if strict:
             raise
@@ -5093,7 +5047,7 @@ def _resolve_external_process_branch(req: _ResolveRequest, creds: dict[str, Any]
             client = None
         if client is not None:
             logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
-            return _route_client(req, client, final_model)
+            return _route_client(req, remember_pool_entry(client, provider, api_key), final_model)
     _log_once_debug(_LOGGED_UNSUPPORTED_EXTPROC_KEYS, provider,
                     "resolve_provider_client: external-process provider %s not "
                     "directly supported", provider)
@@ -7263,7 +7217,8 @@ async def _aoutcome(awaitable: Any) -> tuple[Any, Optional[Exception]]:
 
 class _LadderStep(NamedTuple):
     """A provider request the ladder asks its driver to perform. kind: "call" (client, kwargs) |
-    "retry_same_provider" (provider, model, repairs) | "fallback" (fb_client, fb_model, fb_label)."""
+    "retry_same_provider" (provider, model, repairs) | "fallback" (fb_client, fb_model, fb_label) |
+    "refused_fallback" (the same three, then the ``refused`` pair)."""
     kind: str
     args: tuple
 
@@ -7490,14 +7445,14 @@ def _failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> tuple[Opt
     if sender is not route.client and _recoverable_pool_provider(
             route.resolved_provider, sender, main_runtime=route.main_runtime) != pool_provider:
         return None, ""
-    # The exact key used, so recovery finds the right pool entry even if another process rotated meanwhile.
-    return pool_provider, str(getattr(sender, "api_key", "") or "")
+    return pool_provider, str(getattr(sender, "api_key", "") or "")  # the exact key used: another process may have rotated
 
 
 def _recover_failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> bool:
     pool_provider, failed_api_key = _failure_pool(route, failure)
     return bool(pool_provider) and _recover_provider_pool(
-        pool_provider, failure.error, failed_api_key=failed_api_key, verdict=failure.verdict, base_url=str(getattr(_failure_sender(route, failure), "base_url", "") or ""))
+        pool_provider, failure.error, failed_api_key=failed_api_key, failed_entry_id=client_pool_entry(sender := _failure_sender(route, failure))[1],
+        verdict=failure.verdict, base_url=str(getattr(sender, "base_url", "") or ""))
 
 
 def _ladder_credential_rungs(
@@ -7694,9 +7649,15 @@ def _aux_recovery_ladder(
     resp, first_err = yield from _ladder_nous_rungs(first_err, route, kwargs, client_is_nous, repairs)
     if first_err is None:
         return resp
-    resp, first_err = yield from _ladder_credential_rungs(first_err, route, kwargs, client_is_nous, repairs)
-    if first_err is None:
-        return resp
+    from agent.auxiliary_fallback_recovery import pooled_fallback_in_use
+    if fb_label := pooled_fallback_in_use(route, first_err):  # the first provider was signed out: recover as that fallback
+        resp = yield _LadderStep("refused_fallback", (client, final_model, fb_label, (first_err, repairs)))
+        if resp is not None:
+            return resp
+    else:
+        resp, first_err = yield from _ladder_credential_rungs(first_err, route, kwargs, client_is_nous, repairs)
+        if first_err is None:
+            return resp
     resp = yield from _ladder_provider_fallback(first_err, route, rung_spent=bool(repairs))
     if resp is not None:
         return resp
@@ -7881,6 +7842,8 @@ def _ladder_step_call(
         retry_provider, retry_model, repairs = step.args
         return "retry", (), dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model,
                                  repairs=repairs)
+    if step.kind == "refused_fallback":
+        return "fallback", step.args[:3], dict(candidate_kwargs, refused=step.args[3])
     return "fallback", step.args, candidate_kwargs
 
 
@@ -8128,8 +8091,11 @@ async def _async_call_llm_impl(
         fb_client, fb_model, fb_label = args
         # The converted client drops the sync client's route tags: classify on the sync client's backend.
         classify_as = _candidate_classification_provider(fb_client, fb_model, fb_label, task)
-        fb_client, _ = _to_async_client(fb_client, fb_model or "", is_vision=(task == "vision"))
-        return await _call_fallback_candidate_async(fb_client, fb_model, fb_label, classify_as=classify_as, **kw)
+        pins = getattr(fb_client, "_hermes_fallback_pins", None)
+        if not kw.get("refused"):  # a refused client already is the async one
+            fb_client, _ = _to_async_client(fb_client, fb_model or "", is_vision=(task == "vision"))
+        return await _call_fallback_candidate_async(
+            fb_client, fb_model, fb_label, classify_as=classify_as, pins=pins, **kw)
     return await _drive_ladder_async(
         _start_recovery_ladder(failure, req, retry_kwargs, task=task, async_mode=True, route_info=route_info),
         _perform)

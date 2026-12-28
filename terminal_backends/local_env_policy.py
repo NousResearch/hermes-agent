@@ -8,14 +8,15 @@ import os
 import re
 import sys
 import threading
-from typing import Any, Iterable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
 
-from agent.secret_sources.registry import bootstrap_token_names
+from agent.secret_sources.registry import _active_profile_name, _profile_alias_target, bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 from hermes_cli import managed_scope
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
 from hermes_cli.config_backend import get_config_backend
-from hermes_constants import hermes_home_key
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
 from utils import file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -379,6 +380,42 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
         return True
     base = _NUMBERED_SIBLING_RE.sub("", upper)
     return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
+
+
+def _profile_alias_lookup(home: str | os.PathLike | None = None) -> Callable[[str], Optional[str]]:
+    """``name -> <NAME>`` when *name* is the bound profile's ``<NAME>_<PROFILE>`` spelling, which
+    secret-source hydration also applies as ``<NAME>`` (``_profile_alias_target``), else ``None``.
+    That spelling is the profile's own ``<NAME>`` credential, so a scrub that judges it by its own
+    name alone leaves the credential in the child under the second name. Upper-folded like every
+    strip-set match; always ``None`` on the default profile. Loops build it once per env.
+    *home* names the profile instead of the bound one: a child built for a home that is not bound."""
+    profile = _active_profile_name(Path(home) if home else get_hermes_home())
+    if not profile:
+        return lambda name: None
+    return lambda name: _profile_alias_target(name.upper(), profile)
+
+
+def _profile_alias_lookups(target_home: str | os.PathLike | None = None) -> tuple[Callable[[str], Optional[str]], ...]:
+    """One :func:`_profile_alias_lookup` per profile a child env is judged for: the bound one, the
+    launch one (while another profile is served the process env still holds the launch profile's
+    suffixed names, and they are that profile's credentials) and *target_home*'s. One lookup each,
+    never merged: one profile's suffix can end with another's (``work``, ``key-work``)."""
+    homes = dict.fromkeys(str(home) for home in (get_hermes_home(), get_routing_process_hermes_home(), target_home) if home)
+    return tuple(_profile_alias_lookup(home) for home in homes)
+
+
+def _profile_suffixed(names: Iterable[str]) -> frozenset[str]:
+    """The bound and the launch profile's ``<NAME>_<PROFILE>`` spelling of each of *names* that has one (see above)."""
+    profiles = {_active_profile_name(home) for home in (get_hermes_home(), get_routing_process_hermes_home())} - {""}
+    spelled = ((name + "_" + profile.replace("-", "_").upper(), profile) for name in names for profile in profiles)
+    return frozenset(spelling for spelling, profile in spelled if _profile_alias_target(spelling, profile))
+
+
+def _is_withheld_credential_name(name: str, _registered: frozenset | None = None) -> bool:
+    """*name* is one no model-run child gets by default: a Hermes-internal secret, a Tier-1 name or
+    a blocklisted provider/tool credential. The scrubs apply it to a profile-suffixed name's target."""
+    return (_is_hermes_internal_secret(name) or _is_always_strip(name)
+            or _is_provider_env_blocklisted(name, _registered))
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``
@@ -755,6 +792,25 @@ def strip_profile_gate_env(env: dict) -> dict:
     """Drop every authorization gate from *env* in place (see :func:`is_profile_gate_env`)."""
     prefixes = _platform_gate_env_prefixes()
     for key in [k for k in env if is_profile_gate_env(k, prefixes)]:
+        del env[key]
+    return env
+
+
+# Inherited repo-location overrides pin every ``git`` in a child to the LAUNCHER's repository,
+# whatever its cwd: a ``cd repoB && git cherry-pick`` would mutate repo A. Dropped from the
+# inherited base only; a caller's explicit env (backend ``env``, ``env_vars``) still sets them.
+# GIT_EDITOR, GIT_AUTHOR_*, GIT_CONFIG_* and the rest are user preferences and pass through.
+_GIT_REPO_LOCATION_ENV = frozenset({
+    "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
+
+
+def strip_git_repo_location_env(env: dict) -> dict:
+    """Drop :data:`_GIT_REPO_LOCATION_ENV` from *env* in place (case-folded on Windows, whose
+    env block is case-insensitive); returns *env*."""
+    fold = str.upper if os.name == "nt" else (lambda k: k)
+    for key in [k for k in env if fold(k) in _GIT_REPO_LOCATION_ENV]:
         del env[key]
     return env
 

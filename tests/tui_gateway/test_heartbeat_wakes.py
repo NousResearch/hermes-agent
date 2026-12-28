@@ -30,7 +30,7 @@ def surface(monkeypatch):
     monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a, **k: None)
     monkeypatch.setattr(server, "_run_prompt_submit", lambda rid, sid, session, text, **kw: submits.append((text, kw)))
     monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_session_owns_notification_event", lambda sid, session, evt: True)
+    monkeypatch.setattr(server, "_session_owns_notification_event", lambda sid, session, evt, *, resolve=None: True)
     return submits
 
 

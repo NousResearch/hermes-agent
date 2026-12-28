@@ -1,12 +1,68 @@
 import assert from 'node:assert/strict'
+import type * as ChildProcessAPI from 'node:child_process'
+import path from 'node:path'
 
-import { test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 
 import type { runAppInstallerChecker } from '../appinstaller-checker'
 import { ensureLocalGateway, primaryGatewayLaunch } from '../local-gateway'
+import { closeGatewayTicketBridges, mintGatewayTicketWithPython } from '../local-gateway-python'
 
 import { packageUpdateGateways } from './package-update-gateways'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
+
+const ticketHelpers = vi.hoisted((): ChildProcessAPI.ChildProcess[] => [])
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof ChildProcessAPI>()
+
+  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    const child = actual.spawn(...args)
+
+    if (Array.isArray(args[1]) && args[1][0] === '-P') { ticketHelpers.push(child) }
+
+    return child
+  } }
+})
+
+afterEach(() => {
+  closeGatewayTicketBridges()
+  ticketHelpers.length = 0
+})
+
+test('the app stops its own ticket helper before the pause waits for the package to be released', async (): Promise<void> => {
+  // The helper runs the payload's python.exe from inside the package, so the pause counts it as
+  // background work. Only this app can stop it, and it answers every later ticket until it does.
+  const root = path.resolve(import.meta.dirname, '../../../..')
+
+  const mint = () => mintGatewayTicketWithPython(
+    { command: process.env.HERMES_TEST_PYTHON || 'python3', env: { PYTHONPATH: root } }, root,
+    { profile_id: path.join(root, 'no-such-home'), instance_id: 'owner', runtime_protocol: 1, control_home: null }, 'native-http')
+
+  const running = () => ticketHelpers.filter(helper => !helper.killed && helper.exitCode === null).length
+
+  // No gateway serves this home, so the mint is refused by a helper that stays up for the next one.
+  await assert.rejects(mint())
+  assert.equal(running(), 1)
+
+  let runningAtPause: number | undefined
+
+  const run = (async () => {
+    runningAtPause = running()
+
+    return { code: 0, stdout: JSON.stringify({ gateways: [], all_exited: runningAtPause === 0 }) }
+  }) as unknown as typeof runAppInstallerChecker
+
+  await packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77,
+    log: () => {}, run, record: 'pause.json', waitForExitSeconds: 60,
+    // A reconnect that is still dialing while the backends stop asks for one more ticket.
+    teardown: async () => { await assert.rejects(mint()) },
+    restore: async () => {}
+  }).teardown()
+
+  assert.equal(runningAtPause, 0)
+})
 
 test('the package update pauses its gateways after the app backends stop, and a failed update cancels the pause first', async (): Promise<void> => {
   const events: string[] = []
@@ -168,4 +224,28 @@ test('a cancel that could not withdraw the update marker is retried before the a
   }).restore().then(() => 'resumed', (error: Error) => error.message)
   assert.equal(restored, true)
   assert.match(verdict, /Restart Hermes/)
+})
+
+test('names what the package gateways are doing without pausing or stopping anything', async (): Promise<void> => {
+  const calls: { args?: readonly string[]; timeoutMs?: number; home?: string }[] = []
+  let stdout = JSON.stringify({ active_work: [{ kind: 'chat' }] })
+
+  const run = (async (_python: string, _module: string, options: Parameters<typeof runAppInstallerChecker>[2]) => {
+    calls.push({ args: options?.args, timeoutMs: options?.timeoutMs, home: options?.env?.HERMES_HOME })
+
+    return { code: 0, stdout }
+  }) as unknown as typeof runAppInstallerChecker
+
+  const { activeWork } = packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77, log: () => {}, run, record: 'pause.json',
+    teardown: () => assert.fail('nothing stops for a question'), restore: async () => {}
+  })
+
+  assert.deepEqual(await activeWork(), [{ kind: 'chat' }])
+  assert.deepEqual(calls, [{ args: ['active-work'], timeoutMs: 5_000, home: 'home' }])
+
+  // The deadline, a crash and a runtime without the command all answer without a list.
+  for (stdout of [JSON.stringify({ available: null, error: 'checker timed out after 5000ms' }), '', 'null']) {
+    assert.deepEqual(await activeWork(), [])
+  }
 })

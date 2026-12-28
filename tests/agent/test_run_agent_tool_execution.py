@@ -487,7 +487,7 @@ class TestConcurrentToolExecution:
         assert starts == []
         assert len(messages) == 1
         assert messages[0]["role"] == "tool"
-        assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy"}
+        assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy", "executed": False}
 
 
     @pytest.mark.parametrize("concurrent", [False, True])

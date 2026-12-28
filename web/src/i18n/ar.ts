@@ -728,6 +728,12 @@ export const ar = defineLocale({
     logTruncated: "(عرض آخر 100 كيلوبايت — السجل الكامل في ",
     logAt: ")",
   },
+  mcpSignIn: {
+    kept: (name: string) => `تسجيل دخولك السابق إلى ${name} لا يزال مستخدمًا.`,
+    keep: "إبقاء",
+    signOut: "تسجيل الخروج",
+    signedOut: (name: string) => `تم تسجيل الخروج من ${name}.`,
+  },
   channelsCatalog: {
     title: "متاح للتثبيت",
     hint: "منصات مراسلة من كتالوج إضافات Hermes. يؤدي التثبيت إلى إضافة الإضافة وتفعيلها ثم فتح إعدادها.",

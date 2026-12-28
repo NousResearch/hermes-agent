@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.context_compressor import ContextCompressor
-from agent.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
-from agent.turn_proactive_prune import run_proactive_prune, turn_start_cold_prune
+from agent.compaction.stubs import _COLD_CACHE_MIN_RECLAIM_TOKENS
+from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.stubs import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
@@ -21,7 +21,7 @@ _WITH_ROW_IDS = ConversationRequest(include_row_ids=True)
 
 def _shipped(**kw):
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4, **kw)
+        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=0, protect_last_n=4, **kw)
 
 
 def _warm_on():
@@ -219,7 +219,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
         return [dict(m, content="x") if m.get("role") == "tool" else m for m in messages], 2
     out = _outcome(msgs, idx)
     with patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
-         patch("agent.compaction_events.publish_prune"):
+         patch("agent.compaction.ui.display.publish_prune"):
         turn_start_cold_prune(_site_agent(prune, cold=True), out, "t")
     assert out.messages is not msgs and len(out.messages) == len(msgs)
     assert out.messages[idx] is msgs[idx] and out.messages[idx]["role"] == "user"
@@ -251,7 +251,7 @@ def test_turn_start_compaction_runs_the_cold_prune():
     agent = MagicMock()
     agent.compression_enabled = False  # skips idle + preflight; the cold prune still owns its own gate
     msgs, idx = _with_turn(_history(3, big={0}))
-    with patch("agent.turn_proactive_prune.turn_start_cold_prune") as cold:
+    with patch("agent.compaction.stubs.turn_start_cold_prune") as cold:
         out = run_turn_start_compaction(
             agent, messages=msgs, system_message=None, active_system_prompt="sys", conversation_history=None,
             current_turn_user_idx=idx, user_message="next question", effective_task_id="t")
@@ -318,7 +318,7 @@ def test_cold_credit_survives_a_rebuilt_compressor(tmp_path):
 
 
 def test_attempt_restore_keeps_the_cold_credit():
-    from agent.conversation_compression import _restore_prune_rearm_tokens
+    from agent.compaction.conversation_compression import _restore_prune_rearm_tokens
     c = _shipped()
     _restore_prune_rearm_tokens(c, {"_proactive_prune_rearm_tokens": 90_000, "_proactive_prune_cold_credit": 20_000})
     assert (c._proactive_prune_rearm_tokens, c._proactive_prune_cold_credit) == (90_000, 20_000)

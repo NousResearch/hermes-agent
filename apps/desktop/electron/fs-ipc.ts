@@ -23,6 +23,7 @@ import {
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
+import { sensitiveFileBlockReason } from './hardening'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
 
 export interface FsIpcDeps {
@@ -33,7 +34,7 @@ export interface FsIpcDeps {
   expandUserPath: (value: string) => string
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
-  resolveGitBinary: () => string | null
+  resolveGitBinary: () => Promise<string | null>
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
 }
@@ -208,7 +209,7 @@ export function registerFsIpc({
     const { installedGit, probePluginRepo } = await import('./desktop-plugin-install')
 
     const probe = async () =>
-      probePluginRepo(await installedGit(resolveGitBinary()), identifier, {
+      probePluginRepo(await installedGit(await resolveGitBinary()), identifier, {
         ref: typeof payload?.ref === 'string' ? payload.ref : undefined
       })
 
@@ -228,11 +229,32 @@ export function registerFsIpc({
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
     const { installDesktopPluginFromGit, installedGit } = await import('./desktop-plugin-install')
 
-    return installDesktopPluginFromGit(await installedGit(resolveGitBinary()), identifier, await desktopPluginsRoot(), {
+    return installDesktopPluginFromGit(await installedGit(await resolveGitBinary()), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
       sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
       // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
       catalogName: PLUGIN_CATALOG_NAME_RE.test(catalogName) ? catalogName : undefined
+    })
+  })
+
+  // Hermes on another machine says which commit of a plugin it has: this app's copy of the page follows it.
+  ipcMain.handle('hermes:plugin:followDesktopHalf', async (_event, payload) => {
+    const [name, source, sha, follower] = [payload?.package, payload?.source, payload?.sha, payload?.follower].map(
+      value => (typeof value === 'string' ? value.trim() : '')
+    )
+
+    if (!name || !source || !sha || !follower) {
+      return { status: 'skipped' }
+    }
+
+    const { installedGit } = await import('./desktop-plugin-install')
+    const { followRemoteHalf } = await import('./desktop-plugin-follow')
+
+    return followRemoteHalf(await installedGit(await resolveGitBinary()), path.join(hermesHome, DESKTOP_PLUGINS_DIR), {
+      package: name,
+      source,
+      sha,
+      follower
     })
   })
 
@@ -297,6 +319,18 @@ export function registerFsIpc({
     // instead of emptying the file; then written in place, so hard links, ACLs
     // and xattrs survive. A symlink keeps its link; the real file is written.
     const target = await realSaveTarget(resolved)
+    // The same names file reads refuse, on the name as asked for and on the file it lands on:
+    // a link's target, or a new file's place under the real parent folder.
+    const parent = await fs.promises.realpath(path.dirname(target)).catch(() => null)
+    const landing = parent ? path.join(parent, path.basename(target)) : target
+    const blocked = sensitiveFileBlockReason(resolved) ?? sensitiveFileBlockReason(landing)
+
+    if (blocked) {
+      throw Object.assign(new Error(`Write text file blocked for sensitive file: ${blocked}`), {
+        code: 'sensitive-file'
+      })
+    }
+
     const existing = await fs.promises.stat(target).catch(() => null)
 
     if (existing && !existing.isFile()) {

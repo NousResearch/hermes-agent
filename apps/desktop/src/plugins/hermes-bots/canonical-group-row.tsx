@@ -40,6 +40,8 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
   const live = useValue($canonicalRoomLive)[canonicalRoomLiveKey(room.binding, room.binding.roomId)]
   const state = live?.needsYou ? 'needsYou' : live?.failed ? 'failed' : live?.working ? 'working' : null
   const memberCount = group.memberCount(room.members.length)
+  // The machine it lives on, when that is not the window's.
+  const source = [room.sourceLabel, room.offline && labels.peerOfflineBadge].filter(Boolean).join(' · ')
 
   const pendingEdit = useRef<'rename' | 'settings' | null>(null)
   const edit = (action: 'rename' | 'settings') => {
@@ -58,6 +60,7 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
         <ContextMenuTrigger asChild>
           <RowButton
             aria-current={active ? 'page' : undefined}
+            aria-description={source || undefined}
             aria-label={room.name}
             className={cn(
               'flex w-full min-w-0 max-w-full items-center gap-2.5 overflow-hidden rounded-md px-2 py-2 text-left transition-colors',
@@ -112,7 +115,7 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
                     max={4}
                   />
                 ) : null}
-                <span className="min-w-0 truncate">{memberCount}</span>
+                <span className="min-w-0 truncate">{[memberCount, source].filter(Boolean).join(' · ')}</span>
               </span>
             </span>
           </RowButton>

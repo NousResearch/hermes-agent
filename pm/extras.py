@@ -9,6 +9,7 @@ true; pm owns HOW (uv sync inside the venv package).
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Collection
 from pathlib import Path
 from typing import Callable
 
@@ -478,10 +479,14 @@ _NEVER_CARRIED = frozenset({"messaging", "voice", "wake", "matrix-libolm"})
 _FORMER_ANCHORS = {"matrix-e2ee": ANCHORS["matrix-libolm"]}
 
 
-def _held_in(tree: Path, extra: str) -> bool:
-    """Does this site-packages hold *extra*, under its current packages or its former ones?"""
-    return any(sets and all(_installed_in(tree, anchor) for anchor in sets)
-               for sets in (_anchors(extra), _FORMER_ANCHORS.get(extra, ())))
+def _held_in(tree: Path, extra: str, recorded: Collection[str] = ()) -> bool:
+    """Does this site-packages hold *extra*, under its current packages or its former ones?
+
+    A *recorded* [matrix-libolm] accounts for the former ones: they are no sign of an older [matrix-e2ee].
+    """
+    former = () if "matrix-libolm" in recorded else _FORMER_ANCHORS.get(extra, ())
+    return any(anchors and all(_installed_in(tree, anchor) for anchor in anchors)
+               for anchors in (_anchors(extra), former))
 
 
 def legacy_selection(project_root: Path) -> list[str]:
@@ -600,9 +605,7 @@ def committed_generation_extras(project_root: Path) -> list[str]:
     return sorted(
         extra for extra in ANCHORS if extra not in _NEVER_CARRIED and _canonical(extra) not in held
         and extra not in refused
-        # Packages a recorded [matrix-libolm] accounts for are no sign of an older [matrix-e2ee].
-        and not (extra == "matrix-e2ee" and "matrix-libolm" in held)
-        and any(_held_in(tree, extra) for tree in trees)
+        and any(_held_in(tree, extra, held) for tree in trees)
         and extra_supported(extra, importable=lambda _anchor: False))
 
 

@@ -108,8 +108,9 @@ def test_windows_sync_carries_plain_matrix_from_an_incomplete_ledger(legacy_tree
 
 
 @pytest.mark.parametrize(("held", "recorded", "kept"), [
-    ("vodozemac", ["matrix"], {"matrix-e2ee"}), ("olm", ["matrix"], {"matrix-e2ee"}),
-    ("olm", ["matrix", "matrix-libolm"], {"matrix-libolm"})])
+    (["vodozemac"], ["matrix"], {"matrix-e2ee"}), (["olm"], ["matrix"], {"matrix-e2ee"}),
+    (["olm"], ["matrix", "matrix-libolm"], {"matrix-libolm"}),
+    (["olm", "vodozemac"], ["matrix", "matrix-libolm"], {"matrix-libolm", "matrix-e2ee"})])
 def test_an_update_carries_e2ee_but_never_the_libolm_fallback(legacy_tree, held, recorded, kept):
     """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop it. Every
     E2EE venv from before vodozemac holds python-olm, which must not read as the [matrix-libolm]
@@ -123,7 +124,7 @@ def test_an_update_carries_e2ee_but_never_the_libolm_fallback(legacy_tree, held,
     real = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8-sig"))
     names = ("matrix", "matrix-e2ee", "matrix-libolm")
     matrix = {name: real["project"]["optional-dependencies"][name] for name in names}
-    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", held, "unpaddedbase64",
+    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", *held, "unpaddedbase64",
                "Crypto", "base58", recorded=["all", *recorded])
     (legacy_tree / "pyproject.toml").write_text(
         PYPROJECT + "".join(f"{name}={json.dumps(specs)}\n" for name, specs in matrix.items()), encoding="utf-8")

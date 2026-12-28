@@ -357,6 +357,10 @@ class GatewayStatusCommandsMixin:
         model_name, provider_name, context_used, context_total, route = _status_model_route(
             status_agent, active_override, persisted_route, session_row, session_entry
         )
+        if not context_used:
+            anchored = await self._persisted_context_used(session_entry.session_id)
+            if anchored is not None:
+                context_used = anchored
         if not context_total and model_name:
             # Same resolver /context uses (off-loop: it can probe /models). A window the resolver only
             # invented (unknown model → DEFAULT_FALLBACK_CONTEXT) stays hidden rather than being shown
@@ -583,18 +587,38 @@ class GatewayStatusCommandsMixin:
             t("gateway.context.detail_after_first"),
         ])
 
-    async def _resolve_context_figures(self, agent, ctx, session_entry, source):
+    async def _persisted_context_used(self, session_id, history=None):
+        """The session row's validated usage anchor, for views without a live provider count."""
+        store = getattr(self, "persistence", None)
+        if store is None or not session_id:
+            return None
+        if history is None:
+            try:
+                history = await self.async_session_store.load_transcript(session_id)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            except TranscriptReadError:
+                return None
+        if not history:
+            return None
+        from agent.compaction.usage_anchor import persisted_anchor_tokens
+        return await _quiet(lambda: asyncio.to_thread(
+            persisted_anchor_tokens, store, session_id, history, persistence=store))
+
+    async def _resolve_context_figures(self, agent, ctx, session_entry, source, *, history=None):
         """``(used, context_length, model_name, window_suffix)`` for /context: used = compressor -> SessionStore;
         model = agent -> SessionDB row; window = compressor -> gateway model route -> model metadata. The suffix
         is `` (pinned)`` / `` (fallback)`` from whichever source supplied the window."""
         from agent.compaction.context_accounting import agent_context_suffix, context_window_suffix
         used = max(0, _n(ctx, "last_prompt_tokens")) or max(0, _int_value(getattr(session_entry, "last_prompt_tokens", 0)))
+        if not used:
+            anchored = await self._persisted_context_used(session_entry.session_id, history)
+            if anchored is not None:
+                used = anchored
         context_length = _n(ctx, "context_length")
         suffix = agent_context_suffix(agent) if context_length else ""
         model_name = _clean_str(getattr(agent, "model", "")) if agent is not None else ""
         if not model_name and (store := self.persistence) is not None:
             row = await _quiet(lambda: store.aio.sessions.get(session_entry.session_id))
-            model_name = _clean_str(row.model or "") if row is not None else ""
+            model_name = _clean_str(getattr(row, "model", "") or "") if row is not None else ""
         if not context_length:
             resolved = await self._resolve_route_context(source, model_name)
             if resolved is not None:
@@ -833,12 +857,23 @@ class GatewayStatusCommandsMixin:
             return history_unreadable()
         if history:
             approx, count = _transcript_estimate(history)
-            return _with_account_blocks([
+            lines = [
                 t("gateway.usage.header_session_info"),
                 t("gateway.usage.label_messages", count=count),
-                t("gateway.usage.label_estimated_context", count=_fmt(approx)),
-                t("gateway.usage.detailed_after_first"),
-            ])
+            ]
+            used, context_length, _model, suffix = await self._resolve_context_figures(
+                agent, getattr(agent, "context_compressor", None), session_entry, source, history=history)
+            if used > 0 and context_length > 0:
+                from agent.compaction.context_breakdown import context_display_source
+                ctx = getattr(agent, "context_compressor", None)
+                mark = "~" if _n(ctx, "last_prompt_tokens") > 0 and context_display_source(ctx) != "provider_usage" else ""
+                pct = _pct(used, context_length)
+                lines.append(t("gateway.usage.label_context", used=mark + _fmt(used),
+                               total=_fmt(context_length), pct=f"{mark}{pct:.0f}") + suffix)
+            else:
+                lines.append(t("gateway.usage.label_estimated_context", count=_fmt(approx)))
+            lines.append(t("gateway.usage.detailed_after_first"))
+            return _with_account_blocks(lines)
         if account_lines or credits_lines:
             return _with_account_blocks([])
         return t("gateway.usage.no_data")

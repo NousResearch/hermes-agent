@@ -18,7 +18,6 @@ from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
-from tools.results import truncation_notice
 from tools.terminal_hints import LINE_CHARS, failure_excerpt, failure_lines, runs_reader
 from tools.user_device.routes import current_machine_shell
 from utils.text import strip_ansi
@@ -223,6 +222,7 @@ _NOTICE = re.compile(r"\n\n\.\.\. \[OUTPUT TRUNCATED - ([\d,]+) chars omitted ou
 def _make_room(output: str, line: str) -> str:
     """*output* with whole lines dropped before the cut in its middle, so that adding *line* does not make the
     result longer."""
+    from tools.results import truncation_notice  # health: allow PLC0415 -- it loads the model catalog
     notice = _NOTICE.search(output)
     if not notice:
         return output
@@ -236,8 +236,16 @@ def _make_room(output: str, line: str) -> str:
 
 def _upstream_failed(command: str, pipeline_status: list[int] | None) -> bool:
     """Whether a command failed in front of a pipe that ended well (``make | tee log``), by the statuses the shell
-    recorded. 141 is a writer whose reader had read enough (``| head``), and a search or a diff exits 1 to answer."""
-    return any(status not in (0, 141) for status in pipeline_status or ()) and not runs_reader(command)
+    recorded for the last pipeline. 141 is a writer whose reader had read enough (``| head``), and a search or a diff
+    exits 1 to answer."""
+    from agent.verification_evidence import _split_shell_segments  # health: allow PLC0415 -- only after a failure
+    failed = [status not in (0, 141) for status in pipeline_status or ()]
+    if not any(failed):
+        return False
+    stages = [" ".join(s.tokens).lstrip("({ ") for s in _split_shell_segments(command)][-len(failed):]
+    if len(stages) < len(failed):  # not parsed
+        return not runs_reader(command)
+    return any(bad and not runs_reader(stage) for bad, stage in zip(failed, stages))
 
 
 def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool, str]:

@@ -69,6 +69,8 @@ def test_no_extra_field_for_success_visible_or_unrecognized_output(run, command)
     (r"(printf '%2500s\nbuild.c:3: error: missing header\n%2500s\n'; exit 2) | cat", True),
     (r"(printf '%2500s\nbuild.c:3: error: an old log\n%2500s\n'; exit 0) | cat", False),
     (r"diff <(printf '%2500s\nerror: a line of the file\n%2500s\n') /dev/null | cat", False),
+    (r"echo building; (printf '%2500s\nbuild.c:3: error: missing header\n%2500s\n'; exit 2) | cat", True),
+    (r"cd . && diff <(printf '%2500s\nerror: a line of the file\n%2500s\n') /dev/null | cat", False),
 ])
 def test_a_failure_in_front_of_a_pipe_that_exits_0_is_shown(run, command, shown):
     result = run(command)

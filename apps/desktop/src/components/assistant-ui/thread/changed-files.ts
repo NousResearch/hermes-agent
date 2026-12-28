@@ -21,7 +21,7 @@ export interface ChangedFile {
   /** Path exactly as the tool reported it (absolute or repo-relative). */
   path: string
   /** An edit ran on another machine (`device`), so the path is not the chat's own file. */
-  elsewhere: boolean
+  elsewhere?: true
   removed: number
 }
 
@@ -69,12 +69,14 @@ export function deriveChangedFiles(parts: readonly unknown[]): ChangedFile[] {
     if (existing) {
       existing.added += stats.added
       existing.removed += stats.removed
-      existing.elsewhere ||= elsewhere
+      if (elsewhere) {
+        existing.elsewhere = true
+      }
     } else {
       byPath.set(path, {
         added: stats.added,
         diskPath: fileEditDiskPath(args, result),
-        elsewhere,
+        ...(elsewhere && { elsewhere: true }),
         name: fileEditBasename(path),
         path,
         removed: stats.removed

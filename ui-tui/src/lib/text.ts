@@ -50,6 +50,29 @@ export const compactPreview = (s: string, max: number) => {
   return !one ? '' : one.length > max ? one.slice(0, max - 1) + '…' : one
 }
 
+// Keeps the head and the tail: for a path, the basename identifies the file while
+// the leading directories repeat across rows.
+export const truncateMiddle = (s: string, max: number) => {
+  const one = s.replace(WS_RE, ' ').trim()
+
+  if (!one) {
+    return ''
+  }
+
+  if (one.length <= max) {
+    return one
+  }
+
+  if (max <= 4) {
+    return one.slice(0, Math.max(0, max - 1)) + '…'
+  }
+
+  const tail = Math.max(1, Math.floor((max - 1) / 2))
+  const head = Math.max(1, max - 1 - tail)
+
+  return `${one.slice(0, head)}…${one.slice(-tail)}`
+}
+
 export const estimateTokensRough = (text: string) => (!text ? 0 : (text.length + 3) >> 2)
 
 export const edgePreview = (s: string, head = 16, tail = 28) => {

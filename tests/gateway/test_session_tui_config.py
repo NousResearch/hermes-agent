@@ -26,7 +26,8 @@ def test_display_preferences_theme_and_indicator_persist_to_the_profile(tmp_path
                 for key, value, reported in [
                     ('statusbar', 'off', 'off'), ('mouse', 'wheel', 'wheel'), ('density', 'on', 'on'),
                     ('battery', 'on', 'on'), ('details_mode', 'expanded', 'expanded'),
-                    ('details_mode.tools', 'hidden', 'hidden'), ('theme', 'dark', 'dark'),
+                    ('details_mode.tools', 'hidden', 'hidden'), ('details_mode.diffs', 'collapsed', 'collapsed'),
+                    ('theme', 'dark', 'dark'),
                     ('indicator', 'ascii', 'ascii'),
                 ]:
                     result = await rpc(ws, 'config.set', key=key, value=value)
@@ -38,7 +39,8 @@ def test_display_preferences_theme_and_indicator_persist_to_the_profile(tmp_path
                 assert display['tui_compact'] is True and display['battery'] is True
                 assert display['details_mode'] == 'expanded'
                 assert display['sections'] == {'thinking': 'expanded', 'tools': 'hidden',
-                                               'subagents': 'expanded', 'activity': 'expanded'}
+                                               'subagents': 'expanded', 'activity': 'expanded',
+                                               'diffs': 'collapsed'}
                 assert display['tui_theme'] == 'dark' and display['tui_status_indicator'] == 'ascii'
                 assert display['focus_view'] is True and display['tool_progress'] == 'off'
                 # /focus also pins this session's tool-progress mode, as main's session did.
@@ -55,6 +57,20 @@ def test_display_preferences_theme_and_indicator_persist_to_the_profile(tmp_path
                     assert (await rpc(ws, 'config.set', **params)).get('error', {}).get('message') == reason, params
                 assert _display(home)['tui_theme'] == 'dark'
                 assert not admissions(home) and not peer.requests
+        asyncio.run(probe())
+
+
+@pytest.mark.platforms("linux")
+def test_details_mode_diffs_override_sets_and_clears(tmp_path):
+    with owner(tmp_path) as (home, _peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                set_resp = await rpc(ws, 'config.set', key='details_mode.diffs', value='collapsed')
+                assert set_resp.get('result') == {'key': 'details_mode.diffs', 'value': 'collapsed'}
+                assert _display(home)['sections']['diffs'] == 'collapsed'
+                clear = await rpc(ws, 'config.set', key='details_mode.diffs', value='')
+                assert clear.get('result') == {'key': 'details_mode.diffs', 'value': ''}
+                assert 'diffs' not in _display(home).get('sections', {})
         asyncio.run(probe())
 
 

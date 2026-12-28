@@ -115,6 +115,20 @@ const trailAllHidden = (ctx: DetailsCtx): boolean =>
  * no-op there.
  */
 export const blockRenders = (msg: Pick<Msg, 'kind' | 'thinking' | 'todos' | 'tools'>, ctx: DetailsCtx): boolean => {
+  // A patch segment paints one fold row even when collapsed; hidden keeps the
+  // edit's tool row when the tools section is visible, and is otherwise
+  // transparent to grouping (matching /verbose details).
+  if (msg.kind === 'diff') {
+    if (sectionMode('diffs', ctx.detailsMode, ctx.sections, ctx.commandOverride) !== 'hidden') {
+      return true
+    }
+
+    return (
+      sectionMode('tools', ctx.detailsMode, ctx.sections, ctx.commandOverride) !== 'hidden' &&
+      Boolean(msg.tools?.length)
+    )
+  }
+
   if (msg.kind !== 'trail') {
     return true
   }

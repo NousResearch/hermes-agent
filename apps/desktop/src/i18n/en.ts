@@ -133,7 +133,7 @@ export const en: Translations = {
       reason: {
         finishSignIn: 'Finish the sign-in in your browser.',
         reconnect: 'Reconnect to keep this app working.',
-        serverError: 'The server refused the connection.',
+        serverError: 'Hermes could not connect to this server.',
         serverNeedsAuth: 'Sign in to let this server answer.'
       }
     },

@@ -759,3 +759,39 @@ def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_stil
     discovery.join(30)
     assert not discovery.is_alive()
     assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+def test_a_finished_connection_test_leaves_another_one_running(hermes_home, tmp_path: Path) -> None:
+    """Desktop's Connections page tests every server at once, in a process that registers none."""
+    from hermes_cli.mcp_config import _probe_single_server
+    from tools.context import set_interrupt
+
+    started, answer = tmp_path / "started", tmp_path / "answer"
+    slow = stdio_server_config()
+    gate = tmp_path / "gate.py"
+    gate.write_text(
+        "import os, sys, time\n"
+        f"open({str(started)!r}, 'w').close()\n"
+        f"while not os.path.exists({str(answer)!r}): time.sleep(0.05)\n"
+        "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n", encoding="utf-8")
+    slow["args"] = [str(gate), *slow["args"]]
+    outcome: dict[str, Any] = {}
+
+    def _test_slow() -> None:
+        set_interrupt(False)  # an earlier test's flag can outlive its thread under the same id
+        try:
+            outcome["tools"] = _probe_single_server("slow", slow)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_test_slow)
+    thread.start()
+    try:
+        wait_until(lambda: started.exists() or outcome)
+        assert not outcome, outcome
+        fast_tools = _probe_single_server("fast", stdio_server_config())
+    finally:
+        answer.touch()
+        thread.join(timeout=60)
+    assert fast_tools and outcome == {"tools": fast_tools}
+    assert get_runtime_store().loop is None

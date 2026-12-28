@@ -365,7 +365,7 @@ def _ensure_mcp_loop():
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
-        if only_if_idle and (_store.servers or _store.connecting):
+        if only_if_idle and (_store.servers or _store.connecting or _store.loop_borrowers):
             logger.debug("Leaving MCP event loop running; active servers are registered or connecting")
             return False
         loop, thread = _store.loop, _store.thread
@@ -416,6 +416,21 @@ def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
 
 def _stop_mcp_loop_if_idle() -> bool:
     return _stop_mcp_loop(only_if_idle=True)
+
+
+@contextmanager
+def borrowed_mcp_loop() -> Generator[None]:
+    """The MCP loop for a connection that registers no server. The last borrower out stops an idle loop:
+    stopping it earlier cancels every other connection still running on it."""
+    with _store.lock:
+        _store.loop_borrowers += 1
+    try:
+        _ensure_mcp_loop()
+        yield
+    finally:
+        with _store.lock:
+            _store.loop_borrowers -= 1
+        _stop_mcp_loop_if_idle()
 
 
 async def _drain_mcp_loop_tasks(*, timeout: Optional[float] = None) -> None:

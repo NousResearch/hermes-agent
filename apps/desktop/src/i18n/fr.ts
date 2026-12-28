@@ -146,7 +146,7 @@ export const frOverrides = {
       reason: {
         finishSignIn: 'Terminez la connexion dans votre navigateur.',
         reconnect: 'Reconnectez-vous pour que cette application continue de fonctionner.',
-        serverError: 'Le serveur a refusé la connexion.',
+        serverError: 'Hermes n’a pas pu se connecter à ce serveur.',
         serverNeedsAuth: 'Connectez-vous pour que ce serveur puisse répondre.'
       }
     },

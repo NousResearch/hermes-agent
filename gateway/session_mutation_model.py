@@ -444,7 +444,8 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
             kind='removed_provider', title='Switch this chat to another provider?',
             model=result.new_model, provider=result.target_provider,
             message='The original provider is no longer configured. Continue this chat with '
-                    f'{result.target_provider}? Future messages may send the conversation history to that provider. '
+                    f'{result.target_provider}? When you next send a message, that provider may receive '
+                    'the chat history, including messages that failed to send. '
                     'This will not change your profile or other chats.'))
     if not warnings:
         return None

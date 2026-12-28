@@ -340,7 +340,8 @@ async def test_a_chat_can_confirm_a_switch_away_from_a_removed_provider(home, en
         ask = await _pick(viewer, cold, sid, target, 'ask')
         assert 'result' in ask, ask
         assert ask['result']['status'] == 'confirmation_required'
-        assert 'next' in ask['result']['confirm_message']
+        message = ask['result']['confirm_message']
+        assert 'next' in message and 'history' in message and 'failed to send' in message
         other = dict(target, model='current', confirm=ask['result']['confirm'])
         wrong = await _pick(viewer, cold, sid, other, 'wrong-target')
         assert wrong['result']['status'] == 'confirmation_required'

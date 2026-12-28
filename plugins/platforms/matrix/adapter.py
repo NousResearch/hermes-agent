@@ -86,6 +86,7 @@ from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
 from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
 from plugins.platforms.matrix.rooms.membership import is_joined_member, room_member_count
+from plugins.platforms.matrix.rooms.receipts import schedule_read_receipt
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -2033,7 +2034,7 @@ class MatrixAdapter(BasePlatformAdapter):
         source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
-        self._background_read_receipt(room_id, event_id)
+        self._background_read_receipt(source, event_id)
         return body, is_dm, chat_type, thread_id, display_name, source
 
     async def _extract_reply_context(
@@ -2098,7 +2099,9 @@ class MatrixAdapter(BasePlatformAdapter):
                 await self._handle_media_message(
                     room_id, sender, voice_id, event_ts, voice_content, voice_relates, "m.audio",
                     mention_claimed=True)
-                self._background_read_receipt(room_id, event_id)  # the claim receipted the voice
+                # The claim receipted the voice. "group": a voice is only parked outside DMs.
+                self._background_read_receipt(
+                    self.build_source(chat_id=room_id, chat_type="group", user_id=sender), event_id)
                 return
         msg_event = await self._build_inbound_event(
             room_id, sender, event_id, _normalize_matrix_bang_command(body), source_content, relates_to)
@@ -2573,14 +2576,8 @@ class MatrixAdapter(BasePlatformAdapter):
             except Exception as exc:
                 logger.debug("Matrix: failed to redact model picker reaction %s: %s", emoji, exc)
 
-    def _background_read_receipt(self, room_id: str, event_id: str) -> None:
-
-        async def _send() -> None:
-            try:
-                await self.send_read_receipt(room_id, event_id)
-            except Exception as exc:  # pragma: no cover — defensive
-                logger.debug("Matrix: background read receipt failed: %s", exc)
-        asyncio.ensure_future(_send())
+    def _background_read_receipt(self, source: Any, event_id: str) -> None:
+        schedule_read_receipt(self, source, event_id)
 
     async def send_read_receipt(self, room_id: str, event_id: str) -> bool:
         if not self._client:

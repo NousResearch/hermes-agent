@@ -315,7 +315,8 @@ async def test_bare_mention_claims_parked_voice_only_in_same_room(
     dispatched = [(m.args[0].source.chat_id, m.args[0].message_id) for m in adapter.handle_message.await_args_list]
     assert dispatched == ([("!room1:example.org", "$voice")] if claims else [(mention_room, "$text")])
     if claims:  # the bare mention is the newest event; the read marker must reach it
-        adapter._background_read_receipt.assert_any_call("!room1:example.org", "$text")
+        assert ("!room1:example.org", "$text") in [
+            (c.args[0].chat_id, c.args[1]) for c in adapter._background_read_receipt.call_args_list]
 
 
 # ---------------------------------------------------------------------------

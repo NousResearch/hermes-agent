@@ -1,0 +1,20 @@
+name: blood-browser
+title: Blood Browser
+repo: https://github.com/jdot-dev/hermes-blood-browser
+sha: 766aeca5be6eac02817c5cdd168f5e2305e1ba00
+description: "Run Hermes browser_exec sessions on a local, headless Blood Browser instance over CDP. Starts one blood-browser serve process per session, returns its loopback CDP endpoint to Hermes's existing browser tools, and stops the process group when the session closes. Disclosure — requires a separately installed blood-browser executable (not bundled, downloaded or updated by the plugin); starts a local process group listening on a random 127.0.0.1 CDP port and writes a temporary log under the system temp directory, removing both on session close; the plugin itself makes only loopback HTTP requests to discover the CDP endpoint, reads no credentials and sends no telemetry. Blood Browser is pre-alpha: it uses unaudited TLS, is not a security sandbox, is headless-only and has known web-platform limits; use trusted public pages."
+maintainer: jdot-dev
+tier: community
+category: web
+requires_hermes: ">=1.1.0"
+version: "0.1.0"
+docs_url: https://github.com/jdot-dev/hermes-blood-browser#readme
+readme: true
+known_issues:
+  - "The blood-browser executable is not installed by this plugin; install Blood Browser separately and put it on PATH or at ~/.local/bin/blood-browser."
+  - "Blood Browser is pre-alpha: headless-only, unaudited TLS, no security sandbox, and page module limits."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

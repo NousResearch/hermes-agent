@@ -14,6 +14,7 @@ import { useTheme } from '@/themes/context'
 
 import { $terminalInjection, $terminalTakeover } from '../store'
 
+import { observeActiveTerminalResize } from './active-resize'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
@@ -129,6 +130,9 @@ export function useTerminalSession({
   // Re-fit on activation: a tab hidden via display:none has a 0×0 host, so its
   // last fit is stale by the time it's shown again.
   const fitRef = useRef<(() => void) | null>(null)
+  // Start-or-fit for a box change. Inactive tabs never observe their box; the
+  // one active tab (and activation itself) drives this.
+  const resizeRef = useRef<(() => void) | null>(null)
   // The deferred WebGL attach lives inside the mount effect. A reveal that
   // hides the pane before that frame runs has to resume it from here.
   const scheduleWebglRef = useRef<(() => void) | null>(null)
@@ -141,6 +145,25 @@ export function useTerminalSession({
     if (active && webglPendingRef.current) {
       scheduleWebglRef.current?.()
     }
+  }, [active])
+
+  // Only the visible tab observes its own box. A ResizeObserver per mounted tab
+  // meant a four-tab strip ran four FitAddons and sent four SIGWINCHes to four
+  // PTYs for every sash or window drag — the background shells had no reason to
+  // refit and their grids are refitted when they are fronted. The helper absorbs
+  // the observer's initial delivery (activation fits the current box) and
+  // coalesces later bursts to one fit per frame.
+  useEffect(() => {
+    const host = hostRef.current
+
+    if (!active || !host) {
+      return
+    }
+
+    return observeActiveTerminalResize(host, {
+      onActivate: () => resizeRef.current?.(),
+      onFit: () => resizeRef.current?.()
+    })
   }, [active])
 
   const { latestFontFamilyRef, mountedRef } = useTerminalFontController({ fitRef, termRef, webglRef })
@@ -586,18 +609,21 @@ export function useTerminalSession({
       scheduleWebgl()
     }
 
-    // Coalesce ResizeObserver bursts through rAF — running fit.fit()
-    // synchronously while sibling panes are mid-transition (e.g. file browser
-    // collapsing to 0px) crashes the WebGL renderer mid texture-atlas rebuild.
-    let pendingFrame = 0
+    // Coalesce resize bursts through rAF — running fit.fit() synchronously
+    // while siblings are mid-transition (e.g. the file browser collapsing to
+    // 0px) crashes the WebGL renderer during an atlas rebuild. Only the ACTIVE
+    // tab observes its box (see observeActiveTerminalResize below): a background
+    // tab's fit would just send an identical SIGWINCH to every hidden shell on
+    // each sash drag, and its grid is refitted when the user fronts it anyway.
+    let resizeFrame = 0
 
     const scheduleResize = () => {
-      if (pendingFrame) {
+      if (resizeFrame) {
         return
       }
 
-      pendingFrame = window.requestAnimationFrame(() => {
-        pendingFrame = 0
+      resizeFrame = window.requestAnimationFrame(() => {
+        resizeFrame = 0
 
         if (disposed) {
           return
@@ -615,13 +641,15 @@ export function useTerminalSession({
       })
     }
 
-    const resizeObserver = new ResizeObserver(scheduleResize)
-    resizeObserver.observe(host)
-    cleanup.push(() => {
-      resizeObserver.disconnect()
+    resizeRef.current = scheduleResize
 
-      if (pendingFrame) {
-        window.cancelAnimationFrame(pendingFrame)
+    cleanup.push(() => {
+      if (resizeRef.current === scheduleResize) {
+        resizeRef.current = null
+      }
+
+      if (resizeFrame) {
+        window.cancelAnimationFrame(resizeFrame)
       }
     })
 

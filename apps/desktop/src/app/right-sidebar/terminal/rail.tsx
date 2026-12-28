@@ -37,9 +37,13 @@ import {
 const RAIL_ACTION =
   'grid size-6 place-items-center rounded text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring'
 
-/** Thin icon "bookmark" strip blended into the terminal surface, shown whenever a
- *  terminal exists. Each square is a tab (name + hotkey on hover); close via the
- *  shell's `exit`, middle-click, or the context menu. */
+/** Thin strip blended into the terminal surface, shown whenever a terminal
+ *  exists. Each square is a tab (name + hotkey on hover). The redesign lays tabs
+ *  out in a wrapping, horizontally readable row: a long command title either
+ *  truncates to its own pill or takes the next row, never pushes its siblings
+ *  out of an unscrollable strip. Every tab carries its own × that closes only
+ *  that shell; the strip's trailing chevron HIDES the pane and keeps the tabs
+ *  (and their shells) alive — it is not a close-all. */
 export function TerminalRail() {
   const redesigned = usePortalShell()
   const { t } = useI18n()
@@ -52,7 +56,7 @@ export function TerminalRail() {
     <div
       className={cn(
         'group/rail relative z-40 flex shrink-0 items-center border-(--ui-stroke-quaternary) bg-(--ui-terminal-surface-background)',
-        redesigned ? 'h-10 w-full gap-1 border-b px-2.5' : 'h-full w-9 flex-col border-l'
+        redesigned ? 'min-h-10 w-full gap-1 border-b px-2.5 py-1' : 'h-full w-9 flex-col border-l'
       )}
       // The rail sits at the pane's outer edge, under the collapsed sidebars'
       // hover-reveal triggers; mark it so those triggers go pointer-transparent
@@ -65,7 +69,9 @@ export function TerminalRail() {
         aria-orientation={redesigned ? 'horizontal' : 'vertical'}
         className={cn(
           'flex min-h-0 min-w-0 flex-1 items-center gap-0.5 self-stretch overscroll-contain py-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-          redesigned ? 'overflow-x-auto overflow-y-hidden' : 'flex-col overflow-y-auto overflow-x-hidden'
+          redesigned
+            ? 'max-h-24 flex-wrap content-center overflow-y-auto overflow-x-hidden'
+            : 'flex-col overflow-y-auto overflow-x-hidden'
         )}
         role="tablist"
       >
@@ -84,7 +90,10 @@ export function TerminalRail() {
       </ul>
 
       <div className={cn('flex shrink-0 items-center', !redesigned && 'flex-col pb-1.5')}>
-        <Tip label={t.rightSidebar.terminalHide} placement={redesigned ? 'toolbar' : 'right-rail'}>
+        <Tip
+          label={<TipHintLabel hint={toggleHint && formatCombo(toggleHint)} text={t.rightSidebar.terminalHide} />}
+          placement={redesigned ? 'toolbar' : 'right-rail'}
+        >
           <button
             aria-label={t.rightSidebar.terminalHide}
             className={cn(
@@ -92,9 +101,13 @@ export function TerminalRail() {
               !redesigned && 'opacity-0 transition-opacity focus-visible:opacity-100 group-hover/rail:opacity-100'
             )}
             onClick={() => (redesigned ? toggleTerminalPane() : setTerminalTakeover(false))}
+            title={t.rightSidebar.terminalHide}
             type="button"
           >
-            <Codicon name={redesigned ? 'close' : 'chevron-down'} size="0.8125rem" />
+            {/* A chevron, not ×: this collapses the whole pane with its tabs and
+                live shells intact. The per-tab × (below) is the only control
+                that ends a single terminal. */}
+            <Codicon name="chevron-down" size="0.8125rem" />
           </button>
         </Tip>
       </div>
@@ -119,16 +132,13 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
   // Where the shell runs. This device stays unlabeled until a tab runs elsewhere.
   const shown = host === 'removed' || (host && (mixed || host.connection.kind !== 'local')) ? host : null
   const hostLabel = shown === 'removed' ? t.rightSidebar.terminalGatewayRemoved : shown?.connection.label
-  const label = `${index + 1}. ${term.title}${hostLabel ? ` · ${hostLabel}` : ''}`
+  const label = `${index + 1}. ${term.title}${shown ? ` · ${hostLabel}` : ''}`
 
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <li
-          className={cn(
-            'relative flex justify-center',
-            horizontal ? 'shrink-0' : 'w-full'
-          )}
+          className={cn('group/tab relative flex min-w-0', horizontal ? 'max-w-56 shrink-0' : 'w-full justify-center')}
         >
           {/* The vertical rail marks its active tab with an edge bar; the redesign's
               horizontal pills read from their fill alone. */}
@@ -146,25 +156,26 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               aria-label={label}
               aria-selected={active}
               className={cn(
-                'relative flex h-7 items-center justify-center transition-colors',
-                horizontal ? 'max-w-56 gap-1.5 rounded-[3px] px-2.5 text-[0.8125rem]' : 'w-7 rounded-md',
+                'relative flex h-7 min-w-0 items-center justify-center transition-colors',
+                horizontal ? 'max-w-56 gap-1.5 rounded-[3px] py-0 pl-2.5 pr-7 text-[0.8125rem]' : 'w-7 rounded-md',
                 active
                   ? 'bg-(--chrome-action-hover) text-foreground'
-                  : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
+                  : 'text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-foreground'
               )}
               {...middleClickHandlers(() => closeTerminal(term.id))}
               // ⌘-click closes (the pane-tab gesture); a plain click selects.
               onClick={event => (isMetaClose(event) ? closeTerminal(term.id) : selectTerminal(term.id))}
               role="tab"
+              title={term.title}
               type="button"
             >
               <Codicon
-                className={cn(term.kind === 'agent' && !active && 'text-primary')}
+                className={cn('shrink-0', term.kind === 'agent' && !active && 'text-primary')}
                 name={term.kind === 'agent' ? 'agent' : 'terminal'}
                 size="0.875rem"
               />
               {horizontal && (
-                <span className="truncate">
+                <span className="min-w-0 truncate">
                   {term.title}
                   {/* The machine it runs on, by name: the pill has room the icon rail lacks. */}
                   {hostLabel && <span className="text-(--ui-text-tertiary)"> · {hostLabel}</span>}
@@ -174,6 +185,11 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               {!horizontal && <TerminalHostBadge host={shown} />}
             </button>
           </Tip>
+          {/* One × per tab: ends THIS shell and nothing else. It is a sibling of
+              the tab button (a nested button is invalid and a click would select
+              the tab before closing it). The pane-wide control stays the trailing
+              chevron above; the context menu keeps Close others / Close all. */}
+          <TerminalTabClose active={active} horizontal={horizontal} term={term} />
         </li>
       </ContextMenuTrigger>
       <ContextMenuContent>
@@ -188,6 +204,43 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>
+  )
+}
+
+interface TerminalTabCloseProps {
+  active: boolean
+  horizontal: boolean
+  term: TerminalEntry
+}
+
+/** The per-tab ×. Kept out of TerminalRailItem so each component stays under the
+ *  code-health complexity budget and the close gesture reads in one place. */
+function TerminalTabClose({ active, horizontal, term }: TerminalTabCloseProps) {
+  const { t } = useI18n()
+  const closeLabel = `${t.common.close} ${term.title}`
+
+  return (
+    <button
+      aria-label={closeLabel}
+      className={cn(
+        'absolute z-10 grid place-items-center rounded text-(--ui-text-secondary) transition-opacity hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring',
+        horizontal
+          ? 'right-1 top-1/2 size-5 -translate-y-1/2'
+          : 'right-0 top-0 size-3.5 translate-x-1/2 -translate-y-1/2 bg-(--ui-canvas)',
+        active || horizontal ? 'opacity-100' : 'opacity-0 group-hover/tab:opacity-100'
+      )}
+      onClick={event => {
+        // Never let the strip's own handlers (select, drag, context menu) read
+        // a close as a tab press.
+        event.preventDefault()
+        event.stopPropagation()
+        closeTerminal(term.id)
+      }}
+      title={closeLabel}
+      type="button"
+    >
+      <Codicon name="close" size={horizontal ? '0.75rem' : '0.625rem'} />
+    </button>
   )
 }
 

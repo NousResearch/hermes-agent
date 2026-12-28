@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $backgroundStatusBySession, reconcileBackgroundProcesses } from '@/store/composer-status'
 
+import { $terminalTakeover } from '../store'
+
 import {
   registerAgentTerminalWriter,
   syncAgentTerminalSnapshot,
@@ -81,13 +83,14 @@ afterEach(() => {
   $terminals.set([])
   $activeTerminalId.set(null)
   $backgroundStatusBySession.set({})
+  $terminalTakeover.set(false)
   screens.clear()
-  Reflect.deleteProperty(document, 'fonts')
+  Reflect.deleteProperty(globalThis.document, 'fonts')
 })
 
 describe('quiet agent terminal recovery', () => {
   it('reopens an evicted tab from an unchanged registry exactly once while other writers remain mounted', async () => {
-    Object.defineProperty(document, 'fonts', {
+    Object.defineProperty(globalThis.document, 'fonts', {
       configurable: true,
       value: { load: vi.fn().mockResolvedValue([]) }
     })
@@ -102,6 +105,7 @@ describe('quiet agent terminal recovery', () => {
     const background = $backgroundStatusBySession.get()
     const target = procs[25]!
     const expected = `$ ${target.command}\r\n${target.output_tail}`
+    $terminalTakeover.set(true)
 
     render(<TerminalWorkspace onAddSelectionToChat={() => {}} />)
     await waitFor(() => expect(screens.size).toBe(26))

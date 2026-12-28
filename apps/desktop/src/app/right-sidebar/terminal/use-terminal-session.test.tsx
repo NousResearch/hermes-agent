@@ -411,7 +411,7 @@ it('preserves saved tabs when page unload closes the browser socket', async () =
   updateTerminalReviveBuffer(id, SAVED_HISTORY)
   render(<Harness id={id} />)
   await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
-  act(() => window.dispatchEvent(new Event('beforeunload')))
+  void act(() => window.dispatchEvent(new Event('beforeunload')))
   expect(Socket.instances[0].readyState).toBe(3)
   expect($terminals.get().find(tab => tab.id === id)?.reviveBuffer).toBe(SAVED_HISTORY)
 })
@@ -760,6 +760,32 @@ it('does not compile WebGL while the host has no box, then attaches once it is s
     width.mockRestore()
     height.mockRestore()
   }
+})
+
+it('leaves a background terminal unobserved until it is fronted', async () => {
+  let observed = 0
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor() {
+        observed += 1
+      }
+
+      disconnect() {}
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness id={id} />)
+
+  await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
+  expect(observed).toBe(0)
+
+  view.rerender(<Harness active id={id} />)
+  await waitFor(() => expect(observed).toBe(1))
 })
 
 it('starts neither the shell nor WebGL before the terminal opens, even when the pane is sized first', async () => {

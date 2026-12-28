@@ -1,10 +1,13 @@
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $backgroundStatusBySession } from '@/store/composer-status'
 import { reactRoot } from '@/test/react-root'
 
+import { $terminalTakeover } from '../store'
+
 import { installManualFrames } from './manual-frames.test-helper'
-import { $activeTerminalId, $terminals } from './terminals'
+import { $activeTerminalId, $terminals, ensureAgentTerminal } from './terminals'
 import { TerminalWorkspace } from './workspace'
 
 vi.mock('@/store/composer-status', async () => ({
@@ -36,6 +39,9 @@ function ids() {
 
 describe('TerminalWorkspace deferred siblings', () => {
   beforeEach(() => {
+    vi.clearAllMocks()
+    $terminalTakeover.set(false)
+    $backgroundStatusBySession.set({})
     ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     frames = installManualFrames()
     $terminals.set([
@@ -47,6 +53,8 @@ describe('TerminalWorkspace deferred siblings', () => {
 
   afterEach(() => {
     mount.unmount()
+    $terminalTakeover.set(false)
+    $backgroundStatusBySession.set({})
     vi.unstubAllGlobals()
   })
 
@@ -72,6 +80,19 @@ describe('TerminalWorkspace deferred siblings', () => {
     act(() => $activeTerminalId.set('shell'))
     expect(mount.container!.querySelector('[data-terminal="shell"]')).toBe(shell)
     expect(mount.container!.querySelector('[data-terminal="agent"]')).toBe(agent)
+  })
+
+  it('surfaces agent background processes only while the terminal is on screen', () => {
+    mount.render(<TerminalWorkspace onAddSelectionToChat={() => undefined} />)
+    act(() => {
+      $backgroundStatusBySession.set({
+        session: [{ id: 'proc-1', title: 'serve --port 3000' }]
+      } as never)
+    })
+    expect(ensureAgentTerminal).not.toHaveBeenCalled()
+
+    act(() => $terminalTakeover.set(true))
+    expect(ensureAgentTerminal).toHaveBeenCalledWith('proc-1', 'serve --port 3000')
   })
 
   it('cancels the pending frame on unmount', () => {

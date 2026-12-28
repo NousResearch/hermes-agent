@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import { $backgroundStatusBySession } from '@/store/composer-status'
 
+import { $terminalTakeover } from '../store'
+
 import { seedAgentTerminalCommand, syncAgentTerminalSnapshot } from './agent-terminal-stream'
 import { setActiveTerminalId } from './buffer'
 import { AgentTerminalInstance, TerminalInstance } from './instance'
@@ -26,6 +28,7 @@ export function TerminalWorkspace({ onAddSelectionToChat }: TerminalWorkspacePro
   const terminals = useStore($terminals)
   const activeId = useStore($activeTerminalId)
   const background = useStore($backgroundStatusBySession)
+  const terminalOpen = useStore($terminalTakeover)
   // Let the visible shell paint before starting sibling xterms.
   const [restMounted, setRestMounted] = useState(false)
   const initialId = useRef((terminals.find(term => term.id === activeId) ?? terminals[0])?.id)
@@ -48,10 +51,19 @@ export function TerminalWorkspace({ onAddSelectionToChat }: TerminalWorkspacePro
     }
   }, [])
 
-  // Surface the agent's background processes as read-only tabs (once each).
+  // Surface the agent's background processes as read-only tabs (once each),
+  // but only while the pane is on screen. This workspace stays mounted while
+  // the terminal is hidden so shells survive; without this guard every agent
+  // background job opened a tab the user never saw, so reopening the pane
+  // suddenly showed several mystery tabs. The status stack remains the door
+  // to a hidden process (openAgentTerminal), and the backlog keeps its output.
   // Live chunks stream via agent.terminal.output; the process-list snapshot also
   // seeds/falls back so the tab never stays blank if the stream races startup.
   useEffect(() => {
+    if (!terminalOpen) {
+      return
+    }
+
     for (const list of Object.values(background)) {
       for (const item of list) {
         ensureAgentTerminal(item.id, item.title)
@@ -59,7 +71,7 @@ export function TerminalWorkspace({ onAddSelectionToChat }: TerminalWorkspacePro
         syncAgentTerminalSnapshot(item.id, item.output ?? '')
       }
     }
-  }, [background])
+  }, [background, terminalOpen])
 
   const first = terminals.find(term => term.id === activeId) ?? terminals[0]
 

@@ -85,9 +85,11 @@ def _authorize_control(authority, actor, ref, params, owner=None):
                 try:
                     authority.authorize(actor, ref, 'session:read')
                 except _ReceiptRefused as exc:
-                    if operation != 'delete' or isinstance(exc, LocalSessionGone):
+                    # Only a receipt that cannot be read back (``storage_unavailable``) leaves delete as the way out;
+                    # any other refusal (a stale epoch, a conflict) is the answer for the delete too.
+                    if operation != 'delete' or isinstance(exc, LocalSessionGone) or exc.reason != 'storage_unavailable':
                         raise
-                    _require_unopenable_owner(authority, actor, ref)
+                    _require_unopenable_owner(authority, actor, ref, exc)
                     return False
             from gateway.session_history_mount import is_history_mount
             if operation == 'delete':
@@ -100,16 +102,36 @@ def _authorize_control(authority, actor, ref, params, owner=None):
     return cold_history
 
 
-def _require_unopenable_owner(authority, actor, ref):
+def _require_unopenable_owner(authority, actor, ref, refused):
     """A local chat whose stored receipt no longer opens (a legacy binding without its receipt, a row that no longer
-    matches it) stays deletable by the owner of its stored row, as an opened chat is by its source's user (#155582):
-    nothing can repair it, so delete is the one way out. The delete write still runs every ledger fence."""
+    matches it) stays deletable by its owner, as an opened chat is by its source's user (#155582): nothing can repair
+    it, so delete is the one way out. The delete write still runs every ledger fence.
+
+    Its owner is who the stored receipt names, as far as it can still be read: its ``principal_id`` (an operator may
+    delete any), and its ``route`` must be in this profile's namespace, or *refused* stands. Only a chat whose receipt
+    names no principal is its stored row's user's."""
     from gateway.owner_identity import same_owner
-    row = authority_persistence(authority).sessions.get(ref.session_id)
+    store = authority_persistence(authority)
+    row = store.sessions.get(ref.session_id)
     if row is None:
         raise AuthorityRefusal('not_found')
-    if not same_owner(row.user_id, actor.subject) and 'session:operator' not in actor.capabilities:
+    named = store.bindings.delete_owner(ref.session_id)
+    if named.route is not None and not _local_route_of_this_profile(authority, ref.session_id, named.route):
+        raise refused
+    owner = named.principal_id if named.principal_id is not None else row.user_id
+    if not same_owner(owner, actor.subject) and 'session:operator' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
+
+
+def _local_route_of_this_profile(authority, sid, route):
+    """Whether *route* is a local route in this authority's session-key namespace. A served secondary may still hold
+    the default namespace's ``agent:main:local:`` route its standalone build wrote (``_promote_legacy_local_route``)."""
+    from gateway.session import _session_key_namespace
+    from gateway.session_local_recovery import _LEGACY_LOCAL_PREFIX, local_source
+    profile = local_source(authority, sid, None).profile
+    if route.startswith(_session_key_namespace(profile) + ':local:'):
+        return True
+    return profile not in (None, '', 'default') and route.startswith(_LEGACY_LOCAL_PREFIX)
 
 
 def _owner_ref(authority, ref, params):

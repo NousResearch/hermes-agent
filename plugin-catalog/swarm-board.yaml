@@ -1,7 +1,7 @@
 name: swarm-board
 title: "Swarm"
 repo: https://github.com/bwotec/hermes-swarm
-sha: "22c98afe0af7a5d3934e3b26c67cbb6558113f27"
+sha: "7e8d8de42780740cd327b05069d2ca2a3bf1bd4c"
 description: >-
   Coordinate subagents on a shared Board and answer Decisions in Desktop.
   Disclosure — Swarm adds chat context, can reroute or block dispatches and stores
@@ -15,22 +15,23 @@ description: >-
 maintainer: bwoliveira
 tier: community
 category: automation
-docs_url: https://github.com/bwotec/hermes-swarm/blob/22c98afe0af7a5d3934e3b26c67cbb6558113f27/README.md
+docs_url: https://github.com/bwotec/hermes-swarm/blob/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/README.md
 requires_hermes: ">=1.0.0"
-version: "1.0.0-beta.2"
+version: "1.0.0-beta.3"
 readme: true
 platforms:
   - linux
   - macos
-image: "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/card.jpg"
+image: "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/card.jpg"
 screenshots:
-  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/tab-overview.png"
-  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/tab-board.png"
-  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/tab-decisions.png"
-  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/tab-members.png"
-  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/tab-graph-replay.png"
-  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/22c98afe0af7a5d3934e3b26c67cbb6558113f27/docs/media/swarms-list-status-chip.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-overview.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-board.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-decisions.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-members.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/tab-graph-replay.png"
+  - "https://raw.githubusercontent.com/bwotec/hermes-swarm/7e8d8de42780740cd327b05069d2ca2a3bf1bd4c/docs/media/swarms-list-status-chip.png"
 known_issues:
+  - 'Swarm reads attachments only from the chat’s project folder, the Hermes process’s temporary folder or folders you list in attachment_folders. Protected files, links outside these folders and files with multiple hard links are refused. Without the Hermes file guard no attachment is read. Updating does not remove earlier copies.'
   - 'New Swarms default to lanes. Hermes depth 1 leaves all starts to the Lead. Depth 2 allows producer-led checks; depth 3 also allows Lanes from 8 subagents by default. Check hermes swarm-board doctor. Set division to off to opt out.'
   - 'Before updating, back up each profile. Even a read can migrate schema 3 to 10. Restart Hermes and the dashboard. Downgrading requires the old backup and loses later work.'
   - 'One active Swarm per Lead session. With compression.in_place disabled, compression changes the session ID and the Lead loses its Board. Closing does not stop subagents.'

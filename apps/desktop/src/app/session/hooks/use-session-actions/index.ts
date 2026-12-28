@@ -40,7 +40,6 @@ import { setNewSessionTitle } from '@/store/new-session-title'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
 import { flushPresenceForSubmit } from '@/store/presence'
 import {
-  $activeGatewayProfile,
   $newChatProfile,
   $profiles,
   type AgentProfileRoute,
@@ -2232,7 +2231,7 @@ export function useSessionActions({
 
             return
           }
-        } else if (offerSignIn(fallbackError)) {
+        } else if (fallbackError && (offerSignIn(fallbackError) || offerSignIn(err))) {
           return
         }
 

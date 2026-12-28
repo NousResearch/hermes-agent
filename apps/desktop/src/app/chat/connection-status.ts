@@ -6,13 +6,17 @@ import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-
 import { useI18n } from '@/i18n'
 import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
 import { $hermesStarting } from '@/store/boot'
+import { signedOutTitle } from '@/store/connection-names'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { ensureGatewayForAgent } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $signedOutMachines } from '@/store/machine-sign-in'
 import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $resumeExhaustedSessionId } from '@/store/session'
+
+export type ChatSignIn = Omit<HistorySignIn, 'storedSessionId'>
 
 export interface ChatConnectionStatus {
   /** The machine is offline/unreachable (not merely reconnecting or restarting). */
@@ -32,7 +36,8 @@ export interface ChatConnectionStatus {
   blocksFullPane: boolean
   /** A resume the bounded retry gave up on; a painted chat reports it inline. */
   resumeExhausted: boolean
-  historySignIn?: HistorySignIn
+  /** The chat's machine refused this app's sign-in: the one action that ends it. */
+  historySignIn?: ChatSignIn
   /** Reconnect this chat's machine and re-arm its parked resume, one click. */
   retry: () => void
 }
@@ -80,6 +85,17 @@ function chatResumeState({
   }
 }
 
+/** The sign-in for a chat whose machine is down because it refused this app, not because it is unreachable. */
+function machineSignIn(
+  signedOut: Readonly<Record<string, () => void>>,
+  connectionId: null | string,
+  connectionLost: boolean
+): ChatSignIn | undefined {
+  const signIn = connectionLost && connectionId ? signedOut[connectionId] : undefined
+
+  return signIn && connectionId ? { connectionId, pending: false, signIn } : undefined
+}
+
 function isRestarting(transition: string | undefined): boolean {
   return transition === 'restarting'
 }
@@ -113,14 +129,14 @@ function connectionNotice({
   connectionName: null | string
   connectionLost: boolean
   hasPaintedTranscript: boolean
-  historySignIn: HistorySignIn | undefined
+  historySignIn: ChatSignIn | undefined
   restarting: boolean
   resumeError: string | undefined
   resumeExhausted: boolean
   t: ReturnType<typeof useI18n>['t']
 }): null | string {
   if (historySignIn) {
-    return t.boot.errors.gatewaySignInRequiredDetail
+    return signedOutTitle(historySignIn.connectionId)
   }
 
   if (restarting) {
@@ -226,6 +242,7 @@ export function useChatConnectionStatus({
   const restarting = isRestarting(transition)
   const exhaustedSessionId = useStore($resumeExhaustedSessionId)
   const pendingHistorySignIn = useStore($historySignIn)
+  const signedOutMachines = useStore($signedOutMachines)
   const effectiveProfile = String(resolvedProfile || activeProfile).trim() || 'default'
   // The bounded auto-retry in use-route-resume gave up on this routed session
   // (gateway RPC + REST fallback failed through every attempt). Gated on the
@@ -245,6 +262,7 @@ export function useChatConnectionStatus({
   const connectionName =
     connections?.connections.find(row => row.id === (resolvedConnectionId ?? connections.primary))?.label.trim() || null
   const connectionLost = machineLost(state, restarting)
+  const signIn = historySignIn ?? machineSignIn(signedOutMachines, resolvedConnectionId, connectionLost)
   // Connecting (and a dead resume) cannot take a send either; the composer
   // still keeps its draft editable. A restart queues instead.
   const connectionUnusable = machineUnusable(state, restarting, resumeFailed || pending)
@@ -252,7 +270,7 @@ export function useChatConnectionStatus({
     connectionLost,
     connectionName,
     hasPaintedTranscript,
-    historySignIn,
+    historySignIn: signIn,
     restarting,
     resumeError,
     resumeExhausted,
@@ -289,7 +307,7 @@ export function useChatConnectionStatus({
       connectionLost,
       connectionName,
       connectionUnusable,
-      historySignIn,
+      historySignIn: signIn,
       notice,
       reconnecting,
       resumeExhausted,
@@ -301,7 +319,7 @@ export function useChatConnectionStatus({
       connectionLost,
       connectionName,
       connectionUnusable,
-      historySignIn,
+      signIn,
       notice,
       reconnecting,
       resumeExhausted,

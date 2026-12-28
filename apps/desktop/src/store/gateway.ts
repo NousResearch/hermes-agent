@@ -15,13 +15,13 @@ import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
-import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { errorKind, traceIdentityChange } from '@/lib/identity-trace'
 import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-failure'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
+import { signedOutTitle } from '@/store/connection-names'
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
@@ -91,6 +91,7 @@ import {
   retainGatewayForSessionTurnNow,
   turnLeaseKey
 } from '@/store/gateway-turn-leases'
+import { $signedOutMachines, offerMachineSignIn } from '@/store/machine-sign-in'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
@@ -641,6 +642,10 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
       g.reauthFailures.set(entry.scope, { connectionId: entry.connectionId, error })
       entry.wantOpen = false
       clearTimer(entry)
+
+      if (isGatewayReauthRequired(error)) {
+        offerMachineSignIn(entry.connectionId, error, () => redialSignedIn(entry.connectionId))
+      }
     }
 
     // Parked here, where every dial lands, so not even the first scheduled redial runs; so is a
@@ -654,6 +659,16 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   } finally {
     if (entry.connectPromise === pending) {
       entry.connectPromise = null
+    }
+  }
+}
+
+/** A new sign-in took: dial again every agent of that machine that was parked for the old one. */
+function redialSignedIn(connectionId: null | string): void {
+  for (const entry of g.secondaries.values()) {
+    if (entry.connectionId === connectionId && g.reauthFailures.has(entry.scope)) {
+      rearmSecondary(entry)
+      void reconnectSecondary(entry, true)
     }
   }
 }
@@ -749,7 +764,10 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
     recordDialFailure(entry, error)
 
     if (isGatewayReauthRequired(error)) {
-      notifyError(error, translateNow('boot.errors.gatewaySignInRequired'), { action: RECOVERY_ACTIONS.openGateways() })
+      // A saved machine's own notice went up where the dial was parked (openSecondary).
+      if (!$signedOutMachines.get()[entry.connectionId ?? '']) {
+        notifyError(error, signedOutTitle(entry.connectionId), { action: RECOVERY_ACTIONS.openGateways() })
+      }
 
       return
     }

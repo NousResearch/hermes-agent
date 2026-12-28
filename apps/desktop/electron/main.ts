@@ -148,7 +148,7 @@ import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { createWindowFocusClock, deliverCloseRequest } from './close-request-route'
 import { closeStopFailureMessage, finishWindowsCloseStop, type RuntimeLock } from './close-stop-kill'
-import { isCloudLoginRequired, needsNewSignIn, withCloudSignInSentinel } from './cloud-auth-errors'
+import { isCloudLoginRequired, isTranscriptRead, needsNewSignIn, withCloudSignInSentinel } from './cloud-auth-errors'
 import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
 import { routeCloudSignInToMainWindow } from './cloud-signin-window'
 import { installCommandScreenshot } from './command-screenshot'
@@ -14878,7 +14878,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
 
     throw error
   }
-}))
+}, { gatewayReauth: (_event, request) => isTranscriptRead(request) }))
 
 // Speech claims outlive instant cues so throttled peer windows cannot replay a reply.
 const ownsAmbientCue: ReturnType<typeof createAmbientClaimArbiter> = createAmbientClaimArbiter()
@@ -14967,7 +14967,7 @@ ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFile
     scheduleDesktopLogFlush()
   },
   mimeTypeForPath, send: handleHermesApiRequest
-})))
+}), { gatewayReauth: () => false }))
 
 // Remote attachment transfer is independent of the preview / Settings path.
 // Keep a finite cap so Electron + base64 memory stays bounded while archives

@@ -213,6 +213,7 @@ export const zhOverrides = {
       machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
       machineUpdatingDetail: '更新完成后即可再次打开其中的对话。Hermes 会自动重新连接。',
       gatewaySignInRequired: '需要登录网关',
+      machineSignedOut: machine => `已从 ${machine} 退出登录`,
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
     causes: {
@@ -2072,6 +2073,7 @@ export const zhOverrides = {
     },
     providers: {
       connectAccount: '连接账号',
+      signInCheckFailed: '无法检查此登录状态',
       haveApiKey: '改用 API 密钥？',
       intro: '使用订阅登录，无需复制 API 密钥。Hermes 会在应用中为你完成浏览器登录。',
       connected: '已连接',

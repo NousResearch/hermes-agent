@@ -1,3 +1,4 @@
+import { isGatewayReauthRequired } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { sessionReadOwnerPin } from '@/api/client'
@@ -6,14 +7,19 @@ import { translateNow } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { reconnectGateway } from '@/store/gateway-reconnect'
+import { signInToGateway } from '@/store/machine-sign-in'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState, requestSessionResume } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
-import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
-/** Electron's IPC transport retains the HTTP status and JSON in the error message. */
+/** The gateway refused this chat's sign-in: the dial's own verdict, or a history read's 401, whose HTTP
+ *  status and JSON Electron's IPC transport keeps in the error message. */
 function isHistorySessionRejection(error: unknown): boolean {
+  if (isGatewayReauthRequired(error)) {
+    return true
+  }
+
   if (!(error instanceof Error)) {
     return false
   }
@@ -129,39 +135,18 @@ export function offerHistorySignIn({ error, isCurrent, owner, scope, storedSessi
     setPending(true)
 
     try {
-      // The visible login must not settle immediately on the refused cookie.
-      await desktop.oauthLogoutConnectionConfig(target.url)
-
-      if (!stillCurrent()) {
+      if (!(await signInToGateway(target, stillCurrent))) {
         return
       }
 
-      const result = await desktop.oauthLoginConnectionConfig(
-        target.url,
-        target.connectionId ? { connectionId: target.connectionId, kind: 'remote', authMode: 'oauth' } : undefined
-      )
-
-      if (!stillCurrent() || result.cancelled) {
-        return
-      }
-
-      if (!result.connected) {
-        notifyError(result.error, translateNow('boot.failure.signInFailed'))
-
-        return
-      }
-
-      // Signing in may change the account. Invalidate the saved sidebar
-      // snapshot as the existing boot reauthentication flow does.
-      clearAllSidebarSnapshots()
       requestSessionResume(storedSessionId, owner)
 
       if ($gatewayState.get() !== 'open' && $connection.get()?.baseUrl === target.url) {
         await reconnectGateway({ forceRevalidate: true })
       }
-    } catch (loginError) {
+    } catch (reconnectError) {
       if (stillCurrent()) {
-        notifyError(loginError, translateNow('boot.failure.signInFailed'))
+        notifyError(reconnectError, translateNow('boot.failure.signInFailed'))
       }
     } finally {
       setPending(false)

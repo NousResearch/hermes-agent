@@ -48,7 +48,6 @@ import {
   $activeGatewayProfile,
   $profileScope,
   $sessionListProfileScope,
-  type AgentProfileRoute,
   ALL_PROFILES,
   normalizeProfileKey
 } from '@/store/profile'
@@ -91,6 +90,7 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
+import { type NewSessionOwner, newSessionOwnerRoute } from '../chat/sidebar/projects/gateway-project-rows'
 import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
@@ -725,15 +725,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // "branch off into a new worktree" flow keeps the fresh-draft path — it
   // prefills the MAIN composer right after, so it has to own that surface.
   const startSessionInWorkspace = useCallback(
-    (path: null | string, options?: { openTab?: boolean; owner?: AgentProfileRoute }) => {
+    (path: null | string, options?: { openTab?: boolean; owner?: NewSessionOwner }) => {
       const owner = options?.owner
       setWorkspaceScope('sessions')
 
       if (options?.openTab && mainChatOccupied(activeSessionIdRef.current, $selectedStoredSessionId.get())) {
-        void openNewSessionTile('center', {
+        openNewSessionTabFor(openNewSessionTile, {
           cwd: path,
-          listed: false,
-          ...(owner && { profile: owner.profile, route: owner })
+          ...(owner && { profile: owner.profile, route: newSessionOwnerRoute(owner) })
         })
 
         return

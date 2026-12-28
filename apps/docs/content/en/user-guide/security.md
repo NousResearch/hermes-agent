@@ -419,6 +419,8 @@ The four options:
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
 
+For the first half second after the prompt appears in the CLI or TUI, Enter and number keys that would allow the command are ignored, so a keystroke meant for the input line (sending a message just as the prompt pops up) cannot approve it. Deny works right away. In the TUI, Esc denies too. In the classic CLI Esc does nothing here: choose deny, or press Ctrl+C, which denies and also stops the current turn.
+
 #### Why you are being asked
 
 Every approval prompt in the CLI, the TUI, the desktop app and messaging platforms carries one

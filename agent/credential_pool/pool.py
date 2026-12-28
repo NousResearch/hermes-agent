@@ -1577,6 +1577,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry = self._current_unlocked() or self._select_unlocked(refresh=False)[0]
         if entry is None:
             return None
+        if (error_context or {}).get("credit_hold"):
+            status_code = 429  # OpenRouter's in-flight 402: a throttle until its Retry-After, not an empty account
         _label = entry.label or entry.id[:8]
         if self._is_model_scoped_failure(status_code, model, failure_reason, error_context):
             # A generic Anthropic 429 (per-model rate limit) or a Codex account model

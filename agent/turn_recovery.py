@@ -1459,13 +1459,13 @@ def compute_error_backoff(
     CDN-generated error page met by an attended turn: its first one per turn retries in under a
     second; otherwise
     jittered backoff, replaced by the adaptive policy for 429s / Z.AI overloads. Retries are
-    buffered (replayed only if every retry fails); a long Z.AI Coding wait or a non-rate-limit
+    buffered (replayed only if every retry fails); a long Z.AI Coding wait, a credit hold or a non-rate-limit
     ``Retry-After`` over ``LIVE_RETRY_WAIT_CAP_S`` is announced when it starts."""
     # Imported lazily so tests that patch ``agent.retry_utils.jittered_backoff`` /
     # ``adaptive_rate_limit_backoff`` (incl. the run_agent conftest fast-backoff fixture) intercept.
     from agent.retry_utils import (
         LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, jittered_backoff,
-        edge_error_page, provider_retry_after_seconds,
+        edge_error_page, in_flight_credit_hold, provider_retry_after_seconds,
     )
     from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
@@ -1492,13 +1492,15 @@ def compute_error_backoff(
         )
     _reset = reset_hint(api_error) if _adaptive else ""
     _free_busy = is_rate_limited and on_free_model(agent, base_url)
+    _credit_hold = bool(in_flight_credit_hold(api_error))
     _wait_reason = ("The free model is busy" if _free_busy
+                    else "OpenRouter is holding your credit for requests still in progress" if _credit_hold
                     else "Provider overloaded" if is_zai_coding_overload and not is_rate_limited else "Rate limited")
     if _adaptive:
         _policy_note = _ZAI_POLICY_NOTES.get(_backoff_policy or "", "")
         _status = (f"⏱️ {_wait_reason}.{f' Resets in {_reset}.' if _reset else ''} Waiting {wait_time:.1f}s "
                    f"(attempt {retry_count + 1}/{max_retries}){_policy_note}...")
-        _announce_now = _backoff_policy == "zai_coding_overload_long"
+        _announce_now = _backoff_policy == "zai_coding_overload_long" or _credit_hold
     else:
         _status = f"⏳ Retrying in {wait_time:.1f}s (attempt {retry_count}/{max_retries})..."
         # A 5xx Retry-After can reach the cap; buffering it would leave the user silent for minutes.
@@ -1512,7 +1514,7 @@ def compute_error_backoff(
     # without adding transcript chatter. The reset window belongs here too: during the wait this
     # line is where the user learns whether to sit it out or switch models.
     if _reset:
-        _live_reason = f"{_wait_reason.lower()} — resets in {_reset},"
+        _live_reason = f"{_wait_reason if _credit_hold else _wait_reason.lower()} — resets in {_reset},"
     else:
         _live_reason = "the free model is busy —" if _free_busy else "waiting on provider —"
     agent._emit_diagnostic_wait(

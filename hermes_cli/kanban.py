@@ -1032,9 +1032,11 @@ def _cmd_schedule(args: argparse.Namespace) -> int:
 
 
 def _acts_for_a_person() -> bool:
-    """False in a scheduled job or a board worker: nobody is there to decide about a held card."""
+    """False in a scheduled job, its script, or a board worker: nobody is there to decide about a held card."""
     from gateway.session_context import get_session_env
-    return not (os.environ.get("HERMES_KANBAN_TASK") or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
+    cron_script = os.environ.get("HERMES_CRON_SCRIPT")  # health: allow HX002 -- set by the scheduler on its script child, not a setting
+    return not (os.environ.get("HERMES_KANBAN_TASK") or cron_script
+                or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")))
 
 
 def _cmd_unblock(args: argparse.Namespace) -> int:

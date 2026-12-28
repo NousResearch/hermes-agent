@@ -451,8 +451,9 @@ parent, missing input, unmet capability) before unblocking, or raise
 `BLOCK_RECURRENCE_LIMIT` if the loop is expected.
 
 A card parked this way is **held**: automatic decomposition, `specify --all`,
-`decompose --all`, scheduled jobs and the `kanban_unblock` tool leave it alone and
-make no model call for it. A person releases it by naming that one card:
+`decompose --all`, moving several selected cards on the board, scheduled jobs (with
+their scripts) and the `kanban_unblock` tool leave it alone and make no model call
+for it. A person releases it by naming that one card:
 `hermes kanban unblock <id>` sends it back to work as it is, `specify <id>` or
 `decompose <id>` rewrites it first, and the board's **Specify**, **Decompose** and
 **→ ready** buttons do the same. Editing or commenting does not release it. After

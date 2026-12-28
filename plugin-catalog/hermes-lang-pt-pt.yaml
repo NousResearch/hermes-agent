@@ -1,0 +1,24 @@
+name: hermes-lang-pt-pt
+title: "Portuguese (European) / Português (Portugal) Language Pack"
+repo: https://github.com/DarkEsteves/hermes-lang-pt-pt
+sha: f8db36bb32a328b5f511fb7a31a68f539843acf4
+description: >-
+  European Portuguese (Português de Portugal) language pack for Hermes Agent.
+  Covers the core UI catalog and the Desktop interface with a reviewed PT-PT
+  translation. Static YAML text catalogs plus a no-op register(); installing
+  never changes display.language, the user opts in with
+  `hermes config set display.language pt-PT`. Missing or unsupported keys fall
+  back to English. This is a community pack, distinct from pt-BR.
+maintainer: DarkEsteves
+tier: community
+category: general
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+platforms: []
+docs_url: https://github.com/DarkEsteves/hermes-lang-pt-pt#readme
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -12,12 +12,12 @@ import { usePortalShell } from '@/store/shell-variant'
 import { windowProfileOverride } from '@/store/windows'
 
 import {
-  clipboardFileDrops,
   type DroppedFile,
   extractDroppedFiles,
   HERMES_PATHS_MIME,
   type OsDropStagingContext,
-  partitionDroppedFiles
+  partitionDroppedFiles,
+  pasteClipboardFiles
 } from '../../hooks/use-composer-actions'
 import { onComposerFilePaste } from '../focus'
 import { dragHasAttachments, droppedFileInlineRefs, type InlineRefInput } from '../inline-refs'
@@ -277,7 +277,7 @@ export function useComposerDrop({
     handleDragLeave,
     handleDragOver,
     handleDrop,
-    handleFilePaste: (clipboard: DataTransfer) => pasteFiles(clipboardFileDrops(clipboard)),
+    handleFilePaste: (clipboard: DataTransfer) => pasteClipboardFiles(clipboard, pasteFiles),
     handleInputDragOver,
     handleInputDrop
   }

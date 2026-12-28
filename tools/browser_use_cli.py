@@ -45,8 +45,9 @@ from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
-from tools.context import clear_current_thread_interrupt
+from tools.context import clear_current_thread_interrupt, hard_stop_pending
 from tools.registry import tool_error
+from tools.results import policy_stop_fields
 
 logger = logging.getLogger(__name__)
 
@@ -1046,6 +1047,9 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+_STOPPED_BEFORE_START = "browser_exec did not run: a stop was requested before it started."
+
+
 def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                   task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
@@ -1071,9 +1075,11 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                           "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
-                          user_summary=guard.get("user_summary")), None
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard)), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
         clear_current_thread_interrupt()
+    if hard_stop_pending():  # an explicit stop is not stale, whatever approved the code
+        return tool_error(_STOPPED_BEFORE_START), None
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
     reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
@@ -1170,6 +1176,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
             try:
+                # Browser setup can take seconds, and the CLI never polls the interrupt once started.
+                if hard_stop_pending():
+                    return {"error_result": tool_error(_STOPPED_BEFORE_START)}
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
@@ -1256,8 +1265,8 @@ _HEADER_VISION = (
 )
 
 _TEXT_FIRST = (
-    "page_list() to read the page and its controls, click_ref(ref) and fill_ref(ref, text) to act on them, and js() for "
-    "extracting data."
+    "page_info() for state, js() for reading/extracting DOM text, fill_input(selector, text) for inputs, and "
+    "js(\"document.querySelector('…').click()\") for clicks."
 )
 
 # The non-native header states a transport fact (screenshots do not ride back inside THIS
@@ -1287,12 +1296,11 @@ _HELPERS_DIGEST = (
     "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
     "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
     "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
-    "page_list(find='') returns the page's visible text and controls in order, each control with a ref (kfdqw12 button \"Save\"); "
-    "click_ref('kfdqw12') and fill_ref('kfdqw13', text) (also picks a select's option by label) act with real input and "
-    "return what changed, so print that instead of listing again; refs last across calls until the page "
-    "navigates or redraws the control. fill_input(selector, text) types by CSS selector, click_at_xy(x, y) clicks viewport "
-    "coordinates, capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is "
-    "raw CDP. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
+    "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
+    "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
+    "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
+    "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
+    "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
     "credentials; see the vault note below if present, otherwise stop and ask the user."
 )
 

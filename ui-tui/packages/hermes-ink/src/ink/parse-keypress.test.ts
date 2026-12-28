@@ -190,6 +190,18 @@ describe('parseMultipleKeypresses text control splitting', () => {
     expect(keys.at(-1)).toEqual(expect.objectContaining({ raw: ' end\r' }))
   })
 
+  it('holds a CR that arrives as its own read inside a non-bracketed paste', () => {
+    const [, mid] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline two', 1_000)
+    const [alone, held] = parseMultipleKeypresses(mid, '\r', 1_100)
+    const [rest] = parseMultipleKeypresses(held, 'line three', 1_200)
+    const [submitted] = parseMultipleKeypresses(held, null, 1_100 + BURST_END_QUIET_MS)
+
+    expect(alone).toEqual([])
+    expect(rest).toEqual([expect.objectContaining({ raw: '\rline three' })])
+    // Nothing followed: it was the user's Enter after all.
+    expect(submitted).toEqual([expect.objectContaining({ name: 'return' })])
+  })
+
   it('keeps the trailing CR of a multi-line non-bracketed paste inside the text token', () => {
     const [keys] = parseMultipleKeypresses(INITIAL_STATE, 'line one\rline two\r')
 
@@ -224,6 +236,24 @@ describe('parseMultipleKeypresses CSI u (Kitty keyboard protocol)', () => {
       meta: false,
       super: false
     })
+  })
+
+  it('names a Ctrl chord on a non-Latin layout by its base-layout key, alternate fields included', () => {
+    const parse = (sequence: string) => {
+      const [keys] = parseMultipleKeypresses(INITIAL_STATE, sequence)
+      expect(keys).toHaveLength(1)
+
+      return keys[0]
+    }
+
+    // Russian layout: Ctrl+С (U+0441) on the c key, Ctrl+В (U+0432) on the d key.
+    expect(parse('\x1b[1089::99;5u')).toMatchObject({ kind: 'key', name: 'c', ctrl: true })
+    expect(parse('\x1b[1074::100;5u')).toMatchObject({ kind: 'key', name: 'd', ctrl: true })
+    // Ctrl+Shift+A with its shifted alternate still parses as one key.
+    expect(parse('\x1b[97:65;6u')).toMatchObject({ kind: 'key', name: 'a', ctrl: true, shift: true })
+    // No modifier, or no base key reported: never re-named to the Latin key.
+    expect(parse('\x1b[1089::99u')).not.toMatchObject({ name: 'c' })
+    expect(parse('\x1b[1089;5u')).not.toMatchObject({ name: 'c' })
   })
 })
 

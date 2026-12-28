@@ -49,6 +49,7 @@ import { flushStreamDeltas } from '@/store/stream-delta-flush'
 import { runGatewayRestart } from '@/store/system-actions'
 import { clearSessionTodos } from '@/store/todos'
 import { $signUpRequired } from '@/store/visitor-access'
+import type { SessionInfo } from '@/types/hermes'
 
 import type {
   ClientSessionState,
@@ -108,6 +109,7 @@ import {
   isDeepTruncateRefusal,
   isLocalFilePathReadFallbackError,
   markSessionRecentlyInterrupted,
+  needsLegacyImageSniffing,
   readFileDataUrlForAttach,
   readImageForRemoteAttach,
   shouldInterruptBeforeRewind,
@@ -174,6 +176,11 @@ async function attachFileWithLocalReadFallback(
   }
 }
 
+function needsUpload(attachment: ComposerAttachment, path: string, opts: { backendCwd?: null | string; remote: boolean; terminalBackend?: string }) {
+  return opts.remote || attachmentPathNeedsUpload(path, opts.backendCwd, opts.terminalBackend) ||
+    (attachment.kind === 'image' && needsLegacyImageSniffing(path))
+}
+
 /**
  * Stage one file/image attachment into the session workspace and return the
  * attachment rewritten with the gateway-side ref. Attachments upload their
@@ -198,7 +205,7 @@ export async function uploadComposerAttachment(
     terminalBackend?: string
   }
 ): Promise<ComposerAttachment> {
-  const { backendCwd, remote, storedSessionId, onRecovered, onSessionRecovered, terminalBackend } = opts
+  const { storedSessionId, onRecovered, onSessionRecovered } = opts
 
   const destination = captureSubmissionDestination(storedSessionId ?? opts.sessionId, opts.requestGateway)
   const requestGateway = destination.requestGateway
@@ -218,7 +225,7 @@ export async function uploadComposerAttachment(
     throw new Error(`Could not attach ${label}: staged source changed; select the file again`)
   }
 
-  const uploadBytes = !stagedUpload && (remote || attachmentPathNeedsUpload(path, backendCwd, terminalBackend))
+  const uploadBytes = !stagedUpload && needsUpload(attachment, path, opts)
 
   if (isMediaAttachmentKind(attachment.kind)) {
     return uploadComposerMedia(attachment, { ...opts, destination, label, path, requestGateway, uploadBytes })
@@ -340,6 +347,7 @@ interface PromptActionsOptions {
   getRouteToken: () => string
   handleSkinCommand: (arg: string) => string
   openMemoryGraph: () => void
+  openPickedSession: (storedSessionId: string, session?: SessionInfo) => void
   refreshSessions: () => Promise<void>
   requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
   resumeStoredSession: (storedSessionId: string) => Promise<void> | void
@@ -392,6 +400,7 @@ export function usePromptActions({
   getRouteToken,
   handleSkinCommand,
   openMemoryGraph,
+  openPickedSession,
   refreshSessions,
   requestGateway,
   resumeStoredSession,
@@ -772,9 +781,9 @@ export function usePromptActions({
     handleSkinCommand,
     handoffSession,
     openMemoryGraph,
+    openPickedSession,
     refreshSessions,
     requestGateway,
-    resumeStoredSession,
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
     submitPromptText,

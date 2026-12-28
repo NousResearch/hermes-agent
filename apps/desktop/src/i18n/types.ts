@@ -1237,6 +1237,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updateAllConfirmTitle: string
       updateAllConfirmDesc: string
       updateSkippedCloud: string
+      updateSkippedRunningWork: string
       updateSkippedTargetChanged: string
       updateUpToDate: string
       updateAvailableShort: string
@@ -1825,6 +1826,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     providers: {
       connectAccount: string
+      signInCheckFailed: string
       haveApiKey: string
       intro: string
       connected: string
@@ -2419,8 +2421,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     statSessions: string
     statApiCalls: string
     statTokens: string
-    statCost: string
-    actualCost: (cost: string) => string
     loadingUsage: string
     noUsage: (period: number) => string
     retry: string
@@ -3045,7 +3045,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       updated: string
       created: string
       tokens: string
-      cost: string
       manual: string
       preview: string
       pr: string
@@ -3201,6 +3200,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string
+    placeholderPreparingPlugins: string
     placeholderReconnecting: string
     placeholderFollowUp: string
     /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */
@@ -3528,7 +3528,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revert: string
       revertAll: string
       revertConfirm: string
+      revertFolderConfirm: string
       revertAllConfirm: string
+      revertAllCount: (count: number, newFolders: number) => string
+      listTruncated: (shown: number, total: number) => string
       staged: string
       noChanges: string
       notRepo: string
@@ -4394,7 +4397,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       processingPrompt: string
       waitingForModel: (model: string) => string
       waitingForResponse: string
-      waitingFirstToken: (model: string) => string
       waitingSlowModel: (model: string) => string
       waitingSlowResponse: string
       stillThinking: string
@@ -4542,6 +4544,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       errorSignInAgain: (provider: string) => string
       /** Free-tier refusals: opens the free sign-in dialog (signing in is free and lifts the refusal). */
       errorSignInFreeTier: string
+      /** A message sent before any provider was set up; `action` opens provider setup. */
+      errorProviderMissing: { action: string; body: string; title: string }
       errorConnectProvider: string
       /** Explains WHY the turn failed for an OAuth 401 — the raw body
        *  ("HTTP 401: User not found.") doesn't say "sign in again". */
@@ -4685,6 +4689,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         running: string
         ranCode: string
         runningCode: string
+        blocked: string
       }
       prefixes: {
         browser: string

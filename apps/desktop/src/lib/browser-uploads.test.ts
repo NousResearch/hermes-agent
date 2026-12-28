@@ -101,7 +101,7 @@ describe('browser upload routing', () => {
     } as unknown as DataTransfer
 
     await act(async () => {
-      expect(result.current.handleFilePaste(clipboard)).toBe(true)
+      expect(result.current.handleFilePaste(clipboard)).toBe('')
       await attach.mock.results[0]?.value
     })
 

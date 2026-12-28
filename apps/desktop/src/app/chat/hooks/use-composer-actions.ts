@@ -352,11 +352,22 @@ export function clipboardFileDrops(clipboard: DataTransfer): DroppedFile[] | nul
     return clipboard.getData('text') || clipboard.getData('text/html') ? null : []
   }
 
-  if (files.every(({ file, path, isDirectory }) => file && isDroppedImage(file, path, isDirectory))) {
+  if (files.every(({ file, path, isDirectory }) => file?.type.startsWith('image/') && isDroppedImage(file, path, isDirectory))) {
     return null
   }
 
   return files.every(({ file, path, isDirectory }) => !path && !isDirectory && file?.size === 0) ? [] : files
+}
+
+/** Return the caption after staging, an empty string for files alone, or null for a normal paste. */
+export function pasteClipboardFiles(clipboard: DataTransfer, attach: (files: DroppedFile[]) => boolean): string | null {
+  const files = clipboardFileDrops(clipboard)
+  if (!files || !attach(files)) {
+    return null
+  }
+
+  // File managers can also expose a path as text. Preserve prose for image pastes only.
+  return files.length && files.every(({ file }) => file?.type.startsWith('image/')) ? clipboard.getData('text').trim() : ''
 }
 
 /** `http(s)` links from a `text/uri-list` payload (one per line, `#` comments

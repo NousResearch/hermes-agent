@@ -211,11 +211,9 @@ def build_auto_tts_output_path(platform) -> str:
     (``_repair_ogg_container``) then guarantees real Ogg/Opus bytes for every provider, including MP3-only
     backends like Edge TTS. Everything else keeps the MP3 default. See #36685, #57049.
     """
-    from tools.tts_tool import wants_opus_voice
+    from tools.tts_tool import tts_scratch_dir, wants_opus_voice
     ext = "ogg" if wants_opus_voice(_platform_name(platform)) else "mp3"
-    audio_path = os.path.join(
-        tempfile.gettempdir(), "hermes_voice", f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
-    os.makedirs(os.path.dirname(audio_path), exist_ok=True)
+    audio_path = os.path.join(tts_scratch_dir(), f"tts_reply_{uuid.uuid4().hex[:12]}.{ext}")
     return audio_path
 
 
@@ -447,6 +445,7 @@ from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
+from terminal_backends.environment import get_sandbox_dir
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
@@ -839,12 +838,13 @@ def _media_delivery_recency_seconds() -> float:
 
 
 def _media_delivery_denied_paths() -> list[Path]:
-    """Return absolute denylist paths under which delivery is never allowed."""
-    # Native ``~``, an operator ``$HOME``, AND the account home a re-homed child keeps only in HERMES_REAL_HOME.
+    """Paths never delivered; homes are ~, $HOME, HERMES_REAL_HOME, {home}/home and all profiles' Docker homes."""
     real_home = _or_default(get_real_home, "", exc=(OSError, RuntimeError, ValueError))
     homes = dict.fromkeys(Path(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), real_home) if h)
-    # ...plus every ``{home}/home`` that ``terminal.home_mode: profile`` gives tool subprocesses as HOME.
-    homes.update(dict.fromkeys(r / "home" for r in _credential_home_roots()))
+    active = _or_default(lambda: [get_sandbox_dir()], [], exc=(OSError,))
+    homes.update(dict.fromkeys([*(r / "home" for r in _credential_home_roots()), *(
+        h for d in (*active, *(r / "sandboxes" for r in _credential_home_roots()))
+        for h in _or_default(lambda d=d: list(d.glob("docker/*/home")), [], exc=(OSError,)))]))
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
@@ -1029,27 +1029,24 @@ def validate_media_delivery_path(
     ) or _resolve_path(expanded, strict=True)
     if resolved is None or not resolved.is_file():
         return None
-    # Project-local secret env files (.env, .envrc, ...) are read-blocked anywhere on disk by
-    # agent/file_safety.get_read_block_error; mirror that here (the denylist's stated invariant)
-    # before the allowlist, so they are never deliverable in any mode or location. Judged on the
-    # resolved name, so a symlink to a .env is caught; the predicate case-folds.
+    if (verdict := _delivery_verdict(resolved)) is not None:
+        return str(resolved) if verdict else None
+    # Neither: non-strict (default) delivers it; strict trusts only fresh files (pandoc -o /tmp/x.pdf).
+    from gateway.media_policy import media_delivery_strict
+    return str(resolved) if not media_delivery_strict() or (
+        (window := _media_delivery_recency_seconds()) > 0 and _file_is_recently_produced(resolved, window)) else None
+
+
+def _delivery_verdict(resolved: Path) -> Optional[bool]:
+    """False: never deliverable (env file / denylisted). True: under a cache / operator allowlist root. None: neither."""
+    # Read-blocked anywhere by agent/file_safety, so denied even under an allowlist root (resolved, case-folded).
     if is_project_env_basename(resolved.name):
-        return None
-    # Cache / operator allowlist is trusted unconditionally, regardless of mode.
+        return False
     for root in _media_delivery_allowed_roots():
         resolved_root = _resolve_path(root, expand=True)
         if resolved_root is not None and _path_is_within(resolved, resolved_root):
-            return str(resolved)
-    # Non-strict (default): anything not denylisted (/etc, /proc, ~/.ssh, Hermes-root secrets).
-    from gateway.media_policy import media_delivery_strict
-    if not media_delivery_strict():
-        return None if _path_under_denied_prefix(resolved) else str(resolved)
-    # Strict: recency trust for fresh files (pandoc -o /tmp/x.pdf); denylist still applies.
-    window = _media_delivery_recency_seconds()
-    if (window > 0 and not _path_under_denied_prefix(resolved)
-            and _file_is_recently_produced(resolved, window)):
-        return str(resolved)
-    return None
+            return True
+    return False if _path_under_denied_prefix(resolved) else None
 
 
 def _validated_delivery_path(raw_path, session_key: str, label: str,
@@ -1280,14 +1277,13 @@ def _mask_media_scan_text(text: str) -> str:
     return masked
 
 
-def _deliverable_tag_spans(text: str) -> list:
-    """Spans to delete from ``text``: its deliverable MEDIA tags (located on the masked copy)
-    plus a terminal ``<|eos|>`` sentinel, which is a control token and never user content."""
-    spans = _real_media_tag_spans(_mask_media_scan_text(text))
+def remove_media_tags(text: str, spans: list[tuple[int, int]]) -> str:
+    """Delete the tags at ``spans`` (from ``media_tags``) and, with them, a terminal ``<|eos|>``
+    sentinel, which is a control token and never user content."""
     start = _terminal_sentinel_start(text)
     if spans and start >= 0:
-        spans.append((start, len(text.rstrip())))
-    return spans
+        spans = [*spans, (start, len(text.rstrip()))]
+    return _delete_spans(text, spans)
 
 
 _BACKUP_END = re.compile(r"\.(?:" + _MEDIA_EXT_ALTERNATION + r")_\S+(?=\s)", re.IGNORECASE)
@@ -1318,12 +1314,14 @@ def _extensionless_media_matches(masked: str):
                 yield match, resolved[0], resolved[1]
 
 
-def _real_media_tag_spans(masked: str) -> list:
-    """(start, end) spans of deliverable MEDIA tags on a masked copy: known-extension tags
-    unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
-    spans: list = [m.span() for m in _media_tag_matches(masked)]
-    spans.extend((match.start(), end) for match, _, end in _extensionless_media_matches(masked))
-    return spans
+def media_tags(text: str) -> list[tuple[tuple[int, int], str]]:
+    """``((start, end), path)`` of each deliverable MEDIA tag in ``text``, located on a masked copy: known-extension
+    tags unconditionally, extension-less / unknown ones only if validate_media_delivery_path accepts."""
+    masked = _mask_media_scan_text(text)
+    tags = [(m.span(), _normalize_media_tag_path(m.group("path"))) for m in _media_tag_matches(masked)]
+    # Never expanduser a NUL path: it raises, and the caller must still see it to drop its tag.
+    tags = [(span, path if "\x00" in path else os.path.expanduser(path)) for span, path in tags]
+    return tags + [((match.start(), end), path) for match, path, end in _extensionless_media_matches(masked)]
 
 
 _FENCED_CODE_RE = re.compile(r'```[^\n]*\n.*?```', re.DOTALL)
@@ -1371,7 +1369,7 @@ def _strip_media_tag_directives(text: str) -> str:
     if not text or not _has_media_directives(text):
         return text
     cleaned = text.replace("[[audio_as_voice]]", "").replace("[[as_document]]", "")
-    return _delete_spans(cleaned, _deliverable_tag_spans(cleaned))
+    return remove_media_tags(cleaned, [span for span, _ in media_tags(cleaned)])
 
 
 def cache_document_from_bytes(data: bytes, filename: str) -> str:
@@ -3066,7 +3064,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Scan a masked copy so example/stored MEDIA paths (code, quotes, JSON values) are never
         # delivered: code blocks / inline code / blockquotes hold prose examples (#35695), serialized
         # JSON string values hold stored tool-result text (#34375); both maskers preserve offsets.
-        scan_content = _mask_media_scan_text(content)
+        tags = media_tags(content)
         # Dedupe on the expanded path (first occurrence wins) so the same file referenced twice in one
         # response — e.g. a MEDIA tag inline AND in a summary footer — is uploaded once, not twice (#29131).
         seen_paths: set = set()
@@ -3081,18 +3079,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if path not in seen_paths:
                 seen_paths.add(path)
                 media.append((path, has_voice_tag and os.path.splitext(path)[1].lower() in _AUDIO_EXTS))
-        for match in _media_tag_matches(scan_content):
-            path = _normalize_media_tag_path(match.group("path"))
-            if path:  # never expanduser a NUL path: it raises, and _add must still see it to drop its tag
-                _add(path if "\x00" in path else os.path.expanduser(path))
-        for _, safe_path, _ in _extensionless_media_matches(scan_content):
-            _add(safe_path)
+        for _, path in tags:
+            if path:
+                _add(path)
         # Locate tag spans on a masked copy, delete them from the unmasked text (protected spans
         # survive).
         if media or dropped_nul:
-            spans = _deliverable_tag_spans(cleaned)
+            spans = [span for span, _ in media_tags(cleaned)]
             if spans:
-                cleaned = re.sub(r'\n{3,}', '\n\n', _delete_spans(cleaned, spans)).strip()
+                cleaned = re.sub(r'\n{3,}', '\n\n', remove_media_tags(cleaned, spans)).strip()
         return media, cleaned
 
     @staticmethod
@@ -3109,12 +3104,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Bare local file paths (absolute, ``~/`` or drive-letter) with deliverable extensions ->
         ``(expanded_paths, cleaned_text)``. Candidates must exist on disk (URLs / hallucinated paths
         ignored); paths inside fenced or inline code are skipped so code samples are never
-        mutilated. Dispatch by type lives in ``gateway/run.py``."""
+        mutilated. A credential-denylisted path is neither returned nor cut from the text, so the
+        reader keeps its name (#154893). Dispatch by type lives in ``gateway/run.py``."""
         ext_part = '|'.join(e.lstrip('.') for e in MEDIA_DELIVERY_EXTS)
-        # Lookbehind rejects URL/relative matches (https://…/img.png, ./foo.png).
-        # (?<![/:\w.]) prevents matching inside URLs (e.g. https://…/img.png) and relative paths (./foo.png)
-        # (?:~/|/)    anchors to absolute or home-relative Unix paths (?:[A-Za-z]:[/\\]) anchors to Windows
-        # drive-letter paths (#34632)
+        # (?<![/:\w.]) rejects URL/relative matches (https://…/img.png, ./foo.png); (?:~/|/) anchors
+        # absolute or home-relative Unix paths, (?:[A-Za-z]:[/\\]) Windows drive-letter paths (#34632).
         path_re = re.compile(
             r'(?<![/:\w.])(?:~/|/|[A-Za-z]:[/\\])(?:[\w.\-]+[/\\])*[\w.\-]+\.(?:' + ext_part + r')\b',
             re.IGNORECASE)
@@ -3125,11 +3119,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 continue
             raw = match.group(0)
             expanded = os.path.expanduser(raw)
-            if os.path.isfile(expanded):
-                unique.setdefault(expanded, raw)
-            else:
+            if not os.path.isfile(expanded):
                 # Most common reason a promised file never arrives — log the gap.
                 logger.info("Skipping bare file path in reply (no file on disk): %s", _log_safe_path(raw))
+            elif (resolved := _resolve_path(Path(expanded), strict=True)) and _delivery_verdict(resolved) is False:
+                logger.warning("Not attaching credential path named in reply: %s", _log_safe_path(raw))
+            else:
+                unique.setdefault(expanded, raw)
         if not unique:
             return [], content
         cleaned = content
@@ -4493,7 +4489,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         from gateway.bot_loop_guard import configured_bot_user
         def _opt(value) -> Optional[str]:
             return str(value) if value else None
-        fields = dict(
+        fields: dict[str, Any] = dict(
             platform=self.platform, chat_id=str(chat_id), chat_name=chat_name, chat_type=chat_type,
             user_id=None if user_id is None or user_id == "" else str(user_id),
             user_name=user_name, thread_id=_opt(thread_id),

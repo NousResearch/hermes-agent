@@ -60,6 +60,22 @@ describe('uploadComposerAttachment image cache contract', () => {
     vi.restoreAllMocks()
   })
 
+  it.each(['heic', 'heif', 'avif'])('lets legacy image.attach_bytes inspect %s without an unsupported suffix', async ext => {
+    const path = `/local/photo.${ext}`
+    const readFileDataUrl = vi.fn(async () => `data:image/${ext};base64,YWJj`)
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { readFileDataUrl } })
+    const requestGateway = vi.fn(async () => ({ attached: true, path: '/gw/images/photo.png' }) as never)
+    await uploadComposerAttachment(
+      { id: 'image:photo', kind: 'image', label: 'photo', path },
+      { remote: true, requestGateway, sessionId: RUNTIME_SESSION_ID }
+    )
+    expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', {
+      content_base64: 'YWJj',
+      filename: '',
+      session_id: RUNTIME_SESSION_ID
+    })
+  })
+
   it('always re-reads the image from disk, even when a stale previewUrl is cached', async () => {
     // attachImagePath drops `previewUrl` as soon as a thumbnail exists, so a
     // populated `previewUrl` here does not mean it holds full-resolution

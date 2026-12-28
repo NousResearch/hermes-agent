@@ -55,7 +55,7 @@ def _payload_too_large(attempts, *, new_turn_dominates=False, pass_outcome=None,
 
 def _ending_pass(agent, outcome):
     """A no-progress compaction pass that ends aborted (``_last_compress_aborted``) or timed out."""
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
 
     def _pass(msgs, system, **_kw):
         if outcome == "aborted":
@@ -233,7 +233,7 @@ def test_stop_wins_in_restart_after_compression_even_when_pause_is_zero(monkeypa
 
 
 def test_stop_during_mid_turn_pre_api_compaction_wins_over_timeout_exhaustion():
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
 
     agent = _agent()
     compressor = agent.context_compressor

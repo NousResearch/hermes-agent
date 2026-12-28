@@ -14,6 +14,7 @@ import {
   DATA_URL_READ_MAX_MAX_MB,
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
+import { withoutLineReference } from '../../shared/src/file-url'
 
 import { directoryExists, fileExists } from './fs-probes'
 import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
@@ -642,9 +643,27 @@ function hermesCredentialStoreReason(normalized: string): null | string {
     : null
 }
 
-function sensitiveFileBlockReason(filePath) {
+// Windows opens `name.`, `name ` and `name::$DATA` as `name`, in folder names too.
+// Elsewhere each is a file of its own, so the fold is for Windows only.
+function foldWindowsNameSpellings(normalized: string): string {
+  return normalized
+    .split('/')
+    .map(part =>
+      part === '.' || part === '..' || /^[a-z]:$/.test(part) ? part : part.replace(/:.*$/, '').replace(/[. ]+$/, '')
+    )
+    .join('/')
+}
+
+function sensitiveFileBlockReason(filePath, platform: NodeJS.Platform = process.platform) {
   const normalized = normalizeSensitivePath(filePath)
 
+  return (
+    sensitiveNameReason(normalized) ??
+    (platform === 'win32' ? sensitiveNameReason(foldWindowsNameSpellings(normalized)) : null)
+  )
+}
+
+function sensitiveNameReason(normalized: string): null | string {
   const basename = path.basename(normalized)
   const ext = path.extname(basename)
 
@@ -883,7 +902,7 @@ export function isNetworkShare(value: string): boolean {
   return /^[\\/]{2}(?!(?:wsl\$|wsl\.localhost)[\\/])/i.test(value)
 }
 
-export function resolvePreviewFilePath(
+function resolveLiteralPreviewPath(
   raw: string,
   target: string,
   base: string,
@@ -930,6 +949,28 @@ export function resolvePreviewFilePath(
   }
 
   return resolved
+}
+
+/** Agents point at code as `main.py:42`; when no file has that literal name, this is the file it names. */
+export function resolvePreviewFilePath(
+  raw: string,
+  target: string,
+  base: string,
+  home: string,
+  hermesHome: string,
+  automatic: boolean
+): string {
+  const literal = resolveLiteralPreviewPath(raw, target, base, home, hermesHome, automatic)
+  const bare = withoutLineReference(raw)
+
+  if (!bare || fileExists(literal) || directoryExists(literal)) {
+    return literal
+  }
+
+  const bareTarget = withoutLineReference(target) ?? target
+  const file = resolveLiteralPreviewPath(bare, bareTarget, base, home, hermesHome, automatic)
+
+  return fileExists(file) ? file : literal
 }
 
 async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } }, resolvedPath, purpose, typeLabel) {

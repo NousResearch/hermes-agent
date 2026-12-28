@@ -214,7 +214,7 @@ describe('extractDroppedFiles', () => {
     expect(droppedFileInlineRefs(result, '/w')).toEqual(['@url:https://example.com/wiki/agent?x=1'])
   })
 
-  it.each(['song.mid', 'track.caf', 'README', 'notes.txt'])('keeps %s ahead of its source URL and rejects an empty paste', name => {
+  it.each(['song.mid', 'track.caf', 'README', 'notes.txt', 'photo.heic', 'photo.avif'])('keeps %s ahead of its source URL and rejects an empty paste', name => {
     const transfer = stubTransfer([{ path: name, isDirectory: false }], '', 'https://example.com/' + name)
     stubBridge(transfer)
     const file = transfer.files.item(0)!

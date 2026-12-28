@@ -10,15 +10,39 @@
 import { bytesToBase64 } from './base64'
 
 const TARGET_RATE = 16_000
-const DEFAULT_FRAME = 1280 // 80 ms @ 16 kHz — matches tools/wake_word.py
+const DEFAULT_FRAME = 1280 // 80 ms @ 16 kHz — matches speech/wake_word/listener.py
 
 // Health-monitor tuning for the continuous capture chain. A platform capture
 // failure (macOS PLAS IPC delegate error → StopSourceOnError, #119089) leaves
-// getUserMedia resolved but the PCM dead: ended track or halted callbacks.
-// Without a watchdog the ear shows "listening" forever
-// and the gateway detector can never fire.
+// getUserMedia resolved but the track ended or audio callbacks stalled.
+// Noise gates can emit digital zeros indefinitely on a healthy live track.
 const DEFAULT_STALL_TIMEOUT_MS = 3000
 const DEFAULT_MAX_FEED_FAILURES = 5
+/** The backend's wake.feed body cap (speech/wake_word: 2 s of 16 kHz int16 mono). */
+const MAX_FEED_BYTES = 64_000
+/** Frames a feed waits to gather while another is in flight (an idle socket sends each frame at once). */
+const MIN_FRAMES_PER_FEED = 4
+const DEFAULT_MAX_IN_FLIGHT = 3
+/** Unsent audio kept while the backend lags; older audio is dropped past it. */
+const DEFAULT_MAX_BACKLOG_MS = 6000
+/** Under this peak a frame is quiet (a noise-suppressed room idles at ~4e-5). */
+const QUIET_PEAK = 0.001
+/** Quiet audio still sent after the last non-quiet frame: covers the detector's ~1.5 s window and
+ *  the pauses inside a phrase. Past it a quiet room sends nothing (it streamed ~43 KB/s forever). */
+const QUIET_TAIL_MS = 2000
+/** Quiet audio held back and sent just before the next non-quiet frame, as the phrase's lead-in. */
+const QUIET_PRE_ROLL_MS = 1000
+
+/** wake.feed was refused or failed: the link to the backend, not the microphone. `reason` is the
+ *  last refusal's (`not_owner`: another surface holds the listener), null when the calls threw. */
+export class WakeFeedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: null | string
+  ) {
+    super(message)
+  }
+}
 
 export type WakeFeedRequester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
@@ -27,8 +51,8 @@ export interface ClientWakeCaptureOptions {
   frameLength?: number
   request: WakeFeedRequester
   /**
-   * Fatal capture-chain failures only (dead track, stalled graph, refused feeds).
-   * Isolated feed RPC blips are retried silently —
+   * Fatal capture-chain failures only (dead track, stalled graph, refused
+   * feeds). Isolated feed RPC blips are retried silently —
    * reporting every one would flap the ear on ordinary network jitter.
    */
   onError?: (error: Error) => void
@@ -36,6 +60,10 @@ export interface ClientWakeCaptureOptions {
   stallTimeoutMs?: number
   /** Consecutive rejected/failed wake.feed calls before escalating. */
   maxConsecutiveFeedFailures?: number
+  /** wake.feed calls allowed on the socket at once. */
+  maxInFlight?: number
+  /** ms of unsent audio buffered while the backend lags before the oldest is dropped. */
+  maxBacklogMs?: number
 }
 
 export interface ClientWakeCaptureHandle {
@@ -125,6 +153,8 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
   const stallTimeoutMs = Math.max(250, options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS)
   const maxFeedFailures = Math.max(1, Math.trunc(options.maxConsecutiveFeedFailures ?? DEFAULT_MAX_FEED_FAILURES))
+  const maxInFlight = Math.max(1, Math.trunc(options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT))
+  const maxBacklogMs = Math.max(500, options.maxBacklogMs ?? DEFAULT_MAX_BACKLOG_MS)
 
   const context = new AudioContextCtor()
   const source = context.createMediaStreamSource(stream)
@@ -204,16 +234,17 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     }
   }
 
-  // Bounded ordered queue of 16 kHz frames. We never drop the frame that is
-  // currently being sent; under remote latency we drop the oldest queued
-  // frames so the detector still sees contiguous recent PCM rather than gaps
-  // from fire-and-forget discard-while-inflight.
-  const MAX_QUEUED_FRAMES = 24 // ~1.9s at 80 ms/frame
-  // Coalesce queued frames into one wake.feed call (backend splits them back
-  // into engine frames). 4 × 80 ms ≈ 3 RPCs/s steady-state instead of 12.5.
-  const MAX_FRAMES_PER_FEED = 4
+  const frameMs = (frameLength / TARGET_RATE) * 1000
+  // wake.feed refuses a body over 64 000 bytes (2 s of int16 16 kHz), so one batch stays under it.
+  const maxFramesPerFeed = Math.max(1, Math.floor(MAX_FEED_BYTES / (frameLength * 2)))
+  const maxBacklogFrames = Math.max(maxFramesPerFeed, Math.ceil(maxBacklogMs / frameMs))
+  // Audio not yet sent, oldest first. Feeds are pipelined: up to maxInFlight ride the socket at
+  // once (the backend serves one connection's requests in arrival order, so PCM stays in order),
+  // and a backlog rides out in bigger batches. Awaiting each round trip before the next capped
+  // throughput at one batch per RTT, so a backend slower than real time lost audio mid-word.
   const queue: Float32Array[] = []
-  let draining = false
+  let inFlight = 0
+  let droppedFrames = 0
 
   const noteFeedResult = (accepted: boolean, reason: string | null) => {
     if (stopped || failed) {
@@ -233,54 +264,51 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
     if (feedFailures >= maxFeedFailures) {
       fail(
-        new Error(
-          `client wake capture deaf: wake.feed refused ${feedFailures} consecutive frames` +
-            (reason ? ` (${reason})` : '') +
-            ' — re-toggle the ear to re-arm'
+        new WakeFeedError(
+          reason === 'not_owner'
+            ? 'another surface is using the wake word'
+            : `client wake capture deaf: wake.feed refused ${feedFailures} consecutive frames` +
+                (reason ? ` (${reason})` : '') +
+                ' — re-toggle the ear to re-arm',
+          reason
         )
       )
     }
   }
 
-  const drainQueue = async () => {
-    if (draining) {
-      return
-    }
-
-    draining = true
+  const sendBatch = async (batch: Float32Array[]) => {
+    inFlight += 1
 
     try {
-      while (!stopped && !failed && queue.length > 0) {
-        const batch = queue.splice(0, MAX_FRAMES_PER_FEED)
+      const merged = new Float32Array(batch.length * frameLength)
+      batch.forEach((frame, i) => merged.set(frame, i * frameLength))
 
-        if (batch.length === 0) {
-          break
-        }
+      const result = (await options.request('wake.feed', {
+        pcm: bytesToBase64(floatToInt16LE(merged)),
+        sample_rate: TARGET_RATE
+      })) as { fed?: boolean; reason?: string | null } | null | undefined
 
-        try {
-          const merged = new Float32Array(batch.length * frameLength)
-          batch.forEach((frame, i) => merged.set(frame, i * frameLength))
-          const pcm = floatToInt16LE(merged)
-
-          const result = (await options.request('wake.feed', {
-            pcm: bytesToBase64(pcm),
-            sample_rate: TARGET_RATE
-          })) as { fed?: boolean; reason?: string | null } | null | undefined
-
-          // Absent on older backends that predate the {fed} envelope — only an
-          // explicit fed:false counts as a refusal. Thrown RPC errors land below.
-          noteFeedResult(!result || result.fed !== false, result?.reason ?? null)
-        } catch {
-          // Keep draining later frames; one failed RPC should not freeze the ear.
-          noteFeedResult(false, null)
-        }
-      }
+      // Absent on older backends that predate the {fed} envelope — only an
+      // explicit fed:false counts as a refusal. Thrown RPC errors land below.
+      noteFeedResult(!result || result.fed !== false, result?.reason ?? null)
+    } catch {
+      // Keep feeding later frames; one failed RPC should not freeze the ear.
+      noteFeedResult(false, null)
     } finally {
-      draining = false
+      inFlight -= 1
+      pump()
+    }
+  }
 
-      if (!stopped && !failed && queue.length > 0) {
-        void drainQueue()
+  // Idle socket: send at once (a backend answering within a frame gets one RPC per 80 ms frame).
+  // Feeds already in flight: wait for 4 frames, so a slow round trip carries batches, not frames.
+  function pump() {
+    while (!stopped && !failed && inFlight < maxInFlight && queue.length > 0) {
+      if (inFlight > 0 && queue.length < MIN_FRAMES_PER_FEED) {
+        return
       }
+
+      void sendBatch(queue.splice(0, maxFramesPerFeed))
     }
   }
 
@@ -291,11 +319,53 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
     queue.push(frame)
 
-    while (queue.length > MAX_QUEUED_FRAMES) {
-      queue.shift()
+    // Bounded by audio time, not frame count: past maxBacklogMs of unsent audio the backend
+    // cannot catch up, so the oldest unsent audio goes and what remains stays one contiguous run.
+    if (queue.length > maxBacklogFrames) {
+      const drop = queue.length - maxBacklogFrames
+      queue.splice(0, drop)
+
+      if (droppedFrames === 0) {
+        console.warn(`[wake] backend is slower than real time: dropping unsent audio older than ${maxBacklogMs} ms`)
+      }
+
+      droppedFrames += drop
     }
 
-    void drainQueue()
+    pump()
+  }
+
+  // Quiet frames around and inside a phrase are sent: the detector scores a continuous ~1.5 s
+  // window, and dropping every quiet frame spliced the loud fragments together so the phrase never
+  // scored (#148101). A quiet room past the tail sends nothing; the last second of it is held and
+  // sent ahead of the next sound, so a phrase always arrives with its lead-in.
+  const tailFrames = Math.ceil(QUIET_TAIL_MS / frameMs)
+  const preRollFrames = Math.ceil(QUIET_PRE_ROLL_MS / frameMs)
+  const preRoll: Float32Array[] = []
+  let framesSinceSound = Infinity
+
+  const sendOrHold = (frame: Float32Array, sound: boolean) => {
+    if (sound) {
+      preRoll.splice(0).forEach(enqueueFrame)
+      framesSinceSound = 0
+      enqueueFrame(frame)
+
+      return
+    }
+
+    framesSinceSound += 1
+
+    if (framesSinceSound <= tailFrames) {
+      enqueueFrame(frame)
+
+      return
+    }
+
+    preRoll.push(frame)
+
+    if (preRoll.length > preRollFrames) {
+      preRoll.shift()
+    }
   }
 
   processor.onaudioprocess = event => {
@@ -317,10 +387,18 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
       const frame = merged.subarray(offset, offset + frameLength)
       offset += frameLength
 
-      // Silence is valid PCM, including exact zeros from noise suppression.
-      // Track-ended and stalled-callback guards detect actual capture failures;
-      // audio level alone cannot distinguish a quiet room from a dead device.
-      enqueueFrame(new Float32Array(frame))
+      // Level controls buffering only. The track and callback watchdogs detect capture failure.
+      let peak = 0
+
+      for (let i = 0; i < frame.length; i++) {
+        const abs = Math.abs(frame[i] ?? 0)
+
+        if (abs > peak) {
+          peak = abs
+        }
+      }
+
+      sendOrHold(new Float32Array(frame), peak >= QUIET_PEAK)
     }
 
     pending = merged.subarray(offset)

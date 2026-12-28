@@ -1,0 +1,31 @@
+# Catalog entry for the Renderspace plugin.
+#
+# The catalog PR to NousResearch/hermes-agent adds THIS file as
+# `plugin-catalog/renderspace.yaml` — the only file the PR changes.
+#
+# BEFORE OPENING THE PR: replace the sha value below with the full
+# 40-character commit SHA of the first commit of
+# https://github.com/guju9898/hermes-renderspace (the commit that contains
+# plugin.yaml at the version below). Branches, tags, and short SHAs are
+# rejected by the catalog loader.
+
+name: renderspace
+repo: https://github.com/guju9898/hermes-renderspace
+sha: 5f2a49bc2ec2cb711a6dc59ce508afad57b03f89
+description: "Turn a job-site photo into a photorealistic design concept render in about 30 seconds via the Renderspace API. Disclosure — every tool call goes to www.renderspace.ai with the user's own Renderspace API key; the photo URL, instructions and prompts are sent to Renderspace, and each successful render charges 2 credits to the user's Renderspace account."
+maintainer: guju9898
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://www.renderspace.ai/developers
+version: "1.0.0"
+capabilities:
+  provides_tools:
+    - renderspace_create_render
+    - renderspace_get_render
+    - renderspace_list_renders
+    - renderspace_get_credits
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - RENDERSPACE_API_KEY

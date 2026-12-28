@@ -1,3 +1,5 @@
+import type { ModelOptionsResult } from '@hermes/shared'
+
 /** Which model/provider pair a picker should mark "current". SessionView state
  *  also drives the composer label, so a complete pair there wins over an older
  *  `model.options` response. During initial hydration (or pre-session startup),
@@ -5,7 +7,7 @@
  *  a model is never shown under a different provider. */
 export function currentPickerSelection(
   store: { model: string; provider: string },
-  options?: { model?: string; provider?: string }
+  options?: Pick<ModelOptionsResult, 'model' | 'provider' | 'serving_fallback'>
 ): { model: string; provider: string } {
   const storeSelection = {
     model: String(store.model || ''),
@@ -15,6 +17,19 @@ export function currentPickerSelection(
   const optionsSelection = {
     model: String(options?.model || ''),
     provider: String(options?.provider || '')
+  }
+
+  // The composer can show the model that answered. Only override that exact
+  // pair so a late catalog cannot undo a newer pick on either provider.
+  const served = options?.serving_fallback
+  if (
+    served &&
+    served.model === storeSelection.model &&
+    served.provider === storeSelection.provider &&
+    optionsSelection.model &&
+    optionsSelection.provider
+  ) {
+    return optionsSelection
   }
 
   if (storeSelection.model && storeSelection.provider) {
@@ -38,6 +53,7 @@ export function currentPickerSelection(
 export const PROVIDER_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   anthropic: 'Anthropic Account',
   'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',
+  'google-ai-ultra': 'Google AI Ultra plan',
   'minimax-oauth': 'MiniMax',
   nous: 'Nous Portal',
   'openai-codex': 'ChatGPT or Codex Subscription',
@@ -219,22 +235,44 @@ export function modelVariantTag(model: string): string {
   return splitTrailingTags(modelBaseId(model)).variant
 }
 
+function pillSpeedTag(options?: {
+  fastMode?: boolean
+  requireCapabilities?: boolean
+  serviceTier?: string
+  supportsFast?: boolean
+  supportsUltrafast?: boolean
+}): string {
+  if (!options?.fastMode) {
+    return ''
+  }
+
+  const requireCaps = options.requireCapabilities === true
+
+  if (options.serviceTier === 'ultrafast') {
+    return (requireCaps ? options.supportsUltrafast === true : options.supportsUltrafast !== false) ? 'Ultrafast' : ''
+  }
+
+  return (requireCaps ? options.supportsFast === true : options.supportsFast !== false) ? 'Fast' : ''
+}
+
 /** Composer model-pill label — model name plus its variant tag (Fast, Flash,
  *  …) when one applies, separated by a `·` so the pill reads as
  *  "name · variant" at a glance. The reasoning level is NOT here: it has its
  *  own pill (`ReasoningPill`), so a long model name can no longer push the
  *  effort out of the truncating span. Fast shows when the speed=fast param is
  *  on OR the active model is a `…-fast` variant — never both. */
-export function formatModelPillLabel(model: string, options?: { fastMode?: boolean; serviceTier?: string }): string {
+export function formatModelPillLabel(
+  model: string,
+  options?: {
+    fastMode?: boolean
+    requireCapabilities?: boolean
+    serviceTier?: string
+    supportsFast?: boolean
+    supportsUltrafast?: boolean
+  }
+): string {
   const name = modelDisplayParts(model).name
-
-  const tag = model.trim()
-    ? options?.serviceTier === 'ultrafast'
-      ? 'Ultrafast'
-      : options?.fastMode
-        ? 'Fast'
-        : modelVariantTag(model)
-    : ''
+  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(model) : ''
 
   return tag ? `${name} · ${tag}` : name
 }

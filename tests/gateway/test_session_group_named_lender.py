@@ -18,7 +18,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter
 from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
 from gateway.session_group_peers import dispatch_target, room_link
-from hermes_state import SessionDB
+from persistence_assembly import open_persistence, profile_scope
 from tests.waiting import async_wait_until
 
 ROOM = dict(room_id='lent', home_install_id='install:home', authority_gateway_id='install:home',
@@ -29,11 +29,11 @@ class _Authorities:
     """The served-profile registry the shared listener reads: one store per served home."""
 
     def __init__(self, homes):
-        self.dbs = {str(home.resolve()): SessionDB(home / 'state.db') for home in homes}
+        self.dbs = {str(home.resolve()): open_persistence(profile_scope(home=home), eager=True) for home in homes}
 
     def for_home(self, home):
         db = self.dbs.get(str(home.resolve()))
-        return None if db is None else SimpleNamespace(db=db)
+        return None if db is None else SimpleNamespace(persistence=db)
 
     def active(self):
         return None
@@ -125,7 +125,21 @@ def test_a_single_profile_gateway_never_advertises_the_root_gateways_listener(le
     monkeypatch.setenv('HERMES_HOME', str(lender.helper))
     (lender.root / 'config.yaml').write_text(
         'approvals:\n  mode: manual\ngateway:\n  room_link_url: https://root.example.test/link\n')
-    assert lender.link(lender.helper) == {'enabled': False, 'reason': 'endpoint_required'}
+    link = lender.link(lender.helper)
+    assert link['enabled'] and link['catalog']['link_modes'] == ['relay'], link
+    assert link['endpoint'] == {'available': False, 'reason': 'not_configured'}
+
+
+def test_a_profile_that_copied_the_shared_listeners_address_advertises_its_own_mirror(lender):
+    # #168557: the bare address answers for ``default`` only, so every join with it failed 401.
+    for home, slash in ((lender.root, ''), (lender.helper, '/')):
+        (home / 'config.yaml').write_text(
+            f'gateway:\n  room_link_url: https://root.example.test/link{slash}\n')
+    link = lender.link(lender.helper)
+    assert link['endpoint']['url'] == 'https://root.example.test/link/p/helper'
+    # The digest rooms pinned before saved-machine links existed covers this: it must not change.
+    assert link['catalog']['link_modes'] == ['direct']
+    assert lender.link(lender.root)['endpoint']['url'] == 'https://root.example.test/link'
 
 
 @pytest.mark.asyncio

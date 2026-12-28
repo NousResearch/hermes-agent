@@ -96,8 +96,8 @@ def _pressured_compressor() -> MagicMock:
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -137,7 +137,7 @@ def _run_tool_loop(agent, n_tool_iterations: int):
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
         patch(
-            "model_tools.handle_function_call",
+            "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps({"ok": True}),
         ),
     ):
@@ -153,9 +153,19 @@ def _run_tool_loop(agent, n_tool_iterations: int):
 
 class TestPostToolCompressionAttemptCap:
     def test_post_tool_gate_waits_for_usage_after_native_checkpoint(self, agent):
-        agent.context_compressor.awaiting_real_usage_after_compression = True
+        """A native checkpoint is captured while its response is built (``build_assistant_message`` arms the
+        latch AFTER that response's usage was recorded), so the post-tool gate must wait for the next response.
+        Arming it before the response instead would be consumed by that response, as a real engine does."""
+        compressor = agent.context_compressor
+        build = agent._build_assistant_message
 
-        result, compress_calls = _run_tool_loop(agent, n_tool_iterations=1)
+        def build_capturing_checkpoint(assistant_message, finish_reason):
+            if finish_reason == "tool_calls":
+                compressor.awaiting_real_usage_after_compression = True  # note_native_compaction_checkpoint
+            return build(assistant_message, finish_reason)
+
+        with patch.object(agent, "_build_assistant_message", side_effect=build_capturing_checkpoint):
+            result, compress_calls = _run_tool_loop(agent, n_tool_iterations=1)
 
         assert result["completed"] is True
         assert compress_calls == []

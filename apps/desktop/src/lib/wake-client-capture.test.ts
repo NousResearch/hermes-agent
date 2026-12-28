@@ -1,9 +1,10 @@
+// @vitest-environment jsdom
 // Regression test for #119089: macOS Desktop remote-gateway client capture
 // went permanently deaf (platform capture error kills the continuous PCM
 // chain) while the ear still showed "listening" and no error ever surfaced.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type ClientWakeCaptureHandle, startClientWakeCapture } from './wake-client-capture'
+import { type ClientWakeCaptureHandle, startClientWakeCapture, WakeFeedError } from './wake-client-capture'
 
 class FakeTrack {
   readyState = 'live'
@@ -78,7 +79,6 @@ class FakeAudioContext {
 
 const TONE = 0.2 // comfortably above any silence floor
 const toneFrame = () => new Float32Array(4096).fill(TONE)
-const silentFrame = () => new Float32Array(4096) // digital zeros, like a dead capture chain
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -134,42 +134,27 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(handle.active).toBe(true)
   })
 
-  it.each([0, 0.0005])('keeps a live microphone armed through a quiet period at peak %s and resumes speech', async peak => {
+  it.each([0, 0.00003, 0.0005])('stays armed through gated audio at peak %s and delivers the next sound', async peak => {
     const onError = vi.fn()
     const request = vi.fn(async () => ({ fed: true }))
     const handle = await start({ onError, request })
     handles.push(handle)
+    instances[0].sampleRate = 16_000
 
-    // Noise suppression may emit exact zeros while the physical mic is live.
-    for (let i = 0; i < 150; i++) {
-      processor().emit(silentFrame().fill(peak))
-    }
-
-    await flush()
-    expect(handle.active).toBe(true)
-    expect(onError).not.toHaveBeenCalled()
-
-    const beforeSpeech = request.mock.calls.length
-    processor().emit(toneFrame())
-    await flush()
-    expect(request.mock.calls.length).toBeGreaterThan(beforeSpeech)
-    expect(handle.active).toBe(true)
-  })
-
-  it('keeps listening through real audio with a quiet floor', async () => {
-    const onError = vi.fn()
-    const request = vi.fn(async () => ({ fed: true }))
-    const handle = await start({ onError, request })
-    handles.push(handle)
-
-    for (let i = 0; i < 30; i++) {
-      processor().emit(toneFrame())
+    // A noise gate can emit exact zeros for longer than the old eight-second cutoff.
+    for (let i = 0; i < 125; i++) {
+      processor().emit(frameAt16k(peak))
     }
 
     await flush()
     expect(onError).not.toHaveBeenCalled()
     expect(handle.active).toBe(true)
-    expect(request).toHaveBeenCalled()
+    // Armed, and a room that was quiet from the start sends nothing (no sound to lead in or trail).
+    expect(request).not.toHaveBeenCalled()
+
+    processor().emit(frameAt16k(markerOf(200)))
+    await flush()
+    expect(fedFrames(request.mock.calls).at(-1)).toBe(200)
   })
 
   it('reports a dead microphone track instead of feeding zeros', async () => {
@@ -205,7 +190,7 @@ describe('startClientWakeCapture (issue #119089)', () => {
 
   it('escalates consecutive refused wake.feed frames', async () => {
     const onError = vi.fn()
-    const request = vi.fn(async () => ({ fed: false, reason: 'not_owner' }))
+    const request = vi.fn(async () => ({ fed: false, reason: 'detector_gone' }))
     const handle = await start({ onError, request, maxConsecutiveFeedFailures: 3 })
     handles.push(handle)
 
@@ -243,5 +228,138 @@ describe('startClientWakeCapture (issue #119089)', () => {
     await flush()
     expect(onError).not.toHaveBeenCalled()
     expect(handle.active).toBe(true)
+  })
+
+  // One 80 ms 16 kHz frame per callback, its level naming its index: the backend's PCM says which
+  // frames arrived and in what order.
+  const frameAt16k = (value: number) => new Float32Array(1280).fill(value)
+  const markerOf = (i: number) => (i + 1) / 2000
+
+  const fedFrames = (calls: unknown[][]): number[] =>
+    calls.flatMap(call => {
+      const pcm = Buffer.from((call[1] as { pcm: string }).pcm, 'base64')
+      const frames: number[] = []
+
+      for (let off = 0; off < pcm.length; off += 1280 * 2) {
+        frames.push(Math.round((pcm.readInt16LE(off) / 0x7fff) * 2000) - 1)
+      }
+
+      return frames
+    })
+
+  it('sends the quiet frames around and inside a phrase so the detector sees one continuous timeline (#148101)', async () => {
+    const request = vi.fn(async () => ({ fed: true }))
+    const handle = await start({ request })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    // "hey" · a 400 ms pause on a noise-suppressed floor (~-90 dBFS, plus exact zeros) · "hermes".
+    const timeline = [TONE, TONE, 0.00003, 0, 0.00003, 0, 0.00003, TONE, TONE, TONE]
+
+    for (const level of timeline) {
+      processor().emit(frameAt16k(level))
+      await flush()
+    }
+
+    await flush()
+    const fedSamples = request.mock.calls.reduce(
+      (n, call) => n + Buffer.from((call as unknown as [string, { pcm: string }])[1].pcm, 'base64').length / 2,
+      0
+    )
+
+    expect(fedSamples).toBe(timeline.length * 1280)
+    expect(handle.active).toBe(true)
+  })
+
+  it('keeps every frame, in order, when each wake.feed round trip is slower than real time (#147250)', async () => {
+    vi.useFakeTimers()
+    const request = vi.fn(
+      () => new Promise<{ fed: boolean }>(resolve => setTimeout(() => resolve({ fed: true }), 1000))
+    )
+
+    // The stall watchdog is not under test: the audio graph goes quiet once the phrase is over.
+    const handle = await start({ request, stallTimeoutMs: 60_000 })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    // 4 s of speech at 80 ms/frame against a 1 s round trip.
+    const frames = 50
+
+    for (let i = 0; i < frames; i++) {
+      processor().emit(frameAt16k(markerOf(i)))
+      await vi.advanceTimersByTimeAsync(80)
+    }
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(fedFrames(request.mock.calls)).toEqual(Array.from({ length: frames }, (_, i) => i))
+    expect(handle.active).toBe(true)
+  })
+
+  it('bounds unsent audio by time and drops the oldest, keeping the newest contiguous', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    // A stuck backend: everything past the one in-flight feed waits in the backlog.
+    const answers: (() => void)[] = []
+    const request = vi.fn(() => new Promise<{ fed: boolean }>(resolve => answers.push(() => resolve({ fed: true }))))
+    const handle = await start({ request, maxInFlight: 1, maxBacklogMs: 2000 })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    for (let i = 0; i < 60; i++) {
+      processor().emit(frameAt16k(markerOf(i)))
+      await vi.advanceTimersByTimeAsync(80)
+    }
+
+    // Frame 0 went out on the idle socket. Once it answers, the 2 s (25 frames) of newest audio
+    // goes out as one run; frames 1–34 were dropped while the backend was stuck.
+    answers[0]?.()
+    await vi.advanceTimersByTimeAsync(10)
+
+    expect(fedFrames(request.mock.calls)).toEqual([0, ...Array.from({ length: 25 }, (_, i) => 35 + i)])
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('a quiet room past the 2 s tail sends nothing, and the next sound brings 1 s of lead-in', async () => {
+    const request = vi.fn(async () => ({ fed: true }))
+    const handle = await start({ request })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    // A sound, then 20 s of a noise-suppressed room (peak 3e-5), then the next sound.
+    const levels = [TONE, ...Array<number>(250).fill(0.00003), TONE]
+
+    for (const [i, level] of levels.entries()) {
+      processor().emit(frameAt16k(level === TONE ? 0.2 + i / 1e6 : level))
+      await flush()
+    }
+
+    const fed = request.mock.calls.reduce(
+      (n, call) => n + Buffer.from((call as unknown as [string, { pcm: string }])[1].pcm, 'base64').length / 2 / 1280,
+      0
+    )
+
+    // 1 sound + 25 tail frames (2 s) + 13 lead-in frames (1 s) + 1 sound: not the 252 captured.
+    expect(fed).toBe(1 + 25 + 13 + 1)
+    expect(handle.active).toBe(true)
+  })
+
+  it('refused feeds fail as the link (WakeFeedError), not the microphone', async () => {
+    const onError = vi.fn()
+    const request = vi.fn(async () => ({ fed: false, reason: 'not_owner' }))
+    const handle = await start({ onError, request, maxConsecutiveFeedFailures: 3 })
+    handles.push(handle)
+
+    for (let i = 0; i < 6; i++) {
+      processor().emit(toneFrame())
+    }
+
+    await flush()
+    const error = onError.mock.calls[0]?.[0] as WakeFeedError
+    expect(error).toBeInstanceOf(WakeFeedError)
+    // Another surface rightly owns the mic: say so, not "re-toggle the ear".
+    expect(error.reason).toBe('not_owner')
+    expect(error.message).toBe('another surface is using the wake word')
   })
 })

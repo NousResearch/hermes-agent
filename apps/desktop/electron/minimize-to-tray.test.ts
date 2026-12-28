@@ -54,7 +54,7 @@ class Window extends EventEmitter {
   destroyed = false
   skipped = false
   focused = false
-  webContents = { send: vi.fn() }
+  webContents = { isDestroyed: () => false, send: vi.fn() }
   isDestroyed() {
     return this.destroyed
   }

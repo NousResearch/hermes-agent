@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from typing import Any, Callable, Dict, List, Optional
 
 import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
 from agent.display import build_tool_preview
+from tools.builtin.files.v4a import PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
 
@@ -45,8 +45,6 @@ _POLISHED_TOOLS = {
     "vision_analyze", "image_generate", "text_to_speech",
     # Schedulers / platform integrations
     "cronjob", "send_message", "clarify", "discord", "discord_admin",
-    "feishu_doc_read", "feishu_drive_list_comments", "feishu_drive_list_comment_replies",
-    "feishu_drive_reply_comment", "feishu_drive_add_comment",
     "kanban_create", "kanban_show", "kanban_comment", "kanban_complete",
     "kanban_block", "kanban_request_review", "kanban_request_changes",
     "kanban_link", "kanban_heartbeat",
@@ -60,10 +58,6 @@ _Formatter = Callable[[str, Optional[str], Optional[Args]], Optional[str]]
 def get_tool_kind(tool_name: str) -> ToolKind:
     """Return the ACP ToolKind for a hermes tool, defaulting to 'other'."""
     return TOOL_KIND_MAP.get(tool_name, "other")
-
-
-def make_tool_call_id() -> str:
-    return f"tc-{uuid.uuid4().hex[:12]}"
 
 
 # --- small shared helpers ---------------------------------------------------
@@ -671,14 +665,14 @@ def _parse_unified_diff_content(diff_text: str) -> list[Any]:
 
 
 def _build_tool_complete_content(
-    tool_name: str, result: Optional[str], *, function_args: Optional[Args] = None, snapshot: Any = None
+    tool_name: str, result: Optional[str], *, function_args: Optional[Args] = None
 ) -> list[Any]:
     """Build structured ACP completion content, falling back to plain text."""
     if tool_name == "skill_manage":
         try:
             from agent.display import extract_edit_diff
 
-            diff_text = extract_edit_diff(tool_name, result, function_args=function_args, snapshot=snapshot)
+            diff_text = extract_edit_diff(tool_name, result, function_args=function_args)
             if isinstance(diff_text, str) and diff_text.strip():
                 diff_content = _parse_unified_diff_content(diff_text)
                 if diff_content:
@@ -751,7 +745,8 @@ def _preview(label: str, value: str, limit: int) -> str:
 # would make Zed render an unhelpful Output section before completion.
 _START_CONTENT_BUILDERS: dict[str, Optional[Callable[[Args], Any]]] = {
     "patch": lambda a: (
-        f"Preparing {a.get('mode', 'replace')} edit for {a.get('path') or 'patch input'}. Approval prompt shows the diff."
+        f"Preparing {'V4A' if patch_shape(a) is PatchShape.V4A else 'replace'} edit for "
+        f"{a.get('path') or 'patch input'}. Approval prompt shows the diff."
     ),
     "write_file": lambda a: _fmt(a.get("path", ""), "Preparing write to {}. Approval prompt shows the diff.",
                                  "Preparing file write. Approval prompt shows the diff."),
@@ -775,7 +770,7 @@ _START_CONTENT_BUILDERS: dict[str, Optional[Callable[[Args], Any]]] = {
 }
 
 
-def build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edit_diff: Any = None) -> ToolCallStart:
+def build_tool_start(tool_call_id: str, tool_name: str, arguments: Args) -> ToolCallStart:
     """Create a ToolCallStart event for the given hermes tool invocation.
 
     A malformed argument (e.g. a non-string ``command``/``path`` from a model
@@ -784,19 +779,17 @@ def build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edit
     title/content/location builders falls back to a minimal valid start event
     (mirrors ``get_cute_tool_message`` in ``agent/display.py``)."""
     try:
-        return _build_tool_start(tool_call_id, tool_name, arguments, edit_diff=edit_diff)
+        return _build_tool_start(tool_call_id, tool_name, arguments)
     except Exception as exc:
         logger.debug("ACP tool-start render failed for %r: %s", tool_name, exc)
         safe_name = tool_name if isinstance(tool_name, str) and tool_name else "tool"
         return acp.start_tool_call(tool_call_id, safe_name, kind=get_tool_kind(safe_name), content=None, locations=[])
 
 
-def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edit_diff: Any = None) -> ToolCallStart:
+def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args) -> ToolCallStart:
     """Build the ToolCallStart event (unguarded; see ``build_tool_start``)."""
     raw_input = None
-    if tool_name in ("patch", "write_file") and edit_diff is not None:
-        content = [acp.tool_diff_content(path=edit_diff.path, old_text=edit_diff.old_text, new_text=edit_diff.new_text)]
-    elif tool_name in _START_CONTENT_BUILDERS:
+    if tool_name in _START_CONTENT_BUILDERS:
         built = builder(arguments) if (builder := _START_CONTENT_BUILDERS[tool_name]) is not None else None
         content = None if built is None else [_text(built) if isinstance(built, str) else built]
     elif tool_name in _POLISHED_TOOLS:
@@ -814,7 +807,7 @@ def _build_tool_start(tool_call_id: str, tool_name: str, arguments: Args, *, edi
 
 def build_tool_complete(
     tool_call_id: str, tool_name: str, result: Optional[str] = None, function_args: Optional[Args] = None,
-    snapshot: Any = None, is_error: bool = False,
+    is_error: bool = False,
 ) -> ToolCallProgress:
     """Create a ToolCallUpdate (progress) event for a completed tool call.
 
@@ -823,7 +816,7 @@ def build_tool_complete(
         error_text = _format_web_extract_result(tool_name, result, function_args)
         content = [_text(error_text)] if error_text else None
     else:
-        content = _build_tool_complete_content(tool_name, result, function_args=function_args, snapshot=snapshot)
+        content = _build_tool_complete_content(tool_name, result, function_args=function_args)
     structured = isinstance(_json_loads_maybe(result), (dict, list))
     return acp.update_tool_call(
         tool_call_id, kind=get_tool_kind(tool_name),

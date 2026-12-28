@@ -37,7 +37,7 @@ from gateway.platforms.base import (
     SendResult,
 )
 from gateway.platforms.event import MessageEvent, MessageType
-from gateway.run import GatewayRunner, _collect_auto_append_media_tags, _collect_history_media_paths
+from gateway.run import GatewayRunner
 from gateway.session import SessionSource, build_session_key
 
 
@@ -501,26 +501,3 @@ async def test_streamed_explicit_media_resend_is_delivered(tmp_path, monkeypatch
 
 
 
-# ---------------------------------------------------------------------------
-# Invariant: the stale-echo protection that REMAINS
-# ---------------------------------------------------------------------------
-
-
-def test_auto_append_lane_still_dedups_stale_media():
-    """Removing the delivery-side tag filter must not regress the upstream
-    protection: auto-appended tags from history are still deduped via
-    _collect_auto_append_media_tags + _collect_history_media_paths."""
-    history = [
-        {"role": "assistant",
-         "tool_calls": [{"id": "c", "function": {"name": "image_generate"}}]},
-        {"role": "tool", "tool_call_id": "c",
-         "content": '{"success": true, "image": "/tmp/gen/dog.png"}'},
-        {"role": "assistant", "content": "made it! MEDIA:/tmp/gen/dog.png"},
-    ]
-    paths = _collect_history_media_paths(history)
-    assert "/tmp/gen/dog.png" in paths
-
-    tags, _voice = _collect_auto_append_media_tags(
-        history, history_offset=0, history_media_paths=paths
-    )
-    assert tags == [], f"stale auto-append tags re-emitted: {tags}"

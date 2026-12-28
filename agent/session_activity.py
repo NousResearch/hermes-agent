@@ -57,6 +57,21 @@ def is_terminal_compression_provenance(provenance: Optional[ActivityProvenance |
     return normalize_activity_provenance(provenance) in TERMINAL_COMPRESSION_PROVENANCES
 
 
+def compaction_persists_session_activity(agent: Any, trigger: Optional[str]) -> bool:
+    """Whether a compaction attempt may advance durable ``sessions.last_activity_at``.
+
+    Background maintenance compactions (``cache_expiry``, or ``idle`` outside a live turn) keep the
+    in-memory liveness heartbeat alive for watchdogs/reapers, without stamping durable recency or
+    bumping idle conversations unread ahead of active threads.
+    """
+    if trigger == "cache_expiry":
+        return False
+    if trigger == "idle":
+        holder = getattr(agent, "_active_session_turn_lease_holder", None)
+        return isinstance(holder, str) and bool(holder)
+    return True
+
+
 def bound_activity_description(description: Optional[str]) -> str:
     """Clamp free-form activity text to the shared description budget."""
     text = (description or "").strip()
@@ -92,6 +107,13 @@ def reset_session_activity_persist_window(agent: Any) -> None:
     """Clear the persist rate-limit so the next stamp writes through (terminal compression labels must not stick on mid-compress text)."""
     with suppress(Exception):
         agent._session_activity_last_persist_mono = 0.0
+
+
+def start_turn_clock(agent: Any) -> None:
+    """The admitted turn starts now. Every heartbeat until ``_reset_activity_labels_after_turn`` sends this one start,
+    and the next is written through at once: the 60s window may still be the previous turn's."""
+    agent._turn_started_at = time.time()
+    reset_session_activity_persist_window(agent)
 
 
 def build_activity_snapshot(

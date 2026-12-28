@@ -1,0 +1,21 @@
+name: hermes-telegram-talk
+title: "Telegram Talk"
+repo: https://github.com/futuredescriber/hermes-telegram-talk
+sha: "af652e5d5bb5c8005120dcac3a56a5152c9aa171"
+description: "Owner-only Telegram Mini App voice surface and cryptographic initData launch-gate library for Hermes Agent: two-stage HMAC initData verification, fail-closed replay guard (fails closed on both read/parse and write errors; only ENOENT starts empty), single-active launch token, origin-locked HTTP with strict CSP, exact-owner menu-button installer, and WebRTC voice delegation to Hermes api_server with curated waveform/orb accent themes. Disclosure — runs a local Node 24+ loopback HTTP service (default 127.0.0.1:18790, behind the operator's own HTTPS reverse proxy) spawned by the `hermes telegram-talk` CLI command with a minimal child environment; credential-bearing outbound requests go only to https://api.openai.com (paid OpenAI Realtime voice API using VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY kept server-side; call audio and recent call messages sent to OpenAI), https://api.telegram.org (Bot API owner-scoped menu installer and owner-chat replies using TELEGRAM_BOT_TOKEN), and the operator-configured hermes.base_url (default http://127.0.0.1:8642 using API_SERVER_KEY; plain http: rejected unless host is loopback), with non-official hosts/ports for live.base_url and telegram.api_root rejected at config load; `hermes telegram-talk menu --apply` also sends unauthenticated GET health-check requests (redirect: manual) to the configured mini_app_url (<mini_app_url> and <mini_app_origin>/plugins/telegram-talk/health, or loopback with --via-loopback); reads declared secrets via agent.secret_scope.get_secret; optionally reads one operator-configured plain-text brief file ([brief] enabled, off by default) and writes 0600 replay state and append-only call transcripts under the active profile's <HERMES_HOME>/plugin-data/hermes-telegram-talk; spoken requests delegate to Hermes api_server under Hermes's normal approvals (mid-call approvals notify by speech and stay in Hermes chat); no telemetry, no self-update, no core overrides."
+maintainer: futuredescriber
+tier: community
+category: voice
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/futuredescriber/hermes-telegram-talk#readme
+version: "0.1.2"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TALK_OWNER_ID
+    - TELEGRAM_BOT_TOKEN
+    - API_SERVER_KEY
+    - VOICE_TOOLS_OPENAI_KEY

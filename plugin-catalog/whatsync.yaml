@@ -1,0 +1,20 @@
+name: whatsync
+title: WhatSync for WhatsApp
+repo: https://github.com/whatsync/whatsync
+sha: 6884e67961554273a353f602a131abe650494987
+subdir: hermes
+version: "1.0.0"
+description: "Search WhatsApp chats and files, catch up on groups and reply from Hermes. Works with personal WhatsApp and the WhatsApp Business API. Requires a WhatSync account. Disclosure — Tool arguments go to whatsync.app, which stores the chats and files you select. Depending on permissions, tools can send, edit or delete messages, manage groups, settings and webhooks, and run Business campaigns that may incur charges. Hermes stores the OAuth tokens. The package marks the server untrusted, so Hermes asks before its tool calls unless you have turned approvals off. Remote tools can change independently of the pinned package."
+maintainer: WhatSync
+tier: community
+category: tools
+docs_url: https://github.com/whatsync/whatsync/tree/6884e67961554273a353f602a131abe650494987/hermes
+image: https://raw.githubusercontent.com/whatsync/whatsync/6884e67961554273a353f602a131abe650494987/hermes/assets/banner.png
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

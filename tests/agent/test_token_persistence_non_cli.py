@@ -16,8 +16,8 @@ def _mock_response(*, usage: dict, content: str = "done"):
 
 def _make_agent(session_db, *, platform: str):
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -40,32 +40,13 @@ def _make_agent(session_db, *, platform: str):
     )
     return agent
 
-def test_run_conversation_persists_tokens_for_telegram_sessions():
-    session_db = MagicMock()
-    agent = _make_agent(session_db, platform="telegram")
-
-    result = agent.run_conversation("hello")
-
-    assert result["final_response"] == "done"
-    # Per-call deltas are enqueued for the SessionDB background writer
-    # (queue_token_counts) rather than written inline on the turn thread.
-    session_db.queue_token_counts.assert_called_once()
-    assert session_db.queue_token_counts.call_args.args[0] == "telegram-session"
 
 def test_session_search_lazily_opens_db_when_entrypoint_did_not_pass_one(monkeypatch):
-    sentinel_db = object()
+    import persistence_assembly
+
+    sentinel_db = SimpleNamespace(read_only=False)
     captured = {}
-
-    class FakeSessionDB:
-        def __new__(cls):
-            return sentinel_db
-
-    hermes_state = ModuleType("hermes_state")
-    hermes_state.SessionDB = FakeSessionDB
-    monkeypatch.setitem(sys.modules, "hermes_state", hermes_state)
-    hermes_state_registry = ModuleType("hermes_state_registry")
-    hermes_state_registry.acquire = lambda db_path=None: sentinel_db
-    monkeypatch.setitem(sys.modules, "hermes_state_registry", hermes_state_registry)
+    monkeypatch.setattr(persistence_assembly, "open_persistence", lambda scope, eager=False: sentinel_db)
 
     session_search_mod = ModuleType("tools.session_search_tool")
 

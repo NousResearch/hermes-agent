@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { USER_STOP } from '@/api/pending-stops'
 
 import { deferred } from '../test/deferred'
 
@@ -44,7 +47,7 @@ vi.mock('@/hermes', () => ({
   },
   setApiRequestConnection: vi.fn()
 }))
-vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setGatewayState: vi.fn() }))
+vi.mock('@/store/session', () => ({ setComposerSelectionOwner: vi.fn(), setConnection: vi.fn(), setGatewayState: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 
 const {
@@ -136,11 +139,12 @@ describe('requestGatewayForProfile', () => {
         await vi.advanceTimersByTimeAsync(50)
       }
 
-      // Every attempt is two dials into main: the shared-primary probe, then the secondary.
-      // Before, all 20 polls attempted (40 dials). Now attempts wait out a window that doubles
-      // from 300ms, so one second holds three of them: t=0, t=300, t=900.
+      // Every attempt is one dial into main: the shared-primary route lookup fails, and that
+      // failure is the attempt's (no second, secondary dial behind it). Before #121865, all 20
+      // polls attempted. Now attempts wait out a window that doubles from 300ms, so one second
+      // holds three of them: t=0, t=300, t=900.
       const backgroundDials = jodyDials()
-      expect(backgroundDials).toBe(6)
+      expect(backgroundDials).toBe(3)
 
       // Inside the same cooldown, a user action is not held back.
       await requestGatewayForProfile('jody', 'session.activate', {}, undefined, undefined, {
@@ -196,27 +200,10 @@ describe('requestGatewayForProfile', () => {
       await poll()
       await vi.advanceTimersByTimeAsync(300)
       await poll()
-      expect(jodyDials() - before).toBe(4)
+      expect(jodyDials() - before).toBe(2)
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('accepts a Settings-scoped foreground dial hint without changing the canonical dial (#111651)', async () => {
-    setPrimaryGateway(makePrimary() as never, 'default')
-
-    const getConnection = vi.fn(async (profile: null | string) =>
-      profile ? { port: 5151, profile, token: 'secondary-token' } : { port: 4242, token: 'primary-token' }
-    )
-
-    installDesktop(getConnection)
-    await ensureGatewayForProfile('default')
-
-    await requestGatewayForProfile('worker', 'vault.list', {}, undefined, undefined, { spawnPriority: 'foreground' })
-
-    // `gateway ensure` has no slot pool to reserve: the hint is carried by the
-    // call shape, the dial itself stays the plain profile descriptor request.
-    expect(getConnection).toHaveBeenCalledWith('worker')
   })
 
   it('uses the primary socket and adds profile scope for a shared global remote route', async () => {
@@ -237,6 +224,35 @@ describe('requestGatewayForProfile', () => {
     expect(primary.request).toHaveBeenCalledWith('session.list', { limit: 20, profile: 'venture' })
     expect(secondaryGateways).toHaveLength(0)
     expect($gateway.get()).toBe(primary)
+  })
+
+  it("keeps a person's Stop mark through the profile scope and the pooled socket, so the client can bind it", async () => {
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    installDesktop(
+      vi.fn(async (profile: null | string) =>
+        profile === 'venture'
+          ? { port: 4242, profile, sharedPrimary: true, token: 'primary-token' }
+          : profile
+            ? { port: 5151, profile, token: 'secondary-token' }
+            : { port: 4242, token: 'primary-token' }
+      )
+    )
+    await ensureGatewayForProfile('default')
+
+    await requestGatewayForProfile('venture', 'session.interrupt', { session_id: 's', [USER_STOP]: true })
+    await requestGatewayForProfile('worker', 'session.interrupt', { session_id: 's', [USER_STOP]: true })
+
+    const sentStop = (request: ReturnType<typeof vi.fn>) =>
+      request.mock.calls.find((call: unknown[]) => call[0] === 'session.interrupt')?.[1] as Record<PropertyKey, unknown>
+
+    const scoped = sentStop(primary.request)
+    const pooled = sentStop(secondaryGateways[0]!.request)
+
+    expect(scoped).toMatchObject({ session_id: 's', profile: 'venture' })
+    expect(scoped[USER_STOP]).toBe(true)
+    expect(pooled).toMatchObject({ session_id: 's' })
+    expect(pooled[USER_STOP]).toBe(true)
   })
 
   it('serializes concurrent requests while a secondary gateway is connecting', async () => {
@@ -298,6 +314,48 @@ describe('requestGatewayForProfile', () => {
 
     pruneSecondaryGateways(new Set())
     expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('an unanswered request keeps its shared socket close logged after a later answer; a fresh dial starts clean', async () => {
+    let releaseConnect: () => void = () => undefined
+    connectGate = new Promise<void>(resolve => {
+      releaseConnect = resolve
+    })
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    installDesktop(
+      vi.fn(async (profile: null | string) =>
+        profile ? { port: 5151, profile, token: 'secondary-token' } : { port: 4242, token: 'primary-token' }
+      )
+    )
+    await ensureGatewayForProfile('default')
+
+    // Two requests overlap on one socket: the first goes unanswered, the second is answered last.
+    const first = requestGatewayForProfile('worker', 'session.resume')
+    await vi.waitFor(() => expect(secondaryGateways[0]?.connect).toHaveBeenCalledOnce())
+    const unanswered = deferred<unknown>()
+    const answered = deferred<unknown>()
+    secondaryGateways[0].request
+      .mockImplementationOnce(() => unanswered.promise)
+      .mockImplementationOnce(() => answered.promise)
+    const second = requestGatewayForProfile('worker', 'profiles.list')
+    releaseConnect()
+    await vi.waitFor(() => expect(secondaryGateways[0].request).toHaveBeenCalledTimes(2))
+
+    unanswered.reject(new Error('no reply'))
+    await expect(first).rejects.toThrow('no reply')
+    expect(secondaryGateways[0].close).not.toHaveBeenCalled()
+    answered.resolve({ ok: true })
+    await second
+
+    expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
+    expect(secondaryGateways[0].close.mock.calls[0][1]).toEqual({ routine: false })
+
+    // The next dial is a new socket: an answered request there closes as routine again.
+    connectGate = null
+    await requestGatewayForProfile('worker', 'profiles.list')
+    expect(secondaryGateways).toHaveLength(2)
+    expect(secondaryGateways[1].close.mock.calls[0][1]).toEqual({ routine: true })
   })
 })
 
@@ -400,8 +458,8 @@ describe('requestGatewayForAgent', () => {
     expect(fromB).toEqual({ method: 'session.list', params: { limit: 2 } })
     expect(getConnectionFor).toHaveBeenCalledWith({ connectionId: 'source-a', profile: 'research' })
     expect(getConnectionFor).toHaveBeenCalledWith({ connectionId: 'source-b', profile: 'research' })
-    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-a', profile: 'research' })
-    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-b', profile: 'research' })
+    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-a', profile: 'research', wake: false })
+    expect(getGatewayWsUrlFor).toHaveBeenCalledWith({ connectionId: 'source-b', profile: 'research', wake: false })
     expect(getConnection).not.toHaveBeenCalled()
     expect(secondaryGateways).toHaveLength(2)
     expect(secondaryGateways[0].close).toHaveBeenCalledOnce()
@@ -701,31 +759,6 @@ describe('attached shared-remote group turns (#96493)', () => {
     expect(secondaryGateways).toHaveLength(0)
   })
 
-  it('still dials a secondary when the attached source is not a shared remote', async () => {
-    const primary = makePrimary()
-    setPrimaryGateway(primary as never, 'default')
-    setPrimaryGatewayConnection({ connectionId: 'homelab' })
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
-      getConnection: vi.fn(async (profile: null | string) => ({ port: 4242, profile, token: 't' })),
-      getConnectionFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
-        connectionId,
-        port: 5151,
-        profile,
-        sharedRemote: false
-      })),
-      getGatewayWsUrlFor: vi.fn(async ({ connectionId, profile }: { connectionId: string; profile: string }) => ({
-        ok: true as const,
-        wsUrl: `ws://${connectionId}/${profile}`
-      }))
-    }
-    await ensureGatewayForProfile('default')
-
-    await requestGatewayForAgent('homelab', 'voter', 'session.create', { title: 'g' })
-
-    expect(secondaryGateways).toHaveLength(1)
-    expect(primary.request).not.toHaveBeenCalled()
-  })
-
   it('reuses the primary when the shared-remote probe fails instead of dialing a ghost secondary', async () => {
     const primary = makePrimary()
     setPrimaryGateway(primary as never, 'default')
@@ -871,6 +904,47 @@ describe('session-owner calls for a profile on the shared local host backend (#1
     })
   })
 
+  it("pins a person's Stop on the primary before the owner lookup settles, so a snapshot meanwhile cannot move it", async () => {
+    const primary = {
+      ...makePrimary(),
+      pinRoutedStop: vi.fn((params: Record<string, unknown>, profile?: string) => ({
+        ...params,
+        profile,
+        pinned: true
+      }))
+    }
+
+    setPrimaryGateway(primary as never, 'default')
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' })
+    const getConnectionFor = installLocalHost(profile => ({ profile, sharedPrimary: true }))
+    await ensureGatewayForProfile('default')
+    // The first call learns that `work` rides the primary.
+    await requestGatewayForAgent('local', 'work', 'session.create', { title: 'g' })
+
+    const lookup = deferred<Record<string, unknown>>()
+    getConnectionFor.mockReturnValueOnce(lookup.promise as never)
+    const click = { session_id: 'rt-1', [USER_STOP]: true }
+    const stop = requestGatewayForAgent('local', 'work', 'session.interrupt', click)
+
+    expect(primary.pinRoutedStop).toHaveBeenCalledWith(click, 'work')
+    expect(primary.request).not.toHaveBeenCalledWith('session.interrupt', expect.anything())
+
+    lookup.resolve({
+      connectionId: 'local',
+      mode: 'local',
+      port: 4242,
+      profile: 'work',
+      sharedPrimary: true,
+      token: 't'
+    })
+    await stop
+
+    expect(primary.request).toHaveBeenLastCalledWith(
+      'session.interrupt',
+      expect.objectContaining({ pinned: true, profile: 'work', session_id: 'rt-1' })
+    )
+  })
+
   it('still dials a secondary for a pooled local profile (isolated backend, #101416)', async () => {
     const primary = makePrimary()
     setPrimaryGateway(primary as never, 'default')
@@ -882,5 +956,137 @@ describe('session-owner calls for a profile on the shared local host backend (#1
 
     expect(secondaryGateways).toHaveLength(1)
     expect(primary.request).not.toHaveBeenCalled()
+  })
+
+  it('fails an owner-route activation whose route lookup fails, without dialing a second socket', async () => {
+    // The agent-door twin of the profile switch: main's answer is the only proof a
+    // local profile is pooled, and the secondary dial would repeat that same lookup
+    // (then, once the host gateway answers, open a second socket to it, #120005).
+    const primary = makePrimary()
+    setPrimaryGateway(primary as never, 'default')
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' })
+    const getConnectionFor = installLocalHost(profile => ({ profile, sharedPrimary: true }))
+    await ensureGatewayForProfile('default')
+    getConnectionFor.mockRejectedValue(new Error('Hermes gateway did not start'))
+
+    await expect(ensureGatewayForAgent('local', 'work')).rejects.toThrow('Hermes gateway did not start')
+
+    expect(getConnectionFor).toHaveBeenCalledOnce()
+    expect(secondaryGateways).toHaveLength(0)
+  })
+
+  it('backs off failed local owner probes, lets foreground retry through, and resets after a served RPC', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'default')
+      setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' })
+      const getConnectionFor = installLocalHost(profile => ({ profile, sharedPrimary: true }))
+      const unavailable = new Error('Hermes gateway did not start')
+      getConnectionFor.mockRejectedValue(unavailable)
+      const poll = () => requestGatewayForAgent('local', 'work', 'session.control.read')
+
+      for (let index = 0; index < 20; index += 1) {
+        await expect(poll()).rejects.toThrow()
+        await vi.advanceTimersByTimeAsync(50)
+      }
+
+      expect(getConnectionFor).toHaveBeenCalledTimes(3)
+      expect(primary.request).not.toHaveBeenCalled()
+      getConnectionFor.mockImplementation(async ({ connectionId, profile }) => ({
+        connectionId,
+        mode: 'local',
+        port: 4242,
+        profile,
+        sharedPrimary: true,
+        token: 't'
+      }))
+      await requestGatewayForAgent('local', 'work', 'session.control.read', {}, undefined, undefined, {
+        spawnPriority: 'foreground'
+      })
+      expect(getConnectionFor).toHaveBeenCalledTimes(4)
+      expect(primary.request).toHaveBeenCalledWith('session.control.read', { profile: 'work' })
+
+      getConnectionFor.mockRejectedValue(unavailable)
+      await expect(poll()).rejects.toThrow(unavailable)
+      expect(getConnectionFor).toHaveBeenCalledTimes(5)
+      await vi.advanceTimersByTimeAsync(299)
+      await expect(poll()).rejects.toThrow(/reconnecting/)
+      expect(getConnectionFor).toHaveBeenCalledTimes(5)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(poll()).rejects.toThrow(unavailable)
+      expect(getConnectionFor).toHaveBeenCalledTimes(6)
+      expect(secondaryGateways).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('serves a background RPC on a newly attached remote primary despite an earlier failed secondary dial', async () => {
+    setPrimaryGateway(makePrimary() as never, 'default')
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' })
+    const getConnectionFor = installLocalHost(profile => ({ profile }))
+    getConnectionFor.mockRejectedValue(new Error('descriptor unavailable'))
+    await expect(requestGatewayForAgent('homelab', 'work', 'session.control.read')).rejects.toThrow()
+
+    const remote = makePrimary()
+    setPrimaryGateway(remote as never, 'default')
+    setPrimaryGatewayConnection({ connectionId: 'homelab', mode: 'remote' })
+    await requestGatewayForAgent('homelab', 'work', 'session.control.read')
+
+    expect(remote.request).toHaveBeenCalledWith('session.control.read', { profile: 'work' })
+  })
+
+  it('waits for a slow pooled local owner bring-up without restarting the probe at 20 seconds', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'default')
+      setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' })
+      const getConnectionFor = installLocalHost(profile => ({ profile }))
+      const bringUp = deferred<void>()
+      getConnectionFor.mockImplementationOnce(async ({ connectionId, profile }) => {
+        await bringUp.promise
+
+        return { connectionId, mode: 'local', port: 4243, profile, token: 't' }
+      })
+      const activation = expect(ensureGatewayForAgent('local', 'work')).resolves.toBe(true)
+
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(getConnectionFor).toHaveBeenCalledOnce()
+      expect(secondaryGateways).toHaveLength(0)
+      bringUp.resolve()
+      await activation
+
+      expect($gateway.get()).toBe(secondaryGateways[0])
+      expect(secondaryGateways).toHaveLength(1)
+      expect(secondaryGateways[0].connect).toHaveBeenCalledOnce()
+      expect(primary.request).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the 20-second remote probe fallback on the primary', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const primary = makePrimary()
+      setPrimaryGateway(primary as never, 'default')
+      setPrimaryGatewayConnection({ connectionId: 'homelab', mode: 'remote' })
+      const getConnectionFor = installLocalHost(profile => ({ profile }))
+      getConnectionFor.mockReturnValueOnce(new Promise(() => undefined))
+      const request = requestGatewayForAgent('homelab', 'work', 'session.create', { title: 'g' })
+      await vi.advanceTimersByTimeAsync(20_000)
+      await request
+
+      expect(primary.request).toHaveBeenCalledWith('session.create', { title: 'g', profile: 'work' })
+      expect(getConnectionFor).toHaveBeenCalledOnce()
+      expect(secondaryGateways).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

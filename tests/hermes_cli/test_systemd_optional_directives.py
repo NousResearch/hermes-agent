@@ -19,27 +19,6 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 
 
-class TestStripOptionalSystemdDirectives:
-    def test_removes_restart_max_delay_sec(self):
-        from hermes_cli.gateway import _strip_optional_systemd_directives
-        text = """[Service]
-Restart=always
-RestartSec=5
-RestartMaxDelaySec=300
-RestartSteps=5
-"""
-        result = _strip_optional_systemd_directives(text)
-        assert "RestartMaxDelaySec" not in result
-        assert "RestartSteps" not in result
-        assert "Restart=always" in result
-        assert "RestartSec=5" in result
-
-
-
-
-
-
-
 # ---------------------------------------------------------------------------
 # systemd_unit_is_current integration
 # ---------------------------------------------------------------------------

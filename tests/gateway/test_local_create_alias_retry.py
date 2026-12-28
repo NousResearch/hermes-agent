@@ -6,6 +6,9 @@ import json
 
 import pytest
 import pytest_asyncio
+from persistence_assembly import close_stores_under
+
+from tests.fixtures.storage_holder import policy_key, raw_holder
 
 CONFIG = (
     'platform_toolsets: {cli: []}\n'
@@ -44,7 +47,7 @@ async def _start(home, monkeypatch):
 
 async def _stop(running):
     await running[2].close()
-    running[1].db.close()
+    close_stores_under(running[1].persistence.scope.profile_dir)
 
 
 def _params(home, **fields):
@@ -62,20 +65,19 @@ def _stage(authority, connection, params):
 
 
 def _commit(authority, staged):
+    from gateway.session_local import commit_local_session
     from gateway.session_local_recovery import restore_local_session
-    from hermes_state_local import commit_local_session
-    commit_local_session(authority.db, epoch=authority.epoch, receipt=staged)
+    commit_local_session(authority.persistence, epoch=authority.epoch, receipt=staged)
     return restore_local_session(authority, staged['session_id'])
 
 
 def _policy(authority, ref):
-    from hermes_state_local import local_receipt
-    return local_receipt(authority.db, ref.session_id)['policy']
+    return authority.persistence.bindings.receipt(ref.session_id).policy
 
 
 def _refusal(call, *args):
-    from hermes_state_runtime import RuntimeStoreError
-    with pytest.raises(RuntimeStoreError) as refused:
+    from persistence.core.errors import AuthorityRefusal
+    with pytest.raises(AuthorityRefusal) as refused:
         call(*args)
     return refused.value.reason
 
@@ -176,19 +178,18 @@ async def test_a_receipt_committed_before_this_change_still_takes_its_exact_retr
     """Receipts written before ``route_derived`` (and, for a same-name alias, before ``model_requested``
     was stamped for it), retried after the owner restarts on this code: the unchanged retry still
     returns the original session."""
-    from hermes_state_local import POLICY_PREFIX
     home, authority, connection = owner
     params = _params(home, model=alias)
     ref = _create(authority, connection, params)
 
     def rewrite(conn):
-        key = POLICY_PREFIX + ref.session_id
+        key = policy_key(ref.session_id)
         receipt = json.loads(conn.execute('SELECT value FROM state_meta WHERE key=?', (key,)).fetchone()[0])
         request = json.loads(receipt['policy']['request_json'])
         old_shape(request)
         receipt['policy']['request_json'] = json.dumps(request, sort_keys=True)
         conn.execute('UPDATE state_meta SET value=? WHERE key=?', (json.dumps(receipt), key))
-    authority.db._execute_write(rewrite)
+    raw_holder(authority.persistence)._execute_write(rewrite)
     await _stop(owner)
     owner[1:] = await _start(home, monkeypatch)
     authority, connection = owner[1:]
@@ -201,10 +202,10 @@ async def test_a_receipt_committed_before_this_change_still_takes_its_exact_retr
 
 
 def _attempt(call, *args):
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     try:
         return call(*args)
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         return exc.reason
 
 
@@ -228,7 +229,7 @@ async def test_an_overlapping_exact_alias_retry_after_a_key_rotation_reuses_the_
     ordered = staged if order == 'first-wins' else staged[::-1]
     ref = _commit(authority, ordered[0])
     assert _commit(authority, ordered[1]) == ref
-    with authority.db._read_ctx() as conn:
+    with raw_holder(authority.persistence)._read_ctx() as conn:
         assert conn.execute('SELECT COUNT(*) FROM sessions').fetchone()[0] == 1
     policy = restore_policy(_policy(authority, ref))
     assert launch_key(authority, policy) == 'alias-key-1'
@@ -253,6 +254,63 @@ async def test_an_overlapping_retry_with_another_key_is_still_refused(owner, fir
 PROMPT = 'HERMES_EPHEMERAL_SYSTEM_PROMPT'  # kept by the rules of a client the gateway did not prove local
 
 
+SECRET = 'sk-never-echoed-4f2a'
+# An alias deriving ``provider`` against a retry sending it (either way): only the owner's provenance differs.
+ROUTE_DERIVED_CASES = [
+    ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom'}, 'provider'),
+    ({'model': 'same-name', 'provider': 'custom'}, {'model': 'same-name'}, 'provider'),
+    ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom', 'project_id': None}, 'project_id, provider'),
+    # An explicit endpoint skips alias resolution (and its ``model_requested`` stamp): only base_url moved.
+    ({'model': 'same-name'}, {'model': 'same-name', 'base_url': 'http://endpoint-1.invalid/v1'}, 'base_url'),
+    ({'model': 'same-name', 'base_url': 'http://endpoint-1.invalid/v1'}, {'model': 'same-name'}, 'base_url'),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first, second, changed', [
+    ({'model': 'same-name'}, {'model': 'other-model'}, 'model, model_requested'),
+    ({'model': 'alias-key', 'client_env': {PROMPT: 'P'}}, {'model': 'alias-key', 'client_env': {PROMPT: SECRET}},
+     'client_env'),
+    ({'model': 'm'}, {'model': 'm', 'project_id': None}, 'project_id'),
+    ({'model': 'm', 'project_id': None}, {'model': 'm'}, 'project_id'),
+    ({'model': 'm'}, {'model': 'n', 'project_id': None, 'base_url': f'http://{SECRET}.invalid/v1'},
+     'base_url, model, project_id'),
+    ({'model': 'same-name'}, {'model': 'other-model', 'base_url': 'http://endpoint-1.invalid/v1'},
+     'base_url, model, model_requested'),  # a real model change beside an explicit endpoint stays named
+    *ROUTE_DERIVED_CASES,
+])
+async def test_a_refused_retry_names_every_changed_field_and_no_value(owner, first, second, changed):
+    """The refusal is the client's only clue (#167404): it names each divergent key, an explicit
+    ``null`` against an omitted key included, and never a value (one may be a credential)."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    _create(authority, connection, _params(home, **first))
+    with pytest.raises(AuthorityRefusal) as refused:
+        _create(authority, connection, _params(home, **second))
+    assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
+    assert refused.value.detail == f'a resumed request_id must carry the same frozen request; changed: {changed}'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('first, second, changed', [
+    ({'model': 'same-name', 'client_env': {PROMPT: 'P'}}, {'model': 'other-model', 'client_env': {PROMPT: 'Q'}},
+     'model, model_requested, client_env'),
+    *ROUTE_DERIVED_CASES,
+])
+async def test_a_refused_overlapping_retry_names_what_changed_too(owner, first, second, changed):
+    """Both attempts staged before either commits: the losing commit names the fields as a
+    sequential retry does, not a bare ``invalid_params`` (#167404)."""
+    from persistence.core.errors import AuthorityRefusal
+    home, authority, connection = owner
+    first = _stage(authority, connection, _params(home, **first))
+    second = _stage(authority, connection, _params(home, **second))
+    _commit(authority, first)
+    with pytest.raises(AuthorityRefusal) as refused:
+        _commit(authority, second)
+    assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
+    assert refused.value.detail == f'a resumed request_id must carry the same frozen request; changed: {changed}'
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('first, second', [({PROMPT: 'P'}, {PROMPT: 'Q'}), ({PROMPT: 'P'}, None),
                                            (None, {PROMPT: 'P'}), ({PROMPT: 'P'}, {})])
@@ -265,7 +323,7 @@ async def test_an_overlapping_alias_retry_with_another_client_env_never_takes_th
     _stage(authority, connection, with_env(first))
     _rotate_key(home)
     assert _attempt(_stage, authority, connection, with_env(second)) == 'admission_conflict'
-    with authority.db._read_ctx() as conn:
+    with raw_holder(authority.persistence)._read_ctx() as conn:
         assert conn.execute('SELECT COUNT(*) FROM sessions').fetchone()[0] == 0
 
 

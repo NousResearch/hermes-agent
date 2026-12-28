@@ -7,10 +7,15 @@ imported late here, never at module level).
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 from pathlib import Path
 from typing import Any
+
+from hermes_cli.plugins_cmd_listing import _literal
+
+logger = logging.getLogger(__name__)
 
 
 def _pc():
@@ -101,55 +106,178 @@ def _remove_plugin_core(target: Path) -> None:
     _discard_tree(staging)
 
 
-def cmd_remove(name: str) -> None:
-    """Remove an installed plugin by name."""
+def cmd_remove(name: str, *, force: bool = False) -> None:
+    """Remove an installed plugin by name; *force* even while it runs a profile elsewhere."""
     console = _pc()._console()
     plugins_dir = _pc()._plugins_dir()
     target = _pc()._require_installed_plugin(name, plugins_dir, console)
     try:
-        result = _remove_user_plugin(plugins_dir, name, target)
+        result = _remove_user_plugin(plugins_dir, name, target, force=force)
+    except _pc().PluginRunsProfile as exc:
+        _pc()._fail(console, _literal("Error:", "red").append(f" {exc}"))
     except (OSError, _pc().PluginOperationError) as exc:
-        _pc()._fail(console, f"[red]Error:[/red] Could not remove plugin '{name}': {exc}")
+        _pc()._fail(console, _literal("Error:", "red").append(f" Could not remove plugin '{name}': {exc}"))
     console.print()
-    console.print(f"[red]✗[/red] Plugin [bold]{name}[/bold] removed from {plugins_dir}")
+    console.print("[red]✗[/red] Plugin", _literal(name, "bold"), "removed from", _literal(plugins_dir))
     if result.get("cleared_memory_provider"):
         console.print("[yellow]memory.provider pointed at this plugin and was reset; "
                       "run `hermes memory setup` to pick another.[/yellow]")
     console.print()
 
 
-def _remove_user_plugin(plugins_dir: Path, name: str, target: Path) -> dict[str, Any]:
+def _marker_folder_names(path) -> set:
+    """What a marker may call the plugin at *path* because of where it is installed: the folder's name, the
+    link's when it is one, and the catalog entry it was installed as. Reads only."""
+    from hermes_cli.plugins_cmd_catalog import installed_catalog_name
+    folders = (Path(path), Path(path).resolve())
+    return {name for folder in folders for name in (folder.name, installed_catalog_name(folder)) if name}
+
+
+def _marker_names(key: str, entries: list, manifests: list | None = None) -> set:
+    """Every name a marker may hold for the plugin *key*, by any copy the loader reads: *entries* lists one row
+    per key and no project plugin, so a copy it leaves out (a bundled one behind a user copy, a project one) is
+    read from its manifest, without loading it. Wider than ``_plugin_aliases``, whose names are deleted from
+    config lists, where another plugin's entry could share a folder, catalog or hidden copy's name.
+    Pass *manifests* to reuse one ``collect_directory_manifests`` scan across several keys."""
+    from hermes_cli.plugins_discovery import collect_directory_manifests
+    from hermes_cli.plugins_manifest import manifest_key
+    names = _pc()._plugin_aliases(key, entries)
+    for entry in entries:
+        if entry[5] == key and entry[3] != "entrypoint":  # an entry point has no folder
+            names |= _marker_folder_names(entry[4])
+    for manifest in collect_directory_manifests() if manifests is None else manifests:
+        if manifest_key(manifest) == key:
+            names |= {manifest.name} if isinstance(manifest.name, str) and manifest.name.strip() else set()
+            names |= _marker_folder_names(manifest.path) if manifest.path else set()
+    return names
+
+
+def _installed_in(entry: tuple, path: Path) -> bool:
+    """Whether inventory row *entry* is installed at or under *path*, by the path discovery found it at."""
+    return entry[3] != "entrypoint" and Path(str(entry[4])).is_relative_to(path)
+
+
+def _deleted_with(found: Path, path: Path) -> bool:
+    """Whether deleting the tree at *path* takes the plugin found at *found* away: it is installed in it (a link
+    in a category leads out of it), or leads into it (a linked home, category or plugin has two spellings)."""
+    place = found.parent.resolve() / found.name  # follows the links on the way to it, not *found* as a link
+    return found.is_relative_to(path) or any(each.is_relative_to(path.resolve()) for each in (place, found.resolve()))
+
+
+def _goes_with(entry: tuple, path: Path) -> bool:
+    """``_deleted_with`` for the plugin of inventory row *entry*."""
+    return entry[3] != "entrypoint" and _deleted_with(Path(str(entry[4])), path)
+
+
+def _project_keys(manifests: list, removed: Path | None = None) -> set:
+    """Keys of the project plugins, which the inventory does not list, but for those that go with the tree at
+    *removed*: in the folder that holds the Hermes home, the project plugins are the user's own."""
+    from hermes_cli.plugins_manifest import manifest_key
+    return {manifest_key(m) for m in manifests if m.source == "project" and m.path
+            and not (removed and _deleted_with(Path(m.path), removed))}
+
+
+def _refuse_remove_while_running(name: str, path: Path, entries: list, manifests: list) -> None:
+    """``PluginRunsProfile`` when a marker names *path* (a plugin, a category folder or a link to either) or
+    any plugin in it."""
+    _pc()._refuse_while_running_profiles(name, _marker_folder_names(path), action="remove")
+    for entry in entries:
+        if _goes_with(entry, path):
+            itself = Path(str(entry[4])).resolve() == path.resolve()
+            _pc()._refuse_while_running_profiles(
+                name if itself else entry[5], _marker_names(entry[5], entries, manifests), action="remove")
+
+
+def _toolset_only_of(key: str, remaining: set) -> str | None:
+    """Toolset key of the plugin *key*, unless a loaded plugin among the *remaining* keys has tools in it too."""
+    from hermes_cli.plugins import get_plugin_manager
+    from tools.registry import registry
+    toolset = _pc()._saved_list_toolset_key(key)
+    if toolset is None:
+        return None
+    others = [loaded for other, loaded in list(get_plugin_manager()._plugins.items()) if other in remaining]
+    shared = any((tool := registry.get_entry(name)) and tool.toolset == toolset
+                 for loaded in others for name in loaded.tools_registered)
+    return None if shared else toolset
+
+
+def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
     *target* is the resolved directory; when ``plugins_dir/name`` itself is a symlink only the link
     goes — the tree it points at may be another installed plugin (a dev alias to a sibling checkout),
     and following it deleted that plugin plus its install metadata while the alias stayed dangling.
-    Config bookkeeping (aliases, toolset) is gathered before the tree disappears.
+    Config bookkeeping (aliases, toolset) is gathered before the tree disappears. Raises
+    ``PluginRunsProfile`` with nothing changed while the plugin runs a profile elsewhere, unless *force*.
     """
+    from hermes_cli.plugins_discovery import collect_directory_manifests
     link = plugins_dir / name.strip("/")
+    manifests = collect_directory_manifests()
+    entries = _pc()._discover_all_plugins(for_maintenance=True)
+    root = plugins_dir.resolve()
+    # As discovery spells it: *target* is resolved, but the home may be a link.
+    installed = plugins_dir / target.relative_to(root) if target.is_relative_to(root) else target
+    if not force:
+        _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
     if link.is_symlink():
+        remaining = {e[5] for e in entries if not _installed_in(e, link)}
+        remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
         link.unlink()
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name})}
-    entry = next((e for e in _pc()._discover_all_plugins() if Path(str(e[4])) == target), None)
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
+    rows = [e for e in entries if e[3] in ("user", "git")]
+    # The exact path first: a linked category lists the same tree again under another key.
+    entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
+        (e for e in rows if Path(str(e[4])).resolve() == target.resolve()), None)
     key = entry[5] if entry else target.name
-    aliases = _pc()._plugin_aliases(key) | {target.name}
+    # A name shared with a plugin that stays is that plugin's entry when it is its key. A bundled copy this one
+    # overrode, or a project copy that overrides it, has the same key, and that entry goes with this one.
+    remaining = {e[5] for e in entries if not _goes_with(e, installed) and (e[3] != "bundled" or e[5] != key)}
+    remaining |= _project_keys(manifests, installed) - {key}
+    aliases = (_pc()._plugin_aliases(key, entries) | {target.name}) - remaining
+    from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_cli.plugin_oauth import forget_plugin_grants, plugin_key
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from hermes_cli.plugins_manifest import portable_mcp_server_name
     grant_key = plugin_key(target)  # grants are stored by directory key, which the manifest name may not match
-    _pc()._toggle_plugin_toolset(key, enable=False)
+    owned_mcp_servers: set[str] = set()
+    try:
+        discover_plugins()
+        owners_fn = getattr(get_plugin_manager(), "get_portable_mcp_server_plugins", None)
+        active_owners: dict[str, str] = owners_fn() if callable(owners_fn) else {}
+        owned_mcp_servers = {srv for srv, owner in active_owners.items() if owner in aliases}
+        # A disabled plugin is skipped by discover_plugins(); clear its declared servers only when no other active plugin owns them.
+        pkg = load_agent_plugin(target, target)
+        for srv in pkg.mcp_servers:
+            srv_name = portable_mcp_server_name(key, srv)
+            if srv_name not in active_owners:
+                owned_mcp_servers.add(srv_name)
+    except (OSError, ValueError):
+        logger.debug("Failed to inspect portable MCP server owners for removed plugin %s", key, exc_info=True)
+    if toolset_key := _toolset_only_of(key, remaining):
+        _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases)}
+    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 
 
-def dashboard_remove_user_plugin(name: str) -> dict[str, Any]:
-    """Delete a plugin tree under ``~/.hermes/plugins/`` only."""
+def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:
+    """Delete a plugin tree under ``~/.hermes/plugins/`` only; *force* even while it runs a profile elsewhere."""
     plugins_dir = _pc()._plugins_dir()
-    if any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in _pc()._discover_all_plugins()):
-        return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
+    entries = _pc()._discover_all_plugins()
     target = _pc()._user_installed_plugin_dir(name)
+    # A broken install can leave its bundled namesake in the display inventory.
+    leaf = plugins_dir / name
+    # For a validated alias the removal tail unlinks the leaf, not its target.
+    exact_broken = leaf in entries.errors and target is not None and (
+        leaf.is_symlink() or target == plugins_dir.resolve() / name
+    )
+    if not exact_broken and any(n == name and src == "bundled" for n, _ver, _d, src, _path, _key in entries):
+        return {"ok": False, "error": "Bundled plugins cannot be removed from the dashboard."}
     if target is None:
         return {"ok": False, "error": f"Plugin '{name}' was not found under {plugins_dir}."}
     try:
-        return _remove_user_plugin(plugins_dir, name, target)
+        return _remove_user_plugin(plugins_dir, name, target, force=force)
+    except _pc().PluginRunsProfile as exc:
+        return {"ok": False, "error": str(exc)}
     except (OSError, _pc().PluginOperationError) as exc:
         return {"ok": False, "error": f"Could not remove plugin '{name}': {exc}"}

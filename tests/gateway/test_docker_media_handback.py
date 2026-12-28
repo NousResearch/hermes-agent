@@ -2,19 +2,28 @@
 extraction hands that one file back to the host user through the container, which keeps its
 hardening, off the event loop and without ever losing the reply text."""
 
+import asyncio
+from contextlib import ExitStack
+from pathlib import Path
 import json
 import os
 import subprocess
 import threading
+import shutil
+import sys
+
+if sys.platform == "linux":
+    import fcntl  # windows-footgun: ok — Linux-only fixture
 
 import pytest
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
+from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from tools.environments import docker as docker_env
-from tools.environments import docker_ownership
+from terminal_backends import docker as docker_env
+from terminal_backends import docker_ownership
 
 # Root reads a mode-0 file, so the permission premise only holds for an unprivileged gateway.
 pytestmark = [pytest.mark.platforms("linux"),
@@ -78,9 +87,9 @@ def _sandbox_file(monkeypatch, tmp_path):
     return sandbox, target
 
 
-async def _extract(text: str):
+async def _extract(text: str, cleanup):
     event = MessageEvent(text="send it", source=SessionSource(platform=Platform.DISCORD, chat_id="c"))
-    return await _Adapter()._extract_response_content(text, event, "", is_ephemeral_response=False)
+    return await _Adapter()._extract_response_content(text, event, "", is_ephemeral_response=False, cleanup=cleanup)
 
 
 @pytest.mark.asyncio
@@ -89,9 +98,14 @@ async def test_unreadable_sandbox_media_is_handed_back_before_delivery(monkeypat
     sandbox, target = _sandbox_file(monkeypatch, tmp_path)
     calls = _fake_docker(monkeypatch, sandbox, user=user)
 
-    out = await _extract("here MEDIA:/workspace/test.txt")
-
-    assert out.media_files == [(str(target.resolve()), False)]
+    with ExitStack() as cleanup:
+        out = await _extract("here MEDIA:/workspace/test.txt", cleanup)
+        if delivered:
+            attachment = Path(out.media_files[0][0])
+            assert attachment.read_text() == "top-secret"
+            assert not attachment.stat().st_mode & 0o077
+        else:
+            assert out.media_files == [(str(target.resolve()), False)]
     assert calls and all(t is not threading.main_thread() for _, t in calls), "Docker CLI ran on the event loop"
     execs = [c for c, _ in calls if c[1] == "exec"]
     if delivered:
@@ -110,7 +124,103 @@ async def test_failed_handback_keeps_the_reply(monkeypatch, tmp_path, failure):
     if failure == "record_unwritable":
         (sandbox / docker_ownership.HANDBACK_RECORD).mkdir()  # open("ab") raises IsADirectoryError
 
-    out = await _extract("the report is attached MEDIA:/workspace/test.txt")
+    with ExitStack() as cleanup:
+        out = await _extract("the report is attached MEDIA:/workspace/test.txt", cleanup)
 
     assert out.text_content == "the report is attached"
     assert out.media_files == [(str(target.resolve()), False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["sent", "failed", "cancelled", "resend"])
+async def test_attach_during_delivery_cannot_reclaim_the_attachment(monkeypatch, tmp_path, outcome):
+    sandbox, target = _sandbox_file(monkeypatch, tmp_path)
+    _fake_docker(monkeypatch, sandbox)
+    mounts = [(str(sandbox / "workspace"), "/workspace")]
+    path = b"/workspace/test.txt"
+
+    def reclaim(exe, container, paths, owner, deadline):
+        if owner == "0:0" and path in paths:
+            target.chmod(0)
+        return True
+
+    monkeypatch.setattr(docker_ownership, "_walk", lambda *args: [path])
+    monkeypatch.setattr(docker_ownership, "_chown", reclaim)
+    if outcome == "resend":  # An earlier handback has left a readable, reclaimable file.
+        target.chmod(0o600)
+        (sandbox / docker_ownership.HANDBACK_RECORD).write_bytes(path + b"\0")
+    adapter = _Adapter()
+    event = MessageEvent(text="send", source=SessionSource(platform=Platform.DISCORD, chat_id="c"))
+    seen, contents = [], []
+
+    async def send_document(*, file_path, **kwargs):
+        docker_ownership.reclaim_sandbox_files("docker", "live-cid", mounts)
+        attachment = Path(file_path)
+        seen.append(attachment)
+        contents.append(attachment.read_bytes())
+        if outcome == "cancelled":
+            raise asyncio.CancelledError
+        if outcome == "failed":
+            raise OSError("offline")
+        return SendResult(success=True)
+
+    monkeypatch.setattr(adapter, "send_document", send_document)
+    runner = object.__new__(GatewayRunner)
+    send = runner._deliver_media_from_response("MEDIA:/workspace/test.txt", event, adapter, {})
+    if outcome == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await send
+    else:
+        await send
+    assert not os.access(target, os.R_OK)
+    [attachment] = seen
+    assert (attachment.name, contents) == (target.name, [b"top-secret"])
+    assert not attachment.parent.exists()
+
+
+@pytest.mark.asyncio
+async def test_reclaim_waits_for_open_but_not_for_copy(monkeypatch, tmp_path):
+    sandbox, target = _sandbox_file(monkeypatch, tmp_path)
+    _fake_docker(monkeypatch, sandbox)
+    mounts = [(str(sandbox / "workspace"), "/workspace")]
+    attempted, finished = threading.Event(), threading.Event()
+    docker, flock, copy = docker_ownership._docker, fcntl.flock, shutil.copyfileobj
+
+    def attach():
+        try:
+            docker_ownership.reclaim_sandbox_files("docker", "live-cid", mounts)
+        finally:
+            attempted.set()
+            finished.set()
+
+    contender = threading.Thread(target=attach)
+
+    def observe_lock(fd, op):
+        if threading.current_thread() is contender:
+            try:
+                return flock(fd, op | fcntl.LOCK_NB)
+            except BlockingIOError:
+                attempted.set()  # actually contended, not just scheduled
+        return flock(fd, op)
+
+    def after_chown(*args, **kwargs):
+        result = docker(*args, **kwargs)
+        contender.start()
+        assert attempted.wait(5)
+        assert not finished.is_set()
+        return result
+
+    def during_copy(source, output):
+        assert finished.wait(5)
+        assert not os.access(target, os.R_OK)
+        copy(source, output)
+
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+    monkeypatch.setattr(docker_ownership, "_docker", after_chown)
+    monkeypatch.setattr(docker_ownership, "_walk", lambda *args: [b"/workspace/test.txt"])
+    monkeypatch.setattr(docker_ownership, "_chown", lambda *args: target.chmod(0) is None)
+    monkeypatch.setattr(shutil, "copyfileobj", during_copy)
+    with ExitStack() as cleanup:
+        out = await _extract("MEDIA:/workspace/test.txt", cleanup)
+        assert Path(out.media_files[0][0]).read_bytes() == b"top-secret"
+    contender.join(5)

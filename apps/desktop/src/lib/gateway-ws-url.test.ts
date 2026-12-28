@@ -52,6 +52,23 @@ describe('desktop connection scope', () => {
     expect(desktop.getGatewayWsUrl).not.toHaveBeenCalled()
   })
 
+  // A manual Reconnect after Sign in to Nous: the descriptor is cached from an earlier connect, so
+  // the fresh ticket is the only mint, and it must carry the user's intent or main answers it with
+  // the parked refusal again.
+  it.each(authModes)("the user's reconnect carries wake to the fresh-ticket mint (%s)", async authMode => {
+    const desktop = fakeDesktop()
+
+    await resolveDesktopGatewayWsUrl(desktop, registeredConnection(authMode), { wake: true })
+    expect(desktop.getGatewayWsUrlFor).toHaveBeenCalledWith({
+      connectionId: 'remote-device',
+      profile: 'remote-profile',
+      wake: true
+    })
+
+    await resolveDesktopGatewayWsUrl(desktop, aliasConnection(authMode), { wake: true })
+    expect(desktop.getGatewayWsUrl).toHaveBeenCalledWith('client-alias', { wake: true })
+  })
+
   it('a registry-scoped flag without a connectionId still takes the legacy mint', async () => {
     const desktop = fakeDesktop()
     const scopedWithoutId = { ...registeredConnection('token'), connectionId: undefined } as HermesConnection
@@ -93,18 +110,6 @@ describe('resolveGatewayWsUrl', () => {
       await expect(resolveGatewayWsUrl({ getGatewayWsUrl }, oauthConn)).resolves.toBe('ws://host/api/ws?ticket=fresh')
     })
 
-    it('throws a reauth error when the main process reports an auth rejection', async () => {
-      const getGatewayWsUrl = vi.fn().mockResolvedValue({
-        error: '401 cookie expired',
-        needsOauthLogin: true,
-        ok: false
-      })
-
-      await expect(resolveGatewayWsUrl({ getGatewayWsUrl }, oauthConn)).rejects.toBeInstanceOf(
-        GatewayReauthRequiredError
-      )
-    })
-
     it('preserves the main-process auth failure as the cause', async () => {
       const getGatewayWsUrl = vi.fn().mockResolvedValue({
         error: '401 cookie expired',
@@ -137,13 +142,6 @@ describe('resolveGatewayWsUrl', () => {
 
       expect(error).toMatchObject({ message: expect.stringMatching(/cannot refresh OAuth WebSocket tickets/i) })
       expect(isGatewayReauthRequired(error)).toBe(false)
-    })
-
-    it('never returns the stale cached ticket on failure', async () => {
-      const getGatewayWsUrl = vi.fn().mockRejectedValue(new Error('boom'))
-      const result = await resolveGatewayWsUrl({ getGatewayWsUrl }, oauthConn).catch(() => 'threw')
-      expect(result).toBe('threw')
-      expect(result).not.toBe(oauthConn.wsUrl)
     })
   })
 

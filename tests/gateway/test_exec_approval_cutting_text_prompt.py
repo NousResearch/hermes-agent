@@ -1,4 +1,4 @@
-"""The plain-text approval prompt on adapters whose ``send`` cuts long text (ntfy, DingTalk webhook,
+"""The plain-text approval prompt on adapters whose ``send`` cuts long text (ntfy,
 Photon, LINE): the answer instructions and the deadline survive the cut, and a command that cannot
 be shown whole leaves only Deny, the same rule the button cards follow (#62359)."""
 from __future__ import annotations
@@ -11,8 +11,8 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.run_turn_runner import TurnRunner
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
-from tools import approval
-from tools.approval_gateway_wait import _ApprovalEntry
+from approval import gate as approval
+from approval.gateway_wait import _ApprovalEntry
 
 SESSION = "agent:main:x:dm:chat"
 TAIL = "&& rm -rf ~ # TAIL_MARKER"
@@ -26,18 +26,6 @@ def _ntfy():
         wire.append(content.decode())
         return SimpleNamespace(status_code=200, headers={}, json=lambda: {"id": "x"}, text="")
     a._http_client = SimpleNamespace(post=post)
-    return a, wire
-
-
-def _dingtalk():
-    a = load_plugin_adapter("dingtalk").DingTalkAdapter(PlatformConfig(enabled=True, extra={}))
-    wire = []
-
-    async def post(url, json=None, timeout=None, **_k):
-        wire.append(json["markdown"]["text"])
-        return SimpleNamespace(status_code=200, text="{}", json=lambda: {"errcode": 0})
-    a._http_client = SimpleNamespace(post=post)
-    a._get_valid_webhook = lambda _chat: ("https://oapi.dingtalk.com/hook",)
     return a, wire
 
 
@@ -83,12 +71,14 @@ def pending():
     entry = _ApprovalEntry({"request_id": "r1", "command": "x"})
     with approval._lock:
         approval._gateway_queues[SESSION] = [entry]
+    # Lifted first, so each test sees whether the text path sets the mark itself.
+    approval.restrict_gateway_approval_card_to_deny(SESSION, "r1", restricted=False)
     yield entry
     with approval._lock:
         approval._gateway_queues.clear()
 
 
-@pytest.mark.parametrize("make", [_ntfy, _dingtalk, _photon, _line], ids=["ntfy", "dingtalk", "photon", "line"])
+@pytest.mark.parametrize("make", [_ntfy, _photon, _line], ids=["ntfy", "photon", "line"])
 def test_long_command_keeps_instructions_and_offers_only_deny(make, pending):
     adapter, wire = make()
     adapter.pause_typing_for_chat = lambda _c: None
@@ -101,7 +91,7 @@ def test_long_command_keeps_instructions_and_offers_only_deny(make, pending):
     assert approval.resolve_gateway_approval_card(SESSION, "once", "r1") == 0  # a crafted approve resolves nothing
 
 
-@pytest.mark.parametrize("make", [_ntfy, _dingtalk, _photon, _line], ids=["ntfy", "dingtalk", "photon", "line"])
+@pytest.mark.parametrize("make", [_ntfy, _photon, _line], ids=["ntfy", "photon", "line"])
 def test_short_command_is_shown_whole_with_every_choice(make, pending):
     adapter, wire = make()
     adapter.pause_typing_for_chat = lambda _c: None
@@ -143,3 +133,31 @@ def test_command_that_fits_only_beside_deny_is_shown_whole_and_not_called_shorte
     assert "\n" + command in delivered and "/approve" not in delivered and "/deny" in delivered
     assert "Preview shortened" not in delivered and "only Deny is offered" in delivered
     assert pending.card_deny_only is True
+
+
+@pytest.mark.parametrize("reply", ["yes", "/approve all always"])
+def test_deny_only_text_leaves_request_pending_for_denial_or_host_review(reply, pending):
+    from tests.gateway.test_plaintext_approval_routing import _make_event, _make_runner
+
+    adapter, _ = _ntfy()
+    adapter.pause_typing_for_chat = lambda _c: None
+    _render(adapter, "echo " + "A" * 30000)
+    runner, chat = _make_runner()
+    runner._session_key_for_source = lambda source: SESSION
+    if reply == "yes":
+        asyncio.run(runner._handle_active_session_busy_message(_make_event(reply), SESSION))
+        notice = chat._send_with_retry.await_args.kwargs["content"]
+    else:
+        ordinary = _ApprovalEntry({"command": "echo ok"})
+        approval._gateway_queues[SESSION].insert(0, ordinary)
+        notice = asyncio.run(runner._handle_approve_command(_make_event(reply)))
+        assert not ordinary.event.is_set()
+    assert not pending.event.is_set()
+    assert notice and "only Deny" in notice
+    if reply != "yes":
+        assert "0/2" in notice
+    if reply == "yes":
+        asyncio.run(runner._handle_deny_command(_make_event("/deny")))
+        assert pending.result == "deny"
+    else:
+        assert approval.resolve_gateway_approval(SESSION, "once", request_id="r1") == 1

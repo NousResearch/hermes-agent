@@ -39,11 +39,20 @@ outputs:
   e2e_desktop_core:
     description: Run the Desktop core Electron suite (apps/desktop/e2e/core).
     value: ${{ steps.classify.outputs.e2e_desktop_core }}
+  desktop_core_deflake:
+    description: Run the PR --repeat-each=5 deflake gate on touched Desktop core E2E specs.
+    value: ${{ steps.classify.outputs.desktop_core_deflake }}
+  desktop_core_deflake_specs:
+    description: JSON array of touched existing apps/desktop/e2e/core/*.spec.ts files for PR deflake.
+    value: ${{ steps.classify.outputs.desktop_core_deflake_specs }}
+  pr_files_unavailable:
+    description: Both the pinned comparison and the PR files fallback failed.
+    value: ${{ steps.classify.outputs.pr_files_unavailable }}
   e2e_desktop_update:
     description: Run the Desktop install/update Electron suite (apps/desktop/e2e/update).
     value: ${{ steps.classify.outputs.e2e_desktop_update }}
   site:
-    description: Build the Docusaurus docs site.
+    description: Build and validate the docs site (apps/docs).
     value: ${{ steps.classify.outputs.site }}
   scan:
     description: Run the supply-chain critical-pattern scanner.
@@ -63,6 +72,9 @@ outputs:
   desktop_updater:
     description: Run the Windows desktop-update hand-off (windows.ps1) integration tests.
     value: ${{ steps.classify.outputs.desktop_updater }}
+  windows_arm64:
+    description: Run Windows ARM64 OS-specific tests (pm, platform, lockfiles, Windows installers and build deps).
+    value: ${{ steps.classify.outputs.windows_arm64 }}
   rust:
     description: Run `cargo test` for the Tauri bootstrap installer.
     value: ${{ steps.classify.outputs.rust }}
@@ -112,17 +124,18 @@ runs:
           # die with "cannot iterate over: null", which fails every retry
           # and forces the fail-open path (seen on stacked PRs). The full
           # file list (up to the API's 300-file cap) is on page one.
-          # One line per file: the path, then the old path of a rename.
+          # One line per file: current path, previous path (if renamed), and status.
           CHANGED=""
           for i in 1 2 3; do
             if CHANGED="$(gh api \
               --paginate \
               "repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}" \
-              --jq '.files[]? | [.filename, .previous_filename // empty] | @tsv')"; then
+              --jq '.files[]? | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')"; then
               break
             fi
             if [ "$i" = 3 ]; then
-              echo "::warning::compare API failed after 3 attempts — failing open (all lanes run)"
+              echo "::warning::compare API failed after 3 attempts — trying the PR files endpoint"
+              export COMPARE_FAILED=true
               CHANGED=""
               break
             fi

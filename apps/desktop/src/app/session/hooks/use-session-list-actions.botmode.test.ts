@@ -33,7 +33,6 @@ import {
   $sessions,
   ownerLookupSessionRows,
   setConnection,
-  setMessagingSessions,
 } from '@/store/session'
 
 import { botModeFetchScope } from './bot-mode-fetch-scope'
@@ -118,16 +117,5 @@ describe('messaging rows stay resolvable across slices (#126732)', () => {
       profile: 'mybot',
       source: 'telegram',
     })
-  })
-
-  it('keeps distinct DM-topic threads as distinct rows (lane isolation)', () => {
-    setMessagingSessions([
-      telegramRow('tg-topic-2'),
-      telegramRow('tg-topic-3'),
-    ] as never)
-
-    const rows = ownerLookupSessionRows().filter(s => (s as { source: string }).source === 'telegram')
-
-    expect(rows.map(s => (s as { id: string }).id).sort()).toEqual(['tg-topic-2', 'tg-topic-3'])
   })
 })

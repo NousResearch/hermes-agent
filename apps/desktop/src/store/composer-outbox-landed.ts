@@ -1,4 +1,5 @@
 import { getSessionMessages } from '@/api/sessions'
+import { storedSubmissionIds } from '@/lib/chat-messages/submission-ids'
 import type { SessionMessage } from '@/types/hermes'
 
 import { listedSubmissions } from './admitted-submissions'
@@ -8,7 +9,8 @@ import { isFreshDraftScope } from './composer'
 // outbox entry then outlives a send that DID land: re-offering it as the draft would show the words
 // twice (in the chat and in the composer). The owner stamps the admission's `submission_id` on the
 // user row the turn persists (gateway/session_display.py), so the stored transcript answers
-// "did it land" for that exact send, never by matching text. A send admitted but not run yet has no
+// "did it land" for that exact send, never by matching text. A row the owner ran as a batch of
+// waiting sends keeps the first one's id and lists all of them (`submission_ids`): membership counts. A send admitted but not run yet has no
 // row: the owner's pending snapshot lists it by the same id instead.
 
 const PAGE = 200
@@ -18,20 +20,6 @@ const SKEW_MS = 10 * 60_000
 const MAX_PAGES = 20
 // Opening the session resumes it, and the resume snapshot lists its pending admissions.
 const SNAPSHOT_WAIT_MS = 5000
-
-function submissionOf(message: SessionMessage): unknown {
-  let metadata: unknown = message.display_metadata
-
-  if (typeof metadata === 'string') {
-    try {
-      metadata = JSON.parse(metadata)
-    } catch {
-      return undefined
-    }
-  }
-
-  return metadata && typeof metadata === 'object' ? (metadata as Record<string, unknown>).submission_id : undefined
-}
 
 const predates = (message: SessionMessage, sentAt: number) =>
   typeof message.timestamp === 'number' && message.timestamp * 1000 < sentAt - SKEW_MS
@@ -59,7 +47,11 @@ export async function sendLanded(scope: string, submissionId: string, sentAt?: n
         { passive: true }
       )
 
-      if (messages.some(message => message.role === 'user' && submissionOf(message) === submissionId)) {
+      if (
+        messages.some(
+          message => message.role === 'user' && storedSubmissionIds(message.display_metadata).includes(submissionId)
+        )
+      ) {
         return true
       }
 

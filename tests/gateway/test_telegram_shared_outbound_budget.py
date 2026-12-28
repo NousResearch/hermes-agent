@@ -102,3 +102,19 @@ async def test_send_waits_for_held_slot():
     assert result.success is True
     assert adapter._bot.send_message.await_count == 1
     assert sleeps, "send should have awaited asyncio.sleep for the pending slot"
+
+
+@pytest.mark.asyncio
+async def test_approval_timeout_replaces_card_even_when_chat_slot_is_busy(monkeypatch):
+    from types import SimpleNamespace
+    from gateway.run_turn_runner_approval_settle import _post_timeout_notice
+
+    adapter = _adapter(AsyncMock())
+    monkeypatch.setattr(adapter, "_chat_outbound_slot_remaining", lambda chat_id: 0.5)
+    ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="123", _status_thread_metadata=None)
+    await _post_timeout_notice(ctx, "echo example", "900", 300)
+
+    adapter._bot.edit_message_text.assert_awaited_once()
+    edit = adapter._bot.edit_message_text.await_args.kwargs
+    assert str(edit["message_id"]) == "900" and "echo example" in edit["text"]
+    adapter._bot.send_message.assert_not_awaited()

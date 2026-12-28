@@ -16,7 +16,8 @@
         "type": "string"
       },
       "prompt_text": {
-        "description": "Response string for a ``prompt()`` dialog. Ignored for other dialog types. Defaults to empty string.",
+        "default": "",
+        "description": "Response string for a ``prompt()`` dialog. Ignored for other dialog types.",
         "type": "string"
       }
     },

@@ -10,6 +10,7 @@ that into progress lines.
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -26,12 +27,39 @@ def _fmt_elapsed(seconds: object) -> str:
     return f"{total // 60}m{total % 60:02d}s" if total >= 60 else f"{total}s"
 
 
-def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
-    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it)."""
+def _own_store(home: Path) -> bool:
+    """Whether *home*'s cron store is this account's own: the home is not a system unit's home declared
+    for another account, and the home, ``cron/`` and ``cron/jobs.json`` (those present) are this uid's,
+    the last two not links. Only such a store may go through ``load_jobs``, which creates and repairs."""
+    from hermes_cli.gateway_service_owner import foreign_service_home_account
+    if foreign_service_home_account(home):
+        return False
+    euid = getattr(os, "geteuid", None)  # Windows has no uid: the selected home is the caller's
+    if euid is None:
+        return True
     try:
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        if home.stat().st_uid != euid():
+            return False
+        for path in (home / "cron", home / "cron" / "jobs.json"):
+            if path.is_symlink() or (path.exists() and path.lstat().st_uid != euid()):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
+    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it).
+
+    Only this account's own store is read (``_own_store``): any other home's job is named by its id
+    alone, so a diagnostic never opens, follows or repairs a store it does not own.
+    """
+    try:
+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
         from cron.jobs import load_jobs
 
+        if not _own_store(home or get_hermes_home()):
+            return None
         token = set_hermes_home_override(home) if home else None
         try:
             for job in load_jobs():
@@ -45,30 +73,37 @@ def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
     return None
 
 
+def _single_line(value: object) -> str:
+    """Collapse embedded newlines so untrusted active-work fields stay inside their bullet line."""
+    return " ".join(str(value).splitlines()).strip()
+
+
 def describe_active_work_unit(unit: dict, home: Optional[Path] = None) -> str:
     """One human line for one ``active_work`` entry; unknown shapes degrade to their ``kind``."""
-    kind = str(unit.get("kind") or "work")
+    kind = _single_line(unit.get("kind") or "work") or "work"
     pid = unit.get("pid")
     pid_part = f" pid {pid}" if pid else ""
     elapsed = unit.get("elapsed_s")
     elapsed_part = f", running {_fmt_elapsed(elapsed)}" if elapsed is not None else ""
     if kind == "cron":
-        job_id = str(unit.get("job_id") or "?")
-        name = _cron_job_name(job_id, home)
+        job_id = _single_line(unit.get("job_id") or "?") or "?"
+        raw_name = _cron_job_name(job_id, home)
+        name = _single_line(raw_name) if raw_name else None
         label = f"cron job {job_id}" + (f" ({name})" if name else "")
         where = f" in external worker{pid_part}" if unit.get("external") else f" in-process{pid_part}"
         return f"{label}{where}{elapsed_part}"
     if kind == "chat":
-        session = str(unit.get("session") or "?")
-        model = unit.get("model")
-        tool = unit.get("current_tool")
+        session = _single_line(unit.get("session") or "?") or "?"
+        model = _single_line(unit.get("model") or "")
+        tool = _single_line(unit.get("current_tool") or "")
         detail = ", ".join(p for p in (f"model {model}" if model else "", f"tool {tool}" if tool else "") if p)
         return f"chat turn {session}{pid_part}{elapsed_part}" + (f" [{detail}]" if detail else "")
     if kind == "delegation":
-        goal = str(unit.get("goal") or "").strip()
-        return (f"background delegation {unit.get('delegation_id') or '?'}{pid_part}{elapsed_part}"
+        goal = _single_line(unit.get("goal") or "")
+        delegation_id = _single_line(unit.get("delegation_id") or "?") or "?"
+        return (f"background delegation {delegation_id}{pid_part}{elapsed_part}"
                 + (f" [{goal}]" if goal else ""))
-    session = unit.get("session")
+    session = _single_line(unit.get("session") or "")
     return f"{kind} run" + (f" {session}" if session else "") + f"{pid_part}{elapsed_part}"
 
 

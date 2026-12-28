@@ -13,7 +13,6 @@ from datetime import datetime, timedelta, timezone, UTC
 import pytest
 
 from cron.jobs import (
-    _classify_dispatch_lateness,
     get_due_jobs,
     load_jobs,
     save_jobs,
@@ -138,16 +137,3 @@ class TestDueScanDispatchStamp:
         stamp = due[0]["last_dispatch"]
         assert stamp["kind"] == "on_time"
         assert stamp["scheduled_at"] == scheduled.isoformat()
-
-
-class TestClassifyDispatchLateness:
-    def test_within_tolerance_is_on_time(self):
-        assert _classify_dispatch_lateness(0, 7200) == "on_time"
-        assert _classify_dispatch_lateness(299, 7200) == "on_time"
-
-    def test_beyond_tolerance_within_grace_is_late(self):
-        assert _classify_dispatch_lateness(301, 7200) == "late"
-        assert _classify_dispatch_lateness(7200, 7200) == "late"
-
-    def test_beyond_grace_is_catch_up(self):
-        assert _classify_dispatch_lateness(7201, 7200) == "catch_up"

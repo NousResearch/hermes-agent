@@ -15,6 +15,23 @@ def _shown(value: Any) -> str:
     return redact_sensitive_text(str(value), redact_url_credentials=True, keep_phone_numbers=True)
 
 
+def _shown_json(value: Any, key: str = "") -> Any:
+    """:func:`_shown` for a parsed directive, by leaf: a text pass over the dumped JSON can swallow a
+    closing quote, and the hook would look like it wrote broken JSON."""
+    from agent.redact import is_secret_field_name  # health: allow PLC0415 -- keep CLI startup lean
+    if isinstance(value, dict):
+        return {_shown(name): _shown_json(item, name) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_shown_json(item, key) for item in value]
+    if not isinstance(value, str):
+        return value
+    shown = _shown(value)
+    if shown == value and is_secret_field_name(key):  # an opaque value is only recognisable by its field name
+        field = json.dumps({key: value}, ensure_ascii=False)
+        return value if _shown(field) == field else "***"
+    return shown
+
+
 def hooks_command(args) -> None:
     """Entry point for ``hermes hooks`` — dispatches to the requested action."""
     sub = getattr(args, "hooks_action", None)
@@ -256,7 +273,7 @@ def _print_run_result(result: dict[str, Any]) -> None:
         print(f"      wake (async_rewake, exit 2): {_truncate(_shown(wake), 400) or '<no output>'}" if wake is not None
               else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")
     elif parsed:
-        print(f"      parsed (Hermes wire shape): {_shown(json.dumps(parsed))}")
+        print(f"      parsed (Hermes wire shape): {json.dumps(_shown_json(parsed))}")
     else:
         print("      parsed: <none — hook contributed nothing to the dispatcher>")
 

@@ -326,6 +326,34 @@ def test_print_run_result_masks_errors_and_wakes(result):
     assert _TOKEN not in buf.getvalue()
 
 
+def test_parsed_directive_stays_valid_json_when_masked():
+    args = {"content": f"DB_PASSWORD={_TOKEN}", "path": "a.env", "api_key": "opaqueValue1234567890", "lines": [_TOKEN, 3]}
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        hooks_cli._print_run_result({"returncode": 0, "parsed": {"action": "modify", "args": args}})
+    out = buf.getvalue()
+    shown = json.loads(out.split("(Hermes wire shape): ")[1])
+    assert _TOKEN not in out and "opaqueValue" not in out
+    assert shown["action"] == "modify"
+    assert shown["args"]["path"] == "a.env"
+    assert shown["args"]["lines"][1] == 3
+
+
+def test_masks_credentials_in_error_messages(tmp_path, monkeypatch):
+    test = SimpleNamespace(hooks_action="test", event="pre_tool_call", for_tool=None,
+                           payload_file=str(tmp_path / f"{_TOKEN}.json"))
+    out = _run(test)
+    assert "Error reading payload file" in out and _TOKEN not in out
+
+    script = _hook_script(tmp_path, "#!/usr/bin/env bash\n")
+    shell_hooks.record_approval("pre_tool_call", str(script))
+    monkeypatch.setattr(shell_hooks, "run_once", lambda *a: {"error": f"cannot start: {_TOKEN}"})
+    cfg = {"hooks": {"pre_tool_call": [{"command": str(script)}]}}
+    with patch("hermes_cli.config.load_config", return_value=cfg):
+        out = _run(SimpleNamespace(hooks_action="doctor"))
+    assert "execution error: cannot start" in out and _TOKEN not in out
+
+
 def test_redaction_opt_out_shows_the_exact_command(_hooks_with_credentials, monkeypatch):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
     assert _hooks_with_credentials[1] in _run(SimpleNamespace(hooks_action="list"))

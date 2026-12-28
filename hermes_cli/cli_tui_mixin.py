@@ -1596,6 +1596,9 @@ class CLITuiMixin:
         from hermes_cli.config_defaults import DEFAULT_CONFIG
         threshold, char_threshold = (self.config.get(key, DEFAULT_CONFIG[key])
                                      for key in (threshold_key, "paste_collapse_char_threshold"))
+        if text.lstrip()[:1] in {"/", "!"}:  # as text, Enter would run it: a copied transcript or notebook cell
+            threshold = 5 if threshold == DEFAULT_CONFIG[threshold_key] else threshold
+            char_threshold = 2000 if char_threshold == DEFAULT_CONFIG["paste_collapse_char_threshold"] else char_threshold
         lines_hit = threshold > 0 and line_count >= threshold
         chars_hit = char_threshold > 0 and len(text) >= char_threshold
         return lines_hit or chars_hit

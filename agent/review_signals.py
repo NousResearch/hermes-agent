@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 
 # Retired with its session (``persistence/sqlite/conversation/_store/retirement.py``).
 SKILL_COUNT_PREFIX = "skill_review.count.v1."
+_SAVE_PATIENCE_S = 0.5
 
 
 def _read_only(*_args: Any, **_kwargs: Any) -> NoReturn:
@@ -107,7 +108,7 @@ def load_skill_review_count(agent: Any) -> None:
     try:
         key = SKILL_COUNT_PREFIX + (store.lineage.lineage(sid) or (sid,))[0]
         if row is None or row[1] != key:
-            raw = store.state_meta.get(key)
+            raw = store.state_meta.get_many((key,))[0]  # unlike get, never waits for a write in progress
             if raw is not None or row is not None:
                 agent._iters_since_skill = int(raw or 0)
         agent._skill_count_row = (sid, key)
@@ -116,14 +117,15 @@ def load_skill_review_count(agent: Any) -> None:
 
 
 def save_skill_review_count(agent: Any) -> None:
-    """Store the count this turn ended on. Best-effort: a failed write leaves the count in this process."""
+    """Store the count this turn ended on. Best-effort: the reply waits behind this, so a busy store
+    is given up on quickly and the count stays in this process until the next save."""
     from agent.agent_init_session import agent_interface
 
     row = getattr(agent, "_skill_count_row", None)
     if row is None or row[2:] == (agent._iters_since_skill,) or not _keeps_skill_count(agent):
         return
     try:
-        agent_interface(agent).state_meta.set(row[1], str(agent._iters_since_skill))
+        agent_interface(agent).state_meta.set(row[1], str(agent._iters_since_skill), patience_s=_SAVE_PATIENCE_S)
         agent._skill_count_row = (*row[:2], agent._iters_since_skill)
     except Exception:
         logger.debug("skill review count write failed", exc_info=True)

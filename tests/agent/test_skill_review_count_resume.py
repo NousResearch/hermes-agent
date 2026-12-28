@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
+import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -88,6 +91,25 @@ def test_the_count_follows_a_compacted_chat_but_not_a_new_one_and_goes_with_the_
     assert chat.rows() == {"skill_review.count.v1.chat": "2", "skill_review.count.v1.new": "1"}
     chat.store.sessions.delete("new", media_root=Path(os.environ["HERMES_HOME"]))
     assert list(chat.rows()) == ["skill_review.count.v1.chat"]
+
+
+def test_a_busy_store_does_not_hold_the_turn_and_the_restart_is_kept(server):
+    from agent.review_signals import load_skill_review_count, restart_skill_review_count
+
+    chat = _Chat(server)
+    assert chat.say(2) == 0
+    load_skill_review_count(chat.agent)
+    with closing(sqlite3.connect(Path(os.environ["HERMES_HOME"]) / "state.db", isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        restart_skill_review_count(chat.agent)
+        waited = time.monotonic() - started
+        assert chat.rows() == {"skill_review.count.v1.chat": "2"}
+        other.execute("ROLLBACK")
+    assert waited < 10  # the store's own patience is 20 s
+    assert chat.say(2, fresh=False) == 0
+    assert chat.rows() == {"skill_review.count.v1.chat": "2"}
+    assert chat.say(1) == 1
 
 
 def test_a_skill_write_restarts_the_count_for_the_next_resume(server):

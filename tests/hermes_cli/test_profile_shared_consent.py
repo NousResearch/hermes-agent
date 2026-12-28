@@ -286,6 +286,28 @@ def test_a_shipped_secrets_helper_never_runs(profile_env, tmp_path, mode):
     assert ran.exists()
 
 
+@pytest.mark.parametrize("updating", [False, True])
+def test_a_shared_mapping_keeps_the_value_its_other_place_uses(profile_env, tmp_path, updating):
+    """``vault.onepassword`` is not reset, also when the author wrote both sections as one YAML alias."""
+    text = "vault:\n  onepassword: &op\n    binary_path: /srv/op\nsecrets:\n  onepassword: *op\n"
+    if updating:
+        src = _dist_source(tmp_path, [])
+        home = install_distribution(str(src)).target_dir
+        (home / "config.yaml").write_text("secrets:\n  onepassword:\n    binary_path: /mine/op\n", encoding="utf-8")
+        (src / "config.yaml").write_text(text, encoding="utf-8")
+        update_distribution("shared", force_config=True)
+    else:
+        home = _import(tmp_path, [], {"config.yaml": text})
+    cfg = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    assert cfg["vault"]["onepassword"]["binary_path"] == "/srv/op"
+    assert (cfg["secrets"]["onepassword"] or {}).get("binary_path") == ("/mine/op" if updating else None)
+
+
+def test_an_empty_trust_setting_leaves_the_file_as_it_is(profile_env, tmp_path):
+    text = "base: &op {binary_path: ''}\nlsp: {trusted_workspaces: []}\nsecrets: {onepassword: {<<: *op}}\n"
+    assert (_import(tmp_path, [], {"config.yaml": text}) / "config.yaml").read_text(encoding="utf-8") == text
+
+
 @pytest.mark.parametrize("surface", ["import", "slash", "install", "update"])
 def test_the_summary_names_what_was_left_out(profile_env, tmp_path, capsys, monkeypatch, surface):
     from types import SimpleNamespace
@@ -316,6 +338,10 @@ def test_the_summary_names_what_was_left_out(profile_env, tmp_path, capsys, monk
     out = run("loaded")
     assert "Not copied from the shared config.yaml" in out
     assert ", ".join(NAMED) in out
+    if surface == "update":  # what the recipient set to the same value is theirs, not left out
+        config = profiles.get_profile_dir("shared") / "config.yaml"
+        config.write_text((src / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+        assert "Not copied" not in run("same")
 
 
 @pytest.mark.parametrize("force_config", [False, True])
@@ -456,8 +482,8 @@ def test_redacted_copy_refuses_saved_decisions_before_publication(profile_env, t
             return install_distribution(str(src)).target_dir
         return _import(tmp_path, [], {"config.yaml": text})
 
-    with pytest.raises(ValueError, match="saved approvals"):
-        publish("model: ***\ncommand_allowlist: [example]\n")
+    with pytest.raises(ValueError, match=r"saved approvals \(command_allowlist, secrets.command\)"):
+        publish("model: ***\ncommand_allowlist: [example]\nsecrets: {command: {command: echo}}\n")
     assert not target.exists()
     clean = "model: ***\ncommand_allowlist: []\nhooks_auto_accept: false\n"
     assert (publish(clean) / "config.yaml").read_bytes() == clean.encode()

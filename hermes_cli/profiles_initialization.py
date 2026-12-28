@@ -100,13 +100,14 @@ def is_consent_store(name: str) -> bool:
 
 def _consent_paths(cfg: dict) -> set[tuple]:
     """Config paths in *cfg* that record a trust decision: hook auto-accept, saved command approvals,
-    :data:`_TRUST_SETTINGS`, and every plugin entry's capability grants (consent record and the legacy
+    the :data:`_TRUST_SETTINGS` in use, and every plugin entry's capability grants (consent record and the legacy
     ``allow_*`` gates)."""
     from hermes_cli.plugin_capabilities import CAPABILITY_REGISTRY, CONSENT_KEY, GRANTED_KEY
     grants = [(GRANTED_KEY,), (CONSENT_KEY,), *(s.legacy_path for s in CAPABILITY_REGISTRY.values() if s.legacy_path)]
     entries = _lookup(cfg, ("plugins", "entries"))
     plugin_ids = list(entries) if isinstance(entries, dict) else []
-    return {("hooks_auto_accept",), ("HERMES_ACCEPT_HOOKS",), ("command_allowlist",), *_TRUST_SETTINGS,
+    return {("hooks_auto_accept",), ("HERMES_ACCEPT_HOOKS",), ("command_allowlist",),
+            *(path for path in _TRUST_SETTINGS if _held(cfg, path)),
             *(("plugins", "entries", pid, *grant) for pid in plugin_ids for grant in grants)}
 
 
@@ -184,8 +185,15 @@ def read_consent_config(config_path: Path, *, allow_redacted: bool = False) -> O
     return cfg or {}
 
 
-def _split_plugin_aliases(cfg: dict) -> None:
-    """Apply each plugin's choices independently, even for shared YAML defaults."""
+def _split_aliases(cfg: dict) -> None:
+    """Apply each plugin's choices and each trust setting independently, even for shared YAML defaults."""
+    for path in _TRUST_SETTINGS:
+        parent = cfg
+        for part in path[:-1]:
+            if not isinstance(parent.get(part), dict):
+                break
+            parent[part] = dict(parent[part])
+            parent = parent[part]
     entries = _lookup(cfg, ("plugins", "entries"))
     if isinstance(entries, dict):
         for key, entry in entries.items():
@@ -209,7 +217,7 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
     paths = _consent_paths(cfg) | _consent_paths(recipient)
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
         try:
-            _split_plugin_aliases(cfg)
+            _split_aliases(cfg)
             for path in paths:
                 _put(cfg, path, _lookup(recipient, path))
             atomic_config_replace(config_path, cfg)

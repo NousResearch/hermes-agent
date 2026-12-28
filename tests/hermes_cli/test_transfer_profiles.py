@@ -350,6 +350,22 @@ def test_bots_off_switches_off_exactly_what_the_gateway_loader_would_start(tmp_p
         assert off == ["TestBridge"]
 
 
+def test_the_run_log_names_the_settings_an_agent_arrives_without(homes):
+    from hermes_cli import profile_transfer_receive as receive
+    from hermes_cli.profile_transfer import pack_profiles
+    homes.use(homes.source)
+    config = homes.source / "profiles" / "beta" / "config.yaml"
+    config.write_text("lsp:\n  trusted_workspaces: [/srv]\n", encoding="utf-8")
+    archive = homes.source / "backups" / "pack.tar"
+    pack_profiles(["alpha", "beta"], archive)
+    homes.use(homes.target)
+    log: list[str] = []
+    receive.receive_profiles(archive, [("alpha", "alpha-2"), ("beta", "beta")], log.append, run_id="r1")
+    added = {line.split()[1]: line for line in log if line.startswith("Added ")}
+    assert "not copied from config.yaml: lsp.trusted_workspaces" in added["beta"]
+    assert "not copied" not in added["alpha-2"]
+
+
 def test_undo_finds_an_agent_published_by_a_run_that_died_before_noting_it(homes, monkeypatch):
     """The run's record names each agent before it is published: a dashboard that dies right after
     the publish rename still leaves Undo the agent to remove."""

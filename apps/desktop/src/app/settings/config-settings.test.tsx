@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import type * as ConfigApi from '@/api/config'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
+import { confirm } from '@/store/confirm'
 import type * as Notifications from '@/store/notifications'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -1016,6 +1017,103 @@ describe('Desktop & startup rows that only act in the native app', () => {
     await renderDesktopPage()
 
     expect(shownRows()).toEqual(DEVICE_ROWS)
+  })
+})
+
+describe('Enabled Toolsets wipe confirmation', () => {
+  const TOOLSETS = 'terminal, web'
+
+  async function renderToolsets() {
+    getHermesConfigRecord.mockResolvedValue({ toolsets: ['terminal', 'web'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { toolsets: { type: 'list' } } })
+    renderConfigSettings('advanced')
+
+    const field = await screen.findByDisplayValue(TOOLSETS)
+
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: '' } })
+
+    return field as HTMLInputElement
+  }
+
+  async function settleAutosave() {
+    await act(() => new Promise(resolve => setTimeout(resolve, 700)))
+  }
+
+  it('shows the saved toolsets again, and writes nothing, after the wipe is cancelled', async () => {
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    const field = await renderToolsets()
+
+    act(() => field.blur())
+
+    await waitFor(() => expect(field.value).toBe(TOOLSETS))
+    await settleAutosave()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('does not ask again when focus comes back to the field and leaves it again', async () => {
+    vi.mocked(confirm).mockResolvedValueOnce(false)
+    const field = await renderToolsets()
+
+    act(() => field.blur())
+    await waitFor(() => expect(field.value).toBe(TOOLSETS))
+    act(() => field.focus())
+    act(() => field.blur())
+    await settleAutosave()
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(saveHermesConfig).not.toHaveBeenCalledWith({ toolsets: [] }, 'default')
+  })
+
+  it('still empties the toolsets when the wipe is confirmed, even with focus back on the field', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    vi.mocked(confirm).mockReturnValueOnce(answer.promise)
+    const field = await renderToolsets()
+
+    act(() => field.blur())
+    act(() => field.focus())
+    answer.resolve(true)
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ toolsets: [] }, 'default'))
+    expect(field.value).toBe('')
+  })
+
+  it('saves a shortened list without asking', async () => {
+    getHermesConfigRecord.mockResolvedValue({ toolsets: ['terminal', 'web'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { toolsets: { type: 'list' } } })
+    renderConfigSettings('advanced')
+
+    const field = await screen.findByDisplayValue(TOOLSETS)
+
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: 'terminal' } })
+    act(() => field.blur())
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ toolsets: ['terminal'] }, 'default'))
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('saves a wipe confirmed after the page closed', async () => {
+    const answer = Promise.withResolvers<boolean>()
+    vi.mocked(confirm).mockReturnValueOnce(answer.promise)
+    const field = await renderToolsets()
+
+    // Closing the page with focus still in the field hands the edit over on unmount.
+    expect(field.value).toBe('')
+    cleanup()
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
+    answer.resolve(true)
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ toolsets: [] }, 'default'))
+  })
+
+  it('leaves the field with Enter without letting the keypress reach the dialog it opens', async () => {
+    const field = await renderToolsets()
+
+    // The keydown's default action is what clicks whatever the blur focused next.
+    expect(fireEvent.keyDown(field, { key: 'Enter' })).toBe(false)
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
   })
 })
 

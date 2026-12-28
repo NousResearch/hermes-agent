@@ -322,9 +322,9 @@ def test_profile_pinned_to_a_missing_acp_command_is_refused_at_routing(two_profi
     assert "hermes-test-missing-acp-binary" in (route.error or "") and "coder" in route.error
 
 
-@pytest.mark.parametrize("named, runs", [("z.ai", True), ("zai", True), ("custom", False), ("openrouter", False)])
+@pytest.mark.parametrize("named, runs", [("z.ai", True), ("zai", True), ("glm", True), ("custom", False), ("openrouter", False)])
 def test_a_call_may_name_a_profile_routes_provider_as_its_profile_does(two_profiles, named, runs):
-    """The profile's own spelling (``z.ai``) and the runtime id it resolves to both name its route; the launching
+    """The profile's own spelling (``z.ai``), another alias of it and the runtime id they resolve to name its route; the launching
     parent's provider does not."""
     _, coder = two_profiles
     _set_config(coder, model={"provider": "z.ai", "default": "glm-5"})

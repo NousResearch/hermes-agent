@@ -440,7 +440,7 @@ from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, TextReply, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
@@ -479,9 +479,9 @@ def unauthorized_action_notice(platform: Any) -> str:
 async def ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302-ing to http://169.254.169.254/ would
     bypass the pre-flight is_safe_url()). Async because httpx awaits response event hooks."""
-    from utils.url_safety import is_safe_url, redirect_target_from_response
+    from utils.url_safety import async_is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
-    if redirect_url and not is_safe_url(redirect_url):
+    if redirect_url and not await async_is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {safe_url_for_log(redirect_url)}")
 
 
@@ -642,9 +642,9 @@ async def _cache_media_from_url(url: str, ext: str, retries: int, *, media_type:
                                 cache_fn, log_label: str) -> str:
     """Shared downloader behind ``cache_*_from_url``: SSRF-checked (pre-flight + per-redirect;
     raises ValueError), size-capped, linear-backoff retries on timeouts / 429 / 5xx."""
-    from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
+    from utils.url_safety import async_is_safe_url, create_ssrf_safe_async_client
     import httpx
-    if not is_safe_url(url):
+    if not await async_is_safe_url(url):
         raise ValueError(f"Blocked unsafe URL (SSRF protection): {safe_url_for_log(url)}")
     headers = {"User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)", "Accept": accept}
     async with create_ssrf_safe_async_client(
@@ -4140,8 +4140,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                                         *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
         """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
         dedup against history; recover text if extraction leaves nothing to send."""
-        force_document = "[[as_document]]" in response
-        pre_extract = response
+        if isinstance(response, TextReply):
+            return _ExtractedResponse(str(response), [], [], [], force_document_attachments=False, pre_extract=response)
+        force_document, pre_extract = "[[as_document]]" in response, response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
         with self._media_delivery_scope(event.source):
             media_files, response = self.extract_media(response)
@@ -4157,8 +4158,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not is_ephemeral_response:
                 local_files, text_content = self.extract_local_files(text_content)
                 local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
-        history = (await self._bounded_history_media_paths_for_session(session_key)
-                   if local_files else None)
+        history = await self._bounded_history_media_paths_for_session(session_key) if local_files else None
         if history:
             suppressed = [p for p in local_files if p in history]
             if suppressed:

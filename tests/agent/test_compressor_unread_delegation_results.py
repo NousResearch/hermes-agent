@@ -16,9 +16,9 @@ from agent.completion_notices.rendering import format_process_notification
 
 @pytest.fixture()
 def compressor():
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
-    with patch("agent.context_compressor.get_model_context_length", return_value=200_000):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=200_000):
         return ContextCompressor(model="test/model", quiet_mode=True)
 
 

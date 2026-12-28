@@ -15,7 +15,7 @@ from gateway.session_policy import _ACTIVE_POLICY, SURFACES, LocalSessionPolicy
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tools.session_search_tool import session_search
+from tools.session_search_tool import _allows_cross_profile, session_search
 
 
 def _seed(home: Path, sid: str, text: str) -> None:
@@ -130,12 +130,10 @@ def test_opted_out_profile_is_neither_read_nor_reads(two_profiles):
         _assert_refused(_as(root, **kwargs), "eva own marker")
         _assert_refused(_as(root, launched_from="gui", **kwargs), "eva own marker")
     _assert_refused(_as(eva, launched_from="gui", session_id="default/s_owner"), "owner secret marker")
-    # Its own history stays searchable, also when it names itself, and a miss no longer suggests profile=.
+    # Its own history stays searchable, also when it names itself.
     for kwargs in ({"query": "marker"}, {"session_id": "s_eva"}, {"session_id": "eva/s_eva"}):
         result = _as(eva, launched_from="gui", **kwargs)
         assert result["success"] is True and "eva own marker" in json.dumps(result).replace(">>>", "").replace("<<<", "")
-    miss = _as(eva, launched_from="gui", session_id="s_owner")
-    assert miss["success"] is False and "profile=" not in miss["error"]
 
 
 def test_opt_out_on_the_default_profile_stops_its_own_reads(two_profiles):
@@ -147,32 +145,47 @@ def test_opt_out_on_the_default_profile_stops_its_own_reads(two_profiles):
 
 
 @pytest.mark.parametrize("config", [
-    "session_search: [broken\n", "- not\n- a mapping\n", "session_search: off\n",
-    "session_search:\n  allow_cross_profile:\n", 'session_search:\n  allow_cross_profile: "no"\n'])
-def test_unusable_setting_refuses_the_cross_profile_read(two_profiles, config):
+    "session_search: [broken\n", "- not\n- a mapping\n", "[]\n", "session_search: off\n",
+    "session_search:\n  allow_cross_profile:\n", 'session_search:\n  allow_cross_profile: "no"\n',
+    "session_search:\n  allow_cross_profile: [false]\n", "session_search:\n  allow_cross_profile: {enabled: false}\n"])
+@pytest.mark.parametrize("side", ["named", "calling"])
+def test_unusable_setting_refuses_the_cross_profile_read(two_profiles, config, side):
     root, eva = two_profiles
-    _set(eva, config)
+    broken = eva if side == "named" else root
+    _set(broken, config)
+    before = sorted(broken.rglob("*"))
+    assert _allows_cross_profile(broken) is False
+    assert sorted(broken.rglob("*")) == before  # judging a profile leaves no copy of its broken file there
     _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
 
 
 @pytest.mark.parametrize("config", [
-    "", "session_search:\n", "session_search:\n  allow_cross_profile: true\n",
+    None, "", "session_search:\n", "session_search:\n  allow_cross_profile: true\n",
     'session_search:\n  allow_cross_profile: "true"\n'])
 def test_unset_or_true_keeps_the_cross_profile_read(two_profiles, config):
     root, eva = two_profiles
-    _set(eva, config)
+    if config is None:
+        (eva / "config.yaml").unlink()
+    else:
+        _set(eva, config)
     assert _as(root, session_id="eva/s_eva")["messages"][0]["content"] == "eva own marker"
 
 
-@pytest.mark.parametrize("managed", ["session_search:\n  allow_cross_profile: false\n", "session_search: [broken\n"])
-def test_managed_config_decides_over_the_profiles(two_profiles, tmp_path, monkeypatch, managed):
+@pytest.mark.parametrize("own, managed, allowed", [
+    ("true", "session_search:\n  allow_cross_profile: false\n", False), ("true", "session_search: [broken\n", False),
+    ("false", "session_search:\n  allow_cross_profile: true\n", True)])
+def test_managed_config_decides_over_the_profiles(two_profiles, tmp_path, monkeypatch, own, managed, allowed):
     root, eva = two_profiles
-    _set(eva, "session_search:\n  allow_cross_profile: true\n")
+    _set(eva, f"session_search:\n  allow_cross_profile: {own}\n")
     policy = tmp_path / "managed"
     policy.mkdir()
     _set(policy, managed)
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(policy))
-    _assert_refused(_as(root, session_id="eva/s_eva"), "eva own marker")
+    result = _as(root, session_id="eva/s_eva")
+    if allowed:
+        assert result["success"] is True
+    else:
+        _assert_refused(result, "eva own marker")
 
 
 @pytest.mark.parametrize("session", ["managed worker", "--ignore-user-config"])

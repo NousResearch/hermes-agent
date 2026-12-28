@@ -33,7 +33,7 @@ from tools.connectors.data_use import record_data_use
 from gateway.session_context import get_session_env
 from hermes_cli import managed_scope
 from hermes_cli.config import cfg_get
-from hermes_cli.config_backend import ConfigBackendUnavailable, keeping_read_base
+from hermes_cli.config_backend import ConfigBackendUnavailable, keeping_read_base, read_config_doc
 from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError
 from utils import is_truthy_value
 
@@ -906,20 +906,28 @@ def _cross_profile_reads_confined(*policy) -> bool:
 
 
 def _allows_cross_profile(home: Path) -> bool:
-    """*home*'s ``session_search.allow_cross_profile`` (default true); a config that cannot be read says no.
+    """*home*'s ``session_search.allow_cross_profile`` (default true). A config that cannot be read, or
+    a value that is neither a boolean nor text for one, says no.
 
     Reads the profile's own file, never the active config: a managed worker's frozen snapshot and
     ``--ignore-user-config`` describe the calling session, and would hide the other profile's opt-out.
+    ``read_config_doc``, not a ``ConfigStore`` layer: those save a copy of a broken file into its home.
     """
     try:
-        raw = keeping_read_base(lambda: ConfigStore.for_home(home).read(ConfigLayer.RAW, on_error=OnReadError.RAISE))
-        section = managed_scope.apply_managed_overlay(raw, strict=True).get("session_search")
+        try:
+            raw = keeping_read_base(lambda: read_config_doc(home / "config.yaml"))
+        except FileNotFoundError:
+            raw = None
+        if not isinstance(raw, (dict, type(None))):
+            raise TypeError("config.yaml root is not a mapping")
+        section = managed_scope.apply_managed_overlay(raw or {}, strict=True).get("session_search")
     except (Exception, ConfigBackendUnavailable):
         logging.warning("session_search: cannot read the config of %s; refusing the cross-profile read", home, exc_info=True)
         return False
     if section is None:
         return True
-    return isinstance(section, dict) and is_truthy_value(section.get("allow_cross_profile", True))
+    value = section.get("allow_cross_profile", True) if isinstance(section, dict) else None
+    return isinstance(value, (bool, str)) and is_truthy_value(value)
 
 
 def _resolve_profile_db(profile: str, handles: ExitStack):
@@ -938,7 +946,7 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
                                   "profile's sessions is limited to the default profile")
         if not (_allows_cross_profile(get_hermes_home()) and _allows_cross_profile(target)):
             raise PermissionError("cross-profile session search is turned off for this profile or the one it names "
-                                  "(session_search.allow_cross_profile)")
+                                  "(session_search.allow_cross_profile), or one of their configs could not be read")
     if not profiles_mod.profile_exists(canon):
         raise ValueError(f"profile '{canon}' does not exist")
     reader = handles.enter_context(open_persistence_reader(target))
@@ -1000,7 +1008,7 @@ def _read_scoped(persistence, sid: str, profile: Optional[str], scope: Optional[
     result = _read_session(persistence, sid, link_profile=profile)
     if json.loads(result).get("success") is not False or profile:
         return result
-    if _cross_profile_reads_confined() or not _allows_cross_profile(ConfigStore.active().home):
+    if _cross_profile_reads_confined():
         return tool_error(f"session_id not found in this profile: {sid}", success=False)
     return tool_error(f"session_id not found in this profile: {sid}. If it belongs to another "
                       "profile, pass profile=<name> (or the @session:<profile>/<id> link).", success=False)

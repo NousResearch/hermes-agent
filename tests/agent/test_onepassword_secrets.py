@@ -340,3 +340,16 @@ def test_apply_never_sets_lowercase_launch_only_key(monkeypatch, tmp_path):
     )
     assert "hermes_managed_dir" in result.skipped
     assert "hermes_managed_dir" not in os.environ
+
+
+def test_stale_fallback_rotates_and_evicts(monkeypatch, tmp_path):
+    def step(a, b, t=1100.0, ttl=60):
+        monkeypatch.setattr(op.time, "time", lambda: t)
+        monkeypatch.setattr(op.subprocess, "run", lambda cmd, **k: {"a": a, "b": b}[cmd[-1][-1]])
+        return op.fetch_onepassword_secrets(references={"A": "op://V/401k/a", "B": "op://V/Network/b"}, binary=tmp_path / "op", cache_ttl_seconds=ttl, home_path=tmp_path)[0]
+    assert step(_ok("a1"), _ok("b1"), 1000.0) == {"A": "a1", "B": "b1"}
+    assert step(_ok("a2"), _err(1, "Too many requests. Your client has been rate-limited.")) == {"A": "a2", "B": "b1"}
+    op._CACHE[next(iter(op._CACHE))] = op.CachedFetch({"A": "old", "B": "old"}, 1000.0)
+    assert step(_err(1, "Authentication: Network: failed"), _err(1, 'Post "https://x/401": i/o timeout')) == {"A": "a2", "B": "b1"}
+    assert step(_ok("a2"), _err(1, '"Network" isn\'t an item')) == {"A": "a2"} and step(_err(1, "429 rate-limited"), _err(1, "429 rate-limited"), ttl=300) == {}
+    assert step(_ok("a3"), _ok("b3"), 1000.0) == {"A": "a3", "B": "b3"} and step(_ok("a4"), _err(1, "401 Unauthorized: session timeout")) == {"A": "a4"} and step(_err(1, "429 rate-limited"), _err(1, "429 rate-limited")) == {}

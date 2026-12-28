@@ -730,3 +730,21 @@ def test_home_scoped_reset_preserves_sibling_snapshot(tmp_path, monkeypatch, _fr
     assert env_loader.get_secret_source_values(home) == {}
     assert env_loader.get_secret_source_values(sibling) == {"GLM_API_KEY": "vault-b"}
     assert hermes_home_key(sibling) in env_loader._APPLIED_HOMES
+
+
+def test_cron_reload_keeps_onepassword_secrets_on_rate_limit(tmp_path, monkeypatch, request, _fresh_registry):
+    from agent.secret_sources import onepassword as op
+    from cron import scheduler
+    request.addfinalizer(lambda: op._reset_cache_for_tests(tmp_path))
+    (tmp_path / ".env").write_text("OPENROUTER_API_KEY=placeholder\n", encoding="utf-8")
+    (tmp_path / "config.yaml").write_text("secrets:\n  onepassword:\n    enabled: true\n    cache_ttl_seconds: 60\n    env:\n      OPENROUTER_API_KEY: op://V/I/F\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    now, replies = [1000.0], iter((op.subprocess.CompletedProcess([], 0, "sk-live\n", ""), op.subprocess.CompletedProcess([], 1, "", "Too many requests. Your client has been rate-limited.")))
+    monkeypatch.setattr(op, "find_op", lambda *_a, **_k: Path("/fake/op"))
+    monkeypatch.setattr(op.time, "time", lambda: now[0])
+    monkeypatch.setattr(op.subprocess, "run", lambda *a, **k: next(replies))
+    env_loader.load_hermes_dotenv(hermes_home=tmp_path)
+    now[0] = 1100.0
+    scheduler._reload_dotenv_and_publish_delivery_target({})
+    assert os.environ["OPENROUTER_API_KEY"] == "sk-live" and env_loader.get_secret_source_values(tmp_path) == {"OPENROUTER_API_KEY": "sk-live"} and next(replies, None) is None

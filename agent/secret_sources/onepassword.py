@@ -69,16 +69,22 @@ _MISSING_BINARY_HINT = (
 
 # First matching rule wins.
 _OP_ERROR_RULES = (
-    (ErrorKind.TIMEOUT, ("timed out",)),
     (ErrorKind.BINARY_MISSING, ("not found on path", "not an executable", "failed to invoke")),
     (ErrorKind.AUTH_FAILED, ("unauthorized", "not signed in", "session expired",
-                             "authentication", "401", "403")),
+                             "401", "403")),
+    (ErrorKind.TIMEOUT, ("timed out", "timeout")),
+    (ErrorKind.RATE_LIMITED, ("too many requests", "rate-limited", "rate limit", "429")),
     (ErrorKind.EMPTY_VALUE, ("empty value",)),
     (ErrorKind.NETWORK, ("network", "connection", "resolve host", "dns")),
+    (ErrorKind.AUTH_FAILED, ("authentication",)),
 )
 
 
 def _classify_op_error(message: str) -> ErrorKind:
+    for q in ("'", '"'):
+        if f" for {q}op://" in message:
+            head, rest = message.split(f" for {q}op://", 1)
+            return classify_cli_error("".join(tail.split('"')[::2]) if (tail := rest.partition(f"{q}: ")[2]) else head, _OP_ERROR_RULES)
     return classify_cli_error(message, _OP_ERROR_RULES)
 
 
@@ -193,17 +199,30 @@ def fetch_onepassword_secrets(
                            "secrets.onepassword.binary_path to its absolute location.")
 
     secrets: dict[str, str] = {}
-    read_errors = 0
+    read_errors: list[tuple[str, ErrorKind]] = []
     for name in sorted(valid):
         try:
             secrets[name] = _run_op_read(op, valid[name], account=account, token_value=token_value)
         except RuntimeError as exc:
             warnings.append(str(exc))
-            read_errors += 1
+            read_errors.append((name, _classify_op_error(str(exc))))
 
-    if use_cache and not read_errors and secrets:
+    if use_cache and cache_ttl_seconds > 0 and not read_errors and secrets:
         _STORE.store(cache_key, CachedFetch(secrets=dict(secrets), fetched_at=time.time()),
                      cache_ttl_seconds, home_path)
+    elif use_cache and cache_ttl_seconds > 0 and read_errors:
+        if disk := _STORE.disk.read(cache_key, float("inf"), home_path):
+            stale = max((e for e in (_STORE.memory.get(cache_key), disk) if e), key=lambda e: e.fetched_at)
+            if not any(k == ErrorKind.AUTH_FAILED for _, k in read_errors) and (recovered := [n for n, k in read_errors if k in (ErrorKind.NETWORK, ErrorKind.TIMEOUT, ErrorKind.RATE_LIMITED) and n in stale.secrets]):
+                secrets.update({n: stale.secrets[n] for n in recovered})
+                warnings.append(f"op live fetch failed; kept {len(recovered)} cached secret(s) ({int(max(0.0, time.time() - stale.fetched_at))}s old)")
+            if len(secrets) < len(valid):
+                _STORE.memory.pop(cache_key, None)
+                _STORE.disk.clear(home_path)
+            elif secrets != stale.secrets:
+                _STORE.store(cache_key, CachedFetch(secrets=dict(secrets), fetched_at=min(stale.fetched_at + 1e-3, time.time() - cache_ttl_seconds)), cache_ttl_seconds, home_path)
+        else:
+            _STORE.memory.pop(cache_key, None)
 
     return secrets, warnings
 

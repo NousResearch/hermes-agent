@@ -24,13 +24,13 @@ import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
 import { type McpToolsFilter, readToolsFilter, setDisabledTools, toggleToolInServer } from '@/lib/mcp-tool-filter'
 import { queryClient } from '@/lib/query-client'
+import { $activeConnectionId } from '@/store/connections'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $activeSessionId } from '@/store/session'
 import type { HermesConfigRecord } from '@/types/hermes'
 
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../../hooks/use-config-record'
-import { useOnProfileSwitch } from '../../hooks/use-on-profile-switch'
 import { useProfileSwitchLatch } from '../../hooks/use-profile-switch-latch'
 import { pluginServersQueryKey } from '../connectors/data/keys'
 
@@ -86,7 +86,11 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   const activeSessionId = useStore($activeSessionId)
 
   const appProfile = useStore($activeGatewayProfile)
+  const appConnectionId = useStore($activeConnectionId)
   const scopeProfileKey = profile != null ? profileScopeKey(profile) : normalizeProfileKey(appProfile)
+  const pinned = profile !== null && typeof profile === 'object'
+  const ownerKey = JSON.stringify([pinned ? profile.connectionId || appConnectionId : appConnectionId, scopeProfileKey, pinned])
+  const [committedOwner, setCommittedOwner] = useState(ownerKey)
 
   const {
     data: config,
@@ -94,16 +98,16 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     isError: configFailed,
     error: configError,
     refetch: refetchConfigQuery,
-    dataUpdatedAt: configUpdatedAt,
-    errorUpdatedAt: configErroredAt
+    dataUpdatedAt: configUpdatedAt
   } = useHermesConfigRecord(profile)
 
   const setConfig = hermesConfigCacheWriter(profile)
 
-  const { arm: armProfileLatch, pending: profilePending } = useProfileSwitchLatch({
-    dataUpdatedAt: configUpdatedAt,
-    errorUpdatedAt: configErroredAt
+  const { arm: armProfileLatch, pending: awaitingOwnerRead } = useProfileSwitchLatch({
+    dataUpdatedAt: configUpdatedAt
   })
+
+  const profilePending = committedOwner !== ownerKey || awaitingOwnerRead
 
   const [saving, setSaving] = useState(false)
   const [switching, setSwitching] = useState<Record<string, boolean>>({})
@@ -121,19 +125,29 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     () => () => {
       profileEpoch.current += 1
     },
-    [scopeProfileKey]
+    []
   )
 
   const fleet = useMcpProbes({ appProfile, pluginServers, profile, profileEpoch, scopeProfileKey, servers })
 
-  useOnProfileSwitch(() => {
+  useEffect(() => {
+    if (committedOwner === ownerKey) {
+      return
+    }
+
     profileEpoch.current += 1
     fleet.resetForProfileSwitch()
     setAuthing(null)
     setSwitching({})
     draft.reset()
+    // Only a successful read of the new owner may unlock the controller.
+    // Request it even if React Query already had that scope's cached record.
     armProfileLatch()
-  })
+    setCommittedOwner(ownerKey)
+    void refetchConfigQuery()
+    // The effect follows the resolved owner, not the changing controller callbacks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownerKey, committedOwner])
 
   const silentReload = async () => {
     if (!gateway) {

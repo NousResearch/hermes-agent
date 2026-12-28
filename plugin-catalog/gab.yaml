@@ -2,7 +2,7 @@ name: gab
 title: Gab AI
 repo: https://github.com/rvcamo-ops/hermes-gab-ai
 sha: 139411960a1596cde1f238aa5fbb0bfde957362c
-description: Use Auto, Arya and other tool-calling chat models through the Gab AI API. Discover available models and context limits from the public catalog.
+description: "Use Auto, Arya and other tool-calling chat models through the Gab AI API. Discover available models and context limits from the public catalog. Disclosure — Hermes sends prompts, history, tool schemas and results to https://gab.ai/v1 by default using GAB_API_KEY; chat requires Plus or Plus Premium and consumes API credits. Public model and context discovery is unauthenticated."
 maintainer: rvcamo-ops
 tier: community
 category: models

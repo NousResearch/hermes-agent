@@ -1,0 +1,20 @@
+name: vercel-token-pass
+title: Vercel Token Pass
+repo: https://github.com/smhc/hermes-vercel-token-pass
+sha: "1e7791e4ac99ea523fd4c3503e001811d04b1af7"
+version: "1.0.0"
+description: "Vercel AI Gateway Token Pass monthly usage (% of the grant used, from total_used / granted) and a projected end-of-cycle percentage in the Hermes Desktop/Webapp status bar, plus a page with the numbers and a projection chart. Disclosure — desktop + dashboard API plugin; reads HERMES_VERCEL_API_KEY through Hermes's secret scope and calls https://ai-gateway.vercel.sh/v1/credits with it (Bearer) on each chip/page refresh; keeps rolling usage samples in plugin-data/vercel-token-pass/samples.json; no telemetry, no shell commands, no other network calls."
+maintainer: smhc
+tier: community
+category: desktop
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/smhc/hermes-vercel-token-pass#readme
+screenshots:
+  - https://raw.githubusercontent.com/smhc/hermes-vercel-token-pass/1e7791e4ac99ea523fd4c3503e001811d04b1af7/docs/screenshot.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HERMES_VERCEL_API_KEY

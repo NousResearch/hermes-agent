@@ -59,6 +59,8 @@ class ConnectorRow(Result):
 class ConnectorsListResult(Result):
     available: bool
     connectors: list[ConnectorRow]
+    # Why ``available`` is false, when the user can fix it. Older clients ignore it.
+    reason: Literal[ConnectorErrorReason.needs_nous_auth] | None = None
 
 
 method(

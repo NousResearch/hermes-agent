@@ -18106,6 +18106,19 @@
             },
             "title": "Connectors",
             "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "const": "NEEDS_NOUS_AUTH",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
           }
         },
         "required": [
@@ -28194,6 +28207,18 @@
             ],
             "default": null,
             "title": "Unsaved"
+          },
+          "runtime_footer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runtime Footer"
           }
         },
         "title": "MessageCompletePayload",

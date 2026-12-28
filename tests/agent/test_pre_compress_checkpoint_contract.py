@@ -22,7 +22,7 @@ from agent.compaction.persistence.store import (
     CompressionCheckpointUnavailable,
     _warn_checkpoint_required_without_capable_provider,
 )
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import (
     PRE_COMPRESS_CHECKPOINT_API_VERSION,

@@ -374,7 +374,13 @@ _STRIP_RULES = tuple((re.compile(rule.pattern, re.DOTALL), repl) for rule, repl 
     (re.compile(r"```[a-zA-Z0-9_+-]*\n?"), ""),
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),
 )
-_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^\)]+)\)")
+# Markdown link label: one level of balanced ``[...]`` and backslash escapes are legal label content
+# (PR titles like ``[Fix] Harden tokens``, citation markers ``\[16\]``); a ``[^\]]+`` label leaves every
+# such link as raw markdown. Plain text runs are possessive, so only brackets and escapes count
+# against the 1000 cap that keeps a run of ``[\`` pairs linear; plain label length is unlimited.
+MD_LINK_LABEL = r"(?:[^\[\]\\]++|\\[\s\S]|\[(?:[^\[\]\\]++|\\[\s\S]){0,1000}+\]){1,1000}+"
+_MD_LABEL_ESCAPE_RE = re.compile(r"\\([\[\]])")
+_MD_LINK_RE = re.compile(r"\[(" + MD_LINK_LABEL + r")\]\(([^\)]+)\)")
 _HTTP_TARGET_RE = re.compile(r"https?://", re.IGNORECASE)
 _NEWLINE_SQUEEZE_RE = re.compile(r"\n{3,}")
 # A fenced block (``` or ~~~, closed by a fence at least as long that ends its line; unclosed runs to
@@ -387,6 +393,20 @@ _CODE_RE = re.compile(
 )
 
 
+def unescape_md_link_label(label: str) -> str:
+    r"""Drop the backslash escapes a markdown link label needs for ``[``/``]``."""
+    return _MD_LABEL_ESCAPE_RE.sub(r"\1", label)
+
+
+def _drop_link_target(match: re.Match[str]) -> str:
+    return unescape_md_link_label(match.group(1))
+
+
+def link_label_and_url(match: re.Match[str]) -> str:
+    """``[label](url)`` -> ``label (url)``, for platforms with no link markup."""
+    return f"{_drop_link_target(match)} ({match.group(2)})"
+
+
 def _keep_link_target(match: re.Match[str]) -> str:
     r"""``[label](https://url)`` -> ``label\nurl``.
 
@@ -395,9 +415,10 @@ def _keep_link_target(match: re.Match[str]) -> str:
     unreachable rather than merely unformatted. Non-http targets (``mailto:``,
     relative paths) are not auto-linked, so they keep the label-only behaviour.
     """
-    label, target = match.group(1).strip(), match.group(2).strip()
+    label, target = _drop_link_target(match), match.group(2).strip()
     if not _HTTP_TARGET_RE.match(target):
-        return match.group(1)
+        return label
+    label = label.strip()
     return target if label == target else f"{label}\n{target}"
 
 
@@ -426,7 +447,7 @@ def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
     def strip(prose: str) -> str:
         for pattern, repl in _STRIP_RULES:
             prose = pattern.sub(repl, prose)
-        prose = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else r"\1", prose)
+        prose = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else _drop_link_target, prose)
         return _NEWLINE_SQUEEZE_RE.sub("\n\n", prose).strip()
 
     return strip_prose_markdown(text, strip)

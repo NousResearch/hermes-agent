@@ -418,8 +418,10 @@ def idle_compaction_admission(
     # Route-aware pressure: on compacted native-Codex sessions the durable figure
     # overstates the wire, so reuse the preflight estimator.
     tokens = _tc._preflight_request_tokens(agent, messages, system_prompt)
-    # Don't summarise a thread already below the post-compression target size.
-    floor = int(_compressor.threshold_tokens * _compressor.summary_target_ratio)
+    # Don't summarise a thread already below the post-compression target size (0 for an engine
+    # without the built-in compressor's ratio).
+    from agent.compaction.route_plan import summary_floor_tokens
+    floor = summary_floor_tokens(_compressor)
     cooldown = getattr(_compressor, "get_active_compression_failure_cooldown", lambda: None)()
     # What the previous pass actually produced — the honest floor versus the theoretical
     # ``floor``. Type pin: compressor doubles expose truthy non-ints here; only a real
@@ -646,7 +648,9 @@ def _run_preflight_passes(
     from agent.turn_interrupt_exit import is_interrupt_requested
     from agent import turn_context as _tc
 
-    if defer_for_running_prepared(agent, out.messages, _preflight_tokens):
+    if defer_for_running_prepared(
+        agent, out.messages, _preflight_tokens, active_system_prompt=out.active_system_prompt,
+    ):
         _turn_context_logger.info(
             "Preflight compression deferred: matching prepared pass still running and request fits "
             "(~%s tokens, ctx %s, session %s)",
@@ -1162,7 +1166,8 @@ def run_preflight_compression(
         and not _compression_cooldown
         and (_admission := _should_compress_now(compressor, request_pressure_tokens, provider_overflow_preflight))[0]
         and not defer_for_running_prepared(
-            agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
+            agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight,
+            active_system_prompt=v.active_system_prompt,
         )
     ):
         _pre_action = _relief_before_summary(
@@ -1417,7 +1422,7 @@ def compress_after_tool_results(
         and not turn_compaction_guard.admits_skip(agent, _real_tokens)
         and _compressor.should_compress(_real_tokens)
     ):
-        if defer_for_running_prepared(agent, messages, _real_tokens):
+        if defer_for_running_prepared(agent, messages, _real_tokens, active_system_prompt=active_system_prompt):
             return _verdict(False)
         _projected = _project_instead_of_summary(
             agent, _compressor, messages, active_system_prompt, current_turn_user_idx, effective_task_id,

@@ -98,7 +98,29 @@ def _bind_held_orchestrator() -> None:
     globals()["conversation_compression"] = held
 
 
+def _bind_held_compressor() -> None:
+    """Answer ``agent.compaction.context_compressor`` with the engine a pre-update process holds.
+
+    A process started on a release before v1.1.2 holds its compressor as ``agent.context_compressor`` beside
+    that release's dependencies. Loading the moved file there fails before it could reuse anything: it imports
+    names those cached dependencies lack (v0.21.6's ``agent.image_eviction_policy`` has no
+    ``outbound_retired_image_ids``; v0.23.6's ``persistence.workers.vocabulary`` has no proactive-prune keys).
+    So the current name is bound to the held module, which keeps its ``ContextCompressor`` class and summary-route
+    pin. Only a fully initialized module that defines the class counts: a shim at the old path that is still
+    forwarding here owns nothing, and in a process started on this layout the two names are one module already.
+    """
+    held = sys.modules.get("agent.context_compressor")
+    if held is None or "agent.compaction.context_compressor" in sys.modules:
+        return
+    if getattr(getattr(held, "__spec__", None), "_initializing", False) or not isinstance(
+            held.__dict__.get("ContextCompressor"), type):
+        return
+    sys.modules["agent.compaction.context_compressor"] = held
+    globals()["context_compressor"] = held
+
+
 _bind_held_orchestrator()
+_bind_held_compressor()
 
 
 def __getattr__(name: str) -> object:

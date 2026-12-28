@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, ContextCompressor
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, ContextCompressor
 
 OLD, NOW = "Keep the endpoint for two releases", "Drop the endpoint today"
 

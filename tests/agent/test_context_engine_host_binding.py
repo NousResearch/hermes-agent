@@ -76,7 +76,7 @@ def _agent(engine: _ProbeEngine, *, home: Path | None = None, platform: str = "c
         patch("hermes_cli.config.load_config_readonly", return_value=cfg),
         patch("plugins.context_engine.load_context_engine", return_value=engine),
         patch("agent.model_metadata.get_model_context_length", return_value=204_800),
-        patch("agent.context_compressor.get_model_context_length", return_value=204_800),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=204_800),
     ):
         from run_agent import AIAgent
 

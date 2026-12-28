@@ -951,6 +951,18 @@ target agent is not installed (or was deleted), the gateway rejects that ingress
 the default agent. Traffic that matches no route keeps the historical
 default-agent behavior.
 
+Route edits apply without a restart. `hermes config set gateway.profile_routes
+'<json list>'` asks the running gateway to re-read the default agent's
+`config.yaml` at once, and a hand edit is picked up on the next change check
+(about every 30 seconds). The next inbound message is routed by the new table,
+and no adapter reconnects. The table it routes by now is recorded under `profile_routes` in
+the default agent's `gateway_state.json` (one object per route, only the
+fields that are set), so a tool can tell a saved route from an active one by
+comparing the two. A `config.yaml` that fails to parse keeps the last good
+table. A message already waiting behind a running turn when its chat changes agent
+is not handed to the new agent: it stays saved with the old one and the chat is
+told, the same as when the route changes across a restart.
+
 Cron jobs owned by a routed agent deliver through the shared bot too, but
 only to targets an enabled route with a `chat_id`/`thread_id` maps to that
 agent (a `guild_id + chat_id` route qualifies its channel) — a routed

@@ -18,7 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import turn_context as tc
-from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.compaction.turn.preflight_flow import PreflightGateVerdict, run_preflight_compression
 from persistence.conversation.messages import ConversationRequest, NewMessage
@@ -100,7 +100,7 @@ def _run_gate(
         before = _stored(db, "s")
         if foreign_lock:
             assert db.coordination.try_acquire_compression_lock(session_id="s", holder="other", ttl_seconds=300)
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = threshold
@@ -409,7 +409,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
         db.sessions.create(NewSession(session_id="s", source="cli"))
         db.messages.append_batch("s", [NewMessage.from_live(m) for m in _transcript("continue")])
         before = _stored(db, "s")
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = 20_000

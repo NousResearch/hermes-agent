@@ -59,7 +59,8 @@ export function DeleteProfileDialog({
       busyLabel={p.deleting}
       confirmLabel={copy?.confirmLabel ?? t.common.delete}
       description={
-        copy?.description ?? (profile ? (
+        copy?.description ??
+        (profile ? (
           <>
             {p.deleteDescPrefix}
             <span className={cn('font-medium text-foreground', redesign && 'break-words')}>{profile.name}</span>

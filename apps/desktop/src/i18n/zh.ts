@@ -1265,7 +1265,9 @@ export const zhOverrides = {
       },
       memory: {
         memoryEnabled: '保存有助于未来会话的持久记忆。',
-        userProfileEnabled: '维护一份精简的用户偏好画像。'
+        userProfileEnabled: '维护一份精简的用户偏好画像。',
+        memoryCharLimit: 'Hermes 对其工作和你的环境所做的笔记。按字符计数。',
+        userCharLimit: 'Hermes 对你的了解。按字符计数。'
       },
       context: {
         engine: '在接近上下文上限时管理长对话的策略。'

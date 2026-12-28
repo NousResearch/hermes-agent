@@ -1540,7 +1540,9 @@ export const deOverrides = {
       },
       memory: {
         memoryEnabled: 'Dauerhafte Erinnerungen speichern, die zukünftigen Sessions helfen können.',
-        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.'
+        userProfileEnabled: 'Ein kompaktes Profil der Benutzerpräferenzen pflegen.',
+        memoryCharLimit: 'Was Hermes sich über seine Arbeit und Ihre Umgebung notiert. In Zeichen gezählt.',
+        userCharLimit: 'Was Hermes über Sie weiß. In Zeichen gezählt.'
       },
       context: {
         engine: 'Strategie zur Verwaltung langer Gespräche nahe der Kontextgrenze.'

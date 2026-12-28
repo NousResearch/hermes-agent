@@ -1070,7 +1070,9 @@ export const jaOverrides = {
       },
       memory: {
         memoryEnabled: '将来のセッションに役立つ永続メモリを保存します。',
-        userProfileEnabled: 'ユーザーの好みをまとめた簡潔なプロファイルを維持します。'
+        userProfileEnabled: 'ユーザーの好みをまとめた簡潔なプロファイルを維持します。',
+        memoryCharLimit: 'Hermes が作業や環境について残すメモ。文字数で数えます。',
+        userCharLimit: 'Hermes が把握しているあなたの情報。文字数で数えます。'
       },
       context: {
         engine: '長い会話がコンテキスト上限に近づいたときの管理戦略です。'

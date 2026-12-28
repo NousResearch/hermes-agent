@@ -1547,7 +1547,9 @@ export const frOverrides = {
       },
       memory: {
         memoryEnabled: 'Sauvegarder des mémoires durables pouvant aider les sessions futures.',
-        userProfileEnabled: 'Maintenir un profil compact des préférences utilisateur.'
+        userProfileEnabled: 'Maintenir un profil compact des préférences utilisateur.',
+        memoryCharLimit: 'Ce que Hermes note sur son travail et votre environnement. Compté en caractères.',
+        userCharLimit: 'Ce que Hermes sait de vous. Compté en caractères.'
       },
       context: {
         engine: 'Stratégie pour gérer les longues conversations proches de la limite de contexte.'

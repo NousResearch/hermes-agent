@@ -99,7 +99,7 @@ def run(leg) -> None:
         stored = home / "cron" / "jobs.json"
 
         def record_of() -> dict:
-            return next(j for j in json.loads(stored.read_text(encoding="utf-8"))["jobs"] if j["id"] == weekly)
+            return next(j for j in json.loads(stored.read_text(encoding="utf-8-sig"))["jobs"] if j["id"] == weekly)
 
         before = record_of()
         leg.click(selector='button[aria-label="Dismiss: Weekly digest"]')

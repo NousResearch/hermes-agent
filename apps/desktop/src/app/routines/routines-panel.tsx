@@ -86,10 +86,10 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                   status === 'failed' || status === 'overdue' || status === 'delivery' || status === 'running'
 
                 return (
-                  <div className="routines-row-item portal-row-bleed-hover" key={routineKey(job)}>
+                  <div className="routines-row-item" key={routineKey(job)}>
                     <button
                       aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
-                      className="routines-row"
+                      className="routines-row portal-row-bleed-hover"
                       onClick={() => selectRoutine(refOf(job))}
                       type="button"
                     >

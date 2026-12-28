@@ -606,6 +606,7 @@ function createLinuxGuardOptions(
 ): LinuxAppImageGuardDeps {
   const { homeDir, userDataDir, plan, isSecondaryHandoff } = opts
   const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
+  let installedId: string | null = null
 
   return {
     dialog: wrapDialogWithRollbackPause(deps.dialog),
@@ -618,13 +619,18 @@ function createLinuxGuardOptions(
     ...(isSecondaryHandoff
       ? { isSecondaryHandoff: true }
       : {
-          detectInstalledBundle: () =>
-            detectInstalledLinuxStableBundle({
+          detectInstalledBundle: async () => {
+            const installed = await detectInstalledLinuxStableBundle({
               homeDir,
               env: process.env,
               runningBuildKey,
               runningAppImage: ownAppImage(process.execPath, process.env)
             })
+
+            installedId = installed?.appImagePath ? fileId(installed.appImagePath) : null
+
+            return installed
+          }
         }),
     stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
     prepareNewPayload: async prepareOpts => {
@@ -683,10 +689,13 @@ function createLinuxGuardOptions(
     replaceAppImageFile: (running, old) => {
       // A versioned file is not replaced in place, so this launch goes on, with checks that can still fail.
       if (opts.superseded && isVersionedAppImageFilename(old)) {
-        opts.superseded.push({ file: old, id: fileId(old) })
+        opts.superseded.push({ file: old, id: installedId })
 
         return { activeAppImage: running, replaced: false }
       }
+
+      // This ends the updater's automatic rollback. The version it replaced comes first: it is the one that ran last.
+      adoptUpdaterBackup(userDataDir, runningBuildKey)
 
       return replaceInstalledAppImage({ userDataDir, build: runningBuildKey, running }, old)
     },
@@ -1019,16 +1028,13 @@ export function adoptUpdaterBackup(
   )
 }
 
-/** An installed AppImage to set aside after the start-up checks, and which file that was. */
+/** An installed AppImage to set aside after the start-up checks, and which file that was when it was found. */
 interface SupersededAppImage {
   file: string
   id: string | null
 }
 
-/** This ends the updater's automatic rollback. The version it replaced comes first: it is the one that ran last. */
 function replaceInstalledAppImage(app: RunningAppImage, installed: string): AppImageSwap {
-  adoptUpdaterBackup(app.userDataDir, app.build)
-
   return replaceAppImage(app, installed, keep => defaultReplaceAppImageFile(app.running, installed, keep))
 }
 

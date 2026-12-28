@@ -246,6 +246,24 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     expect(fs.readdirSync(path.dirname(image)).sort()).toEqual(['H-0.23.0.AppImage', 'Side.AppImage'])
   })
 
+  it('leaves a file alone that took its place while the question about saved chats was still open', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
+    const installed = path.join(path.dirname(image), 'H-0.23.0.AppImage')
+    fs.writeFileSync(installed, 'the 0.23.0 image')
+    installedPayload(oldBuild, '0.23.0', installed)
+
+    const checkStateCompat = async () => {
+      fs.rmSync(installed, { force: true })
+      fs.writeFileSync(installed, 'saved by the user meanwhile')
+
+      return { ok: true, status: 'compatible', targetVersion: '0.25.0', profilesChecked: 1, reason: 'compatible' } as const
+    }
+
+    await launch({ checkStateCompat })
+    windowConnects()
+    expect(fs.readFileSync(installed, 'utf8')).toBe('saved by the user meanwhile')
+  })
+
   it('leaves a link to an older versioned one alone', async () => {
     const { image, oldBuild, launch } = updatedLaunch('Side.AppImage')
     const [apps, elsewhere] = [path.dirname(image), path.join(path.dirname(image), '..', 'older')]

@@ -1,12 +1,19 @@
 """The scheduler's stand-in parent runs on the parent conversation's own route (its /model override), not the profile
 default: a child that ran on the session's route resumes, and a stand-in that cannot be built never turns automatic
 resumes off."""
+import contextlib
+import errno
 import json
+import os
 import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from persistence import CorruptStoreError, StoreReplaced, StoreUnavailable, TransientStoreError
+from persistence.sqlite.conversation.lineage import SQLiteLineageRepository
+from persistence.sqlite.conversation.messages import SQLiteMessageRepository
 from tests.tools.test_delegate_auto_resume import _settled, _AlwaysLimited, _enable, _repo
 from tests.tools.test_delegate_continue import _parent
 from tests.tools.test_delegate_resumable import _db_rows
@@ -124,15 +131,49 @@ def _reworded(message, **fields):
     return json.dumps({"error": "reworded for display", **fields})
 
 
-@pytest.mark.parametrize("shown", ["as written", "reworded"])
-def test_an_unverified_owner_holds_a_lost_write_until_a_later_tick_fences_it(tmp_path, shown):
-    """A child stopped after a remote write whose result was lost. While its owning conversation cannot be read, nothing
-    may run (the write could not be fenced), but that outage must not end its automatic resumes, whatever the refusal's
-    text says: once the store answers, the child resumes, an identical write is refused, and the parent reads a blocked
-    result."""
+@contextlib.contextmanager
+def _failing(step, error):
+    """Storage raises *error* at one step of the fence: tip, replay, owner, evidence, load or save. Yields the steps that failed."""
+    failed, read, load, replace = [], SQLiteMessageRepository.read_conversation, Path.read_text, os.replace
+
+    def fail(*_a, **_kw):
+        failed.append(step)
+        raise error
+    with {
+        "tip": patch("agent.subagents.continuation._segment_tip", fail),
+        "history": patch("agent.subagents.continuation._conversation", fail),
+        "owner": patch.object(SQLiteLineageRepository, "lineage", fail),
+        "evidence": patch.object(SQLiteMessageRepository, "read_conversation", lambda repo, sid, request: (
+            read if request.repair_alternation else fail)(repo, sid, request)),
+        "load": patch.object(Path, "read_text", lambda path, *a, **kw: (
+            fail if path.parent.name == "effect_fences" else load)(path, *a, **kw)),
+        "save": patch("agent.subagents.effect_fence.os.replace", lambda src, dst, **kw: (
+            fail if Path(dst).parent.name == "effect_fences" else replace)(src, dst, **kw)),
+    }[step]:
+        yield failed
+
+
+@pytest.mark.parametrize("step, error, shown", [
+    ("tip", StoreUnavailable("tip unavailable"), "tip unavailable"),
+    ("history", TransientStoreError("history unavailable"), "history unavailable"),
+    ("owner", OSError("store unavailable"), "Could not verify conversation lineage"),
+    ("owner", OSError("store unavailable"), "reworded for display"),
+    ("owner", StoreUnavailable("unable to open database file"), "Could not verify conversation lineage"),
+    ("evidence", OSError(errno.EIO, "archive unavailable"), "archive unavailable"),
+    ("evidence", TransientStoreError("disk I/O error"), "disk I/O error"),
+    ("evidence", StoreUnavailable("unable to open database file"), "unable to open database file"),
+    ("evidence", StoreReplaced("state.db was replaced"), "state.db was replaced"),
+    ("load", OSError(errno.EMFILE, "Too many open files"), "Too many open files"),
+    ("load", OSError(errno.EMFILE, "Too many open files"), "reworded for display"),
+    ("save", OSError(errno.ENOSPC, "No space left on device"), "No space left on device"),
+])
+def test_a_storage_outage_holds_a_lost_write_until_a_later_tick_fences_it(tmp_path, step, error, shown):
+    """A child stopped after a remote write whose result was lost. While storage cannot say who owns it, what it ran or
+    what is fenced, nothing may run (the write could not be fenced), but that outage must not end its automatic resumes,
+    whatever the refusal's text says: once storage answers, the child resumes, an identical write is refused, and the
+    parent reads a blocked result."""
     from agent.subagents import continuation, effect_fence
     from agent.subagents.auto_resume import tick
-    from persistence.sqlite.conversation.lineage import SQLiteLineageRepository
     from terminal_backends.process_registry import process_registry
     from tests.fixtures.storage_seed import seed_messages, seed_session
     from tests.waiting import wait_until
@@ -167,12 +208,13 @@ def test_an_unverified_owner_holds_a_lost_write_until_a_later_tick_fences_it(tmp
         parent, model, sid = _limited_child_of_session(tmp_path, _LosesTheReply())
         factory, start = _start(_runner(), model, [])
         with patch("run_agent.AIAgent", side_effect=factory):
-            with patch.object(SQLiteLineageRepository, "lineage", side_effect=OSError("store unavailable")) as lookup, \
-                    patch.object(continuation, "tool_error", _reworded if shown == "reworded" else continuation.tool_error):
-                assert tick(start, capacity=3) == [] and lookup.called
+            with _failing(step, error) as failed, patch.object(
+                    continuation, "tool_error", _reworded if shown.startswith("reworded") else continuation.tool_error):
+                assert tick(start, capacity=3) == [] and failed == [step]
             state, _pinned, record = _db_rows(parent)[sid]
             assert (state, record.get("auto_off"), record["auto_attempts"], len(model.turns)) == ("resumable", None, 0, 1)
-            assert ("reworded for display" if shown == "reworded" else "Could not verify conversation lineage") in record["auto_note"]
+            assert shown in record["auto_note"]
+            assert effect_fence._load(sid) == {} and not effect_fence._fences  # no half-made fence for the retry to trust
             assert tick(start, capacity=3) == [sid]
             queue = process_registry.completion_queue
 
@@ -209,13 +251,47 @@ def test_a_reconciliation_that_can_never_succeed_ends_automatic_resumes(tmp_path
     assert says in (record.get("auto_off") or "") and record["auto_attempts"] == 1 and len(model.turns) == 1
 
 
-def test_a_parents_own_continue_reads_an_unverified_owner_as_before(tmp_path):
-    from agent.subagents.continuation import continue_subagent
+@pytest.mark.parametrize("step", ["owner", "evidence"])
+def test_a_corrupt_store_ends_automatic_resumes(tmp_path, step):
+    from agent.subagents.auto_resume import tick
     parent, model, sid = _limited_child_of_session(tmp_path)
-    with patch("agent.subagents.owner_identity.durable_owner_id", side_effect=OSError("store unavailable")):
-        out = json.loads(continue_subagent(sid, "go on", parent, background=True))
-    assert out == {"error": "Could not verify conversation lineage to reconcile subagent effects. "
-                            "Retry once storage is available."}
+    factory, start = _start(_runner(), model, [])
+    with _failing(step, CorruptStoreError("database disk image is malformed")) as failed, \
+            patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == [] and failed == [step]
+    record = _db_rows(parent)[sid][2]
+    assert record.get("auto_off") and record["auto_attempts"] == 1 and len(model.turns) == 1
+
+
+@pytest.mark.parametrize("target", ["agent.subagents.resumable.last_workspace", "agent.subagents.batch._run_batch"])
+def test_an_io_error_once_the_child_was_built_is_never_retried_as_an_outage(tmp_path, target):
+    """From there on a run may exist: only the storage reads before it are known to have started nothing."""
+    from agent.subagents.auto_resume import tick
+    parent, model, sid = _limited_child_of_session(tmp_path)
+    factory, start = _start(_runner(), model, [])
+    with patch(target, side_effect=OSError(errno.EIO, "lost")) as failure, patch("run_agent.AIAgent", side_effect=factory):
+        assert tick(start, capacity=3) == [] and failure.called
+    record = _db_rows(parent)[sid][2]
+    assert "lost" in (record.get("auto_off") or "") and record["auto_attempts"] == 1
+
+
+@pytest.mark.parametrize("step, error, says", [
+    ("owner", OSError("store unavailable"),
+     "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."),
+    ("owner", CorruptStoreError("malformed"),
+     "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."),
+    ("load", OSError(errno.EMFILE, "Too many open files"),
+     "Could not continue subagent '{sid}': [Errno 24] Too many open files"),
+    ("save", OSError(errno.ENOSPC, "No space left on device"),
+     "Could not continue subagent '{sid}': [Errno 28] No space left on device"),
+])
+def test_a_parents_own_continue_reads_a_storage_failure_as_before(tmp_path, step, error, says):
+    from agent.subagents import continuation, effect_fence
+    parent, model, sid = _limited_child_of_session(tmp_path)
+    effect_fence._save(sid, {"owner": "parent-sess", "ops": [{"operation": "op", "status": "unresolved", "tool": "t"}]})
+    with _failing(step, error) as failed:
+        out = json.loads(continuation.continue_subagent(sid, "go on", parent, background=True))
+    assert failed == [step] and out == {"error": says.format(sid=sid)}
     state, _pinned, record = _db_rows(parent)[sid]
     assert (state, record.get("auto_off"), len(model.turns)) == ("resumable", None, 1)
 

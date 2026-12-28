@@ -284,11 +284,13 @@ async def test_a_finishing_edit_that_may_show_the_whole_reply_is_not_sent_again(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("shown_is_final", [True, False], ids=["held_stream_showed_it", "stream_showed_pre_transform"])
-async def test_a_transformed_final_the_stream_already_showed_is_not_edited_in_again(shown_is_final):
+@pytest.mark.parametrize("shown_is_final, unconfirmed", [(True, False), (False, False), (True, True)],
+                         ids=["held_stream_showed_it", "stream_showed_pre_transform", "part_timed_out"])
+async def test_a_transformed_final_the_stream_already_showed_is_not_edited_in_again(shown_is_final, unconfirmed):
     """A transform plugin holds the stream, so the consumer delivers the TRANSFORMED reply itself, split
     over several messages when long. Editing its last chunk with the whole reply posted the reply twice;
-    a split stream that showed only the pre-transform text still gets the in-place edit."""
+    a split stream that showed only the pre-transform text still gets the in-place edit. A part whose send
+    timed out leaves no split mark, only "unconfirmed": the ledger's marked redelivery owns that reply."""
     final, pre = "answer\n\nplugin footer", "answer"
     edits: list[str] = []
 
@@ -299,7 +301,8 @@ async def test_a_transformed_final_the_stream_already_showed_is_not_edited_in_ag
 
     shown = final if shown_is_final else pre
     consumer = SimpleNamespace(adapter=_Chat(flood_secs=0.0), message_id="3", metadata=None,
-                               final_response_sent=True, final_content_delivered=True, _turn_split_delivery=True,
+                               final_response_sent=True, final_content_delivered=True,
+                               _turn_split_delivery=not unconfirmed, delivery_uncertain=unconfirmed,
                                delivered_final_matches=lambda text: text.strip() == shown)
     response = {"final_response": final, "response_transformed": True}
     turn_ctx = SimpleNamespace(stream_consumer_holder=[consumer], source=SimpleNamespace(chat_id="chat-1"),
@@ -307,4 +310,5 @@ async def test_a_transformed_final_the_stream_already_showed_is_not_edited_in_ag
     await _Harness()._run_agent_mark_streamed_delivery(response, turn_ctx)
 
     assert response.get("already_sent") is True
+    assert bool(response.get("delivery_uncertain")) is unconfirmed
     assert edits == ([] if shown_is_final else [final])

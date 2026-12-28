@@ -1,5 +1,6 @@
 import sliceAnsi from '../utils/sliceAnsi.js'
 
+import { isPlainLine } from './line-width-cache.js'
 import { lruEvict } from './lru.js'
 import { stringWidth } from './stringWidth.js'
 import type { Styles } from './styles.js'
@@ -11,8 +12,9 @@ const ELLIPSIS = '…'
 // total runtime during fast scroll: every layout pass re-wraps every visible
 // line via wrap-ansi, which calls string-width once per grapheme. The output
 // is pure of (text, maxWidth, wrapType), so memoize it. LRU-bounded so long
-// sessions don't accrete unbounded cache.
-const WRAP_CACHE_LIMIT = 4096
+// sessions don't accrete unbounded cache. Entries are lines: a draft with more
+// lines than the limit would miss on every one of them, on every key.
+const WRAP_CACHE_LIMIT = 16384
 
 /** Memoized wrap result. `trimmed[i]` is true when the newline before output
  *  line i+1 is a soft-wrap boundary where wrap-trim dropped the single
@@ -154,10 +156,23 @@ function computeEntry(text: string, maxWidth: number, wrapType: Styles['textWrap
   return { text, trimmed: [] }
 }
 
+function wrapLine(line: string, maxWidth: number, wrapType: Styles['textWrap']): string {
+  return line.length <= maxWidth && isPlainLine(line) ? line : memoizedEntry(line, maxWidth, wrapType).text
+}
+
 export default function wrapText(text: string, maxWidth: number, wrapType: Styles['textWrap']): string {
   // Skip cache for trivial inputs (faster than Map lookup).
   if (!text || maxWidth <= 0) {
     return computeEntry(text, maxWidth, wrapType).text
+  }
+
+  // Wrapping works line by line, so it is cached by line: an edit in a long text re-wraps one line
+  // instead of all of them.
+  if (text.includes('\n') && wrapType?.startsWith('wrap')) {
+    // wrap-ansi reads '\r\n' as '\n'; wrap-trim splits the text itself and keeps the '\r'.
+    const lines = (wrapType === 'wrap-trim' ? text : text.replaceAll('\r\n', '\n')).split('\n')
+
+    return lines.map(line => wrapLine(line, maxWidth, wrapType)).join('\n')
   }
 
   return memoizedEntry(text, maxWidth, wrapType).text

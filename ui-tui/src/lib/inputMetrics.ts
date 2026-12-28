@@ -1,4 +1,4 @@
-import { stringWidth, wrapAnsi } from '@hermes/ink'
+import { stringWidth, wrapText } from '@hermes/ink'
 
 import type { Role } from '../types.js'
 
@@ -20,6 +20,19 @@ const graphemes = (value: string) =>
     width: Math.max(1, stringWidth(segment))
   }))
 
+// Every key asks for the same layout several times: box height, scroll, cursor.
+let lastLayout: null | { lines: VisualLine[]; value: string; width: number } = null
+
+function visualLines(value: string, cols: number): VisualLine[] {
+  const width = Math.max(1, cols)
+
+  if (lastLayout?.width !== width || lastLayout.value !== value) {
+    lastLayout = { lines: computeVisualLines(value, width), value, width }
+  }
+
+  return lastLayout.lines
+}
+
 // Build VisualLines from wrap-ansi's output by mapping each emitted character
 // back to its original offset in `value`. wrap-ansi only INSERTS '\n' at wrap
 // boundaries — it never drops, reorders, or substitutes existing characters —
@@ -31,14 +44,14 @@ const graphemes = (value: string) =>
 // composer's TextInput renders text via Ink's <Text wrap="wrap">, which
 // delegates to wrap-ansi — so any drift between the two algorithms parks the
 // hardware cursor several cells away from the last rendered character.
-// Sourcing both from wrap-ansi guarantees agreement.
-function visualLines(value: string, cols: number): VisualLine[] {
+// Calling Ink's own `wrapText` guarantees agreement, and shares its cache of
+// wrapped lines: a keystroke re-wraps only the line it changed.
+function computeVisualLines(value: string, width: number): VisualLine[] {
   if (!value.length) {
     return [{ start: 0, end: 0 }]
   }
 
-  const width = Math.max(1, cols)
-  const wrapped = wrapAnsi(value, width, { hard: true, trim: false })
+  const wrapped = wrapText(value, width, 'wrap')
   const lines: VisualLine[] = []
 
   let originalIdx = 0

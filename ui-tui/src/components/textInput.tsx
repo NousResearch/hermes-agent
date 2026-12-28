@@ -126,54 +126,11 @@ export const hintCursorCell = (ch: string, hex?: string) => {
 
 let _seg: Intl.Segmenter | null = null
 const seg = () => (_seg ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' }))
-const STOP_CACHE_MAX = 32
-const stopCache = new Map<string, number[]>()
-
-function graphemeStops(s: string) {
-  const hit = stopCache.get(s)
-
-  if (hit) {
-    return hit
-  }
-
-  const stops = [0]
-
-  for (const { index } of seg().segment(s)) {
-    if (index > 0) {
-      stops.push(index)
-    }
-  }
-
-  if (stops.at(-1) !== s.length) {
-    stops.push(s.length)
-  }
-
-  stopCache.set(s, stops)
-
-  if (stopCache.size > STOP_CACHE_MAX) {
-    const oldest = stopCache.keys().next().value
-
-    if (oldest !== undefined) {
-      stopCache.delete(oldest)
-    }
-  }
-
-  return stops
-}
+// The grapheme at `p`; undefined at the end of the text.
+const graphemeAt = (s: string, p: number) => seg().segment(s).containing(p)
 
 function snapPos(s: string, p: number) {
-  const pos = Math.max(0, Math.min(p, s.length))
-  let last = 0
-
-  for (const stop of graphemeStops(s)) {
-    if (stop > pos) {
-      break
-    }
-
-    last = stop
-  }
-
-  return last
+  return graphemeAt(s, Math.max(0, Math.min(p, s.length)))?.index ?? s.length
 }
 
 export interface TextInsertResult {
@@ -306,29 +263,14 @@ export function shouldInsertNewlineOnReturn(key: ReturnDecisionKey, sequence = '
 
 function prevPos(s: string, p: number) {
   const pos = snapPos(s, p)
-  let prev = 0
 
-  for (const stop of graphemeStops(s)) {
-    if (stop >= pos) {
-      return prev
-    }
-
-    prev = stop
-  }
-
-  return prev
+  return pos ? graphemeAt(s, pos - 1)!.index : 0
 }
 
 function nextPos(s: string, p: number) {
-  const pos = snapPos(s, p)
+  const grapheme = graphemeAt(s, snapPos(s, p))
 
-  for (const stop of graphemeStops(s)) {
-    if (stop > pos) {
-      return stop
-    }
-  }
-
-  return s.length
+  return grapheme ? grapheme.index + grapheme.segment.length : s.length
 }
 
 function wordLeft(s: string, p: number) {
@@ -697,16 +639,36 @@ function paintHighlights(value: string, accentOpen: string, mask: boolean[] | nu
 
   let out = ''
   let on = false
+  let at = 0
 
-  for (const { segment, index } of seg().segment(value)) {
-    const want = !!mask[offset + index]
+  while (at < value.length) {
+    const hit = mask.indexOf(true, offset + at)
+    const next = hit < 0 ? value.length : Math.min(hit - offset, value.length)
+    // Lines without a highlight are copied whole: only a highlighted line is walked by grapheme.
+    const plainEnd = next === value.length ? next : Math.min(value.lastIndexOf('\n', next) + 1, next)
 
-    if (want !== on) {
-      out += want ? accentOpen : `${ESC}[39m`
-      on = want
+    if (plainEnd > at) {
+      out += (on ? `${ESC}[39m` : '') + value.slice(at, plainEnd)
+      on = false
+      at = plainEnd
+
+      continue
     }
 
-    out += segment
+    const lineEnd = value.indexOf('\n', next) + 1 || value.length
+
+    for (const { segment, index } of seg().segment(value.slice(at, lineEnd))) {
+      const want = !!mask[offset + at + index]
+
+      if (want !== on) {
+        out += want ? accentOpen : `${ESC}[39m`
+        on = want
+      }
+
+      out += segment
+    }
+
+    at = lineEnd
   }
 
   return on ? `${out}${ESC}[39m` : out
@@ -714,7 +676,7 @@ function paintHighlights(value: string, accentOpen: string, mask: boolean[] | nu
 
 function renderWithCursor(value: string, cursor: number, accentOpen = '', mask: boolean[] | null = null) {
   const pos = Math.max(0, Math.min(cursor, value.length))
-  const under = [...seg().segment(value.slice(pos))][0]?.segment
+  const under = graphemeAt(value.slice(pos), 0)?.segment
   // The cursor cell is inverted, not accented: inverse swaps fg/bg, so an
   // accent under the block would fight it rather than show through.
   const cell = under && under !== '\n' ? under : ' '

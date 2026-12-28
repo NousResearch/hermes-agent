@@ -8,7 +8,22 @@ const cache = new Map<string, number>()
 
 const MAX_CACHE_SIZE = 4096
 
+// Printable ASCII: one cell per character. Cheaper to test than to look up, and a text with more
+// lines than a cache holds would push every line out before it is asked for again.
+const PLAIN_LINE = /^[\x20-\x7e]*$/
+
+export const isPlainLine = (line: string): boolean => PLAIN_LINE.test(line)
+
 export function lineWidth(line: string): number {
+  if (isPlainLine(line)) {
+    return line.length
+  }
+
+  // stringWidth keeps short strings itself, and more of them.
+  if (line.length <= 64) {
+    return stringWidth(line)
+  }
+
   const cached = cache.get(line)
 
   if (cached !== undefined) {

@@ -1084,8 +1084,10 @@ describe('a later turn a delivered result started (#173933)', () => {
     // The backend cut archives every row after the prompt: only that prompt's own answer stays, as a branch.
     const next = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
 
-    expect(next.messages.map(message => message.id)).toEqual(['u1', 'a1'])
-    expect(next.messages[1]).toMatchObject({ branchGroupId: plan!.branchGroupId, hidden: true })
+    expect(next.messages).toHaveLength(2)
+    expect(next.messages[0]).toMatchObject({ rowId: undefined, submissionId: plan!.submissionId })
+    expect(next.messages[1]).toMatchObject({ id: 'a1', branchGroupId: plan!.branchGroupId, hidden: true })
+    expect(next.pendingBranchGroup).toBe(plan!.branchGroupId)
   })
 })
 

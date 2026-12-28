@@ -1,0 +1,57 @@
+.midi-preview {
+  container-type: inline-size;
+  --midi-fill: var(--portal-surface-brand, var(--dt-primary));
+  --midi-on-fill: var(--portal-text-on-brand, var(--dt-primary-foreground));
+  --midi-ink: var(--portal-text-brand, var(--dt-primary));
+  --midi-stage: var(--ui-editor-surface-background);
+  --midi-rule: color-mix(in srgb, var(--ui-base) 6%, transparent);
+  --midi-sharp: color-mix(in srgb, var(--ui-base) 4%, transparent);
+  --midi-key: color-mix(in srgb, var(--ui-base) 5%, var(--midi-stage));
+  --midi-white-key: var(--midi-key);
+  --midi-black-key: color-mix(in srgb, var(--ui-base) 65%, var(--midi-stage));
+  --midi-label: color-mix(in srgb, var(--ui-base) 68%, transparent);
+  --midi-track-0: var(--midi-ink);
+  --midi-track-1: color-mix(in srgb, var(--ui-green) 78%, var(--ui-base));
+  --midi-track-2: color-mix(in srgb, var(--ui-orange) 78%, var(--ui-base));
+  --midi-track-3: color-mix(in srgb, var(--ui-purple) 78%, var(--ui-base));
+  --midi-track-4: color-mix(in srgb, var(--ui-cyan) 78%, var(--ui-base));
+  --midi-track-5: color-mix(in srgb, var(--ui-yellow) 78%, var(--ui-base));
+}
+
+.dark .midi-preview {
+  --midi-white-key: color-mix(in srgb, var(--ui-base) 74%, var(--midi-stage));
+  --midi-black-key: var(--midi-key);
+  --midi-label: color-mix(in srgb, var(--portal-raw-black, var(--midi-stage)) 70%, transparent);
+}
+
+.midi-preview [data-slot='slider'] {
+  background: linear-gradient(to right, var(--midi-ink) var(--position), var(--ui-stroke-secondary) var(--position));
+}
+
+.midi-preview button[aria-pressed='true'] {
+  background: var(--portal-surface-brand-selected, var(--ui-bg-tertiary));
+  color: var(--midi-ink);
+}
+
+.midi-playhead::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top: 7px solid currentColor;
+}
+
+@container (max-width: 27rem) {
+  .midi-track {
+    flex-direction: column;
+  }
+}
+
+@media (pointer: coarse) {
+  .midi-preview button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

@@ -283,14 +283,14 @@ export async function resolveBinaryPreviewDataUrl(
   filePath: string,
   initialDataUrl: string | undefined,
   forceRefresh: boolean,
-  sessionId?: string
+  options: { sessionId?: string; maxBytes?: number }
 ): Promise<string> {
   if (!forceRefresh && initialDataUrl) {
     return initialDataUrl
   }
 
   if (filePath && !/^(?:data:|blob:)/i.test(filePath)) {
-    return readDesktopFileDataUrl(filePath, { sessionId })
+    return readDesktopFileDataUrl(filePath, options)
   }
 
   return initialDataUrl || ''

@@ -31,8 +31,9 @@ const TEXT_PREVIEW_SOURCE_MAX_BYTES = 64 * 1024 * 1024
 const COMPOSER_IMAGE_MAX_BYTES = ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES
 const COMPOSER_PASTE_MAX_BYTES = TEXT_PREVIEW_SOURCE_MAX_BYTES
 
-function dataUrlReadMaxBytesFromMb(maxMb) {
-  return clampDataUrlReadMaxMb(maxMb) * 1024 * 1024
+function dataUrlReadMaxBytesFromMb(maxMb: unknown, requestedBytes?: unknown) {
+  const limit = clampDataUrlReadMaxMb(maxMb) * 1024 * 1024
+  return typeof requestedBytes === 'number' && requestedBytes > 0 ? Math.min(limit, requestedBytes) : limit
 }
 
 const SAFE_ENV_SUFFIXES = new Set(['dist', 'example', 'sample', 'template'])

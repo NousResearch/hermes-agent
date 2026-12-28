@@ -90,7 +90,7 @@ export interface PreviewTarget {
   /** `directory`/`missing` are typed non-previewable results from main-process
    * normalization (#101683): they never reach `openPreview` — callers branch on
    * them for the native folder action / not-found reporting instead. */
-  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
+  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'midi' | 'missing' | 'pdf' | 'text'
   renderMode?: PreviewRenderMode
   /** Tombstone set when a read/watch confirmed the file is gone. The tab stays
    *  open for the session showing an explicit "file no longer exists" state,
@@ -158,40 +158,37 @@ function isPreviewTab(value: unknown): value is PreviewTab {
   return typeof r.id === 'string' && (r.id.startsWith('file:') || r.id.startsWith('url:')) && isPreviewTarget(r.target)
 }
 
-function isPdfFileTarget(target: PreviewTarget): boolean {
-  if (target.kind !== 'file') {
-    return false
+function restoreFilePreview(tab: PreviewTab): PreviewTab {
+  const { target } = tab
+  if (target.kind !== 'file' || (target.previewKind !== 'binary' && target.previewKind !== 'text')) {
+    return tab
   }
 
-  if (target.mimeType?.toLowerCase() === 'application/pdf') {
-    return true
+  const mime = target.mimeType?.toLowerCase()
+  const pathname = URL.parse(target.url)?.pathname
+  if (
+    target.previewKind === 'binary' &&
+    (mime === 'application/pdf' || [target.path, target.source, pathname].some(path => path && /\.pdf$/i.test(path)))
+  ) {
+    return { ...tab, target: { ...target, previewKind: 'pdf' } }
   }
 
-  if ([target.path, target.source].some(value => (value ? /\.pdf$/i.test(value) : false))) {
-    return true
+  // A rename can leave the original relative source behind.
+  if (mime === 'audio/midi' || mime === 'audio/x-midi' || /\.midi?$/i.test(target.path || pathname || target.source)) {
+    return { ...tab, target: { ...target, previewKind: 'midi' } }
   }
 
-  try {
-    return /\.pdf$/i.test(new URL(target.url).pathname)
-  } catch {
-    return false
-  }
+  return tab
 }
 
-/** Upgrade tabs persisted by builds that classified PDFs as generic binary.
- * Without this restore-time migration, an already-open PDF keeps taking the
- * obsolete raw-binary path after Desktop itself has been upgraded. */
+/** Restore legacy PDF and MIDI tabs with their dedicated previews. */
 export function decodePreviewTabs(raw: string): PreviewTab[] {
   return parseTabList(JSON.parse(raw) as unknown)
 }
 
 function parseTabList(parsed: unknown): PreviewTab[] {
-  const pdfUpgraded = (Array.isArray(parsed) ? parsed.filter(isPreviewTab) : [])
-    .map(tab =>
-      isPdfFileTarget(tab.target) && tab.target.previewKind === 'binary'
-        ? { ...tab, target: { ...tab.target, previewKind: 'pdf' as const } }
-        : tab
-    )
+  const upgraded = (Array.isArray(parsed) ? parsed.filter(isPreviewTab) : [])
+    .map(restoreFilePreview)
     // Drop tombstoned file tabs (a previous session confirmed the file is
     // gone). Keeping them would re-probe a known-dead path on every boot.
     .filter(tab => !tab.target.missing)
@@ -200,7 +197,7 @@ function parseTabList(parsed: unknown): PreviewTab[] {
   // recover one — keep them as workspace-pinned rather than dropping them or
   // dumping every stale tab into one chat. Ids are kept verbatim: a Browser's
   // minted id is how the pop-out window finds its tab (#119850).
-  return pdfUpgraded.map(tab =>
+  return upgraded.map(tab =>
     tab.sessionId !== undefined || tab.pinned !== undefined ? tab : { ...tab, pinned: true }
   )
 }

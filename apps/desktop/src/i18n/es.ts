@@ -38,6 +38,7 @@ import { esUpdateChannel } from './es_update_channel'
 import { esUpdateWait } from './es_update_wait'
 import { esVersionHistory } from './es_version_history'
 import { introEs } from './intro-es'
+import { midiCopy } from './midi'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -73,6 +74,7 @@ export const esOverrides = {
     assignee: 'Responsable',
     labels: 'Etiquetas'
   },
+  midi: midiCopy['es'],
   simplifiedAgents: simplifiedAgentsCopy['es'],
   gatewayGroupOpen: {
     opening: 'Abriendo el chat de grupo…',

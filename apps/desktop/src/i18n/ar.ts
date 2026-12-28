@@ -12,6 +12,7 @@ import { arFirstRun } from './ar_first_run'
 import { arInbox } from './ar_inbox'
 import { arSettings } from './ar_settings'
 import { defineLocale, type TranslationOverrides } from './define-locale'
+import { midiCopy } from './midi'
 import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
@@ -39,6 +40,7 @@ export const arOverrides = {
     assignee: 'المكلّف',
     labels: 'التصنيفات'
   },
+  midi: midiCopy['ar'],
   simplifiedAgents: simplifiedAgentsCopy['ar'],
   gatewayGroupOpen: {
     opening: 'جارٍ فتح محادثة المجموعة…',

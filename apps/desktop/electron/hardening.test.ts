@@ -89,6 +89,8 @@ test('clampDataUrlReadMaxMb defaults and bounds the attach size preference', () 
   assert.equal(clampDataUrlReadMaxMb(256), 256)
   assert.equal(clampDataUrlReadMaxMb(99999), 4096)
   assert.equal(dataUrlReadMaxBytesFromMb(16), 16 * 1024 * 1024)
+  assert.equal(dataUrlReadMaxBytesFromMb(4, 16 * 1024 * 1024), 4 * 1024 * 1024)
+  assert.equal(dataUrlReadMaxBytesFromMb(4, -1), 4 * 1024 * 1024)
 })
 
 test('attachment data URL helper reads bytes above the preview default without changing that limit', async () => {
@@ -107,6 +109,12 @@ test('attachment data URL helper reads bytes above the preview default without c
       }),
       /file is too large/
     )
+
+    await rejectsWithCode(readFileDataUrlForIpc(source, {
+      maxBytes: dataUrlReadMaxBytesFromMb(128, previewLimit),
+      mimeType: 'audio/midi',
+      purpose: 'File preview'
+    }), 'EFBIG')
 
     const dataUrl = await readFileDataUrlForIpc(source, {
       maxBytes: ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES,

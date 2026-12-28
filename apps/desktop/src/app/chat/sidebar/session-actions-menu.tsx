@@ -156,7 +156,11 @@ export async function renameSessionPreferringRpc(
   const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, { connectionId: ambientOwnerConnectionId(), profile: scope.profile }, resolvedProfile)
+  const ambientOwner = matchesAmbientSessionOwner(
+    resolvedOwner,
+    { connectionId: ambientOwnerConnectionId(), profile: scope.profile },
+    resolvedProfile
+  )
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
@@ -585,7 +589,10 @@ function useSessionActions({
   const ambientOnly = useStore($sessionListSpansProfiles)
   const portal = usePortalShell()
 
-  const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, { connectionId: scopeConnection, profile: scopeProfile })
+  const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, {
+    connectionId: scopeConnection,
+    profile: scopeProfile
+  })
   const [renameOpen, setRenameOpen] = useState(false)
   // The rename item opens a Dialog. When a menu closes, Radix restores focus to
   // its trigger — for a sidebar row that trigger is the row's own <button>, so

@@ -78,7 +78,11 @@ export function cloudMoveApplies(connection: HermesConnection | null): boolean {
 }
 
 /** Whether the paid offer shows on `route` (the route the window is on). */
-export function mobileAppPaidHere(plan: null | PlanAnswer, route: string, connection: HermesConnection | null): boolean {
+export function mobileAppPaidHere(
+  plan: null | PlanAnswer,
+  route: string,
+  connection: HermesConnection | null
+): boolean {
   return plan?.verdict === 'paid' && plan.route === route && cloudMoveApplies(connection)
 }
 

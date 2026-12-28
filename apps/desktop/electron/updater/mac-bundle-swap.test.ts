@@ -6,7 +6,12 @@ import { pathToFileURL } from 'node:url'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { type MacBundleHost, prepareMacBundleSwap, removeReplacedMacBundles } from './mac-bundle-swap'
+import {
+  type MacBundleHost,
+  prepareMacBundleSwap,
+  removeReplacedMacBundles,
+  resetShipItAttempts
+} from './mac-bundle-swap'
 
 // Real codesign and real renames, so macOS only.
 const ID = `com.example.hermes-swap-${process.pid}`
@@ -86,3 +91,12 @@ it.skipIf(process.platform !== 'darwin')(
     expect(fs.existsSync(staged)).toBe(false)
   }
 )
+
+it.skipIf(process.platform !== 'darwin')('a new update starts with a full set of install attempts', async () => {
+  const count = [`${ID}.ShipIt`, 'SQRLShipItInstallationAttempts']
+  execFileSync('/usr/bin/defaults', ['-currentHost', 'write', ...count, '-int', '3'])
+  await resetShipItAttempts(host)
+  expect(() => execFileSync('/usr/bin/defaults', ['-currentHost', 'read', ...count], { stdio: 'pipe' })).toThrow()
+  // Nothing recorded is the usual case.
+  await expect(resetShipItAttempts(host)).resolves.toBeUndefined()
+})

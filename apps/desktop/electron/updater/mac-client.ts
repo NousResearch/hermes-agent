@@ -20,7 +20,7 @@ import type { ChannelTarget } from './channel'
 import { verifyChannelDownload } from './channel-native'
 import { channelPublicBase } from './channel-protocol'
 import { MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
-import { prepareMacBundleSwap, removeReplacedMacBundles } from './mac-bundle-swap'
+import { prepareMacBundleSwap, removeReplacedMacBundles, resetShipItAttempts } from './mac-bundle-swap'
 
 /** Once per run, before this run can replace its own bundle. */
 let cleanupReplacedBundles: Promise<void> | null = null
@@ -188,6 +188,10 @@ export function createMacStrategy(
     updater,
     bundlePath,
     prepareInstall: () => prepareMacInstall(nativeUpdater),
-    prepareSwap: () => prepareMacBundleSwap(host)
+    prepareSwap: async () => {
+      await resetShipItAttempts(host)
+
+      return prepareMacBundleSwap(host)
+    }
   })
 }

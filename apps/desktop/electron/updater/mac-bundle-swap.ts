@@ -180,3 +180,11 @@ export async function removeReplacedMacBundles(host: MacBundleHost): Promise<voi
     }
   }
 }
+
+/**
+ * ShipIt counts its starts across updates and gives up on the fourth, so an update killed three times spent
+ * the user's next click on reopening the old version. The count bounds launchd's respawns of one install; a
+ * newly verified update the user asked for starts at zero.
+ */
+export const resetShipItAttempts = (host: MacBundleHost): Promise<void> =>
+  deleteShipItNote(host, 'SQRLShipItInstallationAttempts')

@@ -2,6 +2,7 @@ import { atom } from 'nanostores'
 
 import { $heldBackgroundByStoredId } from './durable-status-holds'
 import { lineageAliases } from './session'
+import type { RuntimeBindings } from './stored-id-by-runtime'
 import { $subagentsBySession, type SubagentStatus } from './subagents'
 
 // App-wide answer to "which conversations still have work running outside
@@ -476,6 +477,19 @@ export function rosterSaysIdle(
 export function noteEventFed(eventFedAt: Map<string, number>, aliases: readonly string[], at: number) {
   for (const alias of aliases) {
     eventFedAt.set(alias, Math.max(at, eventFedAt.get(alias) ?? -Infinity))
+  }
+}
+
+/** A `process.list` that found nothing running outranks any roster read sent before it. Finished
+ *  rows clear themselves, so without this stamp a retained read would light the chat again. */
+export function noteBackgroundSettledAt(
+  eventFedAt: Map<string, number>,
+  settledAt: Readonly<Record<string, number>>,
+  bindings: RuntimeBindings,
+  sessions: Parameters<typeof lineageAliases>[1]
+) {
+  for (const [runtimeId, at] of Object.entries(settledAt)) {
+    noteEventFed(eventFedAt, lineageAliases(bindings[runtimeId] ?? runtimeId, sessions), at)
   }
 }
 

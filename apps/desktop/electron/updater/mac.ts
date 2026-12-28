@@ -10,6 +10,7 @@ import {
   unverifiedStateCompat
 } from '../state-compat-guard'
 
+import type { MacBundleSwap } from './mac-bundle-swap'
 import { applyPackagedHandoff } from './packaged-handoff'
 import { consumePendingRelaunch, writePendingRelaunch } from './relaunch'
 
@@ -28,6 +29,8 @@ export interface MacStrategyDeps {
   relaunchApp?: Pick<App, 'getPath'>
   /** Squirrel verifies the signed app before any backend is stopped. */
   prepareInstall: () => Promise<void>
+  /** Null: Squirrel's own installer replaces the app after it quits. */
+  prepareSwap?: () => Promise<MacBundleSwap | null>
   beforeInstall: () => Promise<void>
   onInstallFailure: () => Promise<void>
   emitProgress: (payload: { stage: string; message: string; percent: number | null }) => void
@@ -281,7 +284,18 @@ export class MacStrategy implements UpdaterStrategy {
             }
           }
 
+          let swap: MacBundleSwap | null | undefined
+
+          try {
+            swap = await this.deps.prepareSwap?.()
+          } catch (error) {
+            // The staged copy is gone. The next try has to stage the update again.
+            this.prepared = null
+            throw error
+          }
+
           await stop()
+          await swap?.commit()
           this.deps.emitProgress({
             stage: 'restart',
             message: 'Restarting Hermes to install the update.',

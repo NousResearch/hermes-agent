@@ -30,8 +30,8 @@ from typing import Iterable, Iterator, Optional
 
 # The only dangerous classes ever proposed, each with the exact shape its command glob must have.
 # Nothing else is proposed: not a glob of any other shape (``timeout 30 *``, ``env docker *``,
-# ``docker container *``, ``A=/docker kill *``), not a class key (the runtime matches a class key against
-# the command's first finding only, so it also waves through whatever is chained after it), and no
+# ``docker container *``, ``A=/docker kill *``), not a class key (it approves every command
+# the class matches, however it is spelled), and no
 # other class (force push, reverse shells, restarts that kill running agents, approval-setting changes,
 # uninstalls, daemon redirects, inline interpreter or shell code, ``compose down -v``, a class nobody
 # reviewed yet): one manual config edit is cheaper than a remembered mistake (#158903).

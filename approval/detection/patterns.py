@@ -30,6 +30,7 @@ from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
+from approval.detection.shell_heredoc import heredoc_body_spans
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -1945,6 +1946,41 @@ def detect_dangerous_command(command: str) -> tuple:
     if description is None:
         return (False, None, None)
     return (True, description, description)
+
+
+def _iter_chained_commands(command: str):
+    """Yield each command of a list (``;`` ``&&`` ``||`` ``&`` newline). A pipeline stays whole
+    (``curl ... | sh`` is one action) and a heredoc body stays with the command that reads it."""
+    bodies = heredoc_body_spans(command) or []
+    start = 0
+    for kind, i, j, quote in _scan_shell(command, comments=True):
+        if kind != "char" or quote is not None or i < start or command[i] not in ";&|\n":
+            continue
+        pair = command[i:i + 2]
+        if command[i] == "|" and pair != "||":
+            continue
+        if command[i] == "&" and (command[i - 1:i] in ("<", ">", "|") or pair == "&>"):
+            continue  # part of a redirect or of `|&`
+        if any(begin - 1 <= i < end for begin, end in bodies):
+            continue
+        yield command[start:i]
+        start = i + 2 if pair in ("&&", "||") else j
+    yield command[start:]
+
+
+def detect_chained_command_keys(command: str) -> list[str]:
+    """Pattern key of each command in a list, judged on its own; empty for a single command. The
+    approval gates require consent for these on top of the first match, so an approved
+    ``docker restart`` cannot wave through the ``git push --force`` chained after it."""
+    try:
+        with _parser_budget.parser_budget(command):
+            chained = list(_iter_chained_commands(command))
+            if len(chained) == 1:
+                return []
+            firsts = [next(_iter_dangerous_descriptions(part), None) for part in chained]
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        return [_SCAN_INCOMPLETE_DESCRIPTION]
+    return list(dict.fromkeys(key for key in firsts if key))
 
 
 def detect_content_rule_keys(command: str) -> list[str]:

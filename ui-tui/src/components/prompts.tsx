@@ -2,7 +2,7 @@ import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
-import { $writingPastCard } from '../app/overlayStore.js'
+import { $clarifyPages, $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { approvalInclude } from '../lib/approvalJobs.js'
@@ -483,6 +483,10 @@ const wrappedRows = (text: string, width: number) =>
     .split('\n')
     .reduce((n, line) => n + wrapAnsi(line, Math.max(1, width), { hard: true, trim: false }).split('\n').length, 0)
 
+/** Alt+PgDn is 1, Alt+PgUp is -1, any other key 0. */
+const questionPageStep = (key: { meta: boolean; pageDown: boolean; pageUp: boolean }) =>
+  key.meta ? Number(key.pageDown) - Number(key.pageUp) : 0
+
 export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }: ClarifyPromptProps) {
   const T = useT()
   const termRows = useStdout().stdout?.rows ?? 24
@@ -593,6 +597,15 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   // A resize or entering Other changes the page size: keep the page index inside the new range.
   const qPageNow = Math.min(qPage, qPages - 1)
   const { end: qEnd, start: qStart } = commandPage(questionLines.length, qPageNow, pageSize)
+  // `v` is a letter of the answer wherever one is typed.
+  const letterKey = typing || activeChoices.length === 0 ? '' : 'v / '
+
+  // The global handlers leave Alt+PgUp/PgDn to this prompt only while it has pages to turn.
+  useEffect(() => {
+    $clarifyPages.set(qPages)
+
+    return () => $clarifyPages.set(1)
+  }, [qPages])
 
   const lockActive = (value: string) => {
     if (activeQuestion) {
@@ -617,11 +630,11 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   // transcript behind the prompt); `v` steps through the pages like the approval prompt while
   // choosing, wrapping back to the top.
   useInput((ch, key) => {
-    const step = key.meta ? Number(key.pageDown) - Number(key.pageUp) : 0
+    const step = questionPageStep(key)
 
     if (step) {
       setQPage(p => Math.max(0, Math.min(qPages - 1, Math.min(p, qPages - 1) + step)))
-    } else if (ch === 'v' && !typing && activeChoices.length) {
+    } else if (ch === 'v' && !key.ctrl && !key.meta && !typing && activeChoices.length) {
       setQPage(p => (Math.min(p, qPages - 1) + 1) % qPages)
     }
   })
@@ -656,8 +669,8 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
     }
 
     if (activeChoices.length === 0) {
-      // Open-ended question: any keypress starts typing (TextInput below).
-      setTyping(true)
+      // Open-ended question: any keypress but the pager's starts typing (TextInput below).
+      setTyping(!questionPageStep(key))
 
       return
     }
@@ -728,7 +741,7 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
                 ))}
 
                 {qPages > 1 ? (
-                  <Text color={t.color.warn}>{T.prompt.clarify.page(qStart + 1, qEnd, questionLines.length)}</Text>
+                  <Text color={t.color.warn}>{T.prompt.clarify.page(qStart + 1, qEnd, questionLines.length, letterKey)}</Text>
                 ) : null}
               </>
             ) : (

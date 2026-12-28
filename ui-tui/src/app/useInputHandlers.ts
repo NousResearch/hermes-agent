@@ -34,6 +34,7 @@ import {
   type UiState
 } from './interfaces.js'
 import {
+  $clarifyPages,
   $isBlocked,
   $overlayState,
   capturePromptResponseGuard,
@@ -786,7 +787,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // answering felt like the prompt had locked the entire UI.  Explicitly
       // skip the prompt-overlay early-return for scroll keys so they fall
       // through to the wheel / PageUp / Shift+arrow handlers below.
-      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key, Boolean(overlay.clarify))
+      const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key, $clarifyPages.get() > 1)
 
       // Default-mode backtrack browses the real transcript: ↑↓/jk scroll it a row.
       const browseRow = $overlayState.get().rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0

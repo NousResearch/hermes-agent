@@ -99,8 +99,16 @@ dialog), the terminal UI (`hermes --tui`, a callout above the composer) and
 the classic CLI (a panel). The card shows the authorization link; Hermes never
 opens the browser by itself: click **Open in browser** on the desktop, or
 press Enter in the terminal. Over SSH the card tells you how to reach the
-callback port or paste the redirected URL. In messaging apps there is no card;
-the agent relays the link.
+callback port or paste the redirected URL.
+
+In messaging apps (Telegram, Slack, Discord) there is no card; Hermes shows a
+sign-in link. With the gateway's Webapp enabled and `webapp.public_url` set,
+OAuth sign-in finishes through that public address. On push-capable chat apps
+(Telegram, Slack, Discord, and others), the conversation continues by itself once
+sign-in finishes, without confirming again. Elsewhere, or if the gateway restarts,
+the tools appear on your next message. Without the public address, the link only
+completes in a browser on the gateway machine. Providers with a pinned loopback
+redirect still require that local browser.
 
 :::note[The MCP catalog was removed]
 Earlier releases shipped a catalog of reviewed MCP servers, installed with

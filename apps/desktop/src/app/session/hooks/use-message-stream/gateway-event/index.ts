@@ -337,6 +337,7 @@ export function useGatewayEventHandler(deps: GatewayEventDeps) {
       deps.activeGatewayProfile,
       deps.compactedTurnRef,
       deps.completeAssistantMessage,
+      deps.discardAssistantDraft,
       deps.failAssistantMessage,
       deps.finalizeInterimAssistantMessage,
       deps.flushQueuedDeltas,

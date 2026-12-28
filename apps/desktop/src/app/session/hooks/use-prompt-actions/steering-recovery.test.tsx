@@ -466,6 +466,7 @@ it.each(rebuiltRuntimeCases)(
           lastCwdInfoSessionRef: { current: null },
           nativeSubagentSessionsRef: { current: new Set() },
           appendAssistantDelta: vi.fn(),
+          discardAssistantDraft: vi.fn(),
           appendReasoningDelta: vi.fn(),
           completeAssistantMessage: vi.fn(),
           failAssistantMessage: vi.fn(),

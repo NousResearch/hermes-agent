@@ -106,6 +106,32 @@ def test_wire_contract_accepts_the_boundary_frame():
     EVENTS['tool.complete'].payload.model_validate({'tool_id': 'c', 'name': 'n', 'duration_s': 0.1})
 
 
+def test_draft_reset_starts_a_fresh_segment_on_the_same_turn():
+    from gateway import local_viewer_events
+    from tui_gateway.contracts.registry import EVENTS
+    from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
+
+    published = []
+    turn = _turn(Platform.LOCAL, published)
+    agent = SimpleNamespace()
+    previous = local_viewer_events.wire(turn, agent)
+    segments = TurnSegments()
+    before = stamp_reply_frame(segments, 'message.delta', {'text': 'original'})
+
+    agent.stream_draft_reset_callback()
+    event, payload = published.pop()
+    marker = stamp_reply_frame(segments, event, payload)
+    after = stamp_reply_frame(segments, 'message.delta', {'text': 'replacement'})
+
+    assert event == 'message.draft_reset'
+    EVENTS[event].payload.model_validate(marker)
+    assert marker['turn_id'] == before['turn_id'] == after['turn_id']
+    assert marker['segment'] == after['segment'] == before['segment'] + 1
+    assert after['offset'] == 0
+    local_viewer_events.restore(agent, previous)
+    assert agent.stream_draft_reset_callback is None
+
+
 def test_thinking_and_reaction_publish_and_reasoning_waits_for_the_session_flag():
     from gateway import local_viewer_events
     published = []

@@ -445,6 +445,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
   const {
     appendAssistantDelta,
+    discardAssistantDraft,
     appendReasoningDelta,
     compactedTurnRef,
     completeAssistantMessage,
@@ -463,6 +464,15 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
   if (event.type === 'message.delta') {
     if (sessionId) {
       appendAssistantDelta(sessionId, coerceGatewayText(payload?.text), occurredAt, segmentStamp(payload))
+    }
+
+    return true
+  }
+
+  if (event.type === 'message.draft_reset') {
+    const stamp = segmentStamp(payload)
+    if (sessionId && stamp) {
+      discardAssistantDraft(sessionId, stamp)
     }
 
     return true

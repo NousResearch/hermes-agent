@@ -505,9 +505,11 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 
     agent = st.agent
     compressor = agent.context_compressor
-    policy, decision = agent_compaction_session(agent).on_overflow(
+    session = agent_compaction_session(agent)
+    policy, decision = session.on_overflow(
         error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
     )
+    session.release_stated_window()
     if not decision.allow:
         logger.debug("%sOverflow recovery guard: %s", agent.log_prefix, decision.reason)
     new_ctx = policy.context_length if policy.context_length < old_ctx else None

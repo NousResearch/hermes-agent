@@ -14,6 +14,7 @@ import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, rule
@@ -361,3 +362,48 @@ def test_package_import_and_session_never_load_heavy_engines():
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
+
+
+# -- what an overflow and a guard check leave behind (#176904) ---------------------------------
+
+
+class _FixedWindowEngine(TailEngine):
+    """A plugin engine that keeps its own window whatever the host tells it."""
+
+    def update_model(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+
+@pytest.mark.parametrize("engine", [
+    lambda: _compressor(200_000), lambda: TailEngine(200_000, 100_000), lambda: _FixedWindowEngine(200_000, 100_000),
+], ids=["default", "plugin", "plugin_fixed_window"])
+def test_a_stated_limit_does_not_follow_the_chat_to_another_model(engine, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.model_metadata import get_cached_context_length
+    from agent.turn_overflow import _adopt_provider_context_limit
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    url = "https://example.invalid/v1"
+    agent = SimpleNamespace(context_compressor=engine(), model="model-a", base_url=url, api_key="", provider="custom",
+                            api_mode="chat_completions", log_prefix="", _buffer_vprint=lambda _m: None)
+    state = SimpleNamespace(agent=agent, approx_tokens=180_000)
+    assert _adopt_provider_context_limit(state, "maximum context length is 96000 tokens", 200_000) == 96_000
+
+    agent.model = "model-b"
+    agent.context_compressor.update_model(model="model-b", context_length=200_000, base_url=url)
+    assert _adopt_provider_context_limit(state, "prompt is too long", 200_000) is None
+    assert agent.context_compressor.context_length == 200_000
+    assert get_cached_context_length("model-b", url) is None
+
+
+def test_guard_checks_leave_the_context_length_unresolved(monkeypatch):
+    lookups: list[Any] = []
+    monkeypatch.setattr("agent.compaction.context_compressor.get_model_context_length", lambda *a, **k: lookups.append(a) or 200_000)
+    comp = ContextCompressor(model="test-model", quiet_mode=True)
+    assert comp.evaluate_guard().allow
+    assert not comp._automatic_compression_blocked_locally()
+    comp._summary_failure_cooldown_until = time.monotonic() + 120.0
+    assert not comp.evaluate_guard().allow
+    assert comp.evaluate_guard(trigger=Trigger.OVERFLOW).allow
+    assert lookups == []

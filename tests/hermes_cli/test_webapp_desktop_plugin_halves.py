@@ -404,3 +404,20 @@ def test_a_refused_root_layout_package_is_still_reported_when_its_unused_folder_
 
     report = webapp.post("/api/desktop-plugins/reconcile").json()
     assert (report["touched"], [entry["name"] for entry in report["refused"]]) == ([], ["radar"])
+
+
+def test_a_link_that_ends_at_another_agents_home_still_belongs_to_the_agent_that_keeps_it(webapp, hermes_root):
+    """The home that holds a link picks the files, also when the link leads straight to the home folder of an
+    agent that runs here."""
+    from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+
+    work = hermes_root / "profiles" / "work"
+    (work / "desktop").mkdir()
+    (work / "desktop" / "plugin.js").write_text("through the default home", encoding="utf-8")
+    (work / "plugins").mkdir()
+    (hermes_root / "plugins").mkdir()
+    (hermes_root / "plugins" / "way").symlink_to(work, target_is_directory=True)
+    (work / "plugins" / "radar").symlink_to(hermes_root / "plugins" / "way", target_is_directory=True)
+    mark_profile_run_elsewhere("default", "sandbox-plugin", root=hermes_root)
+
+    assert _loaded(webapp) == {}

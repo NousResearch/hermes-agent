@@ -458,14 +458,33 @@ def _homes(hermes_root: Path) -> list[Path]:
     return [home for home in _all_homes(hermes_root) if run_elsewhere_for_home(home) is None]
 
 
-def _home_owners(hermes_root: Path) -> list[tuple[Path, bool]]:
+class HomeOwner(NamedTuple):
+    """A home's real folder, which folder that is (:func:`_folder_id`), and whether a plugin runs it elsewhere."""
+
+    folder: Path
+    folder_id: tuple[int, int] | None
+    elsewhere: bool
+
+
+def _folder_id(folder: Path) -> tuple[int, int] | None:
+    """Device and file id of *folder*, itself not followed when it is a link. ``None`` when it cannot be read or its
+    filesystem has no file ids (all zero there, so every folder would be the same one)."""
+    try:
+        st = os.lstat(folder)
+    except (OSError, ValueError):
+        return None
+    return (st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _home_owners(hermes_root: Path) -> list[HomeOwner]:
     """Every home's real folder and whether a plugin runs it elsewhere. A profile home that is itself a
     link counts here, though the pass lists no package from it: what resolves into it is still its own.
     ``profiles/``, also where it is a link, only leads to the agents: it and a home's link in it are nobody's."""
     profiles = hermes_root / "profiles"
     homes = [hermes_root, *(profiles / name for name in _list_dirs(profiles, follow_links=True))]
     owners = [(Path(os.path.realpath(home)), run_elsewhere_for_home(home) is not None) for home in homes]
-    return [*owners, (owners[0][0] / "profiles", False), (Path(os.path.realpath(profiles)), False)]
+    owners += [(owners[0][0] / "profiles", False), (Path(os.path.realpath(profiles)), False)]
+    return [HomeOwner(folder, _folder_id(folder), elsewhere) for folder, elsewhere in owners]
 
 
 def _places_on_the_way(path: Path) -> list[Path]:
@@ -488,18 +507,27 @@ def _places_on_the_way(path: Path) -> list[Path]:
     return places
 
 
-def _runs_elsewhere(package_dir: Path, owners: list[tuple[Path, bool]]) -> bool:
+def _runs_elsewhere(package_dir: Path, owners: list[HomeOwner]) -> bool:
     """True when *package_dir*'s desktop half is held by a home that runs elsewhere, whatever home lists
     it: another agent's link to the package or to the whole ``plugins/`` folder brings the same files, and
     a link kept in such a home picks them, wherever it leads. For each of those places the innermost home
     that holds it decides (the default home holds every profile's); a checkout outside every home, linked
-    from an agent that runs here, is nobody's."""
+    from an agent that runs here, is nobody's. A home is known by which folder it is, not only by its path: a
+    link may spell it in another letter case, and Windows gives a link's target with a ``\\\\?\\`` prefix."""
     # desktop_source's rule; Path.is_file raises for an unreadable folder before Python 3.14, this does not.
     half = package_dir if os.path.isfile(package_dir / "plugin.js") else package_dir / "desktop"
     for place in _places_on_the_way(half):
-        holders = [(len(home.parts), elsewhere) for home, elsewhere in owners if place.is_relative_to(home)]
-        if max(holders, default=(0, False))[1]:
-            return True
+        for folder in (place, *place.parents):
+            folder_id = _folder_id(folder)
+            holders = [
+                owner.elsewhere
+                for owner in owners
+                if owner.folder == folder or (folder_id is not None and owner.folder_id == folder_id)
+            ]
+            if any(holders):
+                return True
+            if holders:
+                break
     return False
 
 

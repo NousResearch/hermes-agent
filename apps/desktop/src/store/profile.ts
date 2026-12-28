@@ -83,10 +83,7 @@ export function defaultAgentDisplayName(name: string, machineName?: null | strin
 // generic one (`"This device"`, an address). *machineName* is the label of the
 // gateway serving that profile. Never used for comparison or routing — canonical
 // `name` remains the identity everywhere.
-export function profileLabel(
-  profile: Pick<ProfileInfo, 'display_name' | 'name'>,
-  machineName?: null | string
-): string {
+export function profileLabel(profile: Pick<ProfileInfo, 'display_name' | 'name'>, machineName?: null | string): string {
   return (profile.display_name ?? '').trim() || defaultAgentDisplayName(profile.name, machineName)
 }
 
@@ -225,11 +222,7 @@ export function refreshProfiles(options?: RefreshProfilesOptions): Promise<Profi
 
   const maxAgeMs = options?.maxAgeMs ?? 0
 
-  if (
-    maxAgeMs > 0 &&
-    lastProfilesFetchedEpoch === profileListEpoch &&
-    Date.now() - lastProfilesFetchedAt < maxAgeMs
-  ) {
+  if (maxAgeMs > 0 && lastProfilesFetchedEpoch === profileListEpoch && Date.now() - lastProfilesFetchedAt < maxAgeMs) {
     return Promise.resolve($profiles.get())
   }
 

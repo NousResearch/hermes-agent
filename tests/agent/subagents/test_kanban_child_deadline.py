@@ -177,6 +177,7 @@ def test_joined_child_is_stopped_at_the_kanban_deadline_end_to_end(
 
     parent, child = _parent(), MagicMock()
     child._interrupt_requested = False
+    child._delegate_continue_history = None
     child._active_children = []
     child._active_children_lock = threading.Lock()
     child.tools = []

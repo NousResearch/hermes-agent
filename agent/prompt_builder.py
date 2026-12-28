@@ -69,7 +69,8 @@ def _read_text_any_bom(path: Path, encoding: str) -> str:
         return path.read_text(encoding=encoding)
     except UnicodeDecodeError:
         raw = path.read_bytes()
-        if not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        # A UTF-32 LE BOM opens with the UTF-16 LE one; read as UTF-16 it is text full of NULs.
+        if not raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) or raw.startswith(codecs.BOM_UTF32_LE):
             raise
         return raw.decode("utf-16").replace("\r\n", "\n").replace("\r", "\n")  # read_text's newlines
 

@@ -2,6 +2,7 @@
 import json
 import sys
 import textwrap
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -117,3 +118,15 @@ def test_every_turn_may_wake_a_sessions_own_parked_server(monkeypatch):
         monkeypatch.setitem(manager._store.servers, key, parked)
         manager._select_new_servers({'editor_x': {'command': 'x'}})
     assert woken == [parked]
+
+
+def test_a_server_still_listing_its_tools_is_not_connected(monkeypatch):
+    """Its session opens before its tools register: counted as up, the turn is refused as schema drift."""
+    from gateway.session_local_mcp import _connected
+    from tools.mcp import runtime
+    scope, listing = 'editor-session:listing', threading.Event()
+    monkeypatch.setitem(runtime._store.servers, runtime._server_key('editor_x', scope),
+                        SimpleNamespace(session=object(), _ready=listing))
+    assert _connected(scope, {0: 'editor_x'}) == []
+    listing.set()
+    assert _connected(scope, {0: 'editor_x'}) == [0]

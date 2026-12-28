@@ -26,7 +26,7 @@ from tools.skills_hub_github import GitHubAuth
 from tools.skills_hub_search import unsearched_source_notice
 from tools.skills_hub_models import (
     SkillBundle, SkillSource, _normalize_lock_install_path, _validate_bundle_rel_path,
-    _validate_install_parent_path, _validate_skill_name,
+    _validate_install_parent_path, _validate_skill_name, with_frontmatter_name,
 )
 
 if TYPE_CHECKING:  # origin class; runtime use is via the lazy origin import
@@ -328,6 +328,25 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     return f"sha256:{h.hexdigest()[:16]}"
 
 
+def give_bundle_name(bundle: SkillBundle, name: str) -> None:
+    """Install *bundle* under the *name* the user picked: its folder, its lock entry and the ``name:`` it is
+    loaded and listed by. ``upstream_hash`` marks the lock entry as named by the user and keeps the published
+    content's hash, which update checks and the revoked list compare; ``content_hash`` stays the disk's."""
+    upstream_hash = bundle_content_hash(bundle)
+    skill_md = bundle.files.get("SKILL.md", "")
+    if isinstance(skill_md, bytes):
+        bundle.files["SKILL.md"] = with_frontmatter_name(skill_md.decode("utf-8"), name).encode("utf-8")
+    else:
+        bundle.files["SKILL.md"] = with_frontmatter_name(skill_md, name)
+    bundle.name = name
+    bundle.metadata["upstream_hash"] = upstream_hash
+
+
+def user_picked_name(entry: dict) -> bool:
+    """Whether a lock entry was installed under a name the user picked (``give_bundle_name``)."""
+    return "upstream_hash" in (entry.get("metadata") or {})
+
+
 _SOURCE_ID_ALIASES = {"skills.sh": "skills-sh"}
 
 
@@ -419,7 +438,7 @@ def check_for_skill_updates(
         if not bundle:
             results.append({**row, "status": "unavailable"})
             continue
-        current_hash, latest_hash = entry.get("content_hash", ""), bundle_content_hash(bundle)
+        current_hash, latest_hash = skill_revocation.published_hash(entry), bundle_content_hash(bundle)
         results.append({
             **row, "status": "up_to_date" if current_hash == latest_hash else "update_available",
             "current_hash": current_hash, "latest_hash": latest_hash, "bundle": bundle,

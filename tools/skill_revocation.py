@@ -311,12 +311,20 @@ def list_version(home: Optional[Path] = None) -> tuple:
     return tuple(map(_version, (SHIPPED_LIST, _saved_path(_home(home)))))
 
 
+def published_hash(record: Mapping[str, Any]) -> str:
+    """The hash a hub lock record's files were published with. An install under a name the user picked
+    (``skills_hub_install.give_bundle_name``) differs from them by that name, so it records both."""
+    metadata = record.get("metadata")
+    upstream = metadata.get("upstream_hash") if isinstance(metadata, dict) else ""
+    return str(upstream or record.get("content_hash") or "")
+
+
 def match_installed(record: Mapping[str, Any], entries: list[Revocation]) -> Optional[Revocation]:
     """The entry matching a hub lock record by the source or hash it recorded, so local edits do not matter."""
     metadata = record.get("metadata")
     return _match(entries, source_repos(str(record.get("identifier") or ""), str(record.get("source") or ""),
                                         metadata if isinstance(metadata, dict) else None),
-                  str(record.get("content_hash") or ""))
+                  published_hash(record))
 
 
 def _install_dir(skills: Path, name: str, record: Mapping[str, Any]) -> Optional[Path]:

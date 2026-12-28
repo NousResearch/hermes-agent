@@ -202,6 +202,20 @@ def _parse_frontmatter(content: str) -> dict:
         return {}
 
 
+_NAME_KEY_RE = re.compile(r"^name[ \t]*:[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*", re.MULTILINE)
+
+
+def with_frontmatter_name(content: str, name: str) -> str:
+    """*content* with its declared ``name:`` set to *name* and every other byte kept. A SKILL.md that
+    declares none is returned as is: it already goes by its folder. ValueError when it cannot be set."""
+    if "name" not in (declared := _parse_frontmatter(content)) or declared["name"] == name:
+        return content
+    renamed = _NAME_KEY_RE.sub(f"name: {name}", content, count=1)
+    if _parse_frontmatter(renamed) != {**declared, "name": name}:
+        raise ValueError(f"The `name:` in this SKILL.md cannot be replaced with {name!r}")
+    return renamed
+
+
 def _hermes_tags(fm: dict) -> Any:
     """``metadata.hermes.tags`` from parsed frontmatter, or ``[]`` (unvalidated type)."""
     metadata = fm.get("metadata", {})

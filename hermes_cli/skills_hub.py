@@ -671,14 +671,15 @@ def _invalid_path(c: Console, bundle, exc: ValueError, q_path: Optional[Path] = 
 
 def _resolve_url_bundle_name(c: Console, bundle, meta, identifier: str,
                              name_override: str, skip_confirm: bool) -> bool:
-    """Name a URL-sourced bundle whose SKILL.md has none: --name override, else TTY prompt,
+    """Apply ``--name`` to any bundle; without it, name a URL-sourced one whose SKILL.md has none: TTY prompt,
     else an actionable refusal on non-interactive surfaces. False => abort the install."""
+    from tools.skills_hub_install import give_bundle_name
     bundle_meta = bundle.metadata
-    if bundle.source != "url" or (bundle.name and not bundle_meta.get("awaiting_name")):
+    if not name_override and (bundle.source != "url" or (bundle.name and not bundle_meta.get("awaiting_name"))):
         return True
     url = bundle_meta.get("url") or identifier
     if name_override and _is_valid_installed_skill_name(name_override):
-        bundle.name = name_override.strip()
+        chosen = name_override.strip()
     elif name_override:
         c.print(f"[bold red]Invalid --name:[/] {name_override!r}. Must be a lowercase identifier "
                 "(letters, digits, hyphens, underscores; starts with a letter).\n")
@@ -699,12 +700,18 @@ def _resolve_url_bundle_name(c: Console, bundle, meta, identifier: str,
         if not chosen:
             c.print("[dim]Installation cancelled.[/]\n")
             return False
-        bundle.name = chosen
-    bundle_meta["awaiting_name"] = False
+    try:
+        give_bundle_name(bundle, chosen)
+    except ValueError as exc:
+        c.print(f"[bold red]Not installed:[/] {_display_value(str(exc))}\n", emoji=False)
+        return False
     # Keep SkillMeta in sync so "already installed" checks, audit logs and display agree.
     if meta is not None:
         meta.name = bundle.name
-        meta.path = bundle.name
+    if bundle.source == "url":
+        bundle_meta["awaiting_name"] = False
+        if meta is not None:
+            meta.path = bundle.name
     return True
 
 
@@ -1290,7 +1297,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     caller choice, never a rerun default).
     """
     from tools.skills_hub import HubLockFile
-    from tools.skills_hub_install import check_for_skill_updates
+    from tools.skills_hub_install import check_for_skill_updates, user_picked_name
     c = console or _console
     lock = HubLockFile()
     checked = check_for_skill_updates(name=name)
@@ -1321,10 +1328,12 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         # otherwise fuzzy-resolve inside do_install to a same-named skill in a DIFFERENT
         # registry, overwriting the user's files and rewriting the lock's `source`.
         # No force: the scan decision do_install prints is the one it must enforce (#38041); this
-        # ``force`` only means "overwrite local edits". The installed name keeps a nameless URL
-        # skill updatable without the prompt skip_confirm suppresses.
+        # ``force`` only means "overwrite local edits". A name the user picked is kept; it also keeps a
+        # nameless URL skill updatable without the prompt skip_confirm suppresses.
+        bundle = entry.get("bundle")
+        keep_name = user_picked_name(installed or {}) or (bundle and bundle.metadata.get("awaiting_name"))
         if do_install(entry["identifier"], category=category, console=c, skip_confirm=True,
-                      reinstall_existing=True, name_override=entry["name"],
+                      reinstall_existing=True, name_override=entry["name"] if keep_name else "",
                       source_id=entry.get("source", "") or None) is False:
             failed.append(entry["name"])
 
@@ -1698,6 +1707,7 @@ def _github_publish(skill_path: Path, skill_name: str, target_repo: str, auth) -
 def do_snapshot_export(output_path: str, console: Optional[Console] = None) -> None:
     """Export current hub skill configuration to a portable JSON file."""
     from tools.skills_hub import HubLockFile, TapsManager
+    from tools.skills_hub_install import user_picked_name
     c = console or _console
     installed = HubLockFile().list_installed()
     tap_list = TapsManager().list_taps()
@@ -1708,7 +1718,8 @@ def do_snapshot_export(output_path: str, console: Optional[Console] = None) -> N
             {"name": entry["name"], "source": entry.get("source", ""),
              "identifier": entry.get("identifier", ""),
              "category": (str(Path(entry["install_path"]).parent)
-                          if "/" in entry.get("install_path", "") else "")}
+                          if "/" in entry.get("install_path", "") else ""),
+             **({"given_name": entry["name"]} if user_picked_name(entry) else {})}
             for entry in installed],
         "taps": tap_list}
     payload = json.dumps(snapshot, indent=2, ensure_ascii=False) + "\n"
@@ -1760,7 +1771,7 @@ def do_snapshot_import(input_path: str, force: bool = False,
         from tools.skills_hub_search import unsearched_registry  # health: allow PLC0415 -- hub imports search lazily
         source_id = raw_source if unsearched_registry(raw_source) else None
         if do_install(identifier, category=entry.get("category", ""), force=force, console=c,
-                      source_id=source_id) is False:
+                      source_id=source_id, name_override=entry.get("given_name", "")) is False:
             failed.append(entry.get("name", identifier))
     if failed:
         c.print(f"[bold red]Snapshot import incomplete.[/] Not installed: {', '.join(failed)} "

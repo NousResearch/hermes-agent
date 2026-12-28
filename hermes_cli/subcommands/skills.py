@@ -60,7 +60,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     )
     skills_install.add_argument("--category", default="", help="Category folder to install into")
     skills_install.add_argument("--name", default="",
-        help="Override the skill name (useful when installing from a URL whose SKILL.md has no `name:` frontmatter)",
+        help="Install under this name instead of the one the skill declares (needed for a URL whose SKILL.md has no `name:`)",
     )
     _flag(skills_install, "--force",
         help="Reinstall an existing skill, or install despite a caution scan verdict (a dangerous verdict "

@@ -740,7 +740,7 @@ hermes skills install official/security/1password
 hermes skills install vercel-labs/json-render/json-render-react --force
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 hermes skills install https://sharethis.chat/SKILL.md              # Direct URL (+ referenced support files)
-hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
+hermes skills install https://example.com/SKILL.md --name my-skill # Install under a name you choose
 hermes skills list --source hub                   # List hub-installed skills
 hermes skills check                               # Check installed hub skills for upstream updates
 hermes skills update                              # Reinstall hub skills with upstream changes when needed
@@ -762,7 +762,7 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | `official` | `official/security/1password` | Optional skills shipped with Hermes. |
 | `skills-sh` | `skills-sh/...` | Excluded. Hermes refuses to search or install from the skills.sh directory; use the underlying GitHub repo with the plain `owner/repo/skill` identifier instead (e.g. `vercel-labs/agent-skills/vercel-react-best-practices`). |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | Skills served directly from `/.well-known/skills/index.json` on a website. Search using the site or docs URL. |
-| `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to `SKILL.md` plus explicitly referenced support files. Name resolution: frontmatter → URL slug → interactive prompt → `--name` flag. |
+| `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to `SKILL.md` plus explicitly referenced support files. Name resolution: `--name` flag → frontmatter → URL slug → interactive prompt. |
 | `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. The replacement for retired skills.sh and ClawHub skills. |
 | `clawhub`, `lobehub`, `browse-sh` | Source-specific identifiers | `clawhub` is excluded (refused with a notice); `lobehub` and `browse-sh` are community/marketplace integrations. |
 
@@ -891,10 +891,11 @@ hermes skills install https://example.com/my-skill/SKILL.md --category productiv
 ```
 
 Name resolution, in order:
-1. `name:` field in the SKILL.md YAML frontmatter (recommended — every well-formed skill has one).
-2. Parent directory name from the URL path (e.g. `.../my-skill/SKILL.md` → `my-skill`, or `.../my-skill.md` → `my-skill`), when it's a valid identifier (`^[a-z][a-z0-9_-]*$`).
-3. Interactive prompt on a terminal with a TTY.
-4. On non-interactive surfaces (the `/skills install` slash command inside the TUI, gateway platforms, scripts), a clean error pointing at the `--name` override.
+1. The `--name` you pass. Hermes also sets it as the `name:` of the installed copy, so the skill is loaded, listed, updated and removed under that name, and installing it never replaces a skill called what the author called theirs. This works for every hub source.
+2. `name:` field in the SKILL.md YAML frontmatter (recommended — every well-formed skill has one).
+3. Parent directory name from the URL path (e.g. `.../my-skill/SKILL.md` → `my-skill`, or `.../my-skill.md` → `my-skill`), when it's a valid identifier (`^[a-z][a-z0-9_-]*$`).
+4. Interactive prompt on a terminal with a TTY.
+5. On non-interactive surfaces (the `/skills install` slash command inside the TUI, gateway platforms, scripts), a clean error pointing at the `--name` override.
 
 ```bash
 # Frontmatter has no name and the URL slug is unhelpful — supply one:

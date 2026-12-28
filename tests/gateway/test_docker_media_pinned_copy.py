@@ -164,8 +164,9 @@ async def test_missing_attachment_gets_one_delivery_notice(workspace, monkeypatc
 async def _reply(adapter, event, reply):
     with ExitStack() as cleanup:
         out = await adapter._extract_response_content(reply, event, "", is_ephemeral_response=False, cleanup=cleanup)
-        assert out.text_content == "done"
-        await adapter._deliver_attachments(event, out, {}, anything_sent=True, record_delivery=lambda _: None)
+        assert out.text_content == ("done" if "done" in reply else "")
+        await adapter._deliver_attachments(
+            event, out, {}, anything_sent=bool(out.text_content), record_delivery=lambda _: None)
 
 
 async def _streamed_reply(adapter, event, reply):
@@ -217,10 +218,10 @@ async def test_attachment_the_gateway_cannot_read_is_reported_not_sent(workspace
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("deliver", [_streamed_reply, _background_task])
+@pytest.mark.parametrize("deliver", [_reply, _streamed_reply, _background_task])
 @pytest.mark.parametrize("is_bot, notices", [(False, 1), (True, 0)])
 async def test_skipped_attachment_notice_is_the_only_message_and_not_for_a_bot(
-        workspace, monkeypatch, deliver, is_bot, notices):
+        workspace, monkeypatch, caplog, deliver, is_bot, notices):
     """A task that answered with only an attachment did respond, and a bot peer would answer the notice."""
     validate = BasePlatformAdapter.filter_media_delivery_paths
 
@@ -235,6 +236,7 @@ async def test_skipped_attachment_notice_is_the_only_message_and_not_for_a_bot(
     source = SessionSource(platform=Platform.TELEGRAM, chat_id="c", is_bot=is_bot)
     await deliver(adapter, MessageEvent(text="send it", source=source), "MEDIA:/workspace/out/report.txt")
     assert send.await_count == notices
+    assert "response_delivery_dropped" not in caplog.text
 
 
 def _approved(path="/workspace/out/report.txt"):

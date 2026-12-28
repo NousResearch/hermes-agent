@@ -167,6 +167,8 @@ export function SimplifiedNewSession({
   // used), else the most recently used one.
   const viewed = agents.find(agent => agentKey(agent) === viewedAgent)
 
+  const followed = viewed ?? ranked[0]
+
   // A group chat in front names the agent exactly. The roster only labels it: a machine it does not
   // list must not turn into another agent.
   const selected = workspaceAgent
@@ -175,13 +177,13 @@ export function SimplifiedNewSession({
         gateway: viewed?.gateway ?? gatewayLabel(workspaceAgent.connectionId, registry, localMachineTitle(t)),
         ...workspaceAgent
       }
-    : (viewed ?? ranked[0])
+    : followed
 
   useEffect(() => {
-    $newSessionAgent.set(selected ?? null)
+    $newSessionAgent.set(followed ?? null)
 
     return () => $newSessionAgent.set(null)
-  }, [selected])
+  }, [followed])
 
   const targetLabel = selected ? qualifiedAgentLabel(selected.label, selected.gateway) : c.newSessionIn
 

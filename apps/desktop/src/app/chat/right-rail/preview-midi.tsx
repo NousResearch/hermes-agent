@@ -9,6 +9,7 @@ import { Slider } from '@/components/ui/slider'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Pause, Play, StopFilled, Volume2, VolumeX, ZoomIn, ZoomOut } from '@/lib/icons'
+import { formatMidiClock } from '@/lib/midi-data'
 import {
   firstNoteIndexAfter,
   isBlackKey,
@@ -32,13 +33,6 @@ const MAX_VIEWPORT_CANVAS_PX = 4096
 
 function trackColor(index: number) {
   return `--midi-track-${index % 6}`
-}
-
-function formatClock(sec: number): string {
-  const safe = Math.max(0, Math.floor(sec))
-  const mins = Math.floor(safe / 60)
-  const rem = safe % 60
-  return `${mins}:${rem.toString().padStart(2, '0')}`
 }
 
 function resolveCanvasColors(el: HTMLElement, tracks: ParsedMidiTrack[]) {
@@ -737,7 +731,7 @@ function MidiRollSurface({ label, midi }: { label: string; midi: ParsedMidiFile 
         .join(' → '),
     [midi.tempos]
   )
-  const canvasSummary = `${t.midi.roll} · ${label} · ${t.midi.notes(midi.notes.length)} · ${formatClock(midi.durationSec)}`
+  const canvasSummary = `${t.midi.roll} · ${label} · ${t.midi.notes(midi.notes.length)} · ${formatMidiClock(midi.durationSec)}`
   const position = currentSec / (midi.durationSec || 1)
 
   return (
@@ -765,8 +759,8 @@ function MidiRollSurface({ label, midi }: { label: string; midi: ParsedMidiFile 
             <StopFilled />
           </MidiButton>
           <span className="mx-1 text-sm font-medium tabular-nums" dir="ltr">
-            {formatClock(currentSec)}{' '}
-            <span className="text-(--ui-text-tertiary)">/ {formatClock(midi.durationSec)}</span>
+            {formatMidiClock(currentSec)}{' '}
+            <span className="text-(--ui-text-tertiary)">/ {formatMidiClock(midi.durationSec)}</span>
           </span>
           <div className="ms-auto flex items-center">
             <MidiButton
@@ -796,7 +790,7 @@ function MidiRollSurface({ label, midi }: { label: string; midi: ParsedMidiFile 
         </div>
         <Slider
           aria-label={t.midi.position}
-          aria-valuetext={formatClock(currentSec)}
+          aria-valuetext={formatMidiClock(currentSec)}
           className="block w-full"
           dir="ltr"
           max={Math.max(0.01, midi.durationSec)}

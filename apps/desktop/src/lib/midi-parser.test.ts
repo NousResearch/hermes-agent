@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import smfCases from '../../../../tests/fixtures/midi-smf.json'
 
-import { dataUrlToUint8Array, firstNoteIndexAfter, isBlackKey, maxNoteDuration, parseMidiBytes, pitchName, soundingEnd } from './midi-parser'
+import { dataUrlToUint8Array } from './midi-data'
+import { firstNoteIndexAfter, isBlackKey, maxNoteDuration, parseMidiBytes, pitchName, soundingEnd } from './midi-parser'
 
 function vlq(n: number): number[] {
   const bytes: number[] = [n & 0x7f]

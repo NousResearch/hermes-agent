@@ -2,6 +2,7 @@
 final text: the file a MEDIA path was approved for must be the one the transport uploads, even if
 a directory on that path is later replaced by a link to somewhere the delivery policy refuses."""
 
+import os
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -157,6 +158,61 @@ async def test_missing_attachment_gets_one_delivery_notice(workspace, monkeypatc
         out = await _extract("MEDIA:/workspace/out/report.txt", cleanup)
         assert not out.text_content
         await adapter._deliver_attachments(event, out, {}, anything_sent=False, record_delivery=lambda _: None)
+    warning.assert_awaited_once()
+
+
+async def _reply(adapter, event, reply):
+    with ExitStack() as cleanup:
+        out = await adapter._extract_response_content(reply, event, "", is_ephemeral_response=False, cleanup=cleanup)
+        assert out.text_content == "done"
+        await adapter._deliver_attachments(event, out, {}, anything_sent=True, record_delivery=lambda _: None)
+
+
+async def _streamed_reply(adapter, event, reply):
+    from gateway.run import GatewayRunner
+    await object.__new__(GatewayRunner)._deliver_media_from_response(reply, event, adapter, {})
+
+
+async def _background_task(adapter, event, reply):
+    from unittest.mock import MagicMock, patch
+    from tests.gateway.test_background_command import _make_runner
+    runner = _make_runner()
+    runner.adapters[Platform.TELEGRAM] = adapter
+    agent = MagicMock()
+    agent.run_conversation.return_value = {"final_response": reply, "messages": []}
+    with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+            patch("gateway.run._load_gateway_config", return_value={}), \
+            patch("run_agent.AIAgent", return_value=agent):
+        await runner._run_background_task("report", event.source, "bg_test")
+
+
+async def _kanban_artifact(adapter, event, reply):
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None, adapter=adapter, chat_id="c", metadata={}, event_payload={"artifacts": [_approved()]}, task=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-0 files")
+@pytest.mark.parametrize("deliver", [_reply, _streamed_reply, _background_task, _kanban_artifact])
+async def test_attachment_the_gateway_cannot_read_is_reported_not_sent(workspace, monkeypatch, deliver):
+    """The container decides whether its file is readable, so an unreadable one must not reach the
+    transport by name either: the directory can still be replaced before the upload opens it."""
+    Path(_approved()).chmod(0)
+    adapter = _Adapter()
+    uploaded = []
+
+    async def send_document(chat_id, file_path, metadata=None, **_kw):
+        workspace()
+        uploaded.append(Path(file_path).read_text())
+        return SendResult(success=True)
+    monkeypatch.setattr(adapter, "send_document", send_document)
+    warning = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(adapter, "emit_warning", warning)
+
+    event = MessageEvent(text="send it", source=SessionSource(platform=Platform.TELEGRAM, chat_id="c"))
+    await deliver(adapter, event, "done\nMEDIA:/workspace/out/report.txt")
+    assert uploaded == []
     warning.assert_awaited_once()
 
 

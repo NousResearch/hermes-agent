@@ -105,7 +105,7 @@ async def test_unreadable_sandbox_media_is_handed_back_before_delivery(monkeypat
             assert attachment.read_text() == "top-secret"
             assert not attachment.stat().st_mode & 0o077
         else:
-            assert out.media_files == [(str(target.resolve()), False)]
+            assert out.media_files == [] and out.staging_failed
     assert calls and all(t is not threading.main_thread() for _, t in calls), "Docker CLI ran on the event loop"
     execs = [c for c, _ in calls if c[1] == "exec"]
     if delivered:
@@ -119,7 +119,7 @@ async def test_unreadable_sandbox_media_is_handed_back_before_delivery(monkeypat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["docker_ps_timeout", "record_unwritable"])
 async def test_failed_handback_keeps_the_reply(monkeypatch, tmp_path, failure):
-    sandbox, target = _sandbox_file(monkeypatch, tmp_path)
+    sandbox, _target = _sandbox_file(monkeypatch, tmp_path)
     _fake_docker(monkeypatch, sandbox, ps_timeout=failure == "docker_ps_timeout")
     if failure == "record_unwritable":
         (sandbox / docker_ownership.HANDBACK_RECORD).mkdir()  # open("ab") raises IsADirectoryError
@@ -128,7 +128,7 @@ async def test_failed_handback_keeps_the_reply(monkeypatch, tmp_path, failure):
         out = await _extract("the report is attached MEDIA:/workspace/test.txt", cleanup)
 
     assert out.text_content == "the report is attached"
-    assert out.media_files == [(str(target.resolve()), False)]
+    assert out.media_files == [] and out.staging_failed
 
 
 @pytest.mark.asyncio

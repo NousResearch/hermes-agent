@@ -308,6 +308,7 @@ def _open_parent(path: Path, stack: ExitStack) -> int | None:
     return parent
 
 
+# Unused here: a gateway started before an update still imports it by name to stage an attachment.
 def regular_file_in_place(host_path: str) -> bool:
     """Whether ``host_path`` is still a regular file reached without following any link."""
     path = Path(host_path)

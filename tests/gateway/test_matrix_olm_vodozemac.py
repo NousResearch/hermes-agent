@@ -159,6 +159,7 @@ def test_libolm_outbound_group_session_pickle_is_rejected():
 
 def _seed_libolm_store(db_path: Path, account_id: str) -> None:
     """A mautrix 0.21 crypto.db as python-olm left it (schema created by mautrix itself)."""
+    vz.install()
     async def create_schema():
         from mautrix.crypto.store.asyncpg import PgCryptoStore
         from mautrix.util.async_db import Database
@@ -343,15 +344,12 @@ def test_a_cancelled_connect_keeps_only_a_backup_it_needs(tmp_path, monkeypatch,
     monkeypatch.setattr(crypto_backend, "_selected", crypto_backend.VODOZEMAC)
     db_path = tmp_path / "crypto.db"
     _seed_libolm_store(db_path, "@hermes:example.org")
-    copying, release, copied = threading.Event(), threading.Event(), threading.Event()
+    copying, release = threading.Event(), threading.Event()
 
     def slow_backup(*args):
         copying.set()
         release.wait(30)
-        try:
-            return crypto_migration.backup_if_libolm_store(*args)
-        finally:
-            copied.set()
+        return crypto_migration.backup_if_libolm_store(*args)
 
     async def committed_then_cancelled(*args):
         await crypto_migration.migrate_store_to_vodozemac(*args)
@@ -366,22 +364,43 @@ def test_a_cancelled_connect_keeps_only_a_backup_it_needs(tmp_path, monkeypatch,
             opening.cancel()
         with pytest.raises(asyncio.CancelledError):
             await opening
-        release.set()
-        await asyncio.to_thread(copied.wait, 30)
-        for _ in range(200):  # the discard runs on the loop once the thread's result arrives
-            if cancelled_during == "commit" or not list(tmp_path.glob("*backup*")):
-                break
-            await asyncio.sleep(0.01)
+        release.set()  # and the loop shuts down now, as a one-off cron delivery's does
 
     if cancelled_during == "copy":
         monkeypatch.setattr(crypto_store, "backup_if_libolm_store", slow_backup)
     else:
-        copied.set()
         monkeypatch.setattr(crypto_store, "migrate_store_to_vodozemac", committed_then_cancelled)
     asyncio.run(connect())
     converted = not crypto_migration.holds_libolm_account(db_path, "@hermes:example.org", (PASS,))
     assert converted is (cancelled_during == "commit")
     assert len(list(tmp_path.glob("*backup*"))) == int(converted)
+
+
+@pytest.mark.parametrize("home", ["a%20b", "a#b"])
+def test_the_backup_follows_the_store_mautrix_opens(tmp_path, monkeypatch, home):
+    """mautrix decodes the path in its database URL; looking at the literal one skipped the conversion."""
+    pytest.importorskip("mautrix")
+    pytest.importorskip("aiosqlite")
+    from unittest.mock import AsyncMock
+
+    from plugins.platforms.matrix import crypto_backend, crypto_migration, crypto_store
+
+    monkeypatch.setattr(crypto_backend, "_selected", crypto_backend.VODOZEMAC)
+    named = tmp_path / home / "crypto.db"
+    real = tmp_path / {"a%20b": "a b/crypto.db", "a#b": "a"}[home]
+    named.parent.mkdir()
+    real.parent.mkdir(exist_ok=True)
+    _seed_libolm_store(real, "@hermes:example.org")
+
+    async def connect():
+        db, _store = await crypto_store.open_crypto_store(
+            named, "@hermes:example.org", "HERMESDEV", "HERMESDEV",
+            reset_if_device_changed=AsyncMock(return_value=False), repickle_legacy_account=AsyncMock())
+        await db.stop()
+
+    asyncio.run(connect())
+    assert not crypto_migration.holds_libolm_account(real, "@hermes:example.org", (PASS,))
+    assert len(list(real.parent.glob("*backup*"))) == 1
 
 
 def test_accounts_that_cannot_migrate_write_no_backup(tmp_path):

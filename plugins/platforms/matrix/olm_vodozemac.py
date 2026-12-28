@@ -307,17 +307,6 @@ class Account:
     def remove_one_time_keys(self, session: Session) -> None:
         """No-op: vodozemac removes the used one-time key when the inbound session is created."""
 
-    def generate_fallback_key(self) -> None:
-        self._vz.generate_fallback_key()
-
-    @property
-    def fallback_key(self) -> dict:
-        keys = self._vz.fallback_key or {}
-        return {"curve25519": {kid: key.to_base64() for kid, key in keys.items()}}
-
-    def forget_old_fallback_key(self) -> None:
-        """No-op: vodozemac manages fallback-key rotation itself."""
-
 
 # --------------------------------------------------------------------------- Olm messages
 

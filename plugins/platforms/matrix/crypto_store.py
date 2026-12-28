@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Sequence
 
@@ -15,22 +16,45 @@ from plugins.platforms.matrix.crypto_migration import (
 logger = logging.getLogger(__name__)
 
 
+def _opened_path(url: str) -> Path:
+    """The file mautrix opens for *url*. It decodes the path, so a home whose name holds ``%20``, ``#``
+    or ``?`` has its store elsewhere; existing ones are there, so the backup must look there too."""
+    from yarl import URL
+
+    return Path(URL(url).path.removeprefix("/"))
+
+
 async def _back_up(db_path: Path, account_id: str, pickle_keys: Sequence[str]) -> Path | None:
     """The rollback copy, made off the event loop because a store can be large.
 
-    Cancelling the connect does not stop the thread, so a copy it still finishes is removed then.
+    Cancelling the connect does not stop the thread, and the loop may be gone when it finishes, so
+    whichever of the two comes last removes the copy nobody will use.
     """
-    copying = asyncio.ensure_future(asyncio.to_thread(backup_if_libolm_store, db_path, account_id, pickle_keys))
+    guard = threading.Lock()
+    abandoned = False
+    made: Path | None = None
+
+    def copy() -> Path | None:
+        nonlocal made
+        path = backup_if_libolm_store(db_path, account_id, pickle_keys)
+        with guard:
+            if path is not None and abandoned:
+                path.unlink(missing_ok=True)
+            made = path
+        return path
+
+    def abandon() -> None:
+        nonlocal abandoned
+        with guard:
+            abandoned = True
+            if made is not None:
+                made.unlink(missing_ok=True)
+
     try:
-        return await asyncio.shield(copying)
+        return await asyncio.to_thread(copy)
     except asyncio.CancelledError:
-        copying.add_done_callback(_discard_copy)
+        abandon()
         raise
-
-
-def _discard_copy(copying: asyncio.Future[Path | None]) -> None:
-    if not copying.cancelled() and copying.exception() is None and (copy := copying.result()) is not None:
-        copy.unlink(missing_ok=True)
 
 
 def _is_redundant(db_path: Path, account_id: str, pickle_keys: Sequence[str]) -> bool:
@@ -59,16 +83,18 @@ async def open_crypto_store(
     from mautrix.crypto.store.asyncpg import PgCryptoStore
     from mautrix.util.async_db import Database
 
+    url = f"sqlite:///{db_path}"
+    stored_at = _opened_path(url)
     pickle_key = f"{account_id}:{pickle_device}"
     pickle_keys = tuple(dict.fromkeys((pickle_key, f"{account_id}:default", account_id)))
     backup = None
     if crypto_backend.selected_backend() == crypto_backend.VODOZEMAC:
         # Raises when a needed copy cannot be written: the store is then never opened, because the
         # first vodozemac save would make it unreadable to libolm.
-        backup = await _back_up(db_path, account_id, pickle_keys)
+        backup = await _back_up(stored_at, account_id, pickle_keys)
     db = None
     try:
-        db = Database.create(f"sqlite:///{db_path}", upgrade_table=PgCryptoStore.upgrade_table)
+        db = Database.create(url, upgrade_table=PgCryptoStore.upgrade_table)
         await db.start()
         store = PgCryptoStore(account_id=account_id, pickle_key=pickle_key, db=db)
         await store.open()
@@ -89,6 +115,6 @@ async def open_crypto_store(
     except BaseException:
         if db is not None:
             await db.stop()
-        if backup and _is_redundant(db_path, account_id, pickle_keys):
+        if backup and _is_redundant(stored_at, account_id, pickle_keys):
             backup.unlink(missing_ok=True)
         raise

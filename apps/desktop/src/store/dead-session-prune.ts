@@ -31,6 +31,8 @@ import { dropPendingSubmissions, journaledPendingSessions } from '@/store/pendin
 import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
+import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 
 import { forgetPinSyncState } from './session-pin-sync'
 
@@ -109,6 +111,28 @@ async function sessionVerdict(id: string): Promise<Verdict> {
   return $profiles.get().length === 0 ? 'unknown' : 'dead'
 }
 
+/**
+ * Whether the chat's own recorded owner route says it is gone. Pending-send records live in storage
+ * every window and connection shares, and the probes above ask this window's active gateway, which
+ * need not own the chat. So a record is erased only on a 404 from its exact (connection, profile)
+ * owner; without an owner route in this window (hints load once and are bounded) it is kept.
+ */
+async function pendingOwnerSaysGone(id: string): Promise<boolean> {
+  const owner = knownOwnerForSession(id)
+
+  if (!isSessionOwnerRoute(owner) || !owner.connectionId.trim()) {
+    return false
+  }
+
+  try {
+    await getSession(id, profileScopeForSessionOwner(owner))
+
+    return false
+  } catch (error) {
+    return isSessionNotFoundError(error)
+  }
+}
+
 /** Stored ids no loaded sidebar row covers — the only ids that can be dead. */
 function collectCandidates(): string[] {
   const rows = $sessions.get()
@@ -154,8 +178,9 @@ function collectCandidates(): string[] {
   }
 
   // An unsettled send is re-read from its owner on every gateway open; a settled one expires by itself.
+  // Only a chat whose exact owner this window knows can be proven gone (pendingOwnerSaysGone).
   for (const session of journaledPendingSessions()) {
-    if (!covered.has(session) && !isFreshDraftScope(session)) {
+    if (!covered.has(session) && !isFreshDraftScope(session) && isSessionOwnerRoute(knownOwnerForSession(session))) {
       candidates.add(session)
     }
   }
@@ -167,7 +192,7 @@ function collectCandidates(): string[] {
   })
 }
 
-function dropDeadId(id: string): void {
+function dropDeadId(id: string, ownerSaysGone: boolean): void {
   // Cheap re-verification before destructive drops: if a row for this id
   // appeared while the probe was in flight (a session resurrected or a slow
   // page landed), the id is no longer dead — keep every entry.
@@ -196,7 +221,10 @@ function dropDeadId(id: string): void {
   }
 
   dropInterruptedSends(id)
-  dropPendingSubmissions([id])
+
+  if (ownerSaysGone) {
+    dropPendingSubmissions([id])
+  }
 }
 
 async function sweepOnce(requireLoaded = true): Promise<void> {
@@ -236,7 +264,11 @@ async function sweepOnce(requireLoaded = true): Promise<void> {
       if (verdict === 'alive') {
         alive.set(id, Date.now() + ALIVE_TTL_MS)
       } else if (verdict === 'dead') {
-        dropDeadId(id)
+        const ownerSaysGone = journaledPendingSessions().includes(id) && (await pendingOwnerSaysGone(id))
+
+        if (epoch === sweepEpoch) {
+          dropDeadId(id, ownerSaysGone)
+        }
       }
       // 'unknown' — neither cached nor dropped; a later sweep retries it.
     })

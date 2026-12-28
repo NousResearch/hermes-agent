@@ -408,6 +408,18 @@ def _refuse_unavailable_portable_plugin(plugin_name: str, tree: Path, app_title:
                                          failure_class="incompatible")
 
 
+def _portable_notices(target: Path, manifest: dict) -> list[str]:
+    """What a portable package ships that Hermes will not run; every install surface shows these."""
+    from hermes_cli.agent_plugins import hooks_notice
+    notice = hooks_notice(target, manifest)
+    return [notice] if notice else []
+
+
+def _print_portable_notices(target: Path, manifest: dict, console) -> None:
+    for notice in _portable_notices(target, manifest):
+        console.print(f"[yellow]Warning:[/yellow] {notice}")
+
+
 def _known_issue_warnings(entry) -> list[str]:
     """Catalog ``known_issues`` are informational (#124058): surface them as warnings, never a gate.
 
@@ -816,6 +828,7 @@ def cmd_install(
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
             f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
+    _print_portable_notices(target, installed_manifest, console)
     _prompt_plugin_env_vars(installed_manifest, console)
 
     # Active replacements (and default-on model providers) settled consent against the staged tree
@@ -1146,6 +1159,7 @@ def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, ena
             return {"ok": False, "error": str(exc), "source_moved": True}
         declared = _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name)
         record_consent(installed_name, pending_capabilities(installed_name, declared), declared)
+    warnings.extend(_portable_notices(target, installed_manifest))
     deps = _pc()._python_dependency_summary(target, warnings)
     needs_python_sync = False
     if deps:

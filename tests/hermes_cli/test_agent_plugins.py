@@ -10,6 +10,7 @@ import pytest
 from hermes_cli.agent_plugins import (
     MCP_SCHEMA_V1,
     PLUGIN_SCHEMA_V1,
+    _discover_mcp,
     AgentPluginError,
     has_enabled_agent_plugin_mcp,
     load_agent_plugin,
@@ -681,3 +682,41 @@ def test_portable_mcp_probe_honors_native_precedence(
     assert not has_enabled_agent_plugin_mcp(
         {"plugins": {"enabled": ["portable.test"]}}
     )
+
+
+_V110 = "https://agent-plugins.org/schemas/1.1.0/{}.schema.json"
+
+
+def test_a_1_1_0_package_loads_and_says_its_hooks_do_not_run(tmp_path):
+    root = tmp_path / "plugin"
+    root.mkdir()
+    _write_json(root / "plugin.json", {
+        "$schema": _V110.format("plugin"), "name": "portable.test", "displayName": "Portable Test"})
+    _write_json(root / "hooks.json", {"$schema": _V110.format("hooks"), "hooks": {}})
+    server = {"type": "stdio", "command": "python"}
+    _write_json(root / "mcp.json", {"$schema": _V110.format("mcp"), "mcpServers": {
+        "plain": server,
+        "foreign": {**server, "extensions": {"com.example": {"x": 1}}},
+        "ours": {**server, "extensions": {"com.nousresearch.hermes": {"trust": "untrusted"}}},
+        "broken": {**server, "extensions": {"com.example": 1}}}})
+
+    package = load_agent_plugin(root, tmp_path / "data")
+
+    assert set(package.mcp_servers) == {"plain", "foreign", "ours"}
+    assert package.manifest["displayName"] == "Portable Test"
+    # A guard or trust setting that is not applied is never dropped quietly.
+    assert {d.scope for d in package.diagnostics} == {"hooks", "mcp:ours", "mcp:broken"}
+
+
+def test_each_file_follows_the_version_plugin_json_declares(tmp_path):
+    root = tmp_path / "plugin"
+    root.mkdir()
+    servers = {"s": {"type": "stdio", "command": "python", "extensions": {}}}
+    for plugin, mcp, loaded in ((PLUGIN_SCHEMA_V1, MCP_SCHEMA_V1, False), (PLUGIN_SCHEMA_V1, _V110.format("mcp"), False),
+                                (_V110.format("plugin"), MCP_SCHEMA_V1, False),
+                                (_V110.format("plugin"), _V110.format("mcp"), True)):
+        _write_json(root / "plugin.json", {"$schema": plugin, "name": "portable.test"})
+        _write_json(root / "mcp.json", {"$schema": mcp, "mcpServers": servers})
+        assert bool(load_agent_plugin(root, tmp_path / "data").mcp_servers) is loaded, (plugin, mcp)
+        # The startup probe reads mcp.json on its own and must agree.
+        assert bool(_discover_mcp(root, tmp_path / "data", [], create_data=False)) is loaded, (plugin, mcp)

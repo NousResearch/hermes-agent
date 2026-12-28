@@ -1897,14 +1897,10 @@ def _headers_of(exc: Any) -> Any:
     return headers if headers and hasattr(headers, "get") else None
 
 
-# Verdicts whose only recovery is replaying the identical request, which ``x-should-retry: false`` rules
-# out. The vendor SDKs honour it (``_base_client._should_retry``), but our loop sets their ``max_retries=0``
-# and must honour it itself. Hermes' API server sends it for ``admission_queued``
-# (``gateway/platforms/api_server_authority_runs.py::store_error_response``). Rate-limit, rotation and
-# compression verdicts change the next request, so they keep their own recovery.
+# Verdicts whose only recovery is replaying the identical request, which ``x-should-retry: false`` rules out
+# (the SDKs honour it, but our loop sets their ``max_retries=0``). Other verdicts change the next request.
 _REPLAY_ONLY_REASONS = frozenset({_R.overloaded, _R.server_error, _R.timeout, _R.unknown})
-# ``server_error`` rather than ``overloaded``: the retry loop keeps backing off on
-# ``RETRYABLE_CLIENT_REASONS`` even when ``retryable`` is False. The fallback chain still runs.
+# Not ``overloaded``: the loop backs off on ``RETRYABLE_CLIENT_REASONS`` even when ``retryable`` is False.
 _V_SERVER_REFUSED_RETRY = _v(_R.server_error, **_ABORT_FALLBACK)
 
 

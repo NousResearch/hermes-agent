@@ -440,6 +440,18 @@ def test_canonically_equivalent_text_matches_and_keeps_file_form(file_form, old_
     assert new == f("title = 'Xin chào thế giới'\nmsg = '감사합니다'\nlabel = 'Résumé'\n", file_form)
 
 
+@pytest.mark.parametrize("sent", ["300 \u212a", "\ufa19", "e\u0301 or \u00e9"])
+def test_canonical_retry_writes_text_it_cannot_convert_back_as_sent(sent):
+    """Normalizing rewrites these for good (Kelvin sign, a CJK compatibility ideograph, a mix of forms)."""
+    import unicodedata
+
+    line = "title = 'Xin chào thế giới'"
+    new, count, strategy, err = fuzzy_find_and_replace(
+        unicodedata.normalize("NFD", line + "\n"), line, line + "  # " + sent)
+    assert (count, strategy, err) == (1, "exact", None)
+    assert new == line + "  # " + sent + "\n"
+
+
 class TestBlockAnchorThreshold:
     """Tests for the raised block_anchor threshold (Bug 4)."""
 

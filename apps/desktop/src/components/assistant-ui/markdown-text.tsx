@@ -136,7 +136,10 @@ const REMARK_PLUGINS = [
 // ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
 function rehypePlainRefusedLinks() {
   return function visit(node: MarkdownNode): void {
-    if (String(node.properties?.title ?? '').startsWith('Blocked URL:') && node.children?.at(-1)?.value === ' [blocked]') {
+    if (
+      String(node.properties?.title ?? '').startsWith('Blocked URL:') &&
+      node.children?.at(-1)?.value === ' [blocked]'
+    ) {
       node.children.pop()
       delete node.properties?.title
     }

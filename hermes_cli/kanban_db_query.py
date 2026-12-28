@@ -29,7 +29,7 @@ KANBAN_QUERY_DEFAULT_FIELDS = (
 )
 KANBAN_QUERY_DEFAULT_LIMIT = 25
 KANBAN_QUERY_MAX_LIMIT = 100
-KANBAN_QUERY_MAX_OFFSET = 500
+KANBAN_QUERY_MAX_OFFSET = 10_000
 KANBAN_QUERY_DEFAULT_DEPTH = 1
 KANBAN_QUERY_MAX_DEPTH = 3
 KANBAN_QUERY_MAX_CHARS = 40_000
@@ -230,7 +230,7 @@ def _check_paging(args: Mapping[str, Any], params: dict[str, Any]) -> str | None
     if args.get("offset") is not None:
         offset = _coerce_int(args["offset"])
         if offset is None or not 0 <= offset <= KANBAN_QUERY_MAX_OFFSET:
-            return "offset must be an integer between 0 and 500"
+            return f"offset must be an integer between 0 and {KANBAN_QUERY_MAX_OFFSET}"
         params["offset"] = offset
     return None
 

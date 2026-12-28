@@ -146,25 +146,27 @@ def test_fields_unknown_or_empty(kb_env):
 
 
 def test_limit_offset_bounds(kb_env):
-    """G08: limit 1..100 and offset 0..500, integer coercion only (no bool)."""
+    """G08: limit 1..100 and offset 0..10000, integer coercion only (no bool)."""
     from hermes_cli import kanban_db_query as kq
     assert kq.KANBAN_QUERY_DEFAULT_LIMIT == 25, kq.KANBAN_QUERY_DEFAULT_LIMIT
     assert kq.KANBAN_QUERY_MAX_LIMIT == 100, kq.KANBAN_QUERY_MAX_LIMIT
-    assert kq.KANBAN_QUERY_MAX_OFFSET == 500, kq.KANBAN_QUERY_MAX_OFFSET
+    assert kq.KANBAN_QUERY_MAX_OFFSET == 10_000, kq.KANBAN_QUERY_MAX_OFFSET
     limit_msg = "limit must be an integer between 1 and 100"
-    offset_msg = "offset must be an integer between 0 and 500"
+    offset_msg = "offset must be an integer between 0 and 10000"
     cases = [
         ({"limit": 0}, limit_msg),
         ({"limit": 101}, limit_msg),
         ({"limit": True}, limit_msg),
         ({"limit": "x"}, limit_msg),
         ({"offset": -1}, offset_msg),
-        ({"offset": 501}, offset_msg),
+        ({"offset": 10001}, offset_msg),
         ({"offset": "abc"}, offset_msg),
     ]
     for args, message in cases:
         resp = kq.query_kanban(args)
         assert resp == {"ok": False, "error": message, "errors": []}, (args, resp)
+    assert kq._check_paging({"offset": 10000}, {}) is None
+    assert kq._check_paging({"offset": 501}, {}) is None
 
 
 def test_depth_direction_validation(kb_env):
@@ -582,6 +584,28 @@ def test_pagination_total_truncated_next_offset(kb_env):
         assert resp["truncated"] is truncated, (offset, resp["truncated"])
         assert resp["next_offset"] == next_offset, (offset, resp["next_offset"])
         assert resp["boards"] == {"alpha": 5}, (offset, resp["boards"])
+
+
+def test_pagination_walks_past_legacy_500_offset(kb_env):
+    """G27b: the documented next_offset loop crosses 500 without a validation error."""
+    from hermes_cli import kanban_db_query as kq
+    ids = [f"t_{index:08x}" for index in range(1, 506)]
+    _only_board("alpha", ids)
+    offset = 0
+    seen = 0
+    pages = 0
+    while True:
+        resp = kq.query_kanban({"boards": "alpha", "limit": 100, "offset": offset})
+        assert resp["ok"] is True, (offset, resp)
+        seen += len(resp["nodes"])
+        pages += 1
+        if not resp["truncated"]:
+            assert resp["next_offset"] is None, (offset, resp["next_offset"])
+            break
+        offset = resp["next_offset"]
+        assert offset is not None and offset > 0, (offset, resp)
+    assert seen == 505, seen
+    assert pages == 6, pages
 
 
 def test_include_edges_only_among_page_nodes(kb_env):

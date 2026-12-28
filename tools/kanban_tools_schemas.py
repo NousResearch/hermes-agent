@@ -139,7 +139,7 @@ KANBAN_QUERY_SCHEMA: dict[str, Any] = {
                               "description": "Return edges between returned nodes, default true."},
             "limit": {"type": "integer", "minimum": 1, "maximum": 100,
                       "description": "Page size, default 25."},
-            "offset": {"type": "integer", "minimum": 0, "maximum": 500,
+            "offset": {"type": "integer", "minimum": 0, "maximum": 10000,
                        "description": "Page offset, default 0."},
         },
         "required": [],

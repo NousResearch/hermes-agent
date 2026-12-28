@@ -106,6 +106,28 @@ def test_run_slash_without_host_paths_keeps_the_board_verbs(kanban_home, form):
     assert "admin-only" not in out and "usage error" not in out
 
 
+@pytest.mark.parametrize("form", [
+    "edit {task} --title renamed",
+    "request-review {task} --summary ready",
+    "complete {task} --result done",
+])
+def test_handoffs_run_on_a_board_module_loaded_before_an_update(kanban_home, monkeypatch, form):
+    """A gateway that was not restarted holds the older ``kanban_db``, which has no ``deliver_files``."""
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    for name in ("edit_task", "request_review", "complete_task"):
+        def older(*args, _current=getattr(kb, name), **kwargs):
+            if "deliver_files" in kwargs:
+                raise TypeError("got an unexpected keyword argument 'deliver_files'")
+            return _current(*args, **kwargs)
+
+        monkeypatch.setattr(kb, name, older)
+
+    # A member's handoff cannot be marked there, so it fails rather than being written unmarked.
+    assert "unexpected keyword" in kc.run_slash(form.format(task=task), host_paths=False)
+    assert "unexpected keyword" not in kc.run_slash(form.format(task=task))
+
+
 @pytest.mark.parametrize("spelling", ["{outside}/app", "../../../outside/app", "{task}"])
 def test_log_reads_only_a_worker_log_of_the_board(kanban_home, tmp_path, spelling):
     """``log`` takes a task id: a path in its place selects no file outside the board's logs dir."""

@@ -59,8 +59,7 @@ def test_session_list_row_carries_unread_and_last_read_at(db):
 
     # New activity after the watermark flips unread without touching last_read_at.
     watermark = row["last_read_at"]
-    time.sleep(0.01)
-    seed_messages(db, "s1", {"role": "assistant", "content": "reply"})
+    seed_messages(db, "s1", {"role": "assistant", "content": "reply", "timestamp": watermark + 1})
     row = _only_row("s1")
     assert row["unread"] is True
     assert row["last_read_at"] == watermark
@@ -98,8 +97,7 @@ def test_session_list_title_lookup_carries_read_state_matching_bulk_listing(db):
     assert row["last_read_at"] == bulk["last_read_at"] > 0
 
     # New tip activity postdates the watermark: both paths flip unread together.
-    time.sleep(0.01)
-    seed_messages(db, "tip1", {"role": "assistant", "content": "new reply"})
+    seed_messages(db, "tip1", {"role": "assistant", "content": "new reply", "timestamp": row["last_read_at"] + 1})
     row = title_row()
     bulk = _only_row("tip1")
     assert row["unread"] is True

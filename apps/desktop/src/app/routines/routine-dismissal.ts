@@ -24,11 +24,20 @@ const keyFor = (job: CronJob, owner: RoutineOwner) =>
   )
 
 function isDismissed(job: CronJob, run: DismissedRoutineRun | undefined): boolean {
-  if (!run) {
+  // Every finished run stamps `last_run_at`, so a moved stamp is a newer run.
+  if (!run || run.at !== (job.last_run_at ?? '')) {
     return false
   }
 
-  return job.latest_execution ? run.id === job.latest_execution.id : Boolean(run.at) && run.at === job.last_run_at
+  const execution = job.latest_execution
+
+  if (execution?.id === run.id) {
+    return true
+  }
+
+  // No ledger row, or a newer one that did not run (a missed slot): the job still reports the dismissed
+  // run. A newer failed row (a refused start) is its own failure.
+  return Boolean(run.at) && execution?.status !== 'failed' && execution?.delivery_outcome !== 'failed'
 }
 
 /** `jobs` with `failure_dismissed` set on each whose newest run was dismissed. */

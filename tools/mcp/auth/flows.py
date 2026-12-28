@@ -1206,7 +1206,7 @@ async def _authorize(client, provider, cfg):
     if context.client_metadata.scope:
         data["scope"] = context.client_metadata.scope
     data.update(google_offline_access_params(context))
-    data, headers = context.prepare_token_auth(data, {})
+    data, headers = context.prepare_token_auth(data, {"Accept": "application/json"})  # GitHub: form-encoded otherwise
     response = await client.post(str(context.oauth_metadata.device_authorization_endpoint), data=data, headers=headers)
     authorization = _payload(response, "Device authorization")
     for key in ("device_code", "user_code", "verification_uri"):

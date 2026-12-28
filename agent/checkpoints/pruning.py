@@ -130,7 +130,8 @@ class Pruner:
         """Periodic prune: drop the oldest snapshot round-robin until the store fits. The size on
         disk only moves after a gc, so each drop is counted by the bytes it frees, and the gc runs
         once that estimate fits; a gc per drop made a store of many small snapshots run one full
-        gc per snapshot (#175156). Returns whether it fits; a failed Git step raises immediately."""
+        gc per snapshot (#175156). A Git that cannot list what a drop frees keeps the gc per drop.
+        Returns whether it fits; a failed Git step raises immediately."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()
@@ -138,7 +139,8 @@ class Pruner:
         if estimate <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        sizes = self._object_sizes()
+        counts = self._counts_freed_bytes()
+        sizes = self._object_sizes() if counts else None
         # Same order, bound and remeasure as before: twenty rounds bound the drops, a gc runs only
         # when the estimate fits, so never more often than one per drop, and the store is judged
         # on a measured size after every gc.
@@ -155,26 +157,31 @@ class Pruner:
             idle = 0
             self._rewrite(ref, commits, commits[1:], gc=False)
             dirty = True
-            estimate -= self._freed_bytes(commits[0], sizes)
-            if estimate > cap_bytes:
-                continue
+            if sizes is not None:
+                estimate -= self._freed_bytes(commits[0], sizes)
+                if estimate > cap_bytes:
+                    continue
             self.reclaim()
             dirty = False
             estimate = self.dir_size(self.store)
             if estimate <= cap_bytes:
                 return True
-            sizes = self._object_sizes()
+            sizes = self._object_sizes() if counts else None
         if dirty or self.gc_pending():
             self.reclaim()
         return self.dir_size(self.store) <= cap_bytes
+
+    def _counts_freed_bytes(self) -> bool:
+        """``rev-list --no-object-names`` came with Git 2.23. Asked by version, so a Git step that
+        really fails is never taken for an old Git and still stops the prune."""
+        version = re.search(r"(\d+)\.(\d+)", self._git(["--version"]))
+        return version is not None and (int(version[1]), int(version[2])) >= (2, 23)
 
     def _object_sizes(self) -> _Sizes:
         """On-disk size of every object, read once per gc, and what each object and each commit
         holds in the files a gc writes beside the pack: pack and reverse indexes per object, the
         commit-graph per commit. Left out, those made the estimate fall short, and a prune
         dropped more history than a gc per drop would have."""
-        # Git before 2.23 has no --no-object-names: fail here, before the first drop.
-        self._git(["rev-list", "--objects", "--no-object-names", "--max-count=1", "--all"])
         listing = self._git(["cat-file", "--batch-all-objects",
                              "--batch-check=%(objectname) %(objecttype) %(objectsize:disk)"],
                             timeout=self.timeout * 3)

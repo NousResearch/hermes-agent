@@ -77,20 +77,28 @@ def test_size_prune_does_not_count_a_file_the_kept_snapshots_share(tmp_path, mon
     assert all([row["reason"] for row in manager.list_checkpoints(str(project))] == ["s4"] for project in dirs)
 
 
-def test_size_prune_without_no_object_names_stops_before_a_drop(tmp_path, monkeypatch):
-    """Git before 2.23 lacks ``--no-object-names``; the prune finds out before it drops anything."""
+def test_size_prune_on_an_old_git_reclaims_after_every_drop(tmp_path, monkeypatch):
+    """Git before 2.23 lacks ``--no-object-names``, so it cannot count what a drop frees. The cap
+    still holds there: a measured gc after every drop, as before #175156, and the same snapshots."""
     base, dirs, manager = _many_small_snapshots(tmp_path)
-    original = checkpoint_maintenance._run_git
+    store = checkpoints._store_path(base)
+    gc_calls = _count_gc(monkeypatch)
+    counted = checkpoint_maintenance._run_git
 
     def old_git(args, *rest, **kwargs):
+        if args == ["--version"]:
+            return True, "git version 2.20.1", ""
         if "--no-object-names" in args:
-            return False, "", "fatal: unrecognized argument: --no-object-names"
-        return original(args, *rest, **kwargs)
+            return False, "", "usage: git rev-list [OPTION] <commit-id>... [ -- paths... ]"
+        return counted(args, *rest, **kwargs)
 
     monkeypatch.setattr(checkpoint_maintenance, "_run_git", old_git)
     result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
-    assert result["errors"] > 0
-    assert all(len(manager.list_checkpoints(str(project))) == 5 for project in dirs)
+    assert result["errors"] == 0
+    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
+    kept = [len(manager.list_checkpoints(str(project))) for project in dirs]
+    assert max(kept) - min(kept) <= 1
+    assert len(gc_calls) == 1 + (15 - sum(kept))  # one to start, then one per drop
 
 
 def test_size_prune_stops_when_the_estimate_cannot_be_read(tmp_path, monkeypatch):
@@ -172,7 +180,7 @@ def test_size_prune_that_fails_after_a_drop_loses_only_that_snapshot(tmp_path, m
     original = checkpoint_maintenance._run_git
 
     def fail_walk(args, *rest, **kwargs):
-        if args[:2] == ["rev-list", "--objects"] and "--all" in args and "--max-count=1" not in args:
+        if args[:2] == ["rev-list", "--objects"] and "--all" in args:
             return False, "", "injected Git failure"
         return original(args, *rest, **kwargs)
 
@@ -182,6 +190,50 @@ def test_size_prune_that_fails_after_a_drop_loses_only_that_snapshot(tmp_path, m
     assert sum(len(manager.list_checkpoints(str(project))) for project in dirs) == 14
     assert (checkpoints._store_path(base) / GC_PENDING_NAME).exists()
 
+
+def test_size_prune_recovers_from_a_gc_that_fails_after_several_drops(tmp_path, monkeypatch):
+    """The first gc works, several rewrites pile up, and the gc that should reclaim them fails. The
+    store stays marked and every project keeps its newest snapshots. While gc keeps failing no
+    pass drops more, and the next pass that can gc reclaims the batch without another drop."""
+    from agent.checkpoints.pruning import GC_PENDING_NAME
+
+    base, dirs, manager = _many_small_snapshots(tmp_path)
+    store = checkpoints._store_path(base)
+    original = checkpoint_maintenance._run_git
+    gc_calls = []
+
+    def fail_later_gc(args, *rest, **kwargs):
+        if args[0] == "gc":
+            gc_calls.append(args)
+            if len(gc_calls) > 1:
+                return False, "", "injected Git failure"
+        return original(args, *rest, **kwargs)
+
+    def prune():
+        return checkpoint_maintenance.prune_checkpoints(
+            retention_days=0, checkpoint_base=base, max_total_size_mb=1)
+
+    def histories():
+        return [[row["reason"] for row in manager.list_checkpoints(str(project))] for project in dirs]
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr(checkpoint_maintenance, "_run_git", fail_later_gc)
+        assert prune()["errors"] > 0
+        assert len(gc_calls) == 2
+        kept = histories()
+        assert 15 - sum(map(len, kept)) > 1  # a batch, not the first drop
+        newest_first = ["s4", "s3", "s2", "s1", "s0"]
+        assert all(rows and rows == newest_first[:len(rows)] for rows in kept)
+        assert (store / GC_PENDING_NAME).exists()
+
+        assert prune()["errors"] > 0
+        assert histories() == kept
+        assert (store / GC_PENDING_NAME).exists()
+
+    assert prune()["errors"] == 0
+    assert histories() == kept
+    assert not (store / GC_PENDING_NAME).exists()
+    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
 
 
 def test_size_prune_of_reverted_snapshots_drops_what_the_cap_needs(tmp_path):

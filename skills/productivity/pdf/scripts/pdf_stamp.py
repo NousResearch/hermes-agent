@@ -102,6 +102,7 @@ def main() -> int:
 
     try:
         from pypdf import PdfReader, PdfWriter
+        from pypdf.generic import NameObject
     except ImportError:
         print("Missing dependency: 'pypdf reportlab' is not importable here; rerun with the documents interpreter $PY from the pdf skill's Prerequisites setup block",
               file=sys.stderr)
@@ -120,18 +121,21 @@ def main() -> int:
 
     writer = PdfWriter()
     overlay_cache: dict[tuple[float, float], object] = {}
-    for idx, page in enumerate(reader.pages, start=1):
+    for idx, source in enumerate(reader.pages, start=1):
+        if idx in pages:
+            # Merging rewrites the content object a page points to, and pages may share
+            # one: give a stamped page its own copy so the others stay untouched.
+            contents = source.get_contents()
+            if contents is not None:
+                source[NameObject("/Contents")] = contents
+        # pypdf 7 only merges into pages that belong to a writer.
+        page = writer.add_page(source)
         if idx in pages:
             size = (float(page.mediabox.width), float(page.mediabox.height))
             if size not in overlay_cache:
                 overlay_pdf = PdfReader(io.BytesIO(build_overlay(args, *size)))
                 overlay_cache[size] = overlay_pdf.pages[0]
-            stamp = overlay_cache[size]
-            if args.under:
-                page.merge_page(stamp, over=False)
-            else:
-                page.merge_page(stamp)
-        writer.add_page(page)
+            page.merge_page(overlay_cache[size], over=not args.under)
     with open(args.output, "wb") as fh:
         writer.write(fh)
     print(json.dumps({"output": args.output, "stamped_pages": sorted(pages),

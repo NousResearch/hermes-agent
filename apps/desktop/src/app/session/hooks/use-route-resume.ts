@@ -44,6 +44,8 @@ interface RouteResumeOptions {
   currentView: string
   freshDraftReady: boolean
   gatewayState: string | undefined
+  // The location came from Back, Forward or an address, not from an in-app navigation.
+  historyTraversal?: boolean
   locationPathname: string
   locationSearch?: string
   resumeSession: (
@@ -153,7 +155,8 @@ function reconcileResumeVisit(
   routedSessionId: string | null,
   selectedStoredSessionId: string | null,
   runtimes: Map<string, string>,
-  activeSessionId: string | null
+  activeSessionId: string | null,
+  historyTraversal: boolean
 ) {
   const cachedRuntime = routedSessionId ? runtimes.get(routedSessionId) : undefined
   const alreadyActive =
@@ -166,6 +169,12 @@ function reconcileResumeVisit(
   // or a same-runtime compression that advances the URL.
   if (pathnameChanged && !alreadyActive && (routedSessionId || isNewChatRoute(locationPathname))) {
     expireResumeVisit(handledSequence)
+
+    // Back or Forward to a chat queues no request, so the agent named in its
+    // history entry starts the new visit, offline or not.
+    if (historyTraversal && routedSessionId) {
+      restoreResumeVisit(routedSessionId, routeOwner)
+    }
   } else if (alreadyActive && routedSessionId) {
     rememberResumeRuntime(routedSessionId, cachedRuntime, routeOwner)
   }
@@ -446,6 +455,7 @@ export function useRouteResume({
   currentView,
   freshDraftReady,
   gatewayState,
+  historyTraversal = false,
   locationPathname,
   locationSearch,
   resumeSession,
@@ -565,7 +575,8 @@ export function useRouteResume({
       routedSessionId,
       selectedStoredSessionIdRef.current,
       runtimeIdByStoredSessionIdRef.current,
-      activeSessionIdRef.current
+      activeSessionIdRef.current,
+      historyTraversal
     )
 
     if (!gatewayOpen) {
@@ -671,6 +682,7 @@ export function useRouteResume({
     currentView,
     freshDraftReady,
     gatewayState,
+    historyTraversal,
     locationPathname,
     locationSearch,
     popstateTick,

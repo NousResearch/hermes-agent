@@ -1,5 +1,5 @@
 import type { ThreadMessage } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
@@ -273,5 +273,48 @@ describe('history restores collapsed', () => {
     await waitFor(() => expect(rowToggle(container)).not.toBeNull())
     expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false')
     expect($toolDisclosureStates.get()[id]).toBe(false)
+  })
+})
+
+describe('image viewer opened from a drawer', () => {
+  const IMAGE = 'https://example.com/shot.png'
+  const vision = toolCall('vision-1', 'vision_analyze', { image_url: IMAGE }, { success: true, analysis: 'A chart.' })
+  const analyzing = runningMessage('assistant-vision', [vision])
+  const answering = runningMessage('assistant-vision', [vision, { type: 'text', text: 'The chart shows' }])
+
+  async function openZoomedViewer(container: HTMLElement) {
+    await waitFor(() => expect(rowToggle(container)).not.toBeNull())
+    fireEvent.click(rowToggle(container)!)
+    await waitFor(() => expect(rowDrawer(container)?.querySelector('img')).toBeTruthy())
+    fireEvent.click(rowDrawer(container)!.querySelector('img')!)
+    fireEvent.click(await screen.findByRole('button', { name: /zoom in/i }))
+    expect(screen.getByText('125%')).toBeTruthy()
+
+    return screen.getByRole('dialog')
+  }
+
+  it('keeps the viewer and its zoom when the next step retracts the drawer (#177595)', async () => {
+    const { container, rerender } = render(<Harness message={analyzing} />)
+    const dialog = await openZoomedViewer(container)
+
+    rerender(<Harness message={answering} />)
+    await waitFor(() => expect(rowDrawer(container)).toBeNull())
+
+    expect(screen.getByRole('dialog')).toBe(dialog)
+    expect(within(dialog).getByText('125%')).toBeTruthy()
+
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('opens one viewer when two chats show the same image, and closes it with the session', async () => {
+    const first = render(<Harness message={analyzing} />)
+    render(<Harness message={analyzing} />)
+    await openZoomedViewer(first.container)
+
+    expect(screen.getAllByRole('dialog', { hidden: true })).toHaveLength(1)
+
+    act(() => $activeSessionId.set('sess-other'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
 })

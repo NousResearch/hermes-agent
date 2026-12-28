@@ -10,6 +10,7 @@ import shutil
 import subprocess as sp
 import time
 from argparse import Namespace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,10 @@ def world(client, tmp_path, monkeypatch):
     return {"repo": repo, "sha1": sha1, "sha2": sha2, "plugins_dir": plugins_dir, "state": state}
 
 
+def _iso(epoch: int) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
 def _head(path: Path) -> str:
     return sp.run(["git", "rev-parse", "HEAD"], cwd=path, capture_output=True, text=True, check=False).stdout.strip()
 
@@ -129,6 +134,33 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     world["state"]["pin"] = world["sha2"]
     assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
+
+
+@pytest.mark.parametrize("site_is_behind", [True, False])
+def test_a_late_site_build_of_an_older_catalog_never_moves_a_plugin_back(world, tmp_path, monkeypatch, site_is_behind):
+    """The site can publish an older catalog minutes after `hermes update` brought the newer one. Unattended
+    updates then installed the older version over the newer one."""
+    from hermes_cli.plugins_auto_update import update_all_unattended
+
+    world["state"]["pin"] = world["sha2"]
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _m, _name = cat.install_catalog_entry(entry, force=False)
+
+    checkout_changed = 1_700_000_000
+    source = checkout_changed + (-3600 if site_is_behind else 3600)
+    published = {"generated_at": _iso(checkout_changed + 7200), "source_date": _iso(source), "removed": [],
+                 "entries": [{"name": "cat-plugin", "repo": world["repo"].as_uri(), "sha": world["sha1"]}]}
+    monkeypatch.setattr(pc_cat, "fetch_live_catalog", lambda **_: published)
+    monkeypatch.setattr(pc_cat, "_commit_time", lambda *_a: checkout_changed)
+    monkeypatch.setattr(pc_cat, "entry_from_mapping", lambda raw, _where: pc_cat.PluginCatalogEntry(
+        name=raw["name"], repo=raw["repo"], sha=raw["sha"], description="d", maintainer="t"))  # file:// repo
+
+    results = update_all_unattended()["results"]
+    if site_is_behind:
+        assert (results, _head(target)) == ([], world["sha2"])
+    else:  # control: a catalog changed after this checkout's moves the plugin to its pin
+        assert ([r["status"] for r in results], _head(target)) == (["updated"], world["sha1"])
 
 
 def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):

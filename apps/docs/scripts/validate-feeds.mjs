@@ -29,6 +29,7 @@ const feeds = {
     starsFetchedAt: timestamp.nullish(),
   }),
   'plugin-catalog.json': z.object({
+    source_date: timestamp.nullish(),
     entries: z.array(z.object({ name: text, repo: text, sha: text })), removed: z.array(z.unknown()),
   }),
   'plugin-stars.json': z.object({ fetched_at: timestamp, stars: counts }),

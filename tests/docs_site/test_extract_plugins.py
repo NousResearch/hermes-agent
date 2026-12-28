@@ -17,6 +17,7 @@ import importlib.util
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -319,6 +320,22 @@ def test_git_dates_added_is_first_commit_updated_is_last_and_renames_keep_added(
     by_name = {e["name"]: e for e in entries}
     assert by_name["alpha"]["addedAt"] == "2026-01-01T00:00:00Z"
     assert by_name["alpha"]["updatedAt"] == "2026-02-01T00:00:00Z"
+
+
+def test_the_client_feed_is_dated_by_its_commit_not_by_the_build(mod, tmp_path):
+    """A site built today from an older commit still carries an older catalog; clients compare this date."""
+    catalog = tmp_path / "repo" / "plugin-catalog"
+    catalog.mkdir(parents=True)
+    _write_entry(catalog, "alpha")
+
+    def published_date():
+        assert mod.main(catalog_dir=catalog, output_dir=tmp_path / "api") == 0
+        return json.loads((tmp_path / "api" / "plugin-catalog.json").read_text(encoding="utf-8"))["source_date"]
+
+    assert published_date() is None  # no git history to read: clients fall back to the build time
+    for args in (("init", "-q", "-b", "main"), ("add", "."), ("commit", "-q", "-m", "add")):
+        _git(catalog.parent, *args, date="2026-01-01T00:00:00+00:00")
+    assert datetime.fromisoformat(published_date()) == datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_git_dates_are_null_outside_a_repository(mod, tmp_path):

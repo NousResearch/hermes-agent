@@ -231,6 +231,23 @@ def _after_summary(rows: list[Row]) -> str:
     return "\n".join(_carried_text(row) for row in rows[newest:] if row.get("role") == "user")
 
 
+def test_a_repeated_steer_is_restated_at_its_last_position() -> None:
+    ask, main, dev, last = "Fix the login test.", "Compare with main.", "Compare with dev.", "Put it in a table."
+    ids = _Ids()
+    rows: list[Row] = [{"role": "system", "content": _SYSTEM}, {"role": "user", "content": ask}]
+    for steer in (main, dev, main):
+        rows += [*ids.terminal(3), steer_user_row(steer)]
+    for _ in range(6):
+        rows += ids.terminal(3)
+    rows.append(steer_user_row(last))
+
+    carried = _after_summary(_compressor(32_000).compress(rows, force=True))
+
+    expected = [ask, dev, main, last]
+    assert [carried.count(words) for words in expected] == [1] * len(expected)
+    assert sorted(expected, key=carried.index) == expected
+
+
 _INTERIM_REPLIES = {
     "length continuation": {"role": "assistant", "content": "Partial answer, continuing", "finish_reason": "length",
                             "_length_continuation_fragment": True},

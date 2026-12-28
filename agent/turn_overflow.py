@@ -24,6 +24,7 @@ from agent.compaction.media import (
     has_cached_image_shrinks, parse_payload_limit_bytes,
     shrink_and_cache_image_parts,
 )
+from agent.compaction.guard import GuardDecision
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
@@ -79,14 +80,15 @@ def _payload_too_large_verdict(user_dominates: bool) -> dict[str, Any]:
 
 def _summary_server_failure_aborted(agent: Any, *, correlated_only: bool = False) -> bool:
     """True when THIS compression pass aborted on a transient summary-route server error
-    (``correlated_only``: only when attempt telemetry proves it)."""
+    (``correlated_only``: only when attempt telemetry proves it). Any engine that publishes the flags and
+    the correlated telemetry counts (optional capabilities, checked one by one), not only the built-in."""
     compressor = getattr(agent, "context_compressor", None)
     if (
         getattr(compressor, "_last_compress_aborted", False) is not True
         or getattr(compressor, "_last_summary_server_failure", False) is not True
     ):
         return False
-    attempt_id = getattr(agent, "_compression_attempt_id", None)
+    attempt_id = vars(agent).get("_compression_attempt_id")
     telemetry = getattr(compressor, "_last_compression_telemetry", None)
     if isinstance(attempt_id, str) and isinstance(telemetry, dict):
         return telemetry.get("attempt_id") == attempt_id and telemetry.get("failure_class") == "summary_server_failure"
@@ -127,6 +129,7 @@ class _Recovery(OverflowVerdict):
     api_call_count: int
     max_compression_attempts: int
     overflow_reason: Optional[str] = None  # the classifier's reason, recorded on each compression attempt
+    recovery_verdict: Optional[GuardDecision] = None  # the session's ``on_overflow`` verdict for this rejection
     action: str = "fallthrough"
     result: Optional[dict[str, Any]] = None
     provider_overflow_recovery_pending: bool = False
@@ -494,14 +497,14 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
 
 
 def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -> Optional[int]:
-    """Shrink context_length only when the provider reports the real limit; else keep
-    the window and compress. Guessed probe tiers can turn a configured 1M window into
-    256K/128K/64K. Returns the provider-reported limit, or ``None``.
-
-    The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
-    clamps (never grows) the session policy; the engine then adopts the clamped window."""
+    """Ask the agent's ``CompactionSession`` (``on_overflow``) about this rejection and adopt any window the
+    provider stated. Returns the provider-reported limit or None, and records the recovery verdict on
+    ``st.recovery_verdict`` for the caller to act on. Guessed probe tiers can turn a configured 1M window into
+    256K/128K/64K, so the window shrinks only when the provider reports the real limit; ``on_overflow`` clamps
+    (never grows) the session policy and the engine adopts the clamped window. The verdict is one latch
+    reading, past the elective cooldown, of the full request (system prompt and tool schemas included)."""
     from agent.compaction.policy import stated_window
-    from agent.compaction.turn.runtime_bridge import agent_compaction_session
+    from agent.compaction.turn.admission import decision_session, overflow_latch_admission, overflow_verdict
     from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, save_provider_context_length
 
     agent = st.agent
@@ -514,17 +517,17 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
             f"{MINIMUM_CONTEXT_LENGTH:,}. Load the model with a larger context length."
         )
         return None
-    policy, decision = agent_compaction_session(agent).on_overflow(
-        error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+    # ``CompactionSession.on_overflow``, through the leaf that implements it (rolling-update safe).
+    policy, st.recovery_verdict = overflow_verdict(
+        decision_session(agent), error_msg, st.request_tokens(), now_monotonic=time.monotonic(), now_wall=time.time(),
+        admission=overflow_latch_admission(compressor),
     )
-    if not decision.allow:
-        logger.debug("%sOverflow recovery guard: %s", agent.log_prefix, decision.reason)
     new_ctx = policy.context_length if policy.context_length < old_ctx else None
     if new_ctx is not None:
         agent._buffer_vprint(f"Context limit detected from API: {new_ctx:,} tokens (was {old_ctx:,})")
         compressor.update_model(
             model=agent.model, context_length=new_ctx, base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""), provider=agent.provider, api_mode=agent.api_mode,
+            api_key=agent.api_key, provider=agent.provider, api_mode=agent.api_mode,
         )
         # Persist the provider-reported limit BEFORE compression/retry: rate limit,
         # missing usage, or restart must not lose confirmed metadata. Probe flags
@@ -533,17 +536,18 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
         usable = new_ctx >= MINIMUM_CONTEXT_LENGTH
         if usable:
             save_provider_context_length(agent.model, agent.base_url, new_ctx, agent.provider)
-        # Probe flags only on the built-in compressor (plugin engines manage their
-        # own); provider-sourced value, so safe to cache.
+        # Probe flags on any engine that keeps them (the built-in, or a plugin reusing them); provider-sourced,
+        # so safe to cache.
         if hasattr(compressor, "_context_probed"):
             compressor._context_probed = True
             compressor._context_probe_persistable = usable
         agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
         return new_ctx
 
+    provider, base_url = agent.provider, agent.base_url
     is_minimax_provider = (
-        (getattr(agent, "provider", "") or "").lower() in {"minimax", "minimax-cn"}
-        or (getattr(agent, "base_url", "") or "").rstrip("/").lower().startswith(_MINIMAX_ANTHROPIC_URLS)
+        (provider or "").lower() in {"minimax", "minimax-cn"}
+        or (base_url or "").rstrip("/").lower().startswith(_MINIMAX_ANTHROPIC_URLS)
     )
     if is_minimax_provider and "context window exceeds limit (" in error_msg:
         agent._buffer_vprint(
@@ -556,6 +560,42 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
             f"keeping context_length at {old_ctx:,} tokens."
         )
     return None
+
+
+def _refused_recovery(st: _Recovery, decision: GuardDecision) -> Optional[OverflowVerdict]:
+    """Act on an ``on_overflow`` verdict that refused recovery; None when it admitted the pass.
+
+    ``disabled`` ends the turn as ``compaction_disabled``. A latch that lapses on its own, or one re-armed
+    every turn that is still under its deferral cap, defers the turn without spending a pass (the shared
+    ``overflow_noop_deferral_reason`` verdict). A fatal latch (the provider-confirmed ``ineffective``
+    breaker, or a block past its cap) proves no pass can shrink the request: the turn ends exhausted
+    without running one."""
+    if decision.allow:
+        return None
+    from agent.compaction.turn.preflight_flow import overflow_noop_deferral_reason
+    from agent.conversation_loop import _compression_deferred_result
+
+    agent = st.agent
+    if decision.reason == "disabled":
+        return st.done("return", compaction_disabled_result(
+            agent, st.messages, st.conversation_history, st.api_call_count, overflow_reason=st.overflow_reason,
+        ))
+    tokens = st.request_tokens()
+    deferral = overflow_noop_deferral_reason(agent, tokens, decision.reason)
+    if deferral is not None:
+        agent._persist_session(st.messages, st.conversation_history)
+        return st.done("return", _compression_deferred_result(agent, st.messages, st.api_call_count, reason=deferral))
+    logger.info("%sOverflow recovery refused by the compaction verdict: %s", agent.log_prefix, decision.reason)
+    return st.fail_turn(
+        site_copy("context_overflow", model=agent.model),
+        notices=(
+            f"❌ The conversation is too long for the model (~{tokens:,} tokens) and automatic compression "
+            f"is blocked ({decision.reason}).",
+            _RETRY_HINT,
+        ),
+        log=("%sContext length exceeded; compression blocked (%s).", agent.log_prefix, decision.reason),
+        compression_exhausted=True,
+    )
 
 
 def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> OverflowVerdict:
@@ -608,7 +648,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
     # route has no shared slot, so the same rejection means its real window is smaller than the one
     # Hermes assumes, and "wait and /retry" would fail identically forever; compress instead.
     window = agent.context_compressor.context_length
-    request_tokens = st.request_tokens() + max(0, int(getattr(agent, "max_tokens", 0) or 0))
+    request_tokens = st.request_tokens() + max(0, int(agent.max_tokens or 0))
     if (
         is_local_server(agent.base_url, agent.provider)
         and not re.search(r"\d{4,}", error_msg)
@@ -630,6 +670,9 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             reason=FailoverReason.server_error.value, retryable=True,
         )
 
+    # The session's verdict decides whether a recovery pass may run at all.
+    if st.recovery_verdict is not None and (refused := _refused_recovery(st, st.recovery_verdict)) is not None:
+        return refused
     exhausted = st.count_attempt("context_overflow", compression_exhausted=True)
     if exhausted is not None:
         return exhausted
@@ -718,3 +761,67 @@ def recover_from_overflow(
     if st.is_context_length_error:
         return _recover_context_length(st, _retry, error_msg)
     return st.done("fallthrough")
+
+
+# -- terminal results shared with turn_recovery (long-context tier 429, compaction disabled) ----------------
+
+_LONG_CONTEXT_TIER_CAP = 200000
+
+
+def _cap_long_context_tier(agent: Any, error_msg: str, request_tokens: int) -> tuple[int, Any]:
+    """Route the long-context tier 429 through the agent's ``CompactionSession``: ``on_overflow`` with the
+    tier limit as the stated window clamps the session policy (never grows it) and decides, with one latch
+    reading past the elective cooldown, whether a recovery pass may run. The engine then adopts the clamped
+    window. Returns ``(previous context_length, recovery verdict)``."""
+    from agent.compaction.turn.admission import decision_session, overflow_latch_admission, overflow_verdict
+
+    compressor = agent.context_compressor
+    old_ctx = compressor.context_length
+    policy, verdict = overflow_verdict(
+        decision_session(agent), error_msg, request_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+        stated_window=_LONG_CONTEXT_TIER_CAP, admission=overflow_latch_admission(compressor),
+    )
+    if policy.context_length < old_ctx:
+        compressor.update_model(
+            model=agent.model, context_length=policy.context_length, base_url=agent.base_url,
+            api_key=agent.api_key, provider=agent.provider, api_mode=agent.api_mode,
+        )
+        # Context probing flags on any engine that keeps them. Don't persist — a tier limit, not a model
+        # capability; 1M should return if extra usage is enabled.
+        if hasattr(compressor, "_context_probed"):
+            compressor._context_probed = True
+            compressor._context_probe_persistable = False
+        agent._buffer_vprint(
+            f"⚠️  Anthropic long-context tier "
+            f"requires extra usage — reducing context: "
+            f"{old_ctx:,} → {_LONG_CONTEXT_TIER_CAP:,} tokens"
+        )
+    return old_ctx, verdict
+
+
+def compaction_disabled_result(
+    agent: Any, messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int, *,
+    overflow_reason: Optional[str],
+) -> dict[str, Any]:
+    """The terminal turn result for a context overflow while ``compression.enabled: false`` (the session's
+    ``disabled`` verdict): tell the user how to recover, persist, and keep the session."""
+    agent._flush_status_buffer()
+    for line in (
+        "❌ The conversation is too long for the model and automatic shrinking is off (compression.enabled: false).",
+        "   💡 Run /compress to shrink it now, /new to start fresh, "
+        "pick a model with a bigger context window, or remove attachments.",
+    ):
+        agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
+    logger.error(
+        f"{agent.log_prefix}Context overflow ({overflow_reason or 'context_overflow'}) with "
+        f"auto-compaction disabled — not compressing."
+    )
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent)
+    agent._persist_session(messages, conversation_history)
+    final_response = site_copy("compression_disabled", model=agent.model)
+    return stamp_failure({
+        "final_response": final_response, "messages": messages, "completed": False,
+        "api_calls": api_call_count, "error": final_response, "partial": True, "failed": True,
+        "compaction_disabled": True,
+    }, "context_overflow", False)

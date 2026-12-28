@@ -24,6 +24,7 @@ LOOKALIKE = "URL host name with lookalike letters from another alphabet (possibl
     "curl https://\u043f\u03b1\u0439.test/",  # Cyrillic with Greek
     "curl https://a,b.p\u0430y.test/",  # punctuation in an earlier label does not end the host
     "curl 'https://a]b.p\u0430y.test/'",
+    "curl 'https://p\u0430y]b.test/'",
     "curl 'https://\u0440\u0430\u0443.test]\u043e\u043a'",  # text after the host is not its top-level domain
     "curl 'https://\u0440\u0430\u0443.test\u2014\u043f\u0440\u0438\u0432\u0435\u0442'",
 ])
@@ -68,6 +69,7 @@ def test_host_is_read_as_the_shell_joins_the_word(command):
     "git commit -m '**https://example.test**\u043f\u0440\u0438\u043c\u0435\u0440 {https://example.test}\u043e\u043a'",
     "git commit -m '~https://example.test~\u043e\u043a https://example.test=\u043e\u043a https://example.test^\u043e\u043a'",
     "git commit -m '[https://example.test]\u0441\u043c.\u0434\u0430\u043b\u0435\u0435'",  # more dots after the bracket
+    "git commit -m '[https://example.test]\u043e\u043f\u0438\u0441\u0430\u043d\u0438\u0435-API.md'",
     "git commit -m 'https://example.test]\u043e\u043e'",  # the trailing text is only lookalikes
     "git commit -m \"docs: see 'https://example.test'\u0440\u0430\u0443\"",  # the inner quotes are literal text
     "git commit -m \"docs: \\\"https://example.test\\\"\u0440\u0430\u0443\"",

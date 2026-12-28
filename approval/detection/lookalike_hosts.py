@@ -17,7 +17,7 @@ _URL_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>|;&()]*@)?([^\s/?#"'`\\<>|;&()
 _WORD_HOST_RE = re.compile(r"""://(?:[^\s/?#"'`\\<>]*@)?([^\s/?#"'`\\<>|;&():@]+)""")
 _WORD_BREAKS = frozenset(" \t\r\n;&|()<>")
 # Prose touching a link (a commit message: ``https://example.com—описание``, ``**https://example.com**пример``)
-# is not part of its last label: anything but letters, digits, ``_``, ``-`` and combining accents.
+# is not part of the label it touches: anything but letters, digits, ``_``, ``-`` and combining accents.
 _PROSE_PUNCTUATION_RE = re.compile(r"[^\w\u0300-\u036f-]")
 # A top-level domain has no ``_`` either; the detector writes one for an escaped quote or backtick.
 _TOP_LEVEL_END_RE = re.compile(r"[^\w\u0300-\u036f-]|_")
@@ -44,7 +44,8 @@ def _decoded_label(label: str) -> str:
 def _is_lookalike(host: str) -> bool:
     *names, last = [name for name in re.split(r"[.\u3002]", unicodedata.normalize("NFKC", host).lower()) if name] or [""]
     top_level = _decoded_label(_TOP_LEVEL_END_RE.split(last)[0])
-    for label in [part for name in names for part in _PROSE_PUNCTUATION_RE.split(_decoded_label(name))] + [top_level]:
+    # No name can be registered with such punctuation in it: only the part before it counts, and the labels after it.
+    for label in [_decoded_label(_PROSE_PUNCTUATION_RE.split(name)[0]) for name in names] + [top_level]:
         cyrillic, greek = _CYRILLIC_RE.search(label), _GREEK_RE.search(label)
         if not cyrillic and not greek:
             continue

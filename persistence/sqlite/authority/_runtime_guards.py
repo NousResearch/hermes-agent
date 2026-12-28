@@ -150,7 +150,10 @@ def delete_targets(conn, session_id, rule=None):
     saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                          (POLICY_PREFIX + owner,)).fetchone()
     if saved is not None:
-        receipt = json.loads(saved[0])
+        try:
+            receipt = json.loads(saved[0])
+        except ValueError as exc:  # its lineage is unknown, so which segments go with it is too
+            raise AuthorityRefusal('storage_unavailable') from exc
         validate_local_lineage(conn, receipt)
         targets.update(receipt.get('lineage', [session_id]))
     # Canonical admissions bind to the compression root for every producer, not only

@@ -1520,6 +1520,23 @@ def test_fs_download_cwd_mount_wins_then_falls_back_to_workspace_sandbox(
     assert sandbox_hit.content == b"sandbox-file"
 
 
+def test_the_top_of_a_windows_host_lists_its_drives_unless_a_files_root_is_locked(client, monkeypatch, tmp_path):
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    monkeypatch.setattr(file_routes, "_windows_drives", lambda: ["C:\\", "Z:\\"])
+    listed = client.get("/api/fs/list", params={"path": "/"}).json()
+    assert [(e["path"], e["isDirectory"]) for e in listed["entries"]] == [("C:\\", True), ("Z:\\", True)]
+    monkeypatch.setenv("HERMES_DASHBOARD_FILES_ROOT", str(tmp_path))
+    assert client.get("/api/fs/list", params={"path": "/"}).status_code == 403
+
+
+@pytest.mark.platforms("windows")
+def test_a_windows_drive_root_is_listed_and_opens(client, monkeypatch):
+    monkeypatch.delenv("HERMES_DASHBOARD_FILES_ROOT", raising=False)
+    system = os.environ["SystemDrive"] + "\\"
+    assert system in [e["path"] for e in client.get("/api/fs/list", params={"path": "/"}).json()["entries"]]
+    assert client.get("/api/fs/list", params={"path": system}).json()["entries"]
+
+
 @pytest.mark.platforms("windows")
 def test_agent_fs_path_translates_before_host_normalization(monkeypatch, tmp_path):
     """On a Windows gateway ``_fs_path("/workspace/x")`` anchors to the current

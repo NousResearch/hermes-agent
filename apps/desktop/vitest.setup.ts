@@ -107,6 +107,11 @@ if (!hasCapturedBaselineDomState()) {
 
 cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = false
 
+// Preload lazily-imported non-English locale catalogs in tests so existing
+// synchronous assertions against `TRANSLATIONS.<locale>` stay intact (#174028).
+const { loadAllBundledLocales } = await import('./src/i18n/catalog')
+await loadAllBundledLocales()
+
 afterEach(() => activeReset.resetDesktopTestState())
 
 // Radix overlays (menus, popovers, dialogs) hand focus back from a

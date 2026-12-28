@@ -520,7 +520,8 @@ def _reply_replay_floor(
     # An over-threshold input can save half its excess and still trigger another compaction.
     # Spend at most half the space left before the trigger, including the current prompt and schemas.
     ceiling = rough_in
-    threshold = getattr(agent.context_compressor, "threshold_tokens", None) if agent is not None else None
+    compressor = agent.context_compressor if agent is not None else None
+    threshold = compressor.threshold_tokens if compressor is not None else None
     if isinstance(threshold, int) and threshold > 0:
         overhead = estimate_request_tokens_rough(
             [], system_prompt=agent._cached_system_prompt or system_message,

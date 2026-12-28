@@ -138,6 +138,7 @@ export function PortalComposer(props: PortalComposerProps) {
     onPickImages,
     onQueue,
     onRemoveAttachment,
+    onRestorePastedText,
     onStartConversation,
     onSteer,
     onStop,
@@ -233,7 +234,7 @@ export function PortalComposer(props: PortalComposerProps) {
         </div>
       )}
       {view.showAttachments && (
-        <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} portal />
+        <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} onRestorePastedText={onRestorePastedText} portal />
       )}
       <div className="portal-composer-add flex items-center" data-slot="composer-leading-actions">
           <PortalAttachMenu

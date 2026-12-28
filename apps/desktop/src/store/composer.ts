@@ -95,6 +95,10 @@ export interface ComposerAttachment {
   mime?: string
   /** Bounded source text from a Hermes-generated large paste, sent only to the title path. */
   titlePreview?: string
+  /** Original source of a generated paste. A send may replace path with a staged path. */
+  pastedTextPath?: string
+  /** Browser uploads are owned by the connection and profile active when the paste was saved. */
+  pastedTextOwner?: { connectionId: string; profile: null | string }
   attachedSessionId?: string
   /** Set while the file/image bytes are being staged into the session
    * workspace (remote upload or local stage), and 'error' if that failed.

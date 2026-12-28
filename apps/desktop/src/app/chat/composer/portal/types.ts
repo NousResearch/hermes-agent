@@ -35,6 +35,7 @@ export interface PortalComposerProps {
   onPickImages?: () => void
   onQueue: () => void
   onRemoveAttachment?: (id: string) => void
+  onRestorePastedText?: (attachment: ComposerAttachment) => Promise<void>
   onStartConversation: () => void
   onSteer?: () => void
   onStop: () => void

@@ -3,6 +3,7 @@ import { useCallback } from 'react'
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
 import { LARGE_PASTE_TITLE_PREVIEW_CHARS, oversizedPasteBytes, pasteSizeLabel } from '@/app/chat/composer/large-paste'
+import { pastedTextOwner } from '@/app/chat/composer/pasted-text-source'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -845,6 +846,8 @@ export function useComposerActions({
         return true
       }
 
+      const pasteOwner = pastedTextOwner()
+
       try {
         const savedPath = await save(text)
 
@@ -859,6 +862,8 @@ export function useComposerActions({
           detail: contextPath(savedPath, currentCwd),
           refText: `@file:${formatRefValue(savedPath, 'file')}`,
           path: savedPath,
+          pastedTextPath: savedPath,
+          pastedTextOwner: pasteOwner,
           titlePreview: text.slice(0, LARGE_PASTE_TITLE_PREVIEW_CHARS)
         })
 

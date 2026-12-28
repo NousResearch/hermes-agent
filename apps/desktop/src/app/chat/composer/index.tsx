@@ -85,6 +85,7 @@ import { useComposerBusyInput } from './hooks/use-composer-busy-input'
 import { useComposerComposing } from './hooks/use-composer-composing'
 import { composerEnterGuard, controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
+import { useRestorePastedText } from './hooks/use-restore-pasted-text'
 import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEditorFlush } from './hooks/use-composer-editor-flush'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
@@ -660,6 +661,11 @@ export const ChatBar = memo(function ChatBar({
     syncDraftFromEditor,
     takeDraftRetry
   } = draft
+
+  const restorePastedText = useRestorePastedText({
+    activeQueueSessionKeyRef, draftScopeRef, editorRef, inputDisabled, queueEditRef,
+    loadIntoComposer, focusInput
+  })
 
   useIdleCaret(editorRef)
   useComposerScreenshot({ sessionKey: activeQueueSessionKey, focusKey, onAttachImageBlob })
@@ -1901,6 +1907,7 @@ export const ChatBar = memo(function ChatBar({
                         queueDraft()
                       }}
                       onRemoveAttachment={onRemoveAttachment}
+                      onRestorePastedText={inputDisabled ? undefined : restorePastedText}
                       onStartConversation={startConversation}
                       onSteer={() => steerDraft('steer')}
                       onStop={haltRun}
@@ -1932,6 +1939,7 @@ export const ChatBar = memo(function ChatBar({
                       model={state.model}
                       onChangeCwd={onChangeCwd}
                       onRemoveAttachment={onRemoveAttachment}
+                      onRestorePastedText={inputDisabled ? undefined : restorePastedText}
                       profile={profile}
                       redesigned={surfaceMode.portal}
                       sessionId={sessionId}

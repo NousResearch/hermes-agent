@@ -50,6 +50,7 @@ interface PortalComposerHostProps {
   onPickImages?: () => void
   onQueue: () => void
   onRemoveAttachment?: (id: string) => void
+  onRestorePastedText?: (attachment: ComposerAttachment) => Promise<void>
   onStartConversation: () => void
   onSteer: () => void
   onStop: () => void
@@ -109,6 +110,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       onPickImages={props.onPickImages}
       onQueue={props.onQueue}
       onRemoveAttachment={props.onRemoveAttachment}
+      onRestorePastedText={props.onRestorePastedText}
       onStartConversation={props.onStartConversation}
       onSteer={props.onSteer}
       onStop={props.onStop}

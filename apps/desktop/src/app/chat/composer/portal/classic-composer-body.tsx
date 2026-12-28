@@ -26,6 +26,7 @@ interface ClassicComposerBodyProps {
   model: Parameters<typeof ComposerModelRow>[0]['model']
   onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onRemoveAttachment?: (id: string) => void
+  onRestorePastedText?: (attachment: ComposerAttachment) => Promise<void>
   profile?: null | string
   redesigned: boolean
   sessionId?: null | string
@@ -52,6 +53,7 @@ export function ClassicComposerBody({
   model,
   onChangeCwd,
   onRemoveAttachment,
+  onRestorePastedText,
   profile,
   redesigned,
   sessionId
@@ -72,7 +74,7 @@ export function ClassicComposerBody({
         redesigned={redesigned}
         sessionId={sessionId}
       />
-      {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} />}
+      {attachments.length > 0 && <AttachmentList attachments={attachments} onRemove={onRemoveAttachment} onRestorePastedText={onRestorePastedText} />}
       <div className={inputRowClass}>
         <div
           className={cn(

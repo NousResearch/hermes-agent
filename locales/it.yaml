@@ -1596,6 +1596,8 @@ slash:
     help-pages: "Sfoglia tutti i comandi e le skill (con paginazione)"
     reload-mcp: "Ricarica i server MCP dalla configurazione"
     reload-skills: "Riesamina {home}/skills/ per trovare skill nuove o rimosse"
+    memory approval: "Mostra o cambia l'approvazione delle scritture in memoria"
+    skills approval: "Mostra o cambia l'approvazione delle scritture delle skill"
   rewind:
     description: "Riavvolgi a un prompt precedente per modificarlo e reinviarlo, o dirama da lì (Esc Esc)"
   approve:

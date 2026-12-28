@@ -962,11 +962,11 @@ def _title_thread(target: Callable, *args: Any, persistence=None, **kwargs: Any)
     # The caller may close its handle while the model is still answering: the thread writes through its own
     # reference, which keeps the profile's store open until the title is written (released when the thread ends,
     # or when a thread that never started is collected).
-    from persistence_assembly import open_persistence
+    from persistence_assembly import close_when_collected, open_persistence
     hold = open_persistence(persistence.scope)
     thread = spawn_context_thread(
         _run_holding_store, name="auto-title", args=(hold, target, *args), kwargs={**kwargs, "persistence": hold})
-    weakref.finalize(thread, hold.close)
+    close_when_collected(thread, hold)
     return thread
 
 

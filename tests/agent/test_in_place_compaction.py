@@ -61,7 +61,7 @@ def _seed(db, sid, title, n=8):
 class TestInPlaceCompaction:
     def test_in_place_keeps_same_session_id(self):
         """In-place mode: id unchanged, no child row, no rename, history kept."""
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         with tempfile.TemporaryDirectory() as tmp:
             db = storage_handle(Path(tmp))
@@ -136,7 +136,7 @@ class TestInPlaceAntiGrowthGuard:
     durably persisted the growth."""
 
     def test_in_place_refuses_growing_compression(self):
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         with tempfile.TemporaryDirectory() as tmp:
             db = storage_handle(Path(tmp))
@@ -178,7 +178,7 @@ class TestInPlaceAntiGrowthGuard:
         """A refusal must leave the running prompt, tools and stored prompt as they were; a commit
         refreshes the prompt from disk and stores exactly those bytes."""
         from agent.agent_init_session import agent_interface
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
         from tools.memory_tool import MemoryStore
 
         db = storage_handle(tmp_path)
@@ -212,7 +212,7 @@ class TestInPlaceAntiGrowthGuard:
         """An engine row the size estimator cannot read keeps the conversation and arms the cooldown;
         raising instead would end the turn and retry the same summary on the next one."""
         from agent.agent_init_session import agent_interface
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
 
         db = storage_handle(tmp_path)
         sid = "20261222_malformed_engine"
@@ -238,7 +238,7 @@ class TestInPlaceAntiGrowthGuard:
 
     def test_in_place_salvages_near_break_even_growth(self):
         """Fat retained tool output + todo state should be salvaged and committed."""
-        from agent.conversation_compression import compress_context
+        from agent.compaction.conversation_compression import compress_context
         from agent.model_metadata import estimate_messages_tokens_rough
 
         with tempfile.TemporaryDirectory() as tmp:

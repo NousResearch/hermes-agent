@@ -25,9 +25,9 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-import agent.conversation_compression as cc
+import agent.compaction.conversation_compression as cc
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     compress_context,
     compression_blocked_transiently,
@@ -210,7 +210,7 @@ class TestDurableAttemptBackoff:
         """The ladder's first rung (60s) undercut a 120s idle stall window, so the next oversized turn
         re-entered the same silent route ~1 min after burning the whole window (#112420). The recorded
         cooldown must cover at least one idle window; a window below the rung leaves the ladder as is."""
-        import agent.conversation_compression as cc
+        import agent.compaction.conversation_compression as cc
 
         db, agent = _build_agent(tmp_path, "BACKOFF_FLOOR")
         compressor = agent.context_compressor

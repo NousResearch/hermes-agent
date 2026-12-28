@@ -589,13 +589,13 @@ export const GATEWAY_TICKET_PURPOSES = ['interactive', 'native-http', 'native-pr
 
 export type GatewayTicketPurpose = (typeof GATEWAY_TICKET_PURPOSES)[number]
 
-/** The native grant a REST request needs. Creating a profile and renaming/deleting the one a path
- *  names are registry operations with grants of their own; every other route is `native-http`. */
+/** The native grant a REST request needs. Creating a profile (blank or from an imported archive) and
+ *  renaming/deleting the one a path names are registry operations with grants of their own; every other route is `native-http`. */
 export function nativeGrantPurpose(url: string, method = 'GET'): GatewayTicketPurpose {
   const verb = method.toUpperCase()
   const pathname = new URL(url).pathname.replace(/\/+$/, '')
 
-  if (verb === 'POST' && pathname === '/api/profiles') {return 'native-profile-create'}
+  if (verb === 'POST' && (pathname === '/api/profiles' || pathname === '/api/profiles/import')) {return 'native-profile-create'}
   const suffix = profileRouteSuffix(pathname)
 
   // Method-aware: PATCH/DELETE of `/api/profiles/active|import|sessions` is the profile of that name.

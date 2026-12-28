@@ -121,3 +121,82 @@ it.each([false, true])('keeps the live Browser across session switches and sibli
   expect(disconnected).not.toContain(aGuest)
   expect(guestFor(aTab)?.querySelector('input')?.value).toBe('unsaved in A')
 })
+
+// Bots are profiles: opening another bot's chat swaps the rail onto that
+// profile's bucket. The page left behind is a hidden session's page all the
+// same, so coming back to the bot shows the very same guest, not a reload.
+it("keeps the live Browser body when the next chat on screen belongs to another profile", async () => {
+  const { setPreviewScope } = await import('@/store/preview')
+
+  registry.register({
+    area: 'panes',
+    data: { placement: 'main', uncloseable: true },
+    id: 'workspace',
+    render: () => null,
+    title: 'workspace'
+  })
+  declareDefaultTree(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
+  watchContributedPanes()
+  watchPreviewTiles()
+
+  $selectedStoredSessionId.set('sess-bot-a')
+  act(() => openPreview({ kind: 'url', label: 'A', source: 'http://localhost:4321', url: 'http://localhost:4321' }))
+  const aTab = $previewTabs.get().find(tab => tab.target.source === 'http://localhost:4321')!.id
+
+  const { container } = render(createElement(LayoutTreeRoot))
+  const guestFor = (tabId: string) => container.querySelector<HTMLElement>(`preview-live-guest[data-tab="${tabId}"]`)
+  const aGuest = guestFor(aTab)!
+
+  aGuest.querySelector('input')!.value = 'typed in bot A'
+
+  act(() => {
+    setPreviewScope('bot-b')
+    $selectedStoredSessionId.set('sess-bot-b')
+  })
+  expect(treePanesWithPrefix('preview-tile:')).not.toContain(`preview-tile:${aTab}`)
+  expect(aGuest.isConnected).toBe(true)
+
+  act(() => {
+    setPreviewScope('default')
+    $selectedStoredSessionId.set('sess-bot-a')
+  })
+  expect(guestFor(aTab)).toBe(aGuest)
+  expect(aGuest.querySelector('input')!.value).toBe('typed in bot A')
+  expect(disconnected).not.toContain(aGuest)
+  expect(mounts.get(aTab)).toBe(1)
+})
+
+// A chat still loading has no runtime yet. The rail must already follow the
+// chat picked, or the launch profile's pinned page comes up live beside it.
+it("keeps the launch agent's pinned page parked while another bot's chat loads", async () => {
+  const { setPreviewScope, setPreviewTabPinned } = await import('@/store/preview')
+  const { $activeSessionId, setSessionOwnerHint } = await import('@/store/session')
+  await import('@/store/session-states')
+
+  setSessionOwnerHint('chat-b', { connectionId: 'local', profile: 'bot-b' })
+  setSessionOwnerHint('chat-c', { connectionId: 'local', profile: 'bot-c' })
+  setPreviewScope('default')
+  act(() => openPreview({ kind: 'url', label: 'A', source: 'http://localhost:4322', url: 'http://localhost:4322' }))
+  const pinned = $previewTabs.get().at(-1)!.id
+  act(() => setPreviewTabPinned(pinned, true))
+
+  const { container } = render(createElement(LayoutTreeRoot))
+  const guest = container.querySelector<HTMLElement>(`preview-live-guest[data-tab="${pinned}"]`)!
+  expect(guest.closest('[inert]')).toBeNull()
+
+  act(() => {
+    $selectedStoredSessionId.set('chat-b')
+    $activeSessionId.set('runtime-b')
+    setPreviewScope('bot-b')
+  })
+  expect(guest.closest('[inert]')).not.toBeNull()
+
+  // The order a cold resume writes them in.
+  act(() => {
+    $selectedStoredSessionId.set('chat-c')
+    $activeSessionId.set(null)
+  })
+  expect(treePanesWithPrefix('preview-tile:')).toEqual([])
+  expect(guest.closest('[inert]')).not.toBeNull()
+  expect(disconnected).not.toContain(guest)
+})

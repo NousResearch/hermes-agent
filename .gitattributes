@@ -87,6 +87,7 @@ tests/fixtures/prompt_surface/** text eol=lf
 /agent/context_compressor_tail.py linguist-generated=true
 /agent/context_compressor_window.py linguist-generated=true
 /agent/context_pin.py linguist-generated=true
+/agent/conversation_compression.py linguist-generated=true
 /agent/conversation_compression_archive.py linguist-generated=true
 /agent/conversation_compression_checkpoint.py linguist-generated=true
 /agent/conversation_compression_deadline.py linguist-generated=true

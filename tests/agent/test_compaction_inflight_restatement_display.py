@@ -171,7 +171,7 @@ def test_steers_after_a_mid_turn_compaction_keep_their_own_words(db, tmp_path, m
 
 def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     """The merged layout: the request re-stated after the carrier's end marker, its uid absorbed."""
-    from agent.conversation_compression import _ensure_compressed_has_user_turn
+    from agent.compaction.conversation_compression import _ensure_compressed_has_user_turn
     from persistence.conversation.messages import NewMessage
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session

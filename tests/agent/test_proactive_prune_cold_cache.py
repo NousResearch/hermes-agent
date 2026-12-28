@@ -318,7 +318,7 @@ def test_cold_credit_survives_a_rebuilt_compressor(tmp_path):
 
 
 def test_attempt_restore_keeps_the_cold_credit():
-    from agent.conversation_compression import _restore_prune_rearm_tokens
+    from agent.compaction.conversation_compression import _restore_prune_rearm_tokens
     c = _shipped()
     _restore_prune_rearm_tokens(c, {"_proactive_prune_rearm_tokens": 90_000, "_proactive_prune_cold_credit": 20_000})
     assert (c._proactive_prune_rearm_tokens, c._proactive_prune_cold_credit) == (90_000, 20_000)

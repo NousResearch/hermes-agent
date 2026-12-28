@@ -55,7 +55,7 @@ def _model_join(row) -> bool:
     from persistence.sqlite.conversation._store.messages import _decode_display_metadata
 
     # A standalone model-only reply is itself a source, not a join with archived children.
-    return row["display_kind"] == "hidden" and len(_reply_uids(row)) > 1 and bool(
+    return len(_reply_uids(row)) > 1 and bool(
         (_decode_display_metadata(row["display_metadata"]) or {}).get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
@@ -80,10 +80,9 @@ def _archived_replies(conn, session_id: str, join) -> list[int]:
 
 
 def _show_edit(msg: dict[str, Any]) -> None:
-    # A reload carries the old join's flags. They can outlive the edit in a reused live dict.
+    # A reload carries the old join's flag. It can outlive the edit in a reused live dict.
     metadata = dict(msg.get("display_metadata") or {})
-    if msg.get("display_kind") == "hidden" and metadata.pop(MODEL_ONLY_DISPLAY_METADATA_KEY, False):
-        msg.pop("display_kind")
+    if metadata.pop(MODEL_ONLY_DISPLAY_METADATA_KEY, False):
         msg["display_metadata"] = metadata or None
 
 
@@ -156,7 +155,8 @@ def prepare_repaired_replies(conn, session_id: str, messages: list[dict[str, Any
         if originals:
             rewind_ids.extend(originals)
             copies[id(msg)] = originals
-            msg["display_kind"] = "hidden"
+            # Not ``display_kind="hidden"``: readers of the live rows alone (the terminal's history, a
+            # branch boundary) never see the archived originals and still need this reply.
             msg["display_metadata"] = {**(msg.get("display_metadata") or {}), MODEL_ONLY_DISPLAY_METADATA_KEY: True}
     return copies
 
@@ -175,13 +175,35 @@ def _matches_repaired_replies(content: Any, expected: list[str], rows: list[Any]
 def rewind_repaired_replies(conn, session_id: str, target_id: int) -> None:
     """Retire the displayed originals with a rewound model-only join."""
     joins = conn.execute(
-        "SELECT message_uid, absorbed_message_uids, content, display_metadata, display_kind FROM messages "
+        "SELECT message_uid, absorbed_message_uids, content, display_metadata FROM messages "
         "WHERE session_id = ? AND id >= ? AND active = 1 AND role = 'assistant' "
-        "AND display_kind = 'hidden' AND absorbed_message_uids IS NOT NULL", (session_id, target_id))
+        "AND absorbed_message_uids IS NOT NULL", (session_id, target_id))
     for join in joins.fetchall():
         if _model_join(join):
             ids = _archived_replies(conn, session_id, join)
             conn.executemany("UPDATE messages SET compacted = 0 WHERE id = ?", [(i,) for i in ids])
+
+
+def joined_replies(conn, session_id: str) -> dict[int, list[int]]:
+    """``{live model-only join: the archived replies the chat shows in its place}``."""
+    joins = conn.execute(
+        "SELECT id, message_uid, absorbed_message_uids, content, display_metadata FROM messages "
+        "WHERE session_id = ? AND active = 1 AND role = 'assistant' AND absorbed_message_uids IS NOT NULL",
+        (session_id,)).fetchall()
+    return {row["id"]: ids for row in joins if _model_join(row) and (ids := _archived_replies(conn, session_id, row))}
+
+
+def mark_live_replies(holder, rows: list[dict[str, Any]]) -> None:
+    """A reply shown in place of a live join is as live as the join. Flagged archived, the Desktop reads it
+    as summarized away and offers no Branch on it."""
+    archived = [row for row in rows if row.get("role") == "assistant" and row.get("compacted")
+                and not row.get("active") and "absorbed_message_uids" in row]
+    for session_id in {row["session_id"] for row in archived}:
+        joins = holder._read_retrying_ioerr(lambda conn, sid=session_id: joined_replies(conn, sid))
+        live = {reply for ids in joins.values() for reply in ids}
+        for row in archived:
+            if row["id"] in live:
+                row["active"], row["compacted"] = 1, 0
 
 
 def durable_copy(msg: dict[str, Any], originals: dict[str, Any], timestamp: float) -> dict[str, Any]:

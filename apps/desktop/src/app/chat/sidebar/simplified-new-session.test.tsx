@@ -507,6 +507,17 @@ describe('New chat while main holds a chat (#166424)', () => {
     expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
   })
 
+  it('only advertises session.new when the plain click also takes main', () => {
+    const { container } = render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={vi.fn()} sessions={[]} />)
+    const shortcut = () => container.querySelector('[data-slot="new-session-shortcut"]')
+
+    expect(shortcut()).not.toBeNull()
+    act(() => $selectedStoredSessionId.set('open-chat'))
+    expect(shortcut()).toBeNull()
+    act(() => previewInterfaceMode('simple'))
+    expect(shortcut()).not.toBeNull()
+  })
+
   it('leaves the session.new shortcut on the main chat', () => {
     $selectedStoredSessionId.set('open-chat')
     const onSplit = vi.fn()

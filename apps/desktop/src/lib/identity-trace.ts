@@ -74,7 +74,10 @@ export const errorKind = (error: unknown): string => {
 
   // Transport errors carry their discriminator on `kind`; a DOMException's numeric `code` is legacy noise.
   const kind = (error as { kind?: unknown }).kind
-  const code = typeof DOMException !== 'undefined' && error instanceof DOMException ? undefined : (error as { code?: unknown }).code
+  const code =
+    typeof DOMException !== 'undefined' && error instanceof DOMException
+      ? undefined
+      : (error as { code?: unknown }).code
   const raw = typeof kind === 'string' && kind ? kind : String(code ?? error.name)
 
   return /^[\w.-]{1,40}$/.test(raw) ? raw : 'Error'

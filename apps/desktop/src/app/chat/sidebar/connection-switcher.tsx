@@ -45,7 +45,10 @@ export function ConnectionSwitcher({ compact = false, onConnect }: { compact?: b
   const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   const connections = useMemo(
-    () => sortConnectionsForDisplay(registry?.connections ?? []).filter(connection => !isAgentToolsOnlyConnection(connection)),
+    () =>
+      sortConnectionsForDisplay(registry?.connections ?? []).filter(
+        connection => !isAgentToolsOnlyConnection(connection)
+      ),
     [registry?.connections]
   )
 

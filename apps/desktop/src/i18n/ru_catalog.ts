@@ -72,15 +72,14 @@ export const ruCatalog = {
   pinned: 'Проверенный коммит',
   snapshotHint: 'Из каталога Hermes. При просмотре нет обращений к исходным репозиториям.',
   installHint: 'Проверьте исходный код перед установкой. Изменения применяются к новым сессиям.',
-  results: (count: number) =>
-    `${count.toLocaleString('ru')} ${resultWord(count)}`,
-  back: 'Назад к результатам'
-,
+  results: (count: number) => `${count.toLocaleString('ru')} ${resultWord(count)}`,
+  back: 'Назад к результатам',
   provider: {
     review: (action: string) => `Проверить ${action}`,
     confirm: (action: string) => `Подтвердить ${action}`,
     actions: { install: 'установку', update: 'обновление', uninstall: 'удаление' },
-    managed: 'Установлено из этого источника. Обновление и удаление сначала проходят проверку; как обрабатывать локальные изменения, решает источник.',
+    managed:
+      'Установлено из этого источника. Обновление и удаление сначала проходят проверку; как обрабатывать локальные изменения, решает источник.',
     loading: 'Загрузка источника…',
     empty: 'В этом источнике нет подходящих навыков.',
     signIn: 'Войдите через плагин-поставщик, чтобы просматривать этот источник.',
@@ -95,9 +94,15 @@ export const ruCatalog = {
     verdicts: { safe: 'безопасно', caution: 'осторожно', dangerous: 'опасно', unknown: 'неизвестно' },
     preview: 'Предпросмотр навыка',
     status: {
-      not_installed: 'Не установлен', installed: 'Установлен', removed: 'Удалён вне этого источника',
-      unmanaged_local: 'Неуправляемая локальная копия', pending: 'Операция ожидает', unavailable: 'Источник недоступен',
-      unknown: 'Результат неизвестен', completed: 'Завершено', failed: 'Операция отклонена'
+      not_installed: 'Не установлен',
+      installed: 'Установлен',
+      removed: 'Удалён вне этого источника',
+      unmanaged_local: 'Неуправляемая локальная копия',
+      pending: 'Операция ожидает',
+      unavailable: 'Источник недоступен',
+      unknown: 'Результат неизвестен',
+      completed: 'Завершено',
+      failed: 'Операция отклонена'
     }
   }
 } satisfies TranslationOverrides['catalog']

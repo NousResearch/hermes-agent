@@ -100,7 +100,11 @@ export function CronUndoAction({ jobId }: { jobId: string }) {
   }
 
   if (last === 'success') {
-    return <span className="shrink-0 text-(--ui-text-tertiary)" data-slot="cron-undo-done">{copy.undone}</span>
+    return (
+      <span className="shrink-0 text-(--ui-text-tertiary)" data-slot="cron-undo-done">
+        {copy.undone}
+      </span>
+    )
   }
 
   return (
@@ -196,7 +200,8 @@ export function cronUndoJobs(parts: readonly ToolCallLike[]): { jobId: string; n
       continue
     }
 
-    const inner = part.toolName === 'tool_call' ? toolLabels(part.args as never).map(label => label.name) : [part.toolName]
+    const inner =
+      part.toolName === 'tool_call' ? toolLabels(part.args as never).map(label => label.name) : [part.toolName]
     const output = resultRecord(part.result)
     const results = inner.length > 1 && Array.isArray(output?.results) ? output.results : [part.result]
 

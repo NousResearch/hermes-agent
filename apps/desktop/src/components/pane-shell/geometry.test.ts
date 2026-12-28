@@ -78,7 +78,17 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
     const workspace = window.document.createElement('div')
     workspace.setAttribute('data-session-anchor', 'workspace')
     workspace.getBoundingClientRect = () =>
-      ({ bottom: 600, height: 600, left: 260, right: 1100, toJSON: () => ({}), top: 0, width: 840, x: 260, y: 0 }) as DOMRect
+      ({
+        bottom: 600,
+        height: 600,
+        left: 260,
+        right: 1100,
+        toJSON: () => ({}),
+        top: 0,
+        width: 840,
+        x: 260,
+        y: 0
+      }) as DOMRect
     window.document.body.appendChild(workspace)
 
     const stop = publishWorkspaceGeometry()
@@ -112,7 +122,17 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
       workspace.setAttribute('data-session-anchor', 'workspace')
       Object.defineProperty(workspace, 'currentCSSZoom', { configurable: true, value: scale })
       workspace.getBoundingClientRect = () =>
-        ({ bottom: 600, height: 600, left, right, toJSON: () => ({}), top: 0, width: right - left, x: left, y: 0 }) as DOMRect
+        ({
+          bottom: 600,
+          height: 600,
+          left,
+          right,
+          toJSON: () => ({}),
+          top: 0,
+          width: right - left,
+          x: left,
+          y: 0
+        }) as DOMRect
       window.document.body.appendChild(workspace)
 
       const stop = publishWorkspaceGeometry()
@@ -136,7 +156,17 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
     const workspace = window.document.createElement('div')
     workspace.setAttribute('data-session-anchor', 'workspace')
     workspace.getBoundingClientRect = () =>
-      ({ bottom: 600, height: 600, left: 280, right: 900, toJSON: () => ({}), top: 0, width: 620, x: 280, y: 0 }) as DOMRect
+      ({
+        bottom: 600,
+        height: 600,
+        left: 280,
+        right: 900,
+        toJSON: () => ({}),
+        top: 0,
+        width: 620,
+        x: 280,
+        y: 0
+      }) as DOMRect
     window.document.body.appendChild(workspace)
 
     const root = window.document.documentElement

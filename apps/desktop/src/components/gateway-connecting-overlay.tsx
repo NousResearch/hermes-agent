@@ -61,8 +61,12 @@ function forcedPreview(): Preview | null {
 
   try {
     const value = new URLSearchParams(window.location.search).get('connecting')
-    if (value === '1') {return 'loop'}
-    if (value === 'still') {return 'still'}
+    if (value === '1') {
+      return 'loop'
+    }
+    if (value === 'still') {
+      return 'still'
+    }
 
     return null
   } catch {
@@ -122,7 +126,8 @@ function SlowRemoteActions() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setSlow(true)
-      void window.hermesDesktop?.getConnectionConfig()
+      void window.hermesDesktop
+        ?.getConnectionConfig()
         .then(config => setEditable(!config.envOverride))
         .catch(() => setError(t.boot.errors.ipcBridgeUnavailable))
     }, 5000)
@@ -171,11 +176,19 @@ function SlowRemoteActions() {
   )
 }
 
-function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle, waitingForRemote }: ConnectingOverlayViewProps) {
+function ConnectingOverlayView({
+  headline,
+  onExit,
+  onWingReady,
+  phase,
+  subtitle,
+  waitingForRemote
+}: ConnectingOverlayViewProps) {
   const leaving = phase !== 'live'
   const { t } = useI18n()
   const updating = useStore($windowMachineUpdating)
-  const waking = wakingMessage(useStore($notifications)) ?? (updating && t.boot.errors.machineUpdating(updating.machine))
+  const waking =
+    wakingMessage(useStore($notifications)) ?? (updating && t.boot.errors.machineUpdating(updating.machine))
   const headlineRef = useRef<HTMLHeadingElement | null>(null)
   const ink = useWingInk(headlineRef)
   const settings = useMemo(() => ({ ...WING_SETTINGS, ink }), [ink])
@@ -200,7 +213,9 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle,
             <WingBreeze className="portal-connecting-canvas" onReady={onWingReady} settings={settings} src={wingUrl} />
           </div>
           <div className="portal-connecting-copy" role="status">
-            <h1 className="portal-connecting-headline" ref={headlineRef}>{headline}</h1>
+            <h1 className="portal-connecting-headline" ref={headlineRef}>
+              {headline}
+            </h1>
             <p className="portal-connecting-subtitle">{subtitle}</p>
             {waking && <p className="text-xs text-muted-foreground">{waking}</p>}
           </div>
@@ -262,7 +277,11 @@ export function GatewayConnectingOverlay() {
   const [preview] = useState(forcedPreview)
   // Read once: this launch's own answer is for the next one.
   const [returning] = useState(onboardingWasNotDue)
-  const { holds: onboardingHolds, introStarting, onExit } = useOnboardingHold(preview, returning || startedReturningRemote)
+  const {
+    holds: onboardingHolds,
+    introStarting,
+    onExit
+  } = useOnboardingHold(preview, returning || startedReturningRemote)
   const reduce = prefersReducedMotion()
   const { t } = useI18n()
   const wingApi = useRef<MountedWingBreeze | null>(null)
@@ -344,7 +363,9 @@ export function GatewayConnectingOverlay() {
         const k = Math.min(1, (now - startedAt) / EXIT_MS)
         const eased = k * k * (3 - 2 * k)
         api.update({ dissolve: { strengthPct: WING_DISSOLVE + (100 - WING_DISSOLVE) * eased } })
-        if (k < 1) {raf = requestAnimationFrame(step)}
+        if (k < 1) {
+          raf = requestAnimationFrame(step)
+        }
       }
 
       raf = requestAnimationFrame(step)
@@ -394,7 +415,9 @@ export function GatewayConnectingOverlay() {
       }}
       phase={phase}
       subtitle={t.boot.loadingSubtitle}
-      waitingForRemote={!preview && connecting && boot.phase === 'backend.remote' && window.hermesDesktop?.remoteOnlyBackend === true}
+      waitingForRemote={
+        !preview && connecting && boot.phase === 'backend.remote' && window.hermesDesktop?.remoteOnlyBackend === true
+      }
     />
   )
 }

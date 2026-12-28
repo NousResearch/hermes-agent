@@ -819,3 +819,98 @@ def test_concurrent_appends_never_lose_a_middle_row(ledger_env, monkeypatch):
         assert survivors == seq[len(seq) - len(survivors):], (
             f"writer {k}: rows missing from the middle — a concurrent sweep dropped an append"
         )
+
+
+# ---------------------------------------------------------------------------
+# skill_view on a merged-away name
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def merged(ledger_env):
+    """``old`` was merged into ``new``; returns (skill_manage wrapper, skill_view wrapper, env)."""
+    from tools.skill_manager_tool import skill_manage
+    from tools.skills_tool import skill_view
+
+    def manage(action, name, **kw):
+        if action == "create":
+            kw["content"] = VALID_SKILL_CONTENT.replace("my-skill", name)
+        result = json.loads(skill_manage(action=action, name=name, **kw))
+        assert result["success"], result
+
+    for name in ("old", "new", "other"):
+        manage("create", name)
+    manage("delete", "old", absorbed_into="new")
+    return manage, lambda name: json.loads(skill_view(name, preprocess=False)), ledger_env
+
+
+def test_missing_skill_points_to_its_consolidation_target(merged):
+    _, view, _ = merged
+    result = view("old")
+    assert result["success"] is False and "content" not in result
+    assert "skill_view(name='new')" in result["hint"]
+    assert view("never-existed")["hint"] == "Use skills_list to see all available skills"
+    assert "'new'" not in view("category/old")["hint"]
+
+
+@pytest.mark.parametrize("change", ["pruned", "archive", "target_pruned", "target_recreated"])
+def test_missing_skill_hint_abstains_after_removal(merged, change):
+    from tools import skill_ledger
+
+    manage, view, _ = merged
+    assert "'new'" in view("old")["hint"]
+    if change == "pruned":
+        manage("create", "old")
+        manage("delete", "old", absorbed_into="")
+    elif change == "archive":
+        skill_ledger.append_entry("archive", "old")
+    else:
+        manage("delete", "new", absorbed_into="")
+        if change == "target_recreated":
+            manage("create", "new")
+    assert view("old")["hint"] == "Use skills_list to see all available skills"
+
+
+@pytest.mark.parametrize("change", ["target_disabled", "target_rolled_back", "target_name_shared", "ledger_off"])
+def test_missing_skill_hint_abstains_on_unreliable_target(merged, monkeypatch, change):
+    from tools import skill_ledger, skills_tool
+
+    manage, view, env = merged
+    assert "'new'" in view("old")["hint"]
+    if change == "target_disabled":
+        monkeypatch.setattr(skills_tool, "_get_disabled_skill_names", lambda: {"new"})
+    elif change == "target_rolled_back":
+        manage("patch", "new", old_string="Original", new_string="Changed")
+        assert skill_ledger.rollback_entry(skill_ledger.list_entries(skill="new")[0]["id"])[0]
+    elif change == "target_name_shared":  # an unrelated skill whose folder sorts first takes the name
+        (env["skills"] / "new").rename(env["skills"] / "zz-new")
+        (env["skills"] / "aa" / "new").mkdir(parents=True)
+        (env["skills"] / "aa" / "new" / "SKILL.md").write_text(
+            VALID_SKILL_CONTENT.replace("my-skill", "unrelated"), encoding="utf-8")
+    else:
+        monkeypatch.setattr(skill_ledger, "ledger_enabled", lambda: False)
+    assert view("old")["hint"] == "Use skills_list to see all available skills"
+
+
+@pytest.mark.parametrize("change", ["rename", "delete"])
+def test_missing_skill_hint_does_not_follow_a_reused_display_name(merged, change):
+    manage, view, _ = merged
+    manage("patch", "other", old_string="name: other", new_string="name: alias")
+    manage("create", "source")
+    manage("delete", "source", absorbed_into="alias")
+    if change == "rename":
+        manage("patch", "other", old_string="name: alias", new_string="name: manual")
+    else:
+        manage("delete", "other", absorbed_into="")
+    manage("create", "replacement")
+    manage("patch", "replacement", old_string="name: replacement", new_string="name: alias")
+    assert view("alias")["success"]
+    assert "skill_view(" not in view("source")["hint"]
+
+
+@pytest.mark.parametrize("display", ["renamed", "operator's-guide"])
+def test_missing_skill_hint_uses_the_targets_load_name(merged, display):
+    manage, view, _ = merged
+    manage("patch", "new", old_string="name: new", new_string=f"name: {display}")
+    assert f"skill_view(name={display!r})" in view("old")["hint"]
+    assert view(display)["success"]

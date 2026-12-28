@@ -563,6 +563,29 @@ def list_entries(skill: Optional[str] = None, limit: Optional[int] = None) -> li
     return rows[:limit] if limit is not None and limit >= 0 else rows
 
 
+def consolidation_target(name: str) -> Optional[str]:
+    """The skill that *name*'s latest removal declared it was absorbed into, else None. Abstains when a
+    later row prunes, recreates or restores *name*, or removes, recreates or rolls back the target."""
+    if not ledger_enabled():
+        return None
+    replaced: set[str] = set()
+    for row in list_entries():
+        skill, action = str(row.get("skill") or ""), row.get("action")
+        leaf = skill.rsplit("/", 1)[-1]
+        if action in {"purge", "pre-rollback"}:  # neither changes a live skill
+            continue
+        if leaf == name:
+            evidence = row.get("evidence")
+            target = evidence.get("absorbed_into") if isinstance(evidence, dict) else None
+            if skill != name or action != "delete" or not isinstance(target, str):
+                return None
+            target = target.strip()
+            return target if target and target.rsplit("/", 1)[-1] not in replaced else None
+        if action in {"create", "delete", "archive", "restore", "rollback"}:
+            replaced.add(leaf)
+    return None
+
+
 def get_entry(entry_id: str) -> Optional[dict[str, Any]]:
     return next((r for r in list_entries() if r.get("id") == entry_id), None) if entry_id else None
 

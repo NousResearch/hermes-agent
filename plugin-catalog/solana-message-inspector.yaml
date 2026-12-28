@@ -4,8 +4,7 @@ repo: https://github.com/solanaleanapp/hermes-solana-tools
 sha: "3099b73d1c837ccf7523e56a27e71095403cb6a6"
 subdir: plugins/solana-message-inspector
 version: "0.1.0"
-description: >-
-  Inspect base64 Solana legacy and v0 messages offline. Show account roles, System Program transfers and unresolved lookup indices. No RPC, signing or credentials.
+description: "Inspect base64 Solana legacy and v0 messages offline. Show account roles, System Program transfers and unresolved lookup indices. No RPC, signing or credentials. Disclosure — Your model sees supplied message data. No signature verification or lookup resolution. Decoding does not establish that a transaction is safe."
 maintainer: solanaleanapp
 tier: community
 category: tools

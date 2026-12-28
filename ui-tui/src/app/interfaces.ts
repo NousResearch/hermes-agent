@@ -467,6 +467,8 @@ export interface ComposerRefs {
   inputGeneration: MutableRefObject<number>
   deferRestoreSubmit: MutableRefObject<null | ((value: string) => boolean)>
   historyDraftRef: MutableRefObject<string>
+  /** The chips of the draft `historyDraftRef` holds while history is browsed. */
+  historyDraftTokensRef: MutableRefObject<ComposerToken[]>
   historyRef: MutableRefObject<string[]>
   queueEditRef: MutableRefObject<null | number>
   queueRef: MutableRefObject<QueueItem[]>

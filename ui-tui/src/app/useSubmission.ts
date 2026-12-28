@@ -20,6 +20,7 @@ import { applyQueuePlan, planQueueSlash } from './queueSlash.js'
 import { findSlashCommand } from './slash/registry.js'
 import { $slashCatalog } from './slashCatalog.js'
 import { isRegistrySlashCommand } from './slashOffer.js'
+import { noteSentDraft } from './stoppedDraft.js'
 import { submitPrompt } from './submissionCore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
@@ -361,6 +362,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       if (sendPendingRewind({ ...submission, tokens: submissionTokens }, getUiState().sid)) {
         // The sent row shows each chip and expands it from these bodies, as an ordinary submit's does.
         stagePastes(full, submission.text, submissionTokens)
+        noteSentDraft({ ...submission, sid: getUiState().sid, tokens: submissionTokens })
         composerActions.pushHistory(toHistory)
         composerActions.clearIn()
 
@@ -442,6 +444,7 @@ export function useSubmission(opts: UseSubmissionOptions) {
       stagePastes(full, submission.text, submissionTokens)
 
       const live = getUiState()
+      noteSentDraft({ ...submission, sid: live.sid, tokens: submissionTokens })
 
       // No session yet (boot, or the socket is down): the input joins the local queue and the
       // sid/connected drain effect sends it once the session is bound. On an attached gateway

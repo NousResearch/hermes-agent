@@ -88,6 +88,7 @@ function beginOwnedTurn(
 ): void {
   turnController.clearStatusTimer()
   deps.setLastUserMsg(text)
+  turnController.startedOn(text)
 
   if (show) {
     const shown = displayOverride || displayText

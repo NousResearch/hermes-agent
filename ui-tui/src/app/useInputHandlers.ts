@@ -38,6 +38,7 @@ import {
 import { togglePasteSections } from './pasteStore.js'
 import { handlePromptSuggestionKey } from './promptSuggestionStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
+import { stoppedDraft } from './stoppedDraft.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
 import { $uiState, getUiState } from './uiStore.js'
@@ -612,6 +613,17 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     return true
   }
 
+  // A recalled prompt is its text, except the one just stopped: that comes back with its pictures. The
+  // draft's own chips wait beside its text, so both sides may use `[[ Image 1 ]]`.
+  const showHistory = (index: number) => {
+    const h = cRefs.historyRef.current
+    const stopped = stoppedDraft(h, index, getUiState().sid)
+
+    cActions.setHistoryIdx(index)
+    cActions.setComposerTokens(stopped ? [...stopped.tokens] : cRefs.historyDraftTokensRef.current)
+    cActions.setInput(stopped?.display ?? h[index] ?? '')
+  }
+
   const cycleHistory = (dir: 1 | -1) => {
     const h = cRefs.historyRef.current
     const cur = cState.historyIdx
@@ -623,13 +635,11 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
       if (cur === null) {
         cRefs.historyDraftRef.current = cState.input
+        cRefs.historyDraftTokensRef.current = cRefs.tokensRef.current
       }
 
-      const index = cur === null ? h.length - 1 : Math.max(0, cur - 1)
-
-      cActions.setHistoryIdx(index)
       cActions.setQueueEdit(null)
-      cActions.setInput(h[index] ?? '')
+      showHistory(cur === null ? h.length - 1 : Math.max(0, cur - 1))
 
       return
     }
@@ -642,10 +652,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
 
     if (next >= h.length) {
       cActions.setHistoryIdx(null)
+      cActions.setComposerTokens(cRefs.historyDraftTokensRef.current)
       cActions.setInput(cRefs.historyDraftRef.current)
     } else {
-      cActions.setHistoryIdx(next)
-      cActions.setInput(h[next] ?? '')
+      showHistory(next)
     }
   }
 

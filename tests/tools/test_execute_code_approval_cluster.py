@@ -464,6 +464,7 @@ def test_env_scrub_hermes_allowlist_and_secret_blocks():
         "HERMES_HOME": "/h", "HERMES_PROFILE": "p",
         "HERMES_CONFIG": "/c.yaml", "HERMES_ENV": "/e",
         "HERMES_DELEGATED_CHILD_CONTEXT": "1",
+        "HERMES_DISABLE_LAZY_INSTALLS": "yes",
         # other HERMES_* → dropped (broad prefix removed)
         "HERMES_BASE_URL": "https://x", "HERMES_INTERACTIVE": "1",
         "HERMES_KANBAN_TASK": "t_parent",
@@ -480,6 +481,7 @@ def test_env_scrub_hermes_allowlist_and_secret_blocks():
         "HERMES_DELEGATED_CHILD_CONTEXT", "PATH",
     ):
         assert kept in out, f"{kept} should be kept"
+    assert out["HERMES_DISABLE_LAZY_INSTALLS"] == "yes"
     for dropped in (
         "HERMES_BASE_URL", "HERMES_INTERACTIVE", "HERMES_KANBAN_TASK",
         "SENTRY_DSN", "SLACK_WEBHOOK", "OPENAI_API_KEY", "GITHUB_TOKEN",

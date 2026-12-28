@@ -33,6 +33,7 @@ from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
+from tools.mcp.result_repair import install_result_repair
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -1082,6 +1083,7 @@ class MCPServerTask:
         # Before any tools/call: an outputSchema mismatch is a reachable server answering, so it must
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
+        install_result_repair(session, self.name)  # one off-spec content block must not cost the others
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
         self._reconnecting = False
         self.session = session

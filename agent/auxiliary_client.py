@@ -5947,7 +5947,7 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
-from agent.auxiliary_task_config import _get_auxiliary_task_config, names_its_judge
+from agent.auxiliary_task_config import _get_auxiliary_task_config, names_its_judge, names_judge_model
 
 
 class CompressionFastLane(NamedTuple):
@@ -7101,8 +7101,8 @@ def _resolve_call_client(
         if client is None:
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth / credential-pool auth).
-            _explicit = (resolved_provider or "").strip().lower()
-            if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
+            _explicit, named_judge = (resolved_provider or "").strip().lower(), names_its_judge(task, resolved_provider, resolved_model)
+            if _explicit and _explicit not in ({"auto"} if named_judge else {"auto", "openrouter", "custom"}):
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
                     task, _explicit)
                 if fb_client is None:
@@ -7117,7 +7117,7 @@ def _resolve_call_client(
                 effective_provider = resolved_provider
             # Auto/custom with no credentials: walk the full auto chain (not just OpenRouter).
             # model=None so each provider uses its own default.
-            if client is None and not resolved_base_url and not names_its_judge(task, resolved_provider, resolved_model):
+            if client is None and not resolved_base_url and not named_judge:
                 logger.info("Auxiliary %s: provider %s unavailable, trying auto-detection chain",
                             task or "call", resolved_provider)
                 client, final_model = _get_cached_client(
@@ -7409,7 +7409,8 @@ def _ladder_nous_rungs(
     accept = functools.partial(aux_errors.ladder_accepts, rung_spent=bool(repairs))
     # A long-lived process can pin a Portal model since dropped from the catalog (every call
     # 404s); force a fresh Portal fetch and retry once.
-    if first_err.verdict.reason is FailoverReason.model_not_found and client_is_nous:
+    if (first_err.verdict.reason is FailoverReason.model_not_found and client_is_nous
+            and not names_judge_model(task, route.resolved_model)):
         healed_model = _refresh_nous_recommended_model(
             vision=(task == "vision"), stale_model=kwargs.get("model"))
         if healed_model and healed_model != kwargs.get("model"):
@@ -7591,7 +7592,7 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
         task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
         failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
         failed_credential=failed_credential)
-    if fb_client is None and is_auto:
+    if fb_client is None and is_auto and not task_chain_only:
         fb_client, fb_model, fb_label = _try_main_fallback_chain(
             task, resolved_provider or "auto", reason=reason, failed_model=_chain_failed_model,
             failed_base_url=route.base_info, failure_scope=_chain_failure_scope,

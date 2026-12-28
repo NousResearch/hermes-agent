@@ -43,9 +43,14 @@ def authoritative_auxiliary_task(task: str | None) -> str:
 
 
 def names_its_judge(task: str | None, provider: str | None, model: str | None) -> bool:
-    """The user picked a model to judge goals. The main model did the work being judged, so it never
-    stands in for that model: an unreachable judge is reported instead (#176718)."""
-    return task == "goal_judge" and bool(model) and (provider or "auto").lower() != "auto"
+    """The user picked who judges goals (a provider, a model or both). The main model did the work being
+    judged, so it never stands in for that choice: an unreachable judge is reported instead (#176718)."""
+    return task == "goal_judge" and (bool(model) or (provider or "auto").lower() != "auto")
+
+
+def names_judge_model(task: str | None, model: str | None) -> bool:
+    """Same choice, by model: a provider's own replacement for a retired model may be the model being judged."""
+    return task == "goal_judge" and bool(model)
 
 
 def _get_auxiliary_task_config(task: str, _seen: frozenset = frozenset()) -> dict[str, Any]:

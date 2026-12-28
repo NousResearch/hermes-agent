@@ -44,23 +44,31 @@ def endpoint():
 
 @pytest.mark.parametrize(("case", "expect_asked", "expect_verdict"), [
     ("down", ["judge-B"], "continue"),
+    ("model-only", ["judge-B"], "continue"),
+    ("provider-only", [], "continue"),
     ("no-credentials", [], "continue"),
     ("listed-fallback", ["judge-B", "judge-C"], "done"),
+    ("no-credentials, listed-fallback", ["judge-C"], "done"),
     ("automatic", ["worker-A"], "done"),
 ])
 def test_the_working_model_never_stands_in_for_a_named_judge(endpoint, monkeypatch, case, expect_asked, expect_verdict):
     url, asked = endpoint
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     route = {"provider": "custom", "base_url": url, "api_key": "k"}
-    judge = {**route, "model": "judge-B"}
+    judge, backup = {**route, "model": "judge-B"}, [{**route, "model": "judge-C"}]
     auxiliary = {"transient_retries": 0, **{
         "down": {"goal_judge": judge},
+        "model-only": {"goal_judge": {"model": "judge-B"}},
+        "provider-only": {"goal_judge": {"provider": "openrouter"}},
         "no-credentials": {"goal_judge": {"provider": "openrouter", "model": "judge-B"}},
-        "listed-fallback": {"goal_judge": {**judge, "fallback_chain": [{**route, "model": "judge-C"}]}},
+        "listed-fallback": {"goal_judge": {**judge, "fallback_chain": backup}},
+        "no-credentials, listed-fallback": {
+            "goal_judge": {"provider": "openrouter", "model": "judge-B", "fallback_chain": backup}},
         "automatic": {},
     }[case]}
-    get_config_path().write_text(
-        json.dumps({"model": {**route, "default": "worker-A"}, "auxiliary": auxiliary}), encoding="utf-8")
+    get_config_path().write_text(json.dumps({
+        "model": {**route, "default": "worker-A"}, "fallback_providers": [{**route, "model": "worker-D"}],
+        "auxiliary": auxiliary}), encoding="utf-8")
 
     verdict, _reason, _parse_failed, _wait, unavailable = judge_goal("ship it", "I shipped it.")
     assert (asked, verdict, unavailable) == (expect_asked, expect_verdict, expect_verdict != "done")

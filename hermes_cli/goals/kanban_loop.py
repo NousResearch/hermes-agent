@@ -48,6 +48,19 @@ _KANBAN_TERMINAL_STATUSES = {
 }
 
 
+def goal_judge_available() -> bool:
+    """A judge, or a fallback the user listed for it, could answer the card hand-off gates. Without one they
+    let the card through: ``judge_goal`` fails open to ``"continue"``, which reads as "not done yet" and
+    would wedge every goal_mode worker."""
+    try:
+        from agent.auxiliary_client import get_text_auxiliary_client
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+        client, model = get_text_auxiliary_client("goal_judge")
+        return (client is not None and bool(model)) or bool(_get_auxiliary_task_config("goal_judge").get("fallback_chain"))
+    except Exception:  # health: allow BLE001 -- a judge that cannot even be looked up is no judge
+        return False
+
+
 def run_kanban_goal_loop(
     *,
     task_id: str,
@@ -184,4 +197,5 @@ def run_kanban_goal_loop(
         turns_used += 1
 
 
-__all__ = ["KANBAN_GOAL_CONTINUATION_TEMPLATE", "KANBAN_GOAL_FINALIZE_TEMPLATE", "run_kanban_goal_loop"]
+__all__ = ["KANBAN_GOAL_CONTINUATION_TEMPLATE", "KANBAN_GOAL_FINALIZE_TEMPLATE", "goal_judge_available",
+           "run_kanban_goal_loop"]

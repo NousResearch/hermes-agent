@@ -78,12 +78,18 @@ def _pool_keys_for_custom_entry(
     """Durable ``providers.<key>`` slug first, then legacy ``custom:<name>``, unless another entry's
     config key names that pool more closely (:func:`_custom_pool_owner`): it holds that entry's keys."""
     from hermes_cli.providers import custom_provider_match_rank
+
+    def held(key: str) -> bool:
+        owner = _custom_pool_owner(key, config)
+        return owner is None or custom_provider_match_rank(key, owner.get("provider_key"), owner["name"]) >= (
+            custom_provider_match_rank(key, entry.get("provider_key"), norm_name))
     keys = _claimed_pool_keys(norm_name, entry)
-    owner = _custom_pool_owner(keys[-1], config) if keys else None
-    if owner is None or custom_provider_match_rank(keys[-1], owner.get("provider_key"), owner["name"]) >= (
-            custom_provider_match_rank(keys[-1], entry.get("provider_key"), norm_name)):
-        return keys
-    return keys[:-1]
+    # ``custom:<key>`` runs on a keyed entry whatever its display name; contested by another entry's name, that
+    # pool is its own too. Uncontested it stays unclaimed: a tool may read ``custom:<x>`` as vendor x's own key.
+    own = f"{CUSTOM_POOL_PREFIX}{_normalize_custom_pool_name(str(entry.get('provider_key') or ''))}"
+    if own not in keys and _custom_pool_owner(own, config) is not None:
+        keys.append(own)
+    return [key for key in keys if held(key)]
 
 
 def _claimed_pool_keys(norm_name: str, entry: dict[str, Any]) -> list[str]:
@@ -94,6 +100,12 @@ def _claimed_pool_keys(norm_name: str, entry: dict[str, Any]) -> list[str]:
         if normalized and normalized not in keys:
             keys.append(normalized)
     return keys
+
+
+def _names_pool(pool_key: str, norm_name: str, entry: dict[str, Any]) -> bool:
+    """Whether the entry's display name or config key spells *pool_key*, with or without ``custom:``."""
+    provider_key = _normalize_custom_pool_name(str(entry.get("provider_key") or ""))
+    return pool_key in (*_claimed_pool_keys(norm_name, entry), f"{CUSTOM_POOL_PREFIX}{provider_key}")
 
 
 def custom_provider_pool_key_candidates(
@@ -138,14 +150,14 @@ def _get_custom_provider_config(pool_key: str) -> Optional[dict[str, Any]]:
 
 
 def _custom_pool_owner(pool_key: str, config: Optional[dict] = None) -> Optional[dict[str, Any]]:
-    """The entry a ``custom:<x>`` pool belongs to, among those named ``<x>`` and one keyed exactly
+    """The entry a ``custom:<x>`` pool belongs to, among those named or keyed ``<x>`` and one keyed exactly
     ``custom:<x>``: the closest by config key. None when no entry is named ``<x>``."""
     from hermes_cli.providers import custom_provider_match_rank
     if not pool_key.startswith(CUSTOM_POOL_PREFIX):
         return None
     suffix = pool_key[len(CUSTOM_POOL_PREFIX):]
     claims = [(norm_name == suffix, entry) for norm_name, entry in _iter_custom_providers(config)
-              if pool_key in _claimed_pool_keys(norm_name, entry)]
+              if _names_pool(pool_key, norm_name, entry)]
     if not any(named for named, _ in claims):
         return None
     return min((entry for _, entry in claims),

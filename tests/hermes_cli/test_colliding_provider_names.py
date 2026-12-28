@@ -319,3 +319,85 @@ def test_a_menu_pick_no_saved_name_can_reach_is_refused(name, field, prefixed_fi
     _model_flow_named_custom({}, {**picked, "discover_models": False})
     assert load_config()["model"]["provider"] == "openrouter"
     assert f"providers.{name} cannot be selected" in capsys.readouterr().out
+
+
+def _add_key(provider, key):
+    from hermes_cli.auth_commands import auth_add_command
+    auth_add_command(SimpleNamespace(provider=provider, auth_type="api-key", api_key=key, label=key))
+
+
+def _stored(pool_key):
+    from hermes_cli.auth import read_credential_pool
+    return [row.get("access_token") for row in read_credential_pool(pool_key) or []]
+
+
+NAMED_LIKE_A_KEY = [("bar", {"name": "relay", "api": A_URL, "api_key": KEYS[A_URL]}),
+                    ("relay", {"api": B_URL, "api_key": KEYS[B_URL]})]
+
+
+@ORDERS
+@pytest.mark.parametrize("stored", [False, True])
+def test_auth_add_stores_the_key_for_the_entry_the_name_runs_on(stored, prefixed_first):
+    _write(NAMED_LIKE_A_KEY, prefixed_first)
+    if stored:  # left by an older build: one row of each entry, and one that recorded no address
+        _store({"custom:relay": [_row("a", "tok-test-old-a", base_url=A_URL), _row("b", "tok-test-old-b", base_url=B_URL),
+                                 _row("none", "tok-test-old")]})
+    _add_key("relay", "tok-test-added-for-b")
+
+    assert "tok-test-added-for-b" in _stored("relay") and "tok-test-old-a" not in _stored("relay")
+    assert _resolved("relay")[0] == B_URL and _resolved("relay")[1] in _stored("relay")
+    assert _resolved("bar") == (A_URL, KEYS[A_URL])
+    if stored:
+        assert _stored("custom:relay") == ["tok-test-old-a"]
+        assert {"tok-test-old-b", "tok-test-old"} <= set(_stored("relay"))
+
+
+@ORDERS
+def test_auth_add_recovers_its_own_rows_from_the_other_entrys_pool(prefixed_first):
+    rows = {"custom:relay": [_row("a", "tok-test-old-a", base_url=A_URL), _row("b", "tok-test-old-b", base_url=B_URL),
+                             _row("none", "tok-test-old")]}
+    _write(_rows("relay"), prefixed_first)
+    _store(rows)
+    _add_key("relay", "tok-test-new-b")
+    assert _stored("custom:relay") == ["tok-test-old-a", "tok-test-old"]
+    assert {"tok-test-old-b", "tok-test-new-b"} <= set(_stored("relay"))
+
+    _write(_rows("relay", b_url=A_URL), prefixed_first)  # one address: whose row it is cannot be told, so none moves
+    _store(rows)
+    _add_key("relay", "tok-test-new-b")
+    assert "tok-test-old-a" in _stored("custom:relay") and "tok-test-old-a" not in _stored("relay")
+
+
+@ORDERS
+def test_a_prefixed_pool_belongs_to_the_entry_the_prefixed_name_runs_on(prefixed_first):
+    _write([("bar", {"name": "relay", "api": A_URL, "api_key": KEYS[A_URL]}), ("relay", {"name": "foo", "api": B_URL})],
+           prefixed_first)
+    _add_key("custom:relay", "tok-test-added-for-b")
+    assert _resolved("custom:relay") == _resolved("relay") == (B_URL, "tok-test-added-for-b")
+    assert _resolved("bar") == (A_URL, KEYS[A_URL])
+
+
+@ORDERS
+def test_a_key_added_for_a_legacy_entrys_name_goes_where_that_name_runs(prefixed_first):
+    """The keyed ``custom:relay`` entry answers ``relay`` at runtime too, so its pool takes the key."""
+    from hermes_constants import get_hermes_home
+    config = _write(_rows("relay")[:1])
+    config["custom_providers"] = [{"name": "relay", "base_url": B_URL, "api_key": KEYS[B_URL]}]
+    (get_hermes_home() / "config.yaml").write_text(json.dumps(config if prefixed_first else dict(reversed(config.items()))))
+    _store({"custom:relay": [_row("manual", "tok-test-added-for-a", base_url=A_URL)]})
+    _add_key("relay", "tok-test-second-for-a")
+    assert _resolved("relay") == _resolved("custom:relay") == (A_URL, "tok-test-added-for-a")
+    assert "tok-test-second-for-a" in _stored("custom:relay")
+
+
+@ORDERS
+def test_the_builtin_alias_hint_never_names_the_other_entry(prefixed_first, capsys):
+    from hermes_cli.auth_commands import _typed_provider
+
+    _write(_rows("or"), prefixed_first)
+    assert _typed_provider("or") == "openrouter"
+    hint = capsys.readouterr().err
+    assert "custom:or" not in hint and "providers.or" in hint
+    _write(_rows("or")[1:])
+    _typed_provider("or")
+    assert "use custom:or for" in capsys.readouterr().err

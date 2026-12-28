@@ -20,6 +20,7 @@ from agent.credential_pool import (
     STRATEGY_RANDOM, STRATEGY_LEAST_USED, PooledCredential, _codex_principal_identity,
     _exhausted_until, _normalize_custom_pool_name, _pool_keys_for_custom_entry, get_pool_strategy, label_from_token,
     list_custom_pool_providers, load_pool)
+from agent.credential_pool.providers import _names_pool, _norm_url
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
@@ -72,7 +73,9 @@ def _resolve_custom_provider_input(raw: str) -> str | None:
         return None
     if normalized.startswith(CUSTOM_POOL_PREFIX):
         return normalized
-    for entry in _get_custom_provider_entries():
+    from hermes_cli.providers import closest_named_first
+    # The runtime's order: the closest name among the ``providers:`` entries, then the legacy list.
+    for entry in sorted(closest_named_first(normalized, _get_custom_provider_entries()), key=lambda e: not e["provider_key"]):
         # ``providers:`` entries already have a durable runtime slug; keep credentials under it
         # instead of leaking the legacy ``custom:`` identity into auth.json and discovery.
         provider_key = entry["provider_key"].lower()
@@ -115,9 +118,11 @@ def _typed_provider(provider: str, *, listed: bool = False) -> str:
         return target
     # A `providers:` key that is itself a built-in alias (`or`) can't be typed, but the runtime also reads
     # that entry's legacy `custom:<name>` pool, which `auth add custom:<name>` writes.
+    remedy = f"use {custom}"
     if (keyed := _configured_provider_entry(custom)) and _normalize_provider(custom) != custom:
-        custom = keyed["pool_key"]
-    print(f'note: "{provider.strip()}" is the built-in {target} provider; use {custom} for the custom provider '
+        remedy = (f"use {keyed['pool_key']}" if _holds_legacy_pool(keyed)
+                  else f"set api_key or key_env on providers.{keyed['provider_key']}")
+    print(f'note: "{provider.strip()}" is the built-in {target} provider; {remedy} for the custom provider '
           f'of the same name.', file=sys.stderr)
     return target
 
@@ -141,8 +146,24 @@ def _resolve_listed_pool(provider: str) -> str:
     return exact or _normalize_provider(raw_provider)
 
 
-def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:
-    """Move a keyed provider's old ``custom:`` pool into its runtime slug."""
+def _holds_legacy_pool(entry: dict) -> bool:
+    """Whether *entry*'s ``custom:<name>`` pool is its own, not that of an entry the name fits better."""
+    return entry["pool_key"] in _pool_keys_for_custom_entry(_normalize_custom_pool_name(entry["name"]), entry)
+
+
+def _migrate_legacy_custom_pool_key(provider: str, target: dict) -> None:
+    """Move a keyed provider's old ``custom:`` pool into its runtime slug. When other entries claim that
+    pool name too, a row recorded for one of their addresses stays; from a pool another entry owns, only
+    rows recorded for *target*'s address (and no other claimant's) move."""
+    legacy_key, mine, owned = target["pool_key"], _norm_url(target.get("base_url")), _holds_legacy_pool(target)
+    others = {_norm_url(e.get("base_url")) for e in _get_custom_provider_entries()
+              if e["provider_key"].lower() != provider
+              and _names_pool(legacy_key, _normalize_custom_pool_name(e["name"]), e)}
+
+    def moves(row) -> bool:
+        url = _norm_url(row.get("base_url")) if isinstance(row, dict) else ""
+        return (owned or mine not in others) if url and url == mine else owned and url not in others
+
     with auth_mod._auth_store_lock():
         auth_store = auth_mod._load_auth_store()
         credential_pool = auth_store.get("credential_pool")
@@ -154,14 +175,20 @@ def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:
         current_entries = credential_pool.get(provider)
         merged = list(current_entries) if isinstance(current_entries, list) else []
         known_ids = {e.get("id") for e in merged if isinstance(e, dict) and e.get("id")}
-        for entry in legacy_entries:
+        staying = [entry for entry in legacy_entries if not moves(entry)]
+        if len(staying) == len(legacy_entries):
+            return
+        for entry in filter(moves, legacy_entries):
             entry_id = entry.get("id") if isinstance(entry, dict) else None
             if not entry_id or entry_id not in known_ids:
                 merged.append(entry)
                 if entry_id:
                     known_ids.add(entry_id)
         credential_pool[provider] = merged
-        del credential_pool[legacy_key]
+        if staying:
+            credential_pool[legacy_key] = staying
+        else:
+            del credential_pool[legacy_key]
         auth_mod._save_auth_store(auth_store)
     try:
         from hermes_cli.models import clear_provider_models_cache
@@ -490,9 +517,8 @@ def auth_add_command(args) -> None:
         raise _unknown_provider_exit(provider)
     if (error := plugin_missing_auth_handler_error(provider, "add")) is not None:
         raise error
-    if configured_provider is not None and configured_provider["pool_key"] in _pool_keys_for_custom_entry(
-            _normalize_custom_pool_name(configured_provider["name"]), configured_provider):
-        _migrate_legacy_custom_pool_key(provider, configured_provider["pool_key"])
+    if configured_provider is not None:
+        _migrate_legacy_custom_pool_key(provider, configured_provider)
 
     is_custom = provider.startswith(CUSTOM_POOL_PREFIX)
     requested_type = str(getattr(args, "auth_type", "") or "").strip().lower()

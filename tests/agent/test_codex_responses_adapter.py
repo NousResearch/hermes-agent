@@ -1231,6 +1231,7 @@ _CITED_TEXT = st.lists(st.one_of(
 @given(text=_CITED_TEXT, cuts=st.lists(st.integers(0, 80), max_size=6))
 @example(text=_CITED, cuts=[3, 17, 30])
 @example(text=f"two {_CITE} {_CITE} done", cuts=[5, 6, 20])
+@example(text=f"{_CITE} {_CITE}x", cuts=[len(_CITE)])
 @example(text="lone \ue200 opener\nmore", cuts=[6])
 def test_citation_stream_scrubber_matches_whole_text_strip_for_any_split(text, cuts):
     edges = [0, *sorted(min(cut, len(text)) for cut in cuts), len(text)]

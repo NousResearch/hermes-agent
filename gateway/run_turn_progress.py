@@ -661,6 +661,7 @@ class GatewayTurnProgressMixin:
         # A progress update held back by that window or by the edit throttle: delivered once it closes,
         # even when no further tool event arrives (a long-running last tool must not leave the bubble stale).
         flood_pending: bool = False
+        held_line: Any = None  # one message per tool: the line taken off the queue but not sent yet (throttle)
         shown: Any = None  # (message_id, text) of the last confirmed send/edit: the final flush skips a repeat
         # (message_id, text) of bubbles a content reset closed while their update was flood-held.
         owed_bubbles: list = dataclasses.field(default_factory=list)
@@ -880,10 +881,38 @@ class GatewayTurnProgressMixin:
             with suppress(Exception):
                 await self._edit_progress_message(st, st.progress_msg_id, text)
 
+    async def _flush_unsent_lines(self, st) -> None:
+        """Turn end without edits (one message per tool): the held line and everything still queued go out
+        in order as one message, since a message each would burst into the rate limit just before the answer."""
+        ctx = self._ctx  # ty: ignore[missing-attribute]
+        lines = [] if st.held_line is None else [st.held_line]
+        with suppress(queue.Empty):
+            while True:
+                raw = ctx.progress_queue.get_nowait()
+                if self._is_reset_marker(raw):
+                    self._reset_progress_bubble(st)
+                    continue
+                line = self._progress_absorb(st, raw)
+                if isinstance(raw, tuple) and lines:
+                    lines[-1] = line  # a repeat counter updates the line it counts
+                else:
+                    lines.append(line)
+        if not lines and st.flood_pending:
+            lines = st.progress_lines[-1:]  # refused by flood control earlier and still owed
+        with suppress(Exception):
+            if not lines or _in_flood_window(st) or await self._owed_tail_blocks(st):
+                return
+            for group in self._split_progress_groups(st, lines):
+                if not (await self._send_progress_text(st, self._progress_text(group))).success:
+                    return
+
     async def _drain_progress_on_cancel(self, st) -> None:
         ctx = self._ctx
         if not ctx._run_still_current() or self._agent_interrupted():
             self._drain_progress_queue()  # as in the loop: nothing renders after a stop
+            return
+        if not st.can_edit:
+            await self._flush_unsent_lines(st)
             return
         with suppress(Exception):
             while not ctx.progress_queue.empty():
@@ -1047,6 +1076,8 @@ class GatewayTurnProgressMixin:
                     if remaining > 0:
                         if st.can_edit:
                             st.flood_pending = True  # owed: the idle tick shows it if no further event does
+                        else:
+                            st.held_line = msg  # owed: the turn may end during this sleep
                         await asyncio.sleep(remaining)
                         # Batch newer lines if available. Otherwise send the held line without waiting for another
                         # tool. One message per tool (no edits) has no later batch to carry this line.
@@ -1054,6 +1085,7 @@ class GatewayTurnProgressMixin:
                             continue
                     if not ctx._run_still_current():
                         return
+                    st.held_line = None
                     if not await self._progress_send_or_edit(st, msg):
                         continue
                 last_edit_ts = time.monotonic()

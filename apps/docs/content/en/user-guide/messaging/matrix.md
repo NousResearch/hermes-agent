@@ -514,7 +514,7 @@ Hermes detects this condition on startup and refuses to enable E2EE, logging: `d
 
 2. Delete the local crypto store and restart Hermes:
    ```bash
-   rm -f ~/.hermes/platforms/matrix/store/crypto.db*
+   rm -f ~/.hermes/platforms/matrix/store/crypto.db{,-shm,-wal}
    # restart hermes
    ```
 

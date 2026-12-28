@@ -1092,7 +1092,7 @@ class MatrixAdapter(BasePlatformAdapter):
             await self._verify_or_bootstrap_cross_signing(olm, client)
             client.crypto = olm
             logger.info(
-                "Matrix: E2EE enabled (store: %s%s)", str(self._crypto_db_path),
+                "Matrix: E2EE enabled (%s, store: %s%s)", _crypto_backend.selected_backend(), str(self._crypto_db_path),
                 f", device_id={client.device_id}" if client.device_id else "")
         except Exception as exc:
             return await self._e2ee_setup_failed(phase, exc, api)

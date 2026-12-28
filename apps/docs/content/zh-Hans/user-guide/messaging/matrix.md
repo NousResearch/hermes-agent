@@ -318,7 +318,7 @@ Hermes 在启动时会检测到此情况并拒绝启用 E2EE，日志显示：`d
 
 2. 删除本地加密存储并重启 Hermes：
    ```bash
-   rm -f ~/.hermes/platforms/matrix/store/crypto.db*
+   rm -f ~/.hermes/platforms/matrix/store/crypto.db{,-shm,-wal}
    # 重启 hermes
    ```
 

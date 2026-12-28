@@ -21,7 +21,13 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { platformDefaultHermesHome } from './data-paths'
-import { type GatewayEndpoint, localGatewayConnection, privateNode, reservedHome, resolveControlSocket } from './local-gateway'
+import {
+  type GatewayEndpoint,
+  localGatewayConnection,
+  privateNode,
+  reservedHome,
+  resolveControlSocket
+} from './local-gateway'
 
 /** A gateway too busy to answer in this long is `ensure`'s to wait for. */
 export const ATTACH_DEADLINE_MS = 1_000
@@ -45,10 +51,17 @@ export interface RunningGatewayQuery {
  *  in `hermes_constants.py` moves any home below the platform default to that default, links resolved. A home that
  *  can't be resolved counts too. */
 function cliMayUseAnotherRoot(hermesHome: string, env: NodeJS.ProcessEnv): boolean {
-  if (path.basename(path.dirname(hermesHome)) === 'profiles') {return true}
-  const native = platformDefaultHermesHome((process.platform === 'win32' ? env.USERPROFILE : env.HOME) || os.homedir(), env)
+  if (path.basename(path.dirname(hermesHome)) === 'profiles') {
+    return true
+  }
+  const native = platformDefaultHermesHome(
+    (process.platform === 'win32' ? env.USERPROFILE : env.HOME) || os.homedir(),
+    env
+  )
 
-  if (path.resolve(hermesHome) === path.resolve(native)) {return false}
+  if (path.resolve(hermesHome) === path.resolve(native)) {
+    return false
+  }
 
   try {
     const home = realpathSync.native(hermesHome)
@@ -76,7 +89,9 @@ function ignoresSavedProfile(env: NodeJS.ProcessEnv): boolean {
 /** The profile `hermes gateway ensure` runs without `--profile`. The name is as saved: not yet known to be valid. */
 function unnamedProfile(rootHome: string, env: NodeJS.ProcessEnv): string {
   try {
-    return (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
+    return (
+      (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
+    )
   } catch {
     return 'default'
   }
@@ -88,7 +103,9 @@ export function profileBeforeConnect(
   { hermesHome, profile, env = process.env }: Pick<RunningGatewayQuery, 'env' | 'hermesHome' | 'profile'>,
   routed: string
 ): null | string {
-  if (cliMayUseAnotherRoot(hermesHome, env)) {return null}
+  if (cliMayUseAnotherRoot(hermesHome, env)) {
+    return null
+  }
 
   return profile || unnamedProfile(hermesHome, env) === routed ? routed : null
 }
@@ -98,10 +115,14 @@ async function profileHome(
   { hermesHome, profile, env = process.env }: RunningGatewayQuery,
   rootHome: string
 ): Promise<null | { home: string; rawDir: string }> {
-  if (cliMayUseAnotherRoot(hermesHome, env)) {return null}
+  if (cliMayUseAnotherRoot(hermesHome, env)) {
+    return null
+  }
   const name = profile || unnamedProfile(rootHome, env)
 
-  if (!PROFILE_NAME.test(name) || RESERVED_NAMES.has(name)) {return null}
+  if (!PROFILE_NAME.test(name) || RESERVED_NAMES.has(name)) {
+    return null
+  }
   const rawDir = name === 'default' ? rootHome : path.join(rootHome, 'profiles', name)
 
   return { home: name === 'default' ? rootHome : await reservedHome(rawDir), rawDir }
@@ -114,14 +135,27 @@ async function anyProfileRunsElsewhere(hermesHome: string): Promise<boolean> {
 
 /** The commit installed at `root`, as `hermes_cli.version_info.installed_commit_sha` names it: the
  *  build stamp's, or the live HEAD of a git checkout. */
-export async function installedCommit(root: string, git: () => null | Promise<null | string> | string): Promise<null | string> {
-  const stamp = await fs.readFile(path.join(root, 'install-stamp.json'), 'utf8').then(JSON.parse).catch(() => null)
+export async function installedCommit(
+  root: string,
+  git: () => null | Promise<null | string> | string
+): Promise<null | string> {
+  const stamp = await fs
+    .readFile(path.join(root, 'install-stamp.json'), 'utf8')
+    .then(JSON.parse)
+    .catch(() => null)
   const checkout = existsSync(path.join(root, '.git'))
 
-  if (typeof stamp?.commit === 'string' && /[^0]/.test(stamp.commit) && !(stamp.source === 'git' && checkout)) {return stamp.commit}
+  if (typeof stamp?.commit === 'string' && /[^0]/.test(stamp.commit) && !(stamp.source === 'git' && checkout)) {
+    return stamp.commit
+  }
   const binary = checkout ? await git() : null
 
-  return binary && (await promisify(execFile)(binary, ['-C', root, 'rev-parse', 'HEAD'], { timeout: ATTACH_DEADLINE_MS })).stdout.trim()
+  return (
+    binary &&
+    (
+      await promisify(execFile)(binary, ['-C', root, 'rev-parse', 'HEAD'], { timeout: ATTACH_DEADLINE_MS })
+    ).stdout.trim()
+  )
 }
 
 async function hasControlSocketEntry(dir: string): Promise<boolean> {
@@ -131,7 +165,9 @@ async function hasControlSocketEntry(dir: string): Promise<boolean> {
 
       return true
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error}
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error
+      }
     }
   }
 
@@ -155,18 +191,26 @@ async function hasSafeAncestors(target: string): Promise<boolean> {
     ancestors.push(dir)
     const parent = path.dirname(dir)
 
-    if (parent === dir) {break}
+    if (parent === dir) {
+      break
+    }
     dir = parent
   }
 
   for (const ancestor of ancestors.reverse()) {
     const node = await fs.lstat(ancestor)
 
-    if (!node.isDirectory()) {return false}
+    if (!node.isDirectory()) {
+      return false
+    }
 
-    if (node.uid === uid && (node.mode & 0o077) === 0) {return true}
+    if (node.uid === uid && (node.mode & 0o077) === 0) {
+      return true
+    }
 
-    if ((node.mode & 0o1000) === 0 && (node.mode & 0o022) !== 0) {return false}
+    if ((node.mode & 0o1000) === 0 && (node.mode & 0o022) !== 0) {
+      return false
+    }
   }
 
   return true
@@ -188,9 +232,9 @@ async function controlSocketFor(home: string, rootHome: string, rawProfileDir: s
         candidate !== home ||
         !root ||
         home !== rawProfileDir ||
-        await hasControlSocketEntry(home) ||
-        !await isOwnerOnlyDir(root) ||
-        !await hasSafeAncestors(root)
+        (await hasControlSocketEntry(home)) ||
+        !(await isOwnerOnlyDir(root)) ||
+        !(await hasSafeAncestors(root))
       ) {
         break
       }
@@ -204,13 +248,19 @@ async function controlSocketFor(home: string, rootHome: string, rawProfileDir: s
     try {
       const socketPath = await resolveControlSocket(candidate)
 
-      if (usedPrivateRootFallback && path.dirname(socketPath) !== root && !await hasSafeAncestors(path.dirname(socketPath))) {
+      if (
+        usedPrivateRootFallback &&
+        path.dirname(socketPath) !== root &&
+        !(await hasSafeAncestors(path.dirname(socketPath)))
+      ) {
         throw new Error('unsafe gateway control socket ancestor')
       }
 
       return socketPath
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error}
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error
+      }
     }
   }
 
@@ -218,7 +268,10 @@ async function controlSocketFor(home: string, rootHome: string, rawProfileDir: s
 }
 
 async function resolveProfile(socketPath: string, home: string): Promise<Record<string, any>> {
-  const socket = net.createConnection({ path: socketPath, signal: AbortSignal.timeout(ATTACH_DEADLINE_MS) } as net.NetConnectOpts)
+  const socket = net.createConnection({
+    path: socketPath,
+    signal: AbortSignal.timeout(ATTACH_DEADLINE_MS)
+  } as net.NetConnectOpts)
   let reply = ''
   socket.setEncoding('utf8')
   socket.write(`${JSON.stringify({ protocol: 1, id: 1, verb: 'resolve-profile', params: { home } })}\n`)
@@ -226,12 +279,16 @@ async function resolveProfile(socketPath: string, home: string): Promise<Record<
   for await (const chunk of socket) {
     reply += chunk
 
-    if (reply.includes('\n') || reply.length > MAX_REPLY_CHARS) {break}
+    if (reply.includes('\n') || reply.length > MAX_REPLY_CHARS) {
+      break
+    }
   }
 
   const { ok, protocol, id, result, error } = JSON.parse(reply.split('\n')[0])
 
-  if (!ok || protocol !== 1 || id !== 1 || result?.resolve_protocol !== 1) {throw new Error(String(error || 'invalid resolve-profile reply'))}
+  if (!ok || protocol !== 1 || id !== 1 || result?.resolve_protocol !== 1) {
+    throw new Error(String(error || 'invalid resolve-profile reply'))
+  }
 
   return result
 }
@@ -240,30 +297,48 @@ async function resolveProfile(socketPath: string, home: string): Promise<Record<
 function attachRefusal(verdict: Record<string, any>, home: string, commit: null | string): null | string {
   const { endpoint } = verdict
 
-  if (verdict.state !== 'ready' || !verdict.attachable || !endpoint) {return `gateway ${verdict.state} (${verdict.reason_code})`}
+  if (verdict.state !== 'ready' || !verdict.attachable || !endpoint) {
+    return `gateway ${verdict.state} (${verdict.reason_code})`
+  }
 
-  if (verdict.update_fenced) {return 'an update is in progress'}
+  if (verdict.update_fenced) {
+    return 'an update is in progress'
+  }
 
-  if (endpoint.sessions_only) {return 'the running gateway serves sessions only'}
+  if (endpoint.sessions_only) {
+    return 'the running gateway serves sessions only'
+  }
 
-  if (endpoint.profile_id !== home) {return 'the gateway names another profile home'}
+  if (endpoint.profile_id !== home) {
+    return 'the gateway names another profile home'
+  }
 
-  if (!commit || endpoint.code_sha !== commit || verdict.install_code_sha !== commit) {return 'the running gateway is not known to run this Hermes'}
+  if (!commit || endpoint.code_sha !== commit || verdict.install_code_sha !== commit) {
+    return 'the running gateway is not known to run this Hermes'
+  }
 
   return null
 }
 
 /** The connection of the gateway already running for `query`'s profile (`onAttach` runs first), or null when
  *  `hermes gateway ensure` must decide. */
-export async function attachRunningLocalGateway(query: RunningGatewayQuery, log: (message: string) => void, onAttach?: () => void) {
+export async function attachRunningLocalGateway(
+  query: RunningGatewayQuery,
+  log: (message: string) => void,
+  onAttach?: () => void
+) {
   // Node cannot verify whose Windows pipe answers.
-  if (process.platform === 'win32' || !query.installRoot) {return null}
+  if (process.platform === 'win32' || !query.installRoot) {
+    return null
+  }
 
   try {
     const rootHome = await reservedHome(query.hermesHome)
     const resolved = await profileHome(query, rootHome)
 
-    if (!resolved || await anyProfileRunsElsewhere(rootHome)) {return null}
+    if (!resolved || (await anyProfileRunsElsewhere(rootHome))) {
+      return null
+    }
     const { home, rawDir } = resolved
 
     const [verdict, commit] = await Promise.all([
@@ -273,7 +348,9 @@ export async function attachRunningLocalGateway(query: RunningGatewayQuery, log:
 
     const refusal = attachRefusal(verdict, home, commit)
 
-    if (refusal) {throw new Error(refusal)}
+    if (refusal) {
+      throw new Error(refusal)
+    }
     const { ws_url: _url, ws_protocol: _protocol, ticket_protocol_prefix: _prefix, ...endpoint } = verdict.endpoint
 
     const connection = localGatewayConnection(endpoint as GatewayEndpoint)

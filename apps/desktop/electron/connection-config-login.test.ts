@@ -120,7 +120,9 @@ it('offers retry when the cookie jar recovers after sign-out', async () => {
   ready = true
   load.mockReturnValue(null)
   jar.cookies.get.mockResolvedValue([cookie])
-  jar.cookies.remove.mockImplementation(async () => { jar.cookies.get.mockResolvedValue([]) })
+  jar.cookies.remove.mockImplementation(async () => {
+    jar.cookies.get.mockResolvedValue([])
+  })
   expect((await get()).remoteOauthConnected).toBe(true)
   jar.cookies.get.mockRejectedValue(new Error('unavailable'))
   await logout()
@@ -135,14 +137,18 @@ it('offers retry when the cookie jar recovers after sign-out', async () => {
 it('a renewal leaves the refused session alone and is signed in only by a new one', async () => {
   const send = vi.fn()
   const event = { sender: { send } }
-  const session = (value: string) => [{ name: 'hermes_session_at', value, domain: 'config.example', path: '/', secure: true }]
+  const session = (value: string) => [
+    { name: 'hermes_session_at', value, domain: 'config.example', path: '/', secure: true }
+  ]
   ready = true
   load.mockReturnValue(null)
   jar.cookies.remove.mockClear()
   jar.cookies.get.mockReset().mockResolvedValue(session('refused'))
   let settled = false
   const login = handlers.get('hermes:connection-config:oauth-login')!(event, remoteUrl, { renew: true })
-  void login.finally(() => { settled = true })
+  void login.finally(() => {
+    settled = true
+  })
   // The window has polled the jar and is still waiting on the person.
   await vi.waitFor(() => expect(jar.cookies.get.mock.calls.length).toBeGreaterThan(3), { timeout: 20_000 })
   expect(settled).toBe(false)

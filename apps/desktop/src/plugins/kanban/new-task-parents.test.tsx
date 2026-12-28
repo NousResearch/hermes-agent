@@ -48,7 +48,10 @@ afterEach(() => {
 })
 
 it('opens New task without building an entry per card, and still picks a parent from the keyboard', async () => {
-  disposers.push(registerPluginLocales('kanban', KANBAN_LOCALES), bindApi(rest, storage, () => () => undefined))
+  disposers.push(
+    registerPluginLocales('kanban', KANBAN_LOCALES),
+    bindApi(rest, storage, () => () => undefined)
+  )
   render(
     <QueryClientProvider client={queryClient}>
       <KanbanBoardPage />

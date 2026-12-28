@@ -14614,7 +14614,7 @@ async function dispatchRegistryApiRequest(
     fetch: (current, currentPath) => request?.save ? request.save(current, currentPath) : fetchJsonForBackend(current, currentPath, { method: request?.method, body: request?.body,
       upload: request?.upload, timeoutMs: resolveTimeoutMs(request?.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS) }),
     forget: failed => forgetRegistryLocalGatewayDescriptor(registryConnectionId, routeProfile, failed),
-    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET')
+    pathFor: current => pathForRegistryBackendRequest(request.path, requestProfile, current, request?.method || 'GET', request?.body)
   })
 
   desktopProfilePreferences.afterProfileRequest(registryConnectionId, request, response, connection.mode)
@@ -14712,7 +14712,7 @@ async function forwardHermesApiRequest(request, registryConnectionId) {
   // A profile rename tears down the old-name backend the same way; for a
   // primary rename the lifecycle has already made `default` the temporary
   // primary until the PATCH settles, so the request routes there.
-  const apiRoute = resolveProfileApiRequest(profile, request.path, profileRouteOptions(profile, request))
+  const apiRoute = resolveProfileApiRequest(profile, request.path, { ...profileRouteOptions(profile, request), requestBody: request.body })
 
   const routeProfile = profileRename
     ? profileRename.routeProfile

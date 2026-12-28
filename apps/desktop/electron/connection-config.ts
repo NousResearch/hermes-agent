@@ -717,6 +717,7 @@ export interface ProfileRouteOptions {
   ownEntry?: boolean
   /** `HERMES_DESKTOP_ISOLATED_BACKEND=1`: opt out of the host singleton. */
   isolatedBackend?: boolean
+  requestBody?: unknown
   requestMethod?: null | string
   requestPath?: null | string
 }
@@ -1059,7 +1060,7 @@ function pathWithGlobalRemoteProfile(path, profile, opts: ProfileRouteOptions = 
   }
 
   if (!resolveProfileBackendRoute(profile, opts).scopePath) {
-    return opts.profileUrlOverride ? pathNamingChatProfile(path, opts.backendProfile || profile) : path
+    return opts.profileUrlOverride ? pathNamingChatProfile(path, opts.backendProfile || profile, opts.requestBody) : path
   }
 
   return pathWithProfileScope(path, profile)
@@ -1182,11 +1183,14 @@ function isUrlOverrideBackend(backend: RegistryBackendRequestScope): boolean {
 }
 
 /**
- * A file request naming a chat (`session_id`) names the chat's profile too: the gateway looks the chat
- * up there, and refuses it in its own default profile (#174620). Requests naming no chat stay unscoped.
+ * A file request naming a chat (`session_id`, in the query or the body) names the chat's profile too: the gateway
+ * looks the chat up there, and refuses it in its own default profile (#174620). Requests naming no chat stay unscoped.
  */
-function pathNamingChatProfile(path, profile) {
-  return /^\/api\/(?:files|fs)\/[^?]*\?(?:.*&)?session_id=./.test(String(path || ''))
+function pathNamingChatProfile(path, profile, body?: unknown) {
+  const requestPath = String(path || '')
+  const chatInBody = Boolean((body as null | undefined | { session_id?: unknown })?.session_id)
+
+  return /^\/api\/(?:files|fs)\//.test(requestPath) && (chatInBody || /\?(?:.*&)?session_id=./.test(requestPath))
     ? pathWithProfileScope(path, profile)
     : path
 }
@@ -1198,14 +1202,20 @@ function pathNamingChatProfile(path, profile) {
  * isolated SSH backends already own one profile but may translate a Desktop
  * alias in an existing self-profile filter.
  */
-function pathForRegistryBackendRequest(path, profile, backend: RegistryBackendRequestScope, method?: string) {
+function pathForRegistryBackendRequest(
+  path,
+  profile,
+  backend: RegistryBackendRequestScope,
+  method?: string,
+  body?: unknown
+) {
   if (backend.sharedRemote || backend.sharedPrimary || backend.mode === 'local') {
     return pathWithProfileScope(path, profile, method)
   }
 
   const translated = translateSelfProfileQuery(path, profile, backend.remoteProfile)
 
-  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, backend.remoteProfile || profile) : translated
+  return isUrlOverrideBackend(backend) ? pathNamingChatProfile(translated, backend.remoteProfile || profile, body) : translated
 }
 
 /**

@@ -13,6 +13,7 @@ import { $sessionTiles } from '@/store/session-states'
 import { clearToolOutputExpansions } from '@/store/tool-output-expansion'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 
+import { ToolInspectionProvider } from './tool-inspection'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 
 const writeClipboardText = vi.fn(async (_text: string) => undefined)
@@ -71,6 +72,34 @@ describe('tool output previews and on-demand Show all (HADESK-352)', () => {
         path: expect.stringContaining('tool_preview_chars=2048')
       })
     )
+  })
+
+
+  it('opens the inspector with the full stored result and retains copy semantics', async () => {
+    const fullOutput = 'x'.repeat(25000) + ' INSPECTOR_TAIL'
+    api.mockResolvedValueOnce({
+      message: { content: JSON.stringify({ stdout: fullOutput }), id: 42, role: 'tool' },
+      profile: 'work', session_id: 'stored-preview-sess'
+    })
+    const hydrated = toChatMessages([
+      { content: '', id: 10, role: 'assistant', timestamp: 1000, tool_calls: [
+        { function: { arguments: '{}', name: 'terminal' }, id: 'call-big', type: 'function' }
+      ] },
+      { content: JSON.stringify({ stdout: 'x'.repeat(2048) }), content_bytes: fullOutput.length,
+        content_chars: fullOutput.length, content_truncated: true, id: 42, role: 'tool',
+        timestamp: 1001, tool_call_id: 'call-big', tool_name: 'terminal' } as never
+    ])
+    const part = hydrated[0]?.parts.find(p => p.type === 'tool-call') as unknown as ComponentProps<typeof ToolFallback>
+    render(<ToolInspectionProvider scope="stored-preview-sess"><ToolFallback {...part} /></ToolInspectionProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open tool details' }))
+    const stdout = await screen.findByRole('button', { name: 'stdout' })
+    fireEvent.click(stdout)
+    await waitFor(() => expect(screen.getByRole('region', { name: 'stdout' })).toBeTruthy())
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find in section (case-sensitive)' }), { target: { value: 'INSPECTOR_TAIL' } })
+    expect(screen.getByRole('region', { name: 'stdout' }).textContent).toContain('INSPECTOR_TAIL')
+    fireEvent.click(screen.getByRole('button', { name: 'Copy section' }))
+    await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith(fullOutput))
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({path: '/api/sessions/stored-preview-sess/messages/42?profile=work'}))
   })
 
   it('hydrates truncated preview metadata and expands full output on Show all', async () => {

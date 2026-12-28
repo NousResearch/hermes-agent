@@ -14,6 +14,7 @@ import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
+import { ToolInspectionProvider } from '@/components/assistant-ui/tool/tool-inspection'
 import { Intro, type IntroProps } from '@/components/chat/intro'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
@@ -164,6 +165,7 @@ export const Thread = memo(function Thread({
   // Only changes identity when one of the three values does, so Thread
   // re-renders for unrelated reasons never re-render the composer.
   const editContext = useMemo(() => ({ cwd, gateway, sessionId }), [cwd, gateway, sessionId])
+  const inspectionScope = useMemo(() => ({ editContext, sessionKey, signedOut }), [editContext, sessionKey, signedOut])
 
   const hasBranchInNewChat = Boolean(onBranchInNewChat)
   const hasCancel = Boolean(onCancel)
@@ -243,6 +245,7 @@ export const Thread = memo(function Thread({
 
   return (
     <ThreadEditContext.Provider value={editContext}>
+      <ToolInspectionProvider scope={inspectionScope}>
       <div
         className="relative grid h-full min-h-0 max-w-full grid-rows-[minmax(0,1fr)] overflow-hidden bg-transparent contain-[layout_paint]"
         data-slot="thread"
@@ -273,6 +276,7 @@ export const Thread = memo(function Thread({
           title={copy.restoreTitle}
         />
       </div>
+      </ToolInspectionProvider>
     </ThreadEditContext.Provider>
   )
 })

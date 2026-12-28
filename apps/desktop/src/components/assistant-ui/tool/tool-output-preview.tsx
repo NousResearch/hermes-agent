@@ -41,6 +41,7 @@ export interface ToolOutputPreviewState {
   onShowAll?: () => void
   previewError?: string
   previewLoading: boolean
+  resolveInspectionPart: (stablePart: ToolPart) => Promise<ToolPart>
   resolveCopyText: (stablePart: ToolPart, fallbackText: string) => string | (() => Promise<string>)
 }
 
@@ -105,6 +106,17 @@ export function useToolOutputPreview(
     }
   }
 
+  const resolveInspectionPart = async (stablePart: ToolPart): Promise<ToolPart> => {
+    if (!stablePart.resultTruncated) {
+      return stablePart
+    }
+    if (!canFetch) {
+      throw new Error('Full tool output unavailable')
+    }
+    const fullResult = await loadFullToolOutput(storedSessionId!, resultRowId!, previewScope)
+    return { ...stablePart, result: fullResult, resultTruncated: undefined }
+  }
+
   return {
     effectiveResult,
     isTruncatedPreview,
@@ -112,7 +124,8 @@ export function useToolOutputPreview(
     onShowAll,
     previewError: expansion?.status === 'error' ? expansion.error : undefined,
     previewLoading: expansion?.status === 'loading',
-    resolveCopyText
+    resolveCopyText,
+    resolveInspectionPart
   }
 }
 

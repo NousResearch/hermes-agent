@@ -7,8 +7,10 @@ proxy that answers for the public hosts itself.
 from __future__ import annotations
 
 import http.server
+import os
 import socket
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -232,6 +234,63 @@ async def test_a_lookup_that_fails_only_at_connect_is_a_failure_too(internal, mo
     monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
     event = await _localized("http://cdn.example/a.png")
     assert (event.media_urls, event.text) == (["http://cdn.example/a.png"], "look")
+
+
+@contextmanager
+def _socks_proxy(body: bytes):
+    """A SOCKS5 server that answers the tunnelled request itself; yields ``(port, hosts asked for)``."""
+    listener, hosts = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        while True:
+            try:
+                conn, _ = listener.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("rb") as stream:
+                stream.read(stream.read(2)[1])  # version, method count, methods
+                conn.sendall(b"\x05\x00")
+                kind = stream.read(4)[3]
+                hosts.append(stream.read(stream.read(1)[0] if kind == 3 else 4))
+                stream.read(2)
+                conn.sendall(b"\x05\x00\x00\x01" + bytes(6))
+                while stream.readline().strip():
+                    pass
+                conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield listener.getsockname()[1], hosts
+    finally:
+        listener.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheme", ["socks", "socks5"])
+async def test_every_proxy_spelling_hermes_accepts_carries_the_download(internal, public_dns, monkeypatch, scheme):
+    monkeypatch.setenv("NO_PROXY", "localhost,[::1]")
+    rehost = f"http://127.0.0.1:{internal.server_port}/relay/media/m1"
+    client = RelayMediaClient(f"http://127.0.0.1:{internal.server_port}", "gw1", "sec")
+    with _socks_proxy(PNG) as (port, hosts):
+        monkeypatch.setenv("ALL_PROXY", f"{scheme}://127.0.0.1:{port}")
+        before = dict(os.environ)
+        event = _event("http://cdn.example/a.png", rehost, "http://cdn.example/a.png")
+        await localize_inbound_media(event, lambda: client)
+        assert dict(os.environ) == before  # urllib, which fetches the re-hosts, needs the brackets
+    assert hosts == [b"cdn.example"] * 2 and [path for path, _headers in internal.seen] == ["/relay/media/m1"]
+    for path in event.media_urls:
+        assert Path(path).read_bytes() == PNG
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("excluded", ["*", "127.0.0.1", "127.0.0.1,[::1]"])
+async def test_a_host_excluded_from_the_proxy_is_dialed_directly(internal, proxy, monkeypatch, excluded):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    monkeypatch.setenv("NO_PROXY", excluded)
+    path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
+    Path(path).unlink()
+    assert len(internal.seen) == 1 and proxy.seen == []
 
 
 @pytest.fixture

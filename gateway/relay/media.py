@@ -17,6 +17,7 @@ import contextlib
 import email.message
 import email.utils
 import http.client
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -33,6 +34,7 @@ from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
 from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
+from utils import normalize_proxy_url, sanitize_no_proxy_entries
 from utils.url_safety import (
     SSRFConnectionBlocked, UrlVerdict, check_url, create_ssrf_safe_client, redirect_target_from_response)
 
@@ -93,6 +95,31 @@ def _refuse_unsafe_redirect(response: Any) -> None:
         _require_public(target)
 
 
+def _environment_proxy_mounts() -> dict[str, Any]:
+    """The mounts httpx builds from the proxy environment, for the spellings it refuses too
+    (``socks://``, ``NO_PROXY=[::1]``). ``normalize_proxy_env_vars`` would rewrite them for the whole
+    process, and urllib, which fetches the re-hosts, needs the brackets to exclude an IPv6 connector."""
+    import httpx
+
+    proxies = urllib.request.getproxies()
+    excluded = [entry.strip() for entry in sanitize_no_proxy_entries(proxies.get("no")).split(",")]
+    if "*" in excluded:
+        return {}
+    mounts: dict[str, Any] = {
+        f"{scheme}://": httpx.HTTPTransport(proxy=proxy)
+        for scheme in ("http", "https", "all") if (proxy := normalize_proxy_url(proxies.get(scheme)))
+    }
+    for entry in filter(None, excluded):
+        try:
+            ipaddress.ip_network(entry, strict=False)
+            exact = True
+        except ValueError:
+            exact = entry.lower() == "localhost"
+        host = f"[{entry}]" if exact and ":" in entry else entry
+        mounts[entry if "://" in entry else f"all://{'' if exact else '*'}{host}"] = None
+    return mounts
+
+
 class _PublicReply:
     """The part of urllib's reply the download reads (``headers``, ``read(n)``) over an httpx stream."""
 
@@ -122,8 +149,10 @@ def _open_public_url(url: str, *, headers: dict[str, str], timeout: float) -> It
 
     _require_public(url)
     try:
+        # An explicit transport keeps httpx from reading the proxy environment itself.
         with create_ssrf_safe_client(
             timeout=timeout, follow_redirects=True, event_hooks={"response": [_refuse_unsafe_redirect]},
+            transport=httpx.HTTPTransport(), mounts=_environment_proxy_mounts(),
         ) as client, client.stream("GET", url, headers={**headers, "Accept-Encoding": "identity"}) as response:
             response.raise_for_status()
             yield _PublicReply(response)

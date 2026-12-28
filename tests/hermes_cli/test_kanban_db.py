@@ -1031,9 +1031,7 @@ class TestSharedBoardPaths:
         monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
 
 
-    def test_profile_worker_resolves_to_shared_root(
-        self, dot_free_tmp, monkeypatch
-    ):
+    def test_profile_worker_resolves_to_shared_root(self, dot_free_tmp, monkeypatch):
         # Reproduces the bug: dispatcher uses ~/.hermes/kanban.db,
         # worker spawned with -p <profile> previously resolved to
         # ~/.hermes/profiles/<profile>/kanban.db. After the fix both
@@ -1093,9 +1091,7 @@ class TestSharedBoardPaths:
 
 
 
-    def test_dispatcher_spawn_injects_kanban_paths_without_stale_session(
-        self, tmp_path, dot_free_tmp, monkeypatch
-    ):
+    def test_dispatcher_spawn_injects_kanban_paths_without_stale_session(self, tmp_path, dot_free_tmp, monkeypatch):
         # The dispatcher must pin board paths while stripping any unrelated
         # HERMES_SESSION_* identity inherited from the long-lived gateway.
         # The one exception is HERMES_SESSION_SOURCE, which the dispatcher

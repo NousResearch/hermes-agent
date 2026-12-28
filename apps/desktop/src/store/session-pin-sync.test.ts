@@ -958,6 +958,39 @@ describe('watchSessionPins remote pull', () => {
     }
   })
 
+  it('settles an unpin the gateway answers not_found once, and paces such a pin', async () => {
+    // #155582: the mutation route refuses a deleted chat with the bare reason (`{"detail":"not_found"}`),
+    // not the read routes' "Session not found". Unrecognized, the journaled unpin was resent every refresh.
+    vi.useFakeTimers()
+
+    try {
+      const writes = (id: string) => patch.mock.calls.filter(call => call[0] === id).length
+      patch.mockImplementation(() => Promise.reject(new Error('404: {"detail":"not_found"}')))
+
+      $sessions.set([row('gone', { pinned: true }), row('cold', { pinned: false })])
+      withoutPinIntent(() => $pinnedSessionIds.set(['gone']))
+      patch.mockClear()
+      $pinnedSessionIds.set(['cold'])
+      unpinSession('gone')
+
+      for (let i = 0; i < 360; i += 1) {
+        $sessions.set([row('cold', { pinned: false })]) // one hour of list refreshes
+        await vi.advanceTimersByTimeAsync(10_000)
+      }
+
+      expect(writes('gone')).toBe(1)
+      expect(readPinIntents().gone).toBeUndefined()
+      expect(writes('cold')).toBeGreaterThan(5)
+      expect(writes('cold')).toBeLessThan(15)
+      expect(readPinIntents().cold?.pinned).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      patch.mockImplementation(() => Promise.resolve({ ok: true }))
+      updatePinIntent('gone', null)
+      updatePinIntent('cold', null)
+    }
+  })
+
   it('does not oscillate when two profiles share a session id with conflicting pins', async () => {
     // The cross-profile list can hold the same durable id twice with opposite
     // `pinned` flags (copied/imported profile DBs). A profile-blind pull would

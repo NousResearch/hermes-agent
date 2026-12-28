@@ -89,8 +89,14 @@ const refusedWrites = new Map<string, { delay: number; retryAt: number; rev: num
 const REFUSED_RETRY_MS = 10_000
 const REFUSED_RETRY_MAX_MS = 15 * 60_000
 
+/** The chat is not there for this edit: the read routes answer "Session not found", the mutation route
+ *  only its bare reason (`404: {"detail":"not_found"}`). */
+function isChatGoneForEdit(error: unknown): boolean {
+  return isSessionNotFoundError(error) || /\bnot_found\b/.test(String((error as Error)?.message ?? error))
+}
+
 function noteRefusedWrite(id: string, rev: number | undefined, error: unknown): void {
-  if (!isSessionNotFoundError(error) && !/storage_unavailable/.test(String((error as Error)?.message ?? error))) {
+  if (!isChatGoneForEdit(error) && !/storage_unavailable/.test(String((error as Error)?.message ?? error))) {
     return // offline, a restart, a conflict: the next reconcile sends it again
   }
 
@@ -883,7 +889,7 @@ function sendUnpin(id: string, intent: PinIntent): void {
   void writePin(id, false, row, intent).then(
     () => settleIntent(id, intent.rev, scope, generation),
     (error: unknown) => {
-      if (isSessionNotFoundError(error)) {
+      if (isChatGoneForEdit(error)) {
         // The chat is gone on the profile it was unpinned in: nothing is left to unpin.
         settleIntent(id, intent.rev, scope, generation)
       } else if (generation === scopeGeneration && inflight.get(id) === intent.rev) {

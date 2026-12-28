@@ -1417,10 +1417,11 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         if cached_search_nf is not None:
             return cached_search_nf
 
-        result = _get_file_ops(task_id).search(
+        file_ops = _get_file_ops(task_id)
+        result = file_ops.search(
             pattern=pattern, path=path, target=target, file_glob=file_glob,
             limit=limit, offset=offset, output_mode=output_mode, context=context, order=order)
-        _note_stored_page(path, resolved_search_path, _get_file_ops(task_id))
+        _note_stored_page(path, resolved_search_path, file_ops)
         paths = ResultPaths(task_id)
         omitted = _filter_read_blocked_search_results(result, paths)
         for m in getattr(result, "matches", None) or ():

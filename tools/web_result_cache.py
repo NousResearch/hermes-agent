@@ -32,6 +32,8 @@ _LIMIT_BUCKETS = (10, 20, 50, 100)
 DEFAULT_TTL_MINUTES = 20
 
 STORED_PAGE_PREFIX = "web-page-"  # names a page saved in a per-session container
+_SANDBOX_PAGE_RE = re.compile(
+    rf"/\.hermes/cache/web(?:/|\Z)|/hermes-results/{STORED_PAGE_PREFIX}[0-9a-f]{{32}}\.txt\Z")
 _INDEX_FILENAME = "extract-index.json"
 _INDEX_MAX_ENTRIES = 500  # oldest entries evicted past this
 
@@ -192,8 +194,7 @@ def is_stored_page(path: str, *, on_host: bool) -> bool:
     per-session container gets its pages in the results folder instead."""
     if on_host:
         return Path(path).is_relative_to(get_hermes_dir("cache/web", "web_cache").resolve())
-    spelled = posixpath.normpath(path) + "/"
-    return "/.hermes/cache/web/" in spelled or f"/hermes-results/{STORED_PAGE_PREFIX}" in spelled
+    return _SANDBOX_PAGE_RE.search(posixpath.normpath(path)) is not None
 
 
 def _load_index() -> dict:

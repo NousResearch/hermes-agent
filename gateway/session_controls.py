@@ -405,9 +405,10 @@ class AuthorityConnection:
                 _retire_sibling(previous)
         return connection
 
-    async def _sibling_holding(self, sid):
+    async def _sibling_holding(self, sid, method):
         """The connection to the one other served profile that holds session *sid*, or None: our own
-        profile holds it, no profile or several do, or this grant is bound to its own profile."""
+        profile holds it, no profile or several do, or this grant is bound to its own profile. A sibling
+        whose store cannot be read is passed over; its failure is the answer only when no other holds *sid*."""
         if not (self.host_scoped and isinstance(sid, str) and sid) or getattr(self.authority, 'retired', False):
             return None
         from gateway.session_authorities import serving_authorities
@@ -417,8 +418,21 @@ class AuthorityConnection:
 
         def holders():
             def holds(authority):
-                return sid in authority.sessions or authority_persistence(authority).sessions.get(sid) is not None
-            return [] if holds(self.authority) else [a for a in siblings if holds(a)]
+                # ``list_row`` never waits on another profile's queued token writes.
+                return sid in authority.sessions or authority_persistence(authority).sessions.list_row(sid) is not None
+            if holds(self.authority):
+                return []
+            held, failure = [], None
+            for sibling in siblings:
+                try:
+                    if holds(sibling):
+                        held.append(sibling)
+                except (sqlite3.Error, *STORE_FAILURES) as exc:
+                    _log_storage_failure(sibling.profile_id, method, sid, exc)
+                    failure = exc
+            if failure is not None and not held:
+                raise failure
+            return held
         found = await to_thread(holders)
         return self._sibling_connection(found[0]) if len(found) == 1 else None
 
@@ -549,7 +563,7 @@ class AuthorityConnection:
                 'code': 4001, 'message': 'invalid_params', 'data': {'reason': 'invalid_params'}}}
         if method in _SESSION_READOUTS and not params.get('profile'):
             try:
-                holder = await self._sibling_holding(params.get('session_id'))
+                holder = await self._sibling_holding(params.get('session_id'), method)
             except (sqlite3.Error, *STORE_FAILURES) as exc:
                 return self._storage_failure_reply(rid, method, params, exc)
             if holder is not None:

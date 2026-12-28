@@ -23,7 +23,7 @@ class _Transport:
         pass
 
 
-async def _usage_calls(tmp_path, monkeypatch, scope):
+async def _usage_calls(tmp_path, monkeypatch, scope, damaged=None):
     from gateway.run_runtime import initialize_gateway_runtime
     from gateway.runtime_ownership import process_ownership
     from gateway.session_authorities import authority_for_profile_id, owner_scope
@@ -58,6 +58,10 @@ async def _usage_calls(tmp_path, monkeypatch, scope):
                 'request_id': 'usage-sibling', 'source': 'cli', 'cwd': str(root), 'model': 'm',
                 'toolsets': []})
         sid = created.session_id
+        if damaged:  # another bot's store, damaged on disk while the gateway runs
+            for name in ('state.db-wal', 'state.db'):
+                path = Path(ids[damaged]) / name
+                path.write_bytes(b'not a database ' * 4096 if name == 'state.db' else b'')
         replies = {}
         with owner_scope(connection.authority):
             for i, method in enumerate(_READOUTS, start=1):
@@ -75,8 +79,10 @@ async def _usage_calls(tmp_path, monkeypatch, scope):
 
 
 @pytest.mark.asyncio
-async def test_host_scoped_connection_reads_usage_of_a_sibling_profile_session(tmp_path, monkeypatch):
-    replies = await _usage_calls(tmp_path, monkeypatch, 'host')
+@pytest.mark.parametrize('damaged', [None, 'alpha'])
+async def test_host_scoped_connection_reads_usage_of_a_sibling_profile_session(tmp_path, monkeypatch, damaged):
+    """An unrelated profile whose store cannot be read decides nothing."""
+    replies = await _usage_calls(tmp_path, monkeypatch, 'host', damaged)
     for method, reply in replies.items():
         assert 'error' not in reply, (method, reply)
         assert 'result' in reply, (method, reply)

@@ -24,11 +24,21 @@ def turn_abandoned(ctx) -> bool:
     return isinstance(flag, threading.Event) and flag.is_set()
 
 
+def leftover_reply_expected(ctx: Any, result: Any, pending: Optional[str]) -> Optional[bool]:
+    """``reply_expected`` of an event-less follow-up: False only for a leftover steer (``pending_steer``)
+    of a turn whose every steer was not addressed to the bot (#147041)."""
+    if not pending or pending != (result.get("pending_steer") or "").strip():
+        return None
+    return False if ctx.steered_reply_expected and all(flag is False for flag in ctx.steered_reply_expected) else None
+
+
 @dataclass
 class TurnContext:
     # read-only turn identity / wiring
     source: Any = None
     reply_expected: Optional[bool] = None
+    # ``reply_expected`` of each message steered into this turn, for the one that outlives it (a steer is text only).
+    steered_reply_expected: list[Optional[bool]] = field(default_factory=list)
     # Scheduled heartbeats are proactive work, not replies to the source message that
     # registered the watch.  Their routine delivery surfaces stay quiet.
     scheduled_heartbeat: bool = False
@@ -152,3 +162,9 @@ class TurnContext:
     def bind_status_adapter(self, resolve: Callable[[], Any]) -> None:
         """Pin the adapter that answers the turn now, and keep *resolve* to re-ask at every send."""
         self._status_adapter_pinned, self._status_adapter_resolver = resolve(), resolve
+
+    def absorb_steer(self, event: Any, running: Any) -> None:
+        """*event* joined this turn, whose input is *running*: the turn needs a reply when either does."""
+        if running is not None and running is not event:
+            self.reply_expected = running.reply_expected
+        self.steered_reply_expected.append(event.reply_expected)

@@ -55,8 +55,7 @@ _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE)
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
 _FILE_ID_RE = re.compile(r"[A-Za-z0-9_-]+")
 
-# A leading "@user" token: the post opens by addressing that user (room-wide @channel/@here/@all
-# are broadcast mentions, not a person — see _mattermost_reply_expected).
+# A leading "@user" token: the post opens by addressing that user (see _mattermost_reply_expected).
 _LEADING_MENTION_RE = re.compile(r"^\s*@([A-Za-z0-9_.-]+)")
 
 
@@ -579,37 +578,22 @@ class MattermostAdapter(BasePlatformAdapter):
                 message_text = re.sub(re.escape(pattern), "", message_text, flags=re.IGNORECASE).strip()
         return message_text
 
-    def _is_free_response_channel(self, channel_id: str) -> bool:
-        """Does ``channel_id`` admit posts without an @mention? (the gating rule, restated for
-        reply routing)"""
-        require_mention = str(_extra_or_secret(self.config.extra, "require_mention", "MATTERMOST_REQUIRE_MENTION", "true", blank_is_unset=False)
-                              ).lower() not in {"false", "0", "no"}
-        free_channels = _channel_id_set(
-            _extra_or_secret(self.config.extra, "free_response_channels", "MATTERMOST_FREE_RESPONSE_CHANNELS", blank_is_unset=False))
-        return not require_mention or channel_id in free_channels
-
-    def _mattermost_reply_expected(
-        self, *, is_dm: bool, is_command: bool, raw_text: str, root_id: str, channel_id: str,
-    ) -> Optional[bool]:
-        """``MessageEvent.reply_expected`` for an admitted post, the contract Slack already follows
-        (#123271). True (a bare silence marker still gets the visible notice) for DMs, /commands
-        and posts that @mention this bot. False (the marker may stand silent) for posts that open
-        by @mentioning someone else, and for an unaddressed top-level post that only a
-        free-response channel admitted as the start of its own thread. A plain unaddressed thread
-        follow-up is None: it is usually meant for the bot, so the gateway keeps the visible
-        fallback (#110952)."""
-        if is_dm or is_command:
-            return True
+    def _mattermost_reply_expected(self, *, is_dm: bool, is_command: bool, raw_text: str, root_id: str) -> Optional[bool]:
+        """``MessageEvent.reply_expected`` for an admitted post. An unaddressed channel post got here only
+        because the channel needs no mention: a new top-level post may end in silence, as in a Slack free
+        channel (thread mode) or a Telegram group (flat mode, where a question may be for the bot). A thread
+        follow-up stays None: it is usually meant for the bot, so the visible fallback is kept (#110952)."""
         text = raw_text or ""
         self_names = {str(v).lower() for v in (self._bot_username, self._bot_user_id) if v}
-        if any(f"@{name}" in text.lower() for name in self_names):
+        if is_dm or is_command or any(f"@{name}" in text.lower() for name in self_names):
             return True
         # @channel/@here/@all address the room, not a person (mirrors Slack's <!here> rule).
         match = _LEADING_MENTION_RE.match(text)
         if match and match.group(1).lower() not in self_names | {"channel", "here", "all"}:
             return False
-        opens_own_session = not root_id and self._reply_mode == "thread"
-        return False if opens_own_session and self._is_free_response_channel(channel_id) else None
+        if root_id:
+            return None
+        return False if self._reply_mode == "thread" or (text.strip() and "?" not in text) else None
 
     async def _download_attachments(self, file_ids: list[str]) -> tuple[list[str], list[str]]:
         """Download attachments now (URLs need auth headers downstream tools lack) → (paths, mime types)."""
@@ -718,7 +702,7 @@ class MattermostAdapter(BasePlatformAdapter):
             channel_prompt=resolve_channel_prompt(self.config.extra, channel_id, None),
             reply_expected=self._mattermost_reply_expected(
                 is_dm=is_dm, is_command=msg_type == MessageType.COMMAND, raw_text=raw_text,
-                root_id=post.get("root_id") or "", channel_id=channel_id)))
+                root_id=post.get("root_id") or "")))
 
 
 # --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---

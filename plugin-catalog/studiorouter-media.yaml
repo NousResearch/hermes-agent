@@ -1,0 +1,22 @@
+name: studiorouter-media
+title: Studio Router Media
+repo: https://github.com/studiorouter/hermes
+sha: 616dab4b4b71b7fcc78934d7a0542da57e446cd8
+subdir: media
+version: "1.0.0"
+maintainer: studiorouter
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/studiorouter/hermes/tree/main/media#readme
+description: >-
+  Studio Router as a backend for image_generate and video_generate: image generation and editing,
+  and video from text, first and last frames or reference files, with the model you pick from the
+  live list. Each generation is paid from your prepaid Studio Router credit. Prompts, settings and
+  input files go to api.studiorouter.com and on to the provider that runs the model. No telemetry.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - STUDIOROUTER_API_KEY

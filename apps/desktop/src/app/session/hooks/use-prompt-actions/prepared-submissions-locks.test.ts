@@ -18,17 +18,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
   localStorage.clear()
 
-  if (originalLocks) { Object.defineProperty(navigator, 'locks', originalLocks) }
-  else { Reflect.deleteProperty(navigator, 'locks') }
+  if (originalLocks) {
+    Object.defineProperty(navigator, 'locks', originalLocks)
+  } else {
+    Reflect.deleteProperty(navigator, 'locks')
+  }
 })
 
 // WebKit rejects names longer than 1024 UTF-16 code units (issue #151619).
 function boundedLocks(limit = 1024, held = new Set<string>()) {
-
   const request = vi.fn((name: string, _options: LockOptions, callback: LockGrantedCallback<unknown>) => {
-    if (name.length > limit) { return Promise.reject(new DOMException('Lock name too long', 'NotSupportedError')) }
+    if (name.length > limit) {
+      return Promise.reject(new DOMException('Lock name too long', 'NotSupportedError'))
+    }
 
-    if (held.has(name)) { return Promise.resolve(callback(null)) }
+    if (held.has(name)) {
+      return Promise.resolve(callback(null))
+    }
 
     held.add(name)
 
@@ -52,7 +58,9 @@ test('large prepared sends keep distinct, bounded locks and cannot be adopted fr
   await first.writePreparedSubmission(slot, { id: 'first', owner: undefined, text, attachments: [], params: {} })
 
   expect(await second.adoptPreparedSubmission(intent, 'first')).toBeUndefined()
-  const different = second.preparedSubmissionKey('stored', destination, text + 'different suffix', [], { submission_id: 'first' })
+  const different = second.preparedSubmissionKey('stored', destination, text + 'different suffix', [], {
+    submission_id: 'first'
+  })
   const otherSlot = await second.preparedSubmissionSlot(different)
   const bounded = request.mock.calls.map(([name]) => name).filter(name => name.length <= 1024)
   expect(bounded).toHaveLength(3)
@@ -73,16 +81,24 @@ test.each([1024, 1025])('WebKit lock negotiation at %i UTF-16 units', async size
   const key = JSON.stringify(parts)
   expect((prefix + key).length).toBe(size)
   const slot = await prepared.preparedSubmissionSlot(key)
-  expect(request.mock.calls.map(([name]) => name)).toEqual(size === 1024
-    ? [prefix + key]
-    : [prefix + key, expect.stringMatching(/^hermes\.desktop\.preparedSubmissions\.v1\.sha256:[a-f0-9]{64}$/)])
+  expect(request.mock.calls.map(([name]) => name)).toEqual(
+    size === 1024
+      ? [prefix + key]
+      : [prefix + key, expect.stringMatching(/^hermes\.desktop\.preparedSubmissions\.v1\.sha256:[a-f0-9]{64}$/)]
+  )
   await prepared.removePreparedSubmission(slot, 'boundary')
 })
 
 test('a legacy tab holding an oversized raw name keeps ownership on browsers that accept it', async () => {
   const prepared = await import('./prepared-submissions')
   const text = 'x'.repeat(1500)
-  const intent = prepared.preparedSubmissionKey('stored', { scopeKey: 'webapp::default' } as SubmissionDestination, text, [], { submission_id: 'old' })
+  const intent = prepared.preparedSubmissionKey(
+    'stored',
+    { scopeKey: 'webapp::default' } as SubmissionDestination,
+    text,
+    [],
+    { submission_id: 'old' }
+  )
   const held = new Set([`hermes.desktop.preparedSubmissions.v1.${intent}`])
   boundedLocks(Infinity, held)
   await prepared.writePreparedSubmission(intent, { id: 'old', owner: undefined, text, attachments: [], params: {} })

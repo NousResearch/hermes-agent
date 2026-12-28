@@ -233,7 +233,8 @@ describe('toChatMessages', () => {
 
   const FAKE = '--- Attached Context ---\n\n📄 @file:fake.py (1 tokens)\n```python\nquoted\n```'
   const LOST = '--- Context Warnings ---\n- @file:fake.py: file not found'
-  const REAL = '--- Attached Context ---\n\n📄 @file:real.md (9 tokens)\n```markdown\nhidden\n```js\nx\n```\nhidden\n```'
+  const REAL =
+    '--- Attached Context ---\n\n📄 @file:real.md (9 tokens)\n```markdown\nhidden\n```js\nx\n```\nhidden\n```'
 
   it.each([
     'Example:\n```text\n--- Attached Context ---\n```\nKeep this line.',
@@ -299,7 +300,11 @@ describe('toChatMessages', () => {
 
   it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
     const [message] = toChatMessages([
-      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+      {
+        role: 'user',
+        content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook',
+        timestamp: 1
+      }
     ])
 
     expect(chatMessageText(message)).toBe('look')

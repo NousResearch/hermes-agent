@@ -36,25 +36,22 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it.each([false, true])(
-  'only exposes the downloads on Light (light=%s) and never installs on launch',
-  async light => {
-    host.light = light
-    await import('./preload')
-    const device = host.expose.mock.calls.find(([key]) => key === 'hermesDesktop')![1].userDevice
-    expect(host.invoke).not.toHaveBeenCalled()
-    if (!light) {
-      expect(device.ripgrep).toBeUndefined()
-      expect(device.tools).toBeUndefined()
-      return
-    }
-    expect(device.ripgrep).toBeTypeOf('function')
-    await device.ripgrep('install')
-    expect(host.invoke).toHaveBeenCalledExactlyOnceWith('hermes:light-ripgrep', 'install')
-    await device.tools('state')
-    expect(host.invoke).toHaveBeenLastCalledWith('hermes:light-tools', 'state')
+it.each([false, true])('only exposes the downloads on Light (light=%s) and never installs on launch', async light => {
+  host.light = light
+  await import('./preload')
+  const device = host.expose.mock.calls.find(([key]) => key === 'hermesDesktop')![1].userDevice
+  expect(host.invoke).not.toHaveBeenCalled()
+  if (!light) {
+    expect(device.ripgrep).toBeUndefined()
+    expect(device.tools).toBeUndefined()
+    return
   }
-)
+  expect(device.ripgrep).toBeTypeOf('function')
+  await device.ripgrep('install')
+  expect(host.invoke).toHaveBeenCalledExactlyOnceWith('hermes:light-ripgrep', 'install')
+  await device.tools('state')
+  expect(host.invoke).toHaveBeenLastCalledWith('hermes:light-tools', 'state')
+})
 
 it.each(['bundled', 'bootstrap', 'light'])('only admits app-frame actions on Light (%s)', async payload => {
   const network = vi.fn()

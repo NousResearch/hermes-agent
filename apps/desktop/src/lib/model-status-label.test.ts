@@ -192,7 +192,10 @@ describe('model-status-label', () => {
 
     it('keeps a newer selection when an old fallback catalog resolves', () => {
       const catalog = { ...options, serving_fallback: store }
-      for (const newer of [{ ...store, model: 'sonnet' }, { ...store, provider: 'other' }]) {
+      for (const newer of [
+        { ...store, model: 'sonnet' },
+        { ...store, provider: 'other' }
+      ]) {
         expect(currentPickerSelection(newer, catalog)).toEqual(newer)
       }
     })

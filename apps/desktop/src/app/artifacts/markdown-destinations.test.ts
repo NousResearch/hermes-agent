@@ -30,9 +30,9 @@ describe('Markdown destinations on the Artifacts page', () => {
       values(
         [
           '![chart](</home/u/My Pictures/q3 chart.png>)',
-          '[report](<~/Reports/Q3 (final).pdf>)',
+          'Saved [report](<~/Reports/Q3 (final).pdf>)',
           '![logo](/srv/out/logo.png "Company logo")',
-          '[notes](/srv/out/notes_(v2).md)'
+          'Wrote [notes](/srv/out/notes_(v2).md)'
         ].join('\n')
       ).sort()
     ).toEqual(

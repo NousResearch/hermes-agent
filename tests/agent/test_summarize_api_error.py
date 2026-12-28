@@ -1,0 +1,150 @@
+"""Regression: empty-body HTTP 4xx errors must still surface a real provider message.
+
+Reported on Windows (#36109): an LLM API call returned HTTP 400 with an *empty*
+parsed SDK ``body`` ({}), so ``_summarize_api_error`` fell through to the bare
+``str(error)`` path and the user saw only "HTTP 400" with no provider detail.
+The SDK leaves ``body`` empty in this case, but the underlying httpx
+``response`` still carries the real payload in ``.text``. These tests lock the
+contract: when ``body`` is empty, fall back to ``response.text`` (parsing a JSON
+``error.message`` / ``message`` when present) so logs and CLI show the real
+provider error. This is a diagnostic improvement and is platform-agnostic.
+"""
+
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from run_agent import AIAgent
+
+
+def _make_empty_body_error(response_text: str, status_code: int = 400) -> Exception:
+    """Mimic an OpenAI-SDK error whose parsed body is empty but whose httpx
+    response still holds the payload text."""
+    err = Exception("")  # str(error) is empty/uninformative on this path
+    err.status_code = status_code
+    err.body = {}  # empty dict — the #36109 trigger
+    err.response = SimpleNamespace(text=response_text)
+    return err
+
+
+def test_empty_body_falls_back_to_response_json_error_message():
+    """A JSON payload with error.message is surfaced (not a bare HTTP 400)."""
+    err = _make_empty_body_error(
+        '{"error": {"message": "model `foo` does not exist", "type": "invalid_request_error"}}'
+    )
+    summary = AIAgent._summarize_api_error(err)
+    assert "HTTP 400" in summary
+    assert "model `foo` does not exist" in summary
+
+@pytest.mark.parametrize(
+    "technical_message",
+    [
+        "Temporary failure in name resolution",
+        "Name or service not known",
+        "nodename nor servname provided, or not known",
+        "getaddrinfo failed",
+        "No address associated with hostname",
+        "Network is unreachable",
+    ],
+)
+def test_network_resolution_failure_explains_that_the_user_may_be_offline(
+    technical_message,
+):
+    error = OSError(-3, technical_message)
+
+    summary = AIAgent._summarize_api_error(error)
+
+    assert "You may be offline" in summary
+    assert "name resolution" not in summary.lower()
+
+
+def test_wrapped_dns_resolution_failure_gets_the_same_friendly_message():
+    try:
+        try:
+            raise OSError(-3, "Temporary failure in name resolution")
+        except OSError as cause:
+            raise RuntimeError("Connection error.") from cause
+    except RuntimeError as error:
+        summary = AIAgent._summarize_api_error(error)
+
+    assert "You may be offline" in summary
+    assert "Connection error" not in summary
+
+
+def _sdk_connection_error(cause_text: str):
+    import openai
+    request = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+    try:
+        try:
+            raise httpx.ConnectError(cause_text)
+        except httpx.ConnectError as cause:
+            raise openai.APIConnectionError(request=request) from cause
+    except openai.APIConnectionError as error:
+        return error
+
+
+@pytest.mark.parametrize("cause_text, expected", [
+    ("[Errno 111] Connection refused", "Couldn't connect to 127.0.0.1:8080 (connection refused)"),
+    ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1032)",
+     "TLS certificate verification failed for 127.0.0.1:8080 (self-signed certificate)"),
+    ("[Errno 113] No route to host", "Couldn't reach 127.0.0.1:8080 (no route to host)"),
+])
+def test_sdk_wrapped_connect_failure_names_the_cause_and_endpoint(cause_text, expected):
+    """The SDK's bare "Connection error." hides why the connect failed."""
+    summary = AIAgent._summarize_api_error(_sdk_connection_error(cause_text))
+
+    assert summary.startswith(expected)
+
+
+@pytest.mark.parametrize("detail", [
+    "self-signed certificate",
+    "IP address mismatch, certificate is not valid for '127.0.0.1'.",
+    "permitted subtree violation",  # a CA name-constraint the leaf falls outside
+])
+def test_sdk_wrapped_cert_verify_failure_fails_fast(detail):
+    """The cert failure under the SDK's "Connection error." gets the non-retryable TLS verdict
+    (and its fix-it guidance) instead of a retry/auto-recovery loop."""
+    from agent.error_classifier import FailoverReason, classify_api_error
+
+    result = classify_api_error(_sdk_connection_error(
+        f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {detail} (_ssl.c:1082)"))
+
+    assert result.reason == FailoverReason.ssl_cert_verification
+    assert result.retryable is False
+
+
+def test_gateway_that_answered_keeps_its_status_and_message():
+    """A 502 relaying "connection refused" was reached: name the gateway's error, not a failed connect to it."""
+    import openai
+    request = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+    body = {"error": {"message": "connection refused to upstream"}}
+    error = openai.APIStatusError("connection refused to upstream", body=body,
+                                  response=httpx.Response(502, json=body, request=request))
+
+    assert AIAgent._summarize_api_error(error) == "HTTP 502: connection refused to upstream"
+    in_stream = openai.APIError("connection refused to upstream", request, body=body["error"])  # after a 200
+    assert AIAgent._summarize_api_error(in_stream) == "connection refused to upstream"
+
+
+def test_unread_streaming_response_does_not_crash_and_falls_back_to_exception_message():
+    """Unread streaming responses must not replace the real provider error."""
+
+    class _StreamingError(Exception):
+        def __init__(self):
+            super().__init__("Gemini HTTP 429: quota exceeded")
+            self.status_code = 429
+            self.response: Any = None
+
+    err = _StreamingError()
+
+    class _UnreadStreamingResponse:
+        @property
+        def text(self):
+            raise httpx.ResponseNotRead()
+
+    err.response = _UnreadStreamingResponse()
+    summary = AIAgent._summarize_api_error(err)
+    assert "HTTP 429" in summary
+    assert "Gemini HTTP 429: quota exceeded" in summary

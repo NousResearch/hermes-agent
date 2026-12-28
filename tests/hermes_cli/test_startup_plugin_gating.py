@@ -77,3 +77,23 @@ def test_deferred_platform_loader_registers_cli_command_before_parser_table():
     cmd_info = mgr._cli_commands[command_name]
     assert cmd_info["name"] == command_name
     assert cmd_info["plugin"] == "fake-photon-platform"
+
+
+def test_plugin_command_named_like_a_builtin_leaves_other_plugin_commands_working(monkeypatch):
+    """argparse raises on a duplicate name, so one clash used to stop every plugin command."""
+    from hermes_cli import main as cli_main, plugins
+
+    mgr = plugins.PluginManager()
+    ctx = plugins.PluginContext(plugins.PluginManifest(name="clashing"), mgr)
+    # ``chat`` is built before plugin commands attach and ``version`` after: both orders clash.
+    for name in ("chat", "version", "buildinfo"):
+        ctx.register_cli_command(name=name, help="plugin", setup_fn=lambda p: None, handler_fn=print)
+    monkeypatch.setattr(plugins, "discover_plugins", lambda *a, **k: None)
+    monkeypatch.setattr(plugins, "get_plugin_manager", lambda: mgr)
+    monkeypatch.setattr(sys, "argv", ["hermes", "buildinfo"])
+
+    parser, _ = cli_main._build_cli_parser()
+
+    assert parser.parse_args(["buildinfo"]).func is print
+    assert parser.parse_args(["version"]).version is True
+    assert parser.parse_args(["chat"]).func is cli_main.cmd_chat

@@ -2908,8 +2908,8 @@ def _register_plugin_cli_commands(subparsers) -> None:
         from hermes_cli.left_core_migration import recover_for_command
 
         recover_for_command(_first_positional_argv())
-        seen_plugin_commands = set()
-        for cmd_info in discover_plugin_cli_commands():
+        seen_plugin_commands = set(_BUILTIN_SUBCOMMANDS)  # argparse raises on a duplicate name
+        for cmd_info in (c for c in discover_plugin_cli_commands() if c["name"] not in _BUILTIN_SUBCOMMANDS):
             _attach_plugin_cli_command(subparsers, cmd_info)
             seen_plugin_commands.add(cmd_info["name"])
 

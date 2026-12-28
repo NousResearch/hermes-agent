@@ -66,6 +66,7 @@ class RecoveredSecrets(dict):
     """The frozen secrets still valid, plus ``dropped``: the paths whose value changed or was removed
     in config.yaml since the session started (never supplied; the policy disables what used them)."""
     dropped = ()
+    removed_provider = None  # only set while preparing an explicit switch away from this entry
     session = None
     reported_as = None  # the _REPORTED_DROPS key of this reference
 
@@ -385,10 +386,18 @@ def _warn_once(reported_as, key, message, *args):
     logger.warning(message, *args)
 
 
-def recover_config_secrets(authority, policy, skip=None):
+def _removed_provider_key(path, lookup, config, route):
+    # Test the declaration itself, at its current position for a legacy list. A key removed
+    # from an entry that still exists (or rotated there) is NOT a removed provider.
+    return (bool(config) and len(path) == 3 and path[0] in ('providers', 'custom_providers') and path[2] == 'api_key'
+            and tuple(path) in route and _defined(config, lookup[:2]) is _ABSENT)
+
+
+def recover_config_secrets(authority, policy, skip=None, *, for_provider_switch=False):
     """The frozen config secrets; entries under a *skip* section are neither re-read nor checked. Every
     caller of a following session skips its followed sections: the live profile supplies them, so a key
-    rotation there is not a revoked launch credential."""
+    rotation there is not a revoked launch credential. Only an explicit switch can collect the
+    remaining secrets of a removed provider's chat, never a turn on the original route."""
     if skip is None:
         skip = policy.followed_sections if policy.follows_profile else ()
     ref = policy.config_secret_ref
@@ -425,6 +434,10 @@ def recover_config_secrets(authority, policy, skip=None):
             if actual is None or not hmac.compare_digest(actual, fingerprint):
                 if route is None:
                     route = _route_paths(policy)
+                if for_provider_switch and _removed_provider_key(path, lookup, config, route):
+                    values.removed_provider = tuple(path[:2])
+                    dropped.append(tuple(path))
+                    continue
                 _refuse_or_drop(path, value, route, source.get('session'), dropped, reported_as)
                 continue
             values[tuple(path)] = value
@@ -478,7 +491,21 @@ def _entry_owner_path(entry, config):
     return named_custom_provider_config_path(provider, config) if provider else None
 
 
-def disable_dropped_secrets(config, dropped, session=None, reported_as=None):
+def retire_removed_provider(config, recovered):
+    """Remove the dead entry from the new receipt. Disable dependent fallbacks before their owner
+    disappears. Frozen list positions are paths into the profile on the next cold start."""
+    disable_dropped_secrets(config, recovered.dropped, recovered.session, recovered.reported_as, keep_slots=True)
+    section, entry = recovered.removed_provider
+    if section == 'providers':
+        del config[section][entry]
+    else:
+        config[section][entry] = {}
+    # A disabled fallback or auxiliary route must not regain its other private fields on rebind.
+    return {path: value for path, value in recovered.items()
+            if path[0] not in ('fallback_providers', 'fallback_model', 'auxiliary') or _defined(config, path) is not _ABSENT}
+
+
+def disable_dropped_secrets(config, dropped, session=None, reported_as=None, *, keep_slots=False):
     """Disable, in the session's effective *config*, whatever authenticated with a *dropped* frozen
     secret, instead of leaving it with a null key (null means 'resolve another credential' and would
     send another account's key). A fallback using it is removed from the chain; an ``auxiliary.<task>``
@@ -516,6 +543,8 @@ def disable_dropped_secrets(config, dropped, session=None, reported_as=None):
                            'credential changed in config.yaml since this session started', session,
                            (entry or {}).get('provider') if isinstance(entry, dict) else '?',
                            (entry or {}).get('model') if isinstance(entry, dict) else '?')
+                if keep_slots and not single:
+                    kept.append({})  # a blank fallback is ignored, later credentials keep their indices
                 continue
             kept.append(entry)
         if single:

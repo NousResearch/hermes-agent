@@ -8,6 +8,8 @@ replaying the identical request until ``max_retries``.
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.turn_retry_state import TurnRetryState
 
@@ -140,16 +142,16 @@ def _wire_reasoning_config(agent):
         return _build_api_kwargs_for_mode(agent, [], [])["reasoning_config"]
 
 
-def _recover(agent, message, retry=None, expect_retry=True):
+def _recover(agent, message, retry=None, expect_retry=True, status=400):
     from agent.turn_recovery import recover_after_classification
 
-    err = _FakeApiError(400, message)
+    err = _FakeApiError(status, message)
     classified = classify_api_error(err, provider="custom", model=agent.model)
     assert classified.reason == FailoverReason.reasoning_mandatory
     retry = retry if retry is not None else TurnRetryState()
     with patch("hermes_cli.models_reasoning_caps.refresh_reasoning_caps_async", lambda provider: None):
         retry_now, _ = recover_after_classification(
-            agent, err, classified, retry, status_code=400, error_context={}, messages=[], api_messages=[],
+            agent, err, classified, retry, status_code=status, error_context={}, messages=[], api_messages=[],
         )
     assert retry_now is expect_retry
     return agent
@@ -252,6 +254,66 @@ def test_supported_list_needs_the_json_key_and_whole_level_tokens():
     assert rejection_listed_efforts('{"error": {"supported": ["chat", "low-latency"]}}') == ()
     assert rejection_listed_efforts("supported levels: low-latency, high") == ("high",)
     assert rejection_listed_efforts('{"error": {"message": "x", "supported": ["LOW", "high"]}}') == ("low", "high")
+
+
+# #170660: vLLM's Qwen4 reasoning parser refuses a level with a Python tuple of the accepted names and
+# spells the disable "off".
+_QWEN4_TUPLE_400 = (
+    "Error code: 400 - {'error': {'message': \"unsupported reasoning_effort value: 'medium', "
+    "expected one of ('xhigh', 'high', 'low', 'off')\", 'type': 'invalid_request_error', "
+    "'param': 'reasoning_effort', 'code': 400}}"
+)
+
+
+def test_expected_one_of_tuple_lists_off_as_none():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts(
+        "unsupported reasoning_effort value: 'medium', expected one of ('xhigh', 'high', 'low', 'off')"
+    ) == ("xhigh", "high", "low", "none")
+    assert rejection_listed_efforts("expected one of (chat, low-latency)") == ()
+
+
+def test_qwen4_tuple_listing_retries_at_the_nearest_listed_level():
+    agent = _WireAgent({"enabled": True, "effort": "medium"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "medium"}  # the request that 400ed
+    _recover(agent, _QWEN4_TUPLE_400)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
+    assert any("using low (it accepts xhigh, high, low, none)" in n for n in agent.notices)
+
+
+@pytest.mark.parametrize("asked,sent,message", [
+    ("max", "xhigh", "Unsupported value: 'reasoning_effort' does not support 'max' with this model. "
+                     "Supported values are: 'low', 'medium', 'high', and 'xhigh'."),
+    ("xhigh", "high", "\\\\'reasoning_effort\\\\' must be one of: \\\\'low\\\\', \\\\'medium\\\\', \\\\'high\\\\'"),
+    ("xhigh", "high", "`reasoning_effort` must be one of `low`, `medium`, or `high`"),
+    ("medium", "low", "Invalid value for reasoning_effort: medium. Supported values: [low, high]. Got 'medium'"),
+    ("max", "high", "body.reasoning_effort: Input should be 'low', 'medium' or 'high'"),
+    # The refused level is no accepted one, and another field's list is not this field's.
+    ("max", "high", "'max' is not a valid value: 'max'. supported levels: low, high"),
+    ("max", "high", "reasoning_effort: valid values are low, medium, high, max is not supported"),
+    ("max", "medium", "verbosity: supported values are: low, medium, high; reasoning_effort: supported levels: low, medium"),
+])
+def test_vendor_wordings_of_the_accepted_list_pick_the_nearest_lower_level(asked, sent, message):
+    from agent.reasoning_effort import clamp_effort, rejection_listed_efforts
+    assert clamp_effort(asked, rejection_listed_efforts(message)) == sent
+
+
+@pytest.mark.parametrize("message", [
+    "body.reasoning_effort: Input should be 'low', 'medium' or 'high'",
+    "[{'type': 'literal_error', 'loc': ('body', 'reasoning_effort'), 'msg': \"Input should be 'low', 'medium' or 'high'\"}]"])
+@pytest.mark.parametrize("status", [400, 422])
+def test_pydantic_rejection_without_a_param_field_retries_at_the_nearest_level(message, status):
+    agent = _WireAgent({"enabled": True, "effort": "max"})
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "max"}  # the request that was refused
+    _recover(agent, message, status=status)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "high"}
+
+
+def test_refused_or_unrelated_lists_are_not_accepted_levels():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts("reasoning_effort: not supported values: 'max', 'xhigh'") == ()
+    assert rejection_listed_efforts("unsupported values: 'max', 'xhigh'") == ()
+    assert rejection_listed_efforts("'tool_choice' must be one of none-such, auto. Got 'high'") == ()
 
 
 def test_refused_floor_retry_on_a_learned_route_is_not_dropped():

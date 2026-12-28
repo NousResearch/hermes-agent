@@ -689,7 +689,7 @@ _REASONING_REQUIRED_MARKERS = (
 # only the disabled level is invalid, so the floor step-up (the weakest accepted level) is the
 # right recovery. Neither the strip rung nor its "unsupported" wording matches this message, so
 # without these markers the title lane fails outright instead of retrying at the floor.
-_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
+_REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for", "input should be")  # last: pydantic
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
 
 
@@ -1644,6 +1644,8 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
         return _V_IMAGE_TOO_LARGE
     if any(p in c.msg for p in _TGI_OVERFLOW_PATTERNS):
         return _V_CONTEXT_OVERFLOW
+    if is_reasoning_level_rejection(c.msg):  # FastAPI's default status for a refused field value
+        return _V_REASONING_MANDATORY
     return _first_match(c.msg, _IMAGE_TOOL_RULES) or _V_FORMAT_ERROR
 
 

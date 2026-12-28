@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
+from agent.api_error_summary import request_id_suffix
 from agent.audio_eviction_policy import recover_audio_too_large
 from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
@@ -1079,7 +1080,9 @@ def nonretryable_client_error_result(
         _nonretryable_summary = f"{_nonretryable_summary} (matched patterns: {_matched})"
     _plabel = provider_label_for(provider)
     _label = _NONRETRYABLE_LABELS.get(classified.reason, f"{_plabel} rejected the request and retrying won't help")
-    agent._emit_diagnostic_status(TerminalFailureText(f"❌ {_label}: {_nonretryable_summary}"))
+    agent._emit_diagnostic_status(TerminalFailureText(
+        f"❌ {_label}: {_nonretryable_summary}{request_id_suffix(api_error)}"
+    ))
     # The endpoint/status trace is developer detail: verbose only (the log has it always).
     if getattr(agent, "verbose_logging", False):
         _vlines(
@@ -1243,6 +1246,7 @@ def max_retries_exhausted_result(
     from gateway.warning_notifications import TerminalFailureText  # the chat filter drops its copy
     agent._flush_status_buffer()
     _final_summary = agent._summarize_api_error(api_error)
+    _request_id = request_id_suffix(api_error)
     _billing_guidance = ""
     _is_billing = classified.reason == FailoverReason.billing
     if _is_billing:
@@ -1250,10 +1254,12 @@ def max_retries_exhausted_result(
             # Ambiguous body — hedge the terminal line.
             agent._emit_diagnostic_status(TerminalFailureText(
                 "❌ Provider reported usage/credit exhaustion "
-                f"(unverified — may be a content-filter rejection) — {_final_summary}"
+                f"(unverified — may be a content-filter rejection) — {_final_summary}{_request_id}"
             ))
         else:
-            agent._emit_diagnostic_status(TerminalFailureText(f"❌ Billing or credits exhausted — {_final_summary}"))
+            agent._emit_diagnostic_status(
+                TerminalFailureText(f"❌ Billing or credits exhausted — {_final_summary}{_request_id}")
+            )
         _billing_kw = dict(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
             unverified=classified.billing_unverified,
@@ -1265,11 +1271,13 @@ def max_retries_exhausted_result(
     elif is_rate_limited:
         _reset = reset_hint(api_error)
         agent._emit_diagnostic_status(TerminalFailureText(
-            f"❌ Rate limited after {attempts} {'attempt' if attempts == 1 else 'retries'} — {_final_summary}"
+            f"❌ Rate limited after {attempts} {'attempt' if attempts == 1 else 'retries'} — {_final_summary}{_request_id}"
             f"{f' (resets in {_reset})' if _reset else ''}"
         ))
     else:
-        agent._emit_diagnostic_status(TerminalFailureText(f"❌ API failed after {attempts} retries — {_final_summary}"))
+        agent._emit_diagnostic_status(
+            TerminalFailureText(f"❌ API failed after {attempts} retries — {_final_summary}{_request_id}")
+        )
     _vlines(agent, f"   💀 Final error: {_final_summary}")
     _welcome_hint = _welcome_tier_guidance(classified, model=model, in_chat=False)
     if _welcome_hint:
@@ -1297,8 +1305,8 @@ def max_retries_exhausted_result(
         _vlines(agent, f"   💡 {build_thinking_timeout_guidance(provider=provider, model=model).strip()}")
 
     logger.error(
-        "%sAPI call failed after %s retries. %s | provider=%s model=%s msgs=%s tokens=~%s",
-        agent.log_prefix, attempts, _final_summary,
+        "%sAPI call failed after %s retries. %s%s | provider=%s model=%s msgs=%s tokens=~%s",
+        agent.log_prefix, attempts, _final_summary, _request_id,
         provider, model, len(api_messages), f"{approx_tokens:,}",
     )
     if api_kwargs is not None:
@@ -1389,8 +1397,8 @@ def log_api_error_attempt(
     _error_summary = agent._summarize_api_error(api_error)
     _attempt = f"attempt {retry_count}/{max_retries}" + ("" if retryable else ", not retryable")
     logger.warning(
-        "API call failed (%s) error_type=%s %s summary=%s",
-        _attempt, error_type, agent._client_log_context(), _error_summary,
+        "API call failed (%s) error_type=%s %s summary=%s%s",
+        _attempt, error_type, agent._client_log_context(), _error_summary, request_id_suffix(api_error),
     )
 
     _provider = getattr(agent, "provider", "unknown")

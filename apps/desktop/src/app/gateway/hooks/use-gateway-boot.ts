@@ -170,6 +170,15 @@ import { type BootStage, decideBootRetry, mintBootGatewayWsUrl } from './webapp-
 // window instead of tearing down every secondary socket on each signal (#94769).
 const WAKE_RECONNECT_HOLDOFF_MS = 15_000
 
+const PARKED_DNS_PROBE_BASE_MS = 15_000
+const PARKED_DNS_PROBE_CAP_MS = 60_000
+
+interface ParkedDnsBoot {
+  delayMs: number
+  failureId: number
+  lastStartedAt: number
+}
+
 /** Registry identity whose runtimes died with the primary connection. */
 export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'connectionId' | 'mode'>): null | string {
   const connectionId = connection.connectionId?.trim()
@@ -333,10 +342,9 @@ export function useGatewayBoot({
 
   const [bootNonce, setBootNonce] = useState(0)
 
-  useEffect(() => registerBootRetry(() => setBootNonce(n => n + 1)), [])
-
   useEffect(() => {
     let cancelled = false
+    const restartBoot = () => setBootNonce(n => n + 1)
     const bootAbort = new AbortController()
     const desktop = window.hermesDesktop
 
@@ -367,10 +375,14 @@ export function useGatewayBoot({
     }
 
     if (!desktop) {
+      const offBootRetry = registerBootRetry(restartBoot)
       failDesktopBoot('Desktop IPC bridge is unavailable.')
       setSessionsLoading(false)
 
-      return () => void (cancelled = true)
+      return () => {
+        cancelled = true
+        offBootRetry()
+      }
     }
 
     // A Settings apply (softSwitch below) commits through beginGatewaySwitch(),
@@ -449,7 +461,7 @@ export function useGatewayBoot({
     // Bounded automatic boot retry for transient REMOTE failures (#82679).
     let bootRetryAttempt = 0
     let bootAttemptSeq = 0 // bumped per boot attempt, its failure, a soft switch: stale reads stop publishing
-    let parkedDnsBoot: number | null = null
+    let parkedDnsBoot: ParkedDnsBoot | null = null
     let bootAttemptStartedAt: number | null = null
     let bootRetryTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -457,6 +469,14 @@ export function useGatewayBoot({
       if (bootRetryTimer !== null) {
         clearTimeout(bootRetryTimer)
         bootRetryTimer = null
+      }
+    }
+
+    const retireParkedDnsBoot = () => {
+      if (parkedDnsBoot) {
+        parkedDnsBoot = null
+        bootAttemptSeq += 1
+        clearBootRetryTimer()
       }
     }
 
@@ -941,6 +961,7 @@ export function useGatewayBoot({
       let switchToken: null | ReturnType<typeof beginGatewaySwitch> = null
       const previousProfile = normalizeProfileKey($activeGatewayProfile.get())
       const openChat = snapshotOpenChat()
+      retireParkedDnsBoot()
       try {
         // Barrier up + machine-context reset + session wipe, in one synchronous
         // step — the shared commit point of every connection switch. Keep this
@@ -1096,6 +1117,7 @@ export function useGatewayBoot({
         }
 
         if (payload.error && shouldApplyPostBootProgressError(payload.error)) {
+          retireParkedDnsBoot()
           primaryReauth.setProgressError(payload.error)
 
           if (bootCompleted) {
@@ -1515,20 +1537,36 @@ export function useGatewayBoot({
       }
     })
 
-    const onOnline = () => {
-      if (!cancelled && !$gatewaySwitching.get() && bootFailed && parkedDnsBoot === bootAttemptSeq) {
-        // The socket wake path cannot run until boot has completed. A DNS
-        // outage may last past all boot retries; online re-arms this window's
-        // still-current boot, without polling indefinitely.
-        parkedDnsBoot = null
-        bootFailed = false
-        bootRetryAttempt = 0
-        bootAttemptStartedAt = null
-        resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
-        void boot()
-        return
+    const retryParkedDnsBoot = (source: 'manual' | 'online' | 'timer'): boolean => {
+      const parked = parkedDnsBoot
+      if (cancelled || $gatewaySwitching.get() || !parked) {
+        return false
       }
-      forceReconnectNow('online')
+      // The first trigger owns the attempt; duplicate online events must not
+      // turn a parked hostname into a fast retry loop even if it fails at once.
+      const now = Date.now()
+      if (
+        parked.failureId !== bootAttemptSeq ||
+        (source === 'online' && now - parked.lastStartedAt < PARKED_DNS_PROBE_BASE_MS)
+      ) {
+        return true
+      }
+      clearBootRetryTimer()
+      parked.lastStartedAt = now
+      void boot(parked, source !== 'timer')
+      return true
+    }
+
+    const offBootRetry = registerBootRetry(() => {
+      if (!retryParkedDnsBoot('manual')) {
+        restartBoot()
+      }
+    })
+
+    const onOnline = () => {
+      if (!retryParkedDnsBoot('online')) {
+        forceReconnectNow('online')
+      }
     }
 
     const onVisible = () => {
@@ -1625,6 +1663,7 @@ export function useGatewayBoot({
         // Concludes the in-flight boot on its behalf, so it latches like the
         // catch blocks that conclude one.
         bootFailed = true
+        retireParkedDnsBoot()
         failDesktopBoot(translateNow('boot.errors.backgroundExitedDuringStartup'))
 
         return
@@ -1649,7 +1688,7 @@ export function useGatewayBoot({
       })
     })
 
-    async function boot() {
+    async function boot(dnsProbe: ParkedDnsBoot | null = null, showRetryProgress = false) {
       const selectionRevision = currentProfileSelectionRevision()
       const attemptId = ++bootAttemptSeq
       const attemptLive = () => !cancelled && attemptId === bootAttemptSeq
@@ -1661,6 +1700,9 @@ export function useGatewayBoot({
       let stage: BootStage = 'resolving'
 
       try {
+        if (showRetryProgress) {
+          resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+        }
         // A profile-pinned helper window (the HUD) dials its target profile's backend directly —
         // ensureBackend spawns/reuses it from the pool. Full peers use the source/profile Electron
         // pinned before loading. Bounded like the reconnect path (#93454): a wedged main-process
@@ -1687,11 +1729,14 @@ export function useGatewayBoot({
         bootConnection = conn
         stage = 'minting'
 
-        setDesktopBootStep({
-          phase: 'renderer.gateway.connect',
-          message: translateNow('boot.steps.connectingGateway'),
-          progress: 95
-        })
+        // A silent probe leaves Retry / Settings available until the dial succeeds.
+        if (!dnsProbe || $desktopBoot.get().running) {
+          setDesktopBootStep({
+            phase: 'renderer.gateway.connect',
+            message: translateNow('boot.steps.connectingGateway'),
+            progress: 95
+          })
+        }
 
         // A profile picked while the primary lookup was in flight already
         // published its own descriptor with its socket (T19, #134889). Record
@@ -1802,6 +1847,9 @@ export function useGatewayBoot({
           return
         }
 
+        if (dnsProbe && !$desktopBoot.get().running) {
+          resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
+        }
         setDesktopBootStep({
           phase: 'renderer.config',
           message: translateNow('boot.steps.loadingSettings'),
@@ -1820,6 +1868,8 @@ export function useGatewayBoot({
           return
         }
 
+        parkedDnsBoot = null
+        bootFailed = false
         primaryReauth.finishBootOverlay()
         bootRetryAttempt = 0
         bootAttemptStartedAt = null
@@ -1837,6 +1887,7 @@ export function useGatewayBoot({
         // A Cloud primary (refused login, asleep, waking) parks: the normal shell, no boot retry or
         // recovery overlay, no automatic redial; the user's own open is the wake (./cloud-primary).
         if (cloudPrimary.parkCloudPrimaryBoot(err, error => primaryReauth.recordFailure(error))) {
+          parkedDnsBoot = null
           primaryReauth.finishBootOverlay()
           setSessionsLoading(false)
 
@@ -1847,14 +1898,14 @@ export function useGatewayBoot({
 
         const ticketDnsFailed =
           (stage === 'resolving' || stage === 'minting') &&
-          !hostHas('servingOriginConnection') && isGatewayTicketDnsError(message)
+          !hostHas('servingOriginConnection') && !isGatewayReauthRequired(err) && isGatewayTicketDnsError(message)
         // Main's classification (#82679) still decides other resolver failures.
         // It cannot see the renderer-owned WebSocket dial:
         // after a renderer reload main serves its cached descriptor with a
         // stale `backend.ready / retryable:false` snapshot, so a remote dial
         // that never became usable is retryable on its own. Anything after a
         // successful dial keeps the terminal recovery surface.
-        const decision = await decideBootRetry({
+        const decision = dnsProbe ? null : await decideBootRetry({
           attempt: bootRetryAttempt,
           bootFailureIsRetryable: async () => ticketDnsFailed || (await bootFailureIsRetryable()),
           connection: bootConnection,
@@ -1868,7 +1919,7 @@ export function useGatewayBoot({
           return
         }
 
-        if (decision.retry) {
+        if (decision?.retry) {
           bootRetryAttempt += noteMachineUpdating(err) ? 0 : 1
           bootFailed = false
           resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
@@ -1883,10 +1934,22 @@ export function useGatewayBoot({
         }
 
         bootFailed = true
-        parkedDnsBoot = ticketDnsFailed ? failureId : null
-        failDesktopBoot(message, sshGatewayAttachErrorKind(err))
+        parkedDnsBoot = null
+        if (ticketDnsFailed) {
+          // An online event may precede DNS. Stay parked with one slow
+          // attempt per tick, never restart the fast ladder in the background.
+          const delayMs = dnsProbe ? Math.min(dnsProbe.delayMs * 2, PARKED_DNS_PROBE_CAP_MS) : PARKED_DNS_PROBE_BASE_MS
+          parkedDnsBoot = { delayMs, failureId, lastStartedAt: dnsProbe?.lastStartedAt ?? -Infinity }
+          bootRetryTimer = setTimeout(() => {
+            bootRetryTimer = null
+            retryParkedDnsBoot('timer')
+          }, delayMs)
+        }
+        if (!dnsProbe || $desktopBoot.get().error !== message || $desktopBoot.get().running) {
+          failDesktopBoot(message, sshGatewayAttachErrorKind(err))
+        }
         // Light's non-dismissible recovery already owns the error.
-        if (!desktop.remoteOnlyBackend) {
+        if (!desktop.remoteOnlyBackend && !(dnsProbe && ticketDnsFailed)) {
           notifyError(err, translateNow('boot.errors.desktopBootFailed'))
         }
         setSessionsLoading(false)
@@ -1941,10 +2004,12 @@ export function useGatewayBoot({
     return () => {
       cancelled = true
       bootAbort.abort()
+      offBootRetry()
       offSwitchLifecycle()
       endGatewaySwitch()
       clearReconnectTimer()
       clearBootRetryTimer()
+      parkedDnsBoot = null
       wakeRecovery.dispose()
       reconnectGate.dispose()
       clearInterval(pruneTimer)

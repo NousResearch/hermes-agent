@@ -51,6 +51,10 @@ class _Browser:
     # PATH names tried by chromium_executable() when they differ from linux_bins
     # (channel/alias binaries are launch candidates only).
     linux_exec: tuple[str, ...] | None = None
+    # Absolute paths tried by chromium_executable() when they differ from linux_paths.
+    # linux_paths also feeds debug-browser discovery, which may list channel builds;
+    # real-profile launch must stay on the stable build that owns the profile.
+    linux_exec_paths: tuple[str, ...] | None = None
 
 
 # Launch-candidate order (chrome, chromium, brave, brave-origin, edge) is the tuple
@@ -60,7 +64,7 @@ class _Browser:
 # profile is NOT under Brave-Browser and must never be conflated with the ``brave``
 # key — a "brave" lookup resolving to the Origin binary drives the wrong profile.
 # Positional layout per entry: key, mac_app / mac_support, win_bins / win_install /
-# win_profile / linux_bins / linux_paths / linux_config [, linux_exec].
+# win_profile / linux_bins / linux_paths / linux_config [, linux_exec, linux_exec_paths].
 _BROWSERS = (
     _Browser(
         "chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -94,9 +98,11 @@ _BROWSERS = (
         (("BraveSoftware", "Brave-Origin", "Application", "brave.exe"),
          ("BraveSoftware", "Brave-Origin", "Application", "brave-origin.exe")),
         ("BraveSoftware", "Brave-Origin", "User Data"),
-        ("brave-origin",),
-        ("/usr/bin/brave-origin", "/opt/brave.com/brave-origin/brave-origin"),
-        "BraveSoftware/Brave-Origin", linux_exec=("brave-origin",)),
+        ("brave-origin", "brave-origin-nightly"),
+        ("/usr/bin/brave-origin", "/opt/brave.com/brave-origin/brave-origin",
+         "/opt/brave.com/brave-origin-nightly/brave-origin"),
+        "BraveSoftware/Brave-Origin", linux_exec=("brave-origin",),
+        linux_exec_paths=("/usr/bin/brave-origin", "/opt/brave.com/brave-origin/brave-origin")),
     _Browser(
         "edge", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
         ("Microsoft Edge",), ("msedge.exe", "msedge"),
@@ -227,9 +233,10 @@ def chromium_executable(browser: str, system: str | None = None) -> str | None:
             os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
             os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))]
         return _first_present(os.path.join(base, *parts) for base in bases for parts in b.win_install)
-    # Linux: a real browser install's absolute path wins over PATH aliases. PATH may contain
-    # a headless Chrome-for-Testing binary, which must not replace the user's matched real browser.
-    installed = _first_linux_executable(b.linux_paths)
+    # Linux: an executable stable install path wins over PATH aliases. PATH may contain a
+    # headless Chrome-for-Testing binary, which must not replace the user's matched real
+    # browser. PATH stays the fallback when no known install path qualifies.
+    installed = _first_linux_executable(b.linux_exec_paths or b.linux_paths)
     if installed:
         return installed
     return next(filter(None, map(shutil.which, b.linux_exec or b.linux_bins)), None)

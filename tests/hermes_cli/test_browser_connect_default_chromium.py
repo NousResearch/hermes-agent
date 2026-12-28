@@ -4,6 +4,8 @@ These exercise the parsers with real command output shapes instead of
 patching the detectors themselves, so a change in what macOS / xdg report is
 caught here rather than in a user's browser session.
 """
+import dataclasses
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -13,62 +15,74 @@ import posixpath
 import hermes_cli.browser_connect as bc
 
 
+def _executable(path):
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _with_linux_paths(monkeypatch, key, paths, exec_paths=None):
+    browser = dataclasses.replace(
+        bc._BROWSER_BY_KEY[key], linux_paths=tuple(paths), linux_exec_paths=exec_paths)
+    monkeypatch.setitem(bc._BROWSER_BY_KEY, key, browser)
+
+
 def test_linux_real_browser_install_wins_over_chrome_for_testing_on_path(tmp_path, monkeypatch):
-    real = tmp_path / "google-chrome"
-    real.write_text("#!/bin/sh\n")
-    real.chmod(0o755)
-    browser = type("Browser", (), {
-        "mac_app": None,
-        "win_install": (),
-        "linux_bins": ("google-chrome", "chrome"),
-        "linux_paths": (str(real),),
-        "linux_exec": None,
-    })()
-    monkeypatch.setitem(bc._BROWSER_BY_KEY, "chrome", browser)
+    real = _executable(tmp_path / "google-chrome")
+    _with_linux_paths(monkeypatch, "chrome", (real,))
     monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/chrome-for-testing")
 
-    assert bc.chromium_executable("chrome", system="Linux") == str(real)
+    assert bc.chromium_executable("chrome", system="Linux") == real
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX execute bit")
 def test_linux_unexecutable_absolute_candidate_falls_back_to_path(tmp_path, monkeypatch):
     unusable = tmp_path / "google-chrome"
     unusable.write_text("#!/bin/sh\n")
     unusable.chmod(0o644)
-    browser = type("Browser", (), {
-        "mac_app": None,
-        "win_install": (),
-        "linux_bins": ("google-chrome",),
-        "linux_paths": (str(unusable),),
-        "linux_exec": None,
-    })()
-    monkeypatch.setitem(bc._BROWSER_BY_KEY, "chrome", browser)
+    _with_linux_paths(monkeypatch, "chrome", (str(unusable),))
     monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/google-chrome")
 
     assert bc.chromium_executable("chrome", system="Linux") == "/usr/bin/google-chrome"
 
 
-def test_brave_origin_real_profile_excludes_nightly():
-    browser = bc._BROWSER_BY_KEY["brave-origin"]
+def test_linux_path_only_install_is_found(tmp_path, monkeypatch):
+    _with_linux_paths(monkeypatch, "chrome", (str(tmp_path / "missing" / "chrome"),))
+    monkeypatch.setattr(
+        bc.shutil, "which",
+        lambda name: "/home/u/.local/bin/google-chrome" if name == "google-chrome" else None)
 
-    assert "brave-origin-nightly" not in browser.linux_bins
-    assert all("brave-origin-nightly" not in path for path in browser.linux_paths)
+    assert bc.chromium_executable("chrome", system="Linux") == "/home/u/.local/bin/google-chrome"
+
+
+def test_brave_origin_stable_on_path_wins_over_nightly_install(monkeypatch):
+    nightly = "/opt/brave.com/brave-origin-nightly/brave-origin"
+    real = bc._BROWSER_BY_KEY["brave-origin"]
+    assert nightly in real.linux_paths  # debug discovery still lists Nightly
+    monkeypatch.setattr(bc.os.path, "isfile", lambda p: p == nightly)
+    monkeypatch.setattr(bc.os, "access", lambda p, mode: p == nightly)
+    monkeypatch.setattr(
+        bc.shutil, "which",
+        lambda name: "/usr/local/bin/brave-origin" if name == "brave-origin" else None)
+
+    assert bc.chromium_executable("brave-origin", system="Linux") == "/usr/local/bin/brave-origin"
 
 
 def test_brave_origin_stable_install_wins_over_path_alias(tmp_path, monkeypatch):
-    stable = tmp_path / "brave-origin"
-    stable.write_text("#!/bin/sh\n")
-    stable.chmod(0o755)
-    browser = type("Browser", (), {
-        "mac_app": None,
-        "win_install": (),
-        "linux_bins": ("brave-origin",),
-        "linux_paths": (str(stable),),
-        "linux_exec": ("brave-origin",),
-    })()
-    monkeypatch.setitem(bc._BROWSER_BY_KEY, "brave-origin", browser)
-    monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/brave-origin")
+    nightly = _executable(tmp_path / "brave-origin-nightly")
+    stable = _executable(tmp_path / "brave-origin")
+    _with_linux_paths(monkeypatch, "brave-origin", (nightly, stable), exec_paths=(stable,))
+    monkeypatch.setattr(bc.shutil, "which", lambda name: "/usr/bin/brave-origin-nightly")
 
-    assert bc.chromium_executable("brave-origin", system="Linux") == str(stable)
+    assert bc.chromium_executable("brave-origin", system="Linux") == stable
+
+
+def test_debug_discovery_keeps_brave_origin_nightly(monkeypatch):
+    nightly = "/opt/brave.com/brave-origin-nightly/brave-origin"
+    monkeypatch.setattr(bc.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bc.os.path, "isfile", lambda p: p == nightly)
+
+    assert nightly in bc.get_chrome_debug_candidates("Linux")
 
 
 def _ls_dump(*entries: str) -> str:

@@ -916,7 +916,8 @@ export const $dockedVisiblePreviewTabs = computed([$visiblePreviewTabs, $poppedB
   popped.size === 0 ? tabs : tabs.filter(tab => !popped.has(tab.id))
 )
 
-export const $previewReloadRequest = atom(0)
+/** Reload requests per tab id, so a kept page of another agent never sees one. */
+export const $previewReloadRequests = atom<Record<string, number>>({})
 export const $previewServerRestart = atom<PreviewServerRestart | null>(null)
 export const $previewServerRestartStatus = computed($previewServerRestart, restart => restart?.status ?? 'idle')
 
@@ -1942,8 +1943,11 @@ export function closeRightRail() {
   selectRightRailTab(null)
 }
 
-export function requestPreviewReload() {
-  $previewReloadRequest.set($previewReloadRequest.get() + 1)
+/** Reload the web pages of `profile`, whose agent just changed a file. */
+export function requestPreviewReload(profile: string) {
+  const requests = $previewReloadRequests.get()
+  const pages = (tabsByProfile.get(profile) ?? []).filter(tab => tab.target.kind === 'url')
+  $previewReloadRequests.set({ ...requests, ...Object.fromEntries(pages.map(({ id }) => [id, (requests[id] ?? 0) + 1])) })
 }
 
 export function beginPreviewServerRestart(taskId: string, url: string) {

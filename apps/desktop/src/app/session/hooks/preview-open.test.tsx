@@ -9,6 +9,7 @@ import {
   $previewTabs,
   $previewTarget,
   closeRightRail,
+  dropPreviewTabsForProfile,
   markBrowserTabPopped,
   openPreview,
   type PreviewTarget,
@@ -17,6 +18,16 @@ import {
 import { $activeSessionId, $currentCwd, $messages, $selectedStoredSessionId } from '@/store/session'
 
 import { usePreviewRouting } from './use-preview-routing'
+
+const reloads = vi.hoisted(() => new Map<string, unknown[]>())
+
+vi.mock('@/app/chat/right-rail/preview-pane', () => ({
+  PreviewPane: ({ reloadRequest, tabId }: { reloadRequest?: number; tabId: string }) => {
+    reloads.set(tabId, [...new Set([...(reloads.get(tabId) ?? []), reloadRequest ?? 0])])
+
+    return null
+  }
+}))
 
 const RUNTIME_SESSION_ID = '20260727_140707_edec2d'
 
@@ -93,6 +104,47 @@ describe('preview routing', () => {
     $selectedStoredSessionId.set(null)
     window.localStorage.clear()
     vi.restoreAllMocks()
+  })
+
+  // A page kept alive for another agent's chat is still mounted: that agent's
+  // project did not change, and a reload would drop what was typed into it.
+  it('reloads only the pages of the agent that edited a file', async () => {
+    const { PreviewTilePane } = await import('@/app/chat/right-rail/preview')
+    const { recordRuntimeSessionEventScope } = await import('@/store/session-runtime-owners')
+
+    const openPage = (runtimeId: string, profile: string, url: string) => {
+      recordRuntimeSessionEventScope({ connectionId: 'local', profile, session_id: runtimeId })
+      $activeSessionId.set(runtimeId)
+      openPreview(urlTarget(url))
+
+      return $previewTabs.get().at(-1)!.id
+    }
+
+    const parked = openPage('runtime-a', 'bot-a', 'http://localhost:3001')
+    const edited = openPage('runtime-b', 'bot-b', 'http://localhost:3002')
+
+    render(
+      <>
+        <Harness />
+        <PreviewTilePane tabId={parked} />
+        <PreviewTilePane tabId={edited} />
+      </>
+    )
+
+    await act(async () => {
+      handleEvent({
+        payload: { inline_diff: 'a/app.tsx -> b/app.tsx\n' },
+        session_id: 'runtime-b',
+        type: 'tool.complete'
+      } as unknown as GatewayEvent)
+    })
+    await act(async () => $activeSessionId.set('runtime-a'))
+
+    expect(reloads.get(edited)).toHaveLength(2)
+    expect(reloads.get(parked)).toHaveLength(1)
+
+    dropPreviewTabsForProfile('bot-a')
+    dropPreviewTabsForProfile('bot-b')
   })
 
   describe('open_preview', () => {

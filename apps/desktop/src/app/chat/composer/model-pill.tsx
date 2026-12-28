@@ -73,7 +73,7 @@ export function ModelPill({
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
-  const menu = usePaneGatedMenu()
+  const menu = usePaneGatedMenu({ keepsKeyboard: true })
   const { paneVisible, setOpen } = menu
 
   useEffect(() => {

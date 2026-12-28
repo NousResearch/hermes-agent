@@ -21,7 +21,7 @@ from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, skill_review_due
+from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -906,7 +906,7 @@ def finalize_turn(
     end_voice_turn_route(agent)
 
     if _should_review_skills and not interrupted:
-        agent._iters_since_skill = 0
+        restart_skill_review_count(agent)
 
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,

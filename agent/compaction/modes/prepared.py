@@ -247,65 +247,57 @@ def _next_output_reserve(agent: Any) -> Optional[int]:
     return reserve if noted_for == _output_cap_inputs(agent) else None
 
 
-def _allow_tool_jump(agent: Any, compressor: Any, pressure: int) -> bool:
-    """The last accepted prompt predates this tool result. A cache clock alone cannot prove coverage."""
-    from agent.prompt_cache_clock import cache_certainly_warm, cache_window
-
-    if (getattr(agent, "compression_checkpoint_required", False) or getattr(agent, "_interrupt_requested", False)
-            or getattr(agent, "_steer_undispatched_rows", None) or pressure < compressor.threshold_tokens):
-        return False
-    usage = getattr(agent, "_last_turn_usage", None)
-    if not isinstance(usage, dict) or usage.get("prompt_tokens") != compressor.last_prompt_tokens:
-        return False
-    read = usage.get("cache_read_tokens")
-    # Conservative proxy for prefill cost, not a price guarantee: require an observed cache
-    # read covering at least three quarters of the *next* request and a still-warm route.
-    if not isinstance(read, int) or not 0 < read <= compressor.last_prompt_tokens or read * 4 < pressure * 3:
-        return False
-    try:
-        return cache_certainly_warm(cache_window(agent))
-    except Exception:
-        logger.debug("Cache window unavailable; keep post-tool compaction inline", exc_info=True)
-        return False
-
-
 def defer_for_running_prepared(
     agent: Any,
     messages: list[dict[str, Any]],
     request_tokens: Any,
     *,
     provider_overflow: bool = False,
-    start_after_jump: bool = False,
 ) -> bool:
-    """Defer synchronous compression wait when a matching prepared pass is still running
-    and the request fits the model window (reusing ``request_exceeds_model_window`` and
-    arming ``_deferred_prepared_pass`` so ``build_request_payload`` re-validates the full
-    assembled wire request via ``deferred_request_fits`` before any send side effect)."""
+    """Defer synchronous compression while a matching prepared pass is already running and the request fits
+    the model window (``request_exceeds_model_window`` with the next output reserve). Arms
+    ``_deferred_prepared_pass`` so ``build_request_payload`` re-validates the full assembled wire request via
+    ``deferred_request_fits`` before any send side effect.
+
+    Only joins a pass that is already running: it never starts one. The facts go to the shared verdict owner
+    (``evaluate_compaction_decision``), which grants the wait (``prepare_bg``) only for a pending pass."""
     if provider_overflow:
         return False
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "prepared_compaction", None)
-    if not isinstance(prepared, PreparedCompaction) or (not start_after_jump and not prepared.has_running_pass()):
+    if not isinstance(prepared, PreparedCompaction) or not prepared.has_running_pass():
         return False
     session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
     if not isinstance(session_id, str) or not session_id:
         return False
+    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int) or request_tokens < 0:
+        return False
     from agent.compaction.persistence.locks import request_exceeds_model_window
 
     reserve = _next_output_reserve(agent)
-    if (
-        reserve is None
-        or isinstance(request_tokens, bool)
-        or not isinstance(request_tokens, int)
-        or request_tokens < 0
-        or request_exceeds_model_window(agent, request_tokens + reserve) is not False
-    ):
+    fits = reserve is not None and request_exceeds_model_window(agent, request_tokens + reserve) is False
+    pending = _matching_running_pass(compressor, prepared, messages, session_id) if fits else None
+    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
+
+    decision = evaluate_compaction_decision(
+        CompactionSnapshot(
+            prompt_tokens=request_tokens, threshold_tokens=int(getattr(compressor, "threshold_tokens", 0) or 0),
+            context_window=int(getattr(compressor, "context_length", 0) or 0), strategy="prepared",
+            prepared_enabled=True, lock_held=False, turn_fits_window=fits, has_pending_prepared=pending is not None,
+            is_overflow=provider_overflow, new_messages_since_last_compaction=0,
+        ),
+        CompactionGuard(),
+    )
+    if decision.action != "prepare_bg" or pending is None:
         return False
-    if start_after_jump:
-        if not _allow_tool_jump(agent, compressor, request_tokens):
-            return False
-        if maybe_prepare(agent, messages, origin="post-tool") is None:
-            return False
+    agent._deferred_prepared_pass = (session_id, pending)
+    return True
+
+
+def _matching_running_pass(
+    compressor: Any, prepared: PreparedCompaction, messages: list[dict[str, Any]], session_id: str,
+) -> Optional[_PendingPass]:
+    """The running pass whose window still splices into *messages* at the tail cut compress() would take."""
     plan_fn = getattr(compressor, "_plan_compaction_window", None)
     if callable(plan_fn):
         working, _pruned, start, _end = plan_fn(messages)
@@ -313,28 +305,11 @@ def defer_for_running_prepared(
         working, start = messages, 0
     pending = prepared.matching_running_pass(working, session_id, start)
     if not isinstance(pending, _PendingPass):
-        return False
+        return None
     tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
-        return False
-    from agent.compaction.decision import CompactionGuard, CompactionSnapshot, evaluate_compaction_decision
-
-    # The request fits with its reserve (checked above) and a matching pass is running: the shared
-    # verdict owner decides whether that is a benign wait for it (``prepare_bg``) or a sync pass.
-    decision = evaluate_compaction_decision(
-        CompactionSnapshot(
-            prompt_tokens=request_tokens, threshold_tokens=int(getattr(compressor, "threshold_tokens", 0) or 0),
-            context_window=int(getattr(compressor, "context_length", 0) or 0), strategy="prepared",
-            prepared_enabled=True, lock_held=False, turn_fits_window=True, has_pending_prepared=True,
-            is_overflow=provider_overflow, new_messages_since_last_compaction=0,
-        ),
-        CompactionGuard(),
-    )
-    if decision.action != "prepare_bg":
-        return False
-
-    agent._deferred_prepared_pass = (session_id, pending)
-    return True
+        return None
+    return pending
 
 
 def has_deferred_prepared_guard(agent: Any) -> bool:
@@ -775,8 +750,7 @@ class PreparedCompaction:
         tokens = compressor.last_prompt_tokens
         threshold = plan.threshold_tokens
         band_floor = int(threshold * (1 - PREPARE_BAND_RATIO))
-        # A due pass only fills a missed band; never relaunch work declined inside it.
-        if tokens <= 0 or threshold <= 0 or (tokens < band_floor) != (origin == "post-tool"):
+        if tokens <= 0 or threshold <= 0 or tokens < band_floor:
             return True
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after
@@ -791,8 +765,6 @@ class PreparedCompaction:
             self._count_unspliced()
             if self._blocked(agent, compressor, origin):
                 return None
-            if origin == "post-tool":
-                origin = "tool-batch"  # same metrics bucket as pre-tool preparation
             self.restore(compressor)
             if self._unchecked:
                 self._check_held(compressor, messages)

@@ -19,13 +19,13 @@ from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
+from agent.review_signals import restart_skill_review_count
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.compaction.context_accounting import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
-from agent.repetition_guard import ToolArgsWhitespaceWatch
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -844,7 +844,7 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
         if should_review_memory:
             agent._turns_since_memory = 0
         if should_review_skills:
-            agent._iters_since_skill = 0
+            restart_skill_review_count(agent)
     # External memory sync skipped on interrupt/error (no partial transcripts).
     if not turn.interrupted and turn.error is None:
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
@@ -1150,6 +1150,9 @@ class _CodexResponseAssembler:
             delta = _event_field(event, "delta", "") or ""
             pending["arguments"] += delta
             if self.abort_degenerate_args:
+                # Deferred: it needs httpx, which the fresh-install CI env lacks when it loads this module.
+                from agent.repetition_guard import ToolArgsWhitespaceWatch
+
                 pending.setdefault("ws_watch", ToolArgsWhitespaceWatch()).feed(delta)
         elif event_type.endswith("function_call_arguments.done"):
             # Authoritative for the accumulated string; an explicit "" (zero-arg call) counts, only a

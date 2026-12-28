@@ -1983,16 +1983,16 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   position: fixed;
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
+  /* Sized by its insets: the root's 100% height (styles.css) would win over the bottom one and run
+     the composer past the bottom of the screen by the top inset. */
+  height: auto;
   contain: layout;
 }
 
 /* Under resizes-content browsers with an open software keyboard, #root stays without
-   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
-   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
-   the top inset, so only this state sizes it from its insets. */
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. */
 html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
   #root:not([data-browser-viewport]) {
-  height: auto;
   inset-block-end: 0;
 }
 

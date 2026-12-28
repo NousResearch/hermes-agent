@@ -8,6 +8,7 @@ imported late here, never at module level).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import subprocess
@@ -20,6 +21,9 @@ from typing import Callable, Optional
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_constants import get_hermes_home
 from utils import atomic_write_text
+from utils.files import rmtree_readonly
+
+logger = logging.getLogger(__name__)
 
 
 def _pc():
@@ -216,6 +220,39 @@ def _restrict_checkout_to_subdir(repo: Path, git_exe: str, subdir: str) -> None:
     pattern_file.write_text(f"/{escaped}/\n", encoding="utf-8")
 
 
+def _fetch_only_revision(repo: Path, git_exe: str, git_url: str, revision: str, subdir: Optional[str],
+                         *, timeout: int) -> bool:
+    """Check out *revision* in a fresh *repo* without downloading the default branch first, which a pinned
+    install never uses. False leaves nothing behind: the ordinary clone then runs, and names whatever is
+    wrong with the source. A timeout is raised, not retried."""
+    local = [("init", "--quiet"), ("remote", "add", "origin", git_url)]
+    partial = []
+    if subdir:
+        partial = ["--filter=blob:none"]
+        local += [("config", "remote.origin.promisor", "true"),
+                  ("config", "remote.origin.partialclonefilter", "blob:none")]
+    try:
+        repo.mkdir()
+        for args in local:
+            _git_or_raise(git_exe, repo, *args, failure_prefix="", timeout=15, source_url=git_url)
+        _git_or_raise(git_exe, repo, "fetch", "--depth", "1", "--no-tags", *partial, "origin", revision,
+                      failure_prefix="", source_url=git_url, auth_url=git_url, timeout=timeout)
+        _scrub_cloned_origin(repo, git_exe, git_url)
+        if subdir:
+            _restrict_checkout_to_subdir(repo, git_exe, subdir)
+        _git_or_raise(git_exe, repo, "checkout", "--detach", revision,
+                      failure_prefix="", source_url=git_url, auth_url=git_url, timeout=timeout)
+        if _pc()._git_head_revision(repo, git_exe) == _git_resolve_commit(repo, git_exe, revision):
+            return True
+    except subprocess.TimeoutExpired as exc:
+        raise _pc().PluginOperationError(f"Git clone timed out after {timeout} seconds. {_pc()._CLONE_TIMEOUT_HINT}",
+                                         failure_class="clone_failed") from exc
+    except (OSError, _pc().PluginOperationError):
+        logger.debug("direct fetch of %s failed; cloning instead", revision, exc_info=True)
+    rmtree_readonly(repo, ignore_errors=True)
+    return False
+
+
 def _clone_plugin_repo(tmp_clone: Path, git_url: str, revision: Optional[str],
                        subdir: Optional[str] = None) -> str:
     """Shallow-clone *git_url* into *tmp_clone* (detached at *revision* when given), scrub any
@@ -228,6 +265,8 @@ def _clone_plugin_repo(tmp_clone: Path, git_url: str, revision: Optional[str],
     if not git_exe:
         raise _pc().PluginOperationError("git is not installed or not in PATH.", failure_class="git_missing")
     clone_timeout = _pc()._clone_timeout_seconds()
+    if revision and _fetch_only_revision(tmp_clone, git_exe, git_url, revision, subdir, timeout=clone_timeout):
+        return _pc()._git_head_revision(tmp_clone, git_exe)
     partial = ["--filter=blob:none"] if subdir else []
     no_checkout = ["--no-checkout"] if revision or subdir else []
     clone_args = ["clone", "--depth", "1", *partial, *no_checkout, git_url, str(tmp_clone)]

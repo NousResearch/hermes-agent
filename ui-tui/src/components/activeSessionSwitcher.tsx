@@ -589,8 +589,13 @@ export function ActiveSessionSwitcher({
   const draftHasText = Boolean(draft.trim())
 
   useInput((ch, key) => {
-    if (pickingModel || deletePending()) {
+    // Esc in the nested model picker is the picker's own: it comes back here with the draft intact.
+    if (pickingModel) {
       return
+    }
+
+    if (deletePending()) {
+      return key.escape ? onCancel() : undefined
     }
 
     // Two-press history delete: once armed, only a second `d` deletes; any

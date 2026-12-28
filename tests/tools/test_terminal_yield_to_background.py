@@ -88,18 +88,18 @@ def test_yielded_output_gets_the_completed_result_processing(tmp_path, monkeypat
     in a completed result: the early return used to hand back the raw capture (#160036)."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
-    from tools.environments import base_output
+    from terminal_backends import environment_output
 
     secret = "sk-proj-" + "Zq8xR2vT9mW4nB7kL1pS6dF3hJ0cY5gA"
     captured = threading.Event()
-    real_append = base_output._BoundedOutputCollector.append
+    real_append = environment_output._BoundedOutputCollector.append
 
     def append(self, text):  # the real collector, plus a signal once the secret is in its buffer
         real_append(self, text)
         if secret in text:
             captured.set()
 
-    monkeypatch.setattr(base_output._BoundedOutputCollector, "append", append)
+    monkeypatch.setattr(environment_output._BoundedOutputCollector, "append", append)
     res = {}
 
     def worker():

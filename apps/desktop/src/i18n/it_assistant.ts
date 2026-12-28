@@ -40,8 +40,7 @@ export const itAssistant = {
     visionModelLink: 'Scegli modello di visione in Impostazioni → Modelli',
     toolsetsEnabled: (enabled, total) => `${enabled}/${total} set attivati`,
     configureToolset: label => `Configura ${label}`,
-    toggleToolset: (label, enabled) =>
-      `Attiva/disattiva set di strumenti ${label} ${enabled ? 'attivato' : 'disattivato'}`,
+    toggleToolset: (label, enabled) => `${enabled ? 'Attiva' : 'Disattiva'} il set di strumenti ${label}`,
     skillsLoadFailed: 'Impossibile caricare le skill',
     toolsetsRefreshFailed: 'Impossibile aggiornare i set di strumenti',
     skillEnabled: 'Skill attivata',

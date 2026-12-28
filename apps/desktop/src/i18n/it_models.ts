@@ -778,7 +778,7 @@ export const itSettingsModels = {
       webUsedForSearch: 'Backend di ricerca',
       webUsedForExtract: 'Backend di estrazione',
       webCapabilitySelectedMessage: (provider, capability) =>
-        `${provider} ora si occupa di ${capability === 'search' ? 'delle ricerche web' : 'dell’estrazione di contenuti web'}.`,
+        `${provider} ora si occupa ${capability === 'search' ? 'delle ricerche web' : 'dell’estrazione di contenuti web'}.`,
       failedSelectCapability: provider => `Impossibile configurare ${provider}`,
       loadingModels: 'Caricamento del catalogo modelli...',
       modelSectionTitle: 'Modello',

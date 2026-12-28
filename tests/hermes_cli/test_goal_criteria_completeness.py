@@ -1,5 +1,8 @@
 """The judge must receive every authoritative criterion, even in long goals."""
 
+import time
+from types import SimpleNamespace
+
 import pytest
 
 from hermes_cli.goals import manager as goals
@@ -52,3 +55,41 @@ def test_drafted_contract_is_based_on_the_complete_objective(monkeypatch):
     objective = "A required acceptance condition. " * 170 + "MANDATORY_FINAL_ACCEPTANCE_CRITERION"
     goals.draft_contract(objective, timeout=1)
     assert objective in captured[0]
+
+
+@pytest.mark.parametrize("surface", ["goal", "loop"])
+@pytest.mark.parametrize("limit, status", [(12_000, "done"), (100, "paused")])
+def test_goal_too_long_for_the_judge_is_shortened_once_then_paused(tmp_path, monkeypatch, surface, limit, status):
+    """A context overflow never goes away by working on: no further paid turn may run on it."""
+    from hermes_cli.loops import LoopManager
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    goals._DB_CACHE.clear()
+    prompts = []
+
+    def judge(*, messages, **_kw):
+        prompts.append(messages[1]["content"])
+        if len(prompts[-1]) > limit:
+            error = RuntimeError("This model's maximum context length is exceeded")
+            error.status_code, error.body = 400, {"error": {"code": "context_length_exceeded"}}
+            raise error
+        content = '{"verdict": "done", "reason": "all there"}'
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", judge)
+    text = "FIRST_CRITERION " + "A required acceptance condition. " * 600 + "LAST_CRITERION"
+    if surface == "goal":
+        manager = goals.GoalManager(session_id="long")
+        manager.set(text)
+        decision = manager.evaluate_after_turn("All of it is finished")
+        assert decision["should_continue"] is False
+    else:
+        manager = LoopManager(session_id="long")
+        manager.set("check the build", interval_seconds=300, until=text).next_due_at = time.time() - 1
+        manager.fire_tick()
+        decision = manager.complete_tick("All of it is finished")
+    goals._DB_CACHE.clear()
+    assert decision["status"] == status
+    assert [text in prompt for prompt in prompts] == [True, False]
+    assert "FIRST_CRITERION" in prompts[1] and "LAST_CRITERION" in prompts[1]
+    if status == "paused":
+        assert "auxiliary.goal_judge" in decision["message"] and "unachievable" not in decision["message"]

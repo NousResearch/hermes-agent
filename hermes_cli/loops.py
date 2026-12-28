@@ -598,15 +598,15 @@ class LoopManager:
             try:
                 from hermes_cli.goals import judge_goal
 
-                verdict, reason, _pf, _wait, _tf = judge_goal(s.until, last_response)
+                verdict, reason, _pf, _wait, unchecked = judge_goal(s.until, last_response)
             except Exception as exc:
-                verdict, reason = "continue", f"judge unavailable: {type(exc).__name__}"
+                verdict, reason, unchecked = "continue", f"judge unavailable: {type(exc).__name__}", True
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
             if verdict in ("blocked", "needs_user", "needs_external"):
                 # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
-                why = f"stop condition judged unachievable: {reason}"
+                why = f"stop condition {'not checked' if unchecked else 'judged unachievable'}: {reason}"
                 return self._stop("paused", why,
                                   f"⏸ Loop paused — {why}. /loop resume to keep going, /loop stop to end it.")
 

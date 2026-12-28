@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
     from .manager import GoalState
+
+logger = logging.getLogger(__name__)
 
 
 def objective_changed_only(previous: dict, current: dict) -> bool:
@@ -47,6 +50,27 @@ def report_excerpt(text: str, limit: int) -> str:
         return text
     half = limit // 2
     return text[:half] + "\n[… omitted …]\n" + text[-half:]
+
+
+TOO_LONG_REASON = ("too long for the judge model, even with the middle cut out. Shorten it, or set a model with a larger "
+                   "context under auxiliary.goal_judge in config.yaml")
+
+
+def too_long_for_judge(exc: Exception) -> bool:
+    from agent.error_classifier import CONTEXT_PRESSURE_REASONS, classify_api_error
+    return classify_api_error(exc).reason in CONTEXT_PRESSURE_REASONS
+
+
+def ask_whole_then_cut(ask: Callable[[str], str], build: Callable[[Callable[[str, int], str]], str]) -> str:
+    """Ask the judge model with every text of ``build(clip)`` whole; when it cannot take that much, once more
+    with the start and the end of each text and its middle cut."""
+    try:
+        return ask(build(lambda text, _limit: text))
+    except Exception as exc:
+        if not too_long_for_judge(exc):
+            raise
+        logger.info("goal judge: too long for the judge model (%s), asking again with the middle cut", exc)
+        return ask(build(report_excerpt))
 
 
 def progress_prompt(state: GoalState) -> str:

@@ -9,6 +9,7 @@ true; pm owns HOW (uv sync inside the venv package).
 from __future__ import annotations
 
 import importlib.util
+import threading
 from pathlib import Path
 from typing import Callable
 
@@ -224,6 +225,10 @@ def install_hint(extra: str) -> str:
     return f"hermes pm install --extra {extra}"
 
 
+# One lazy install at a time per process, held until the new generation is adopted.
+_INSTALL_TURN = threading.Lock()
+
+
 def ensure_import(extra: str) -> None:
     """Make an extra available: no-op when the anchor imports, otherwise
     sync the venv with the extra enabled. Raises InstallError on failure
@@ -261,7 +266,17 @@ def ensure_import(extra: str) -> None:
             answer = "n"
         if answer and answer not in {"y", "yes"}:
             raise InstallError("venv", f"installation of extra {extra!r} declined")
+    # The dependency lock refuses a lazy install after 10 s so a boot never queues behind a sibling's
+    # rebuild. Another thread of THIS process (a tool's availability probe beside the first turn) is no
+    # sibling: wait for its install, which usually brings this very extra.
+    with _INSTALL_TURN:
+        if not available(extra):
+            _sync_and_adopt(extra)
+
+
+def _sync_and_adopt(extra: str) -> None:
     from pm.client import sync_venv
+    from pm.package import InstallError
 
     sync_venv([extra])
     # The sync published a new generation. Swap this process onto it when nothing

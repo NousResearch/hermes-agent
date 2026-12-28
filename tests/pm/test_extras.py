@@ -256,6 +256,40 @@ def test_ensure_import_scoped_prompt_suppression_is_process_wide_and_restores(mo
     assert len(prompts) == 1
 
 
+def test_a_second_thread_waits_for_this_process_own_install(monkeypatch):
+    # A first Anthropic chat: a tool's availability probe starts the install, then the turn needs the same
+    # SDK. The turn used to queue on the dependency lock its own process held, and was refused after 10 s.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    installed, installing, turn_asked = threading.Event(), threading.Event(), threading.Event()
+    syncs = []
+
+    def available(_extra):
+        ready = installed.is_set()
+        if installing.is_set():
+            turn_asked.set()
+        return ready
+
+    def sync(requested):
+        syncs.append(requested)
+        if len(syncs) > 1:
+            raise pm.InstallError("venv", "another Hermes process is installing dependencies")
+        installing.set()
+        assert turn_asked.wait(30)
+        installed.set()
+
+    monkeypatch.setattr(extras, "available", available)
+    monkeypatch.setattr(client, "sync_venv", sync)
+    with ThreadPoolExecutor(2) as pool:
+        probe = pool.submit(extras.ensure_import, "fal")
+        assert installing.wait(30)
+        turn = pool.submit(extras.ensure_import, "fal")
+        turn.result(30)
+        probe.result(30)
+    assert syncs == [["fal"]]
+
+
 @pytest.mark.parametrize("failure", [None, "install", "import"])
 def test_ensure_and_bind_preserves_target_on_failure(monkeypatch, failure):
     monkeypatch.setattr(extras, "available", lambda _: failure != "install")

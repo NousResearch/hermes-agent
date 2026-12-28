@@ -219,9 +219,10 @@ export function loadAgentPlugins(request: GatewayRequest, profile?: string | nul
       prunePendingRestartForList(normalizedRows, scope, request.ownerKey)
 
       // A list that named no agent may be another agent's than the window's: ask again by name.
-      void (follower || request.ownerKey || scope
-        ? followDesktopHalves(normalizedRows, follower)
-        : checkDesktopHalves(request)
+      void (
+        follower || request.ownerKey || scope
+          ? followDesktopHalves(normalizedRows, follower)
+          : checkDesktopHalves(request)
       ).catch(() => undefined)
 
       return true

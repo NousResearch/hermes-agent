@@ -1,8 +1,7 @@
 export const zhUpdateWait = {
   preflightHeading: (count: number) => `当前有 ${count} 个活跃任务正在运行`,
   preflightBody: '进行中的工作不会被自动中断。现在开始更新将等待这些任务完成后再重启。',
-  windowsAppBody:
-    'Hermes 会关闭并等待这些任务完成，最长 10 分钟，然后更新并重新打开。届时仍在运行的任务将被停止。',
+  windowsAppBody: 'Hermes 会关闭并等待这些任务完成，最长 10 分钟，然后更新并重新打开。届时仍在运行的任务将被停止。',
   preflightErrorHeading: '无法检查活跃任务',
   retryCheck: '重新检查',
   updateWhenIdle: '空闲时更新',

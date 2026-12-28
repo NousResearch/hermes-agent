@@ -252,14 +252,12 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
     }
     operation.controller.signal.throwIfAborted()
     const source = currentAttempt(operation.controller)![1].source
-    const endpoint =
-      owner === target
-        ? target
-        : operation.sourceDial
-          ? { ...source, connectionId: id }
-          : source
+    const endpoint = owner === target ? target : operation.sourceDial ? { ...source, connectionId: id } : source
     try {
-      return await transferRequest(endpoint, pinnedRequest(request, expected, owner === target ? undefined : operation.sourceDial))
+      return await transferRequest(
+        endpoint,
+        pinnedRequest(request, expected, owner === target ? undefined : operation.sourceDial)
+      )
     } catch (error) {
       if (transferRouteChanged(error)) {
         throw owner === target ? new TransferTargetChanged() : new TransferSourceChanged()
@@ -338,7 +336,12 @@ function restoreFailure(operation: Operation, error: unknown) {
   publish(operation, { action: 'transfer', error, kind: 'failed' })
 }
 
-export function startTransfer(source: TransferEndpoint, agent: DesktopCloudAgent, choices: AgentChoice[], org?: string) {
+export function startTransfer(
+  source: TransferEndpoint,
+  agent: DesktopCloudAgent,
+  choices: AgentChoice[],
+  org?: string
+) {
   const owner = transferOwner(source)
   if (!$agentTransfers.get()[transferKey(owner)] && choices.length) {
     void run({ agent, choices, org, owner, points: createRunLedger(), source })

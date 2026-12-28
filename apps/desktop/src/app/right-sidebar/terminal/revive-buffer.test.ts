@@ -78,7 +78,10 @@ describe('relaunch restore of a tab quit while a full-screen program ran', () =>
     before.loadAddon(serializer)
     await writeAll(before, 'user@host:~$ ls\r\nnotes.md  src\r\nuser@host:~$ vim notes.md\r\n')
     // vim: alternate screen, mouse + bracketed paste + cursor keys on, then the app quits.
-    await writeAll(before, '\x1b[?1049h\x1b[H\x1b[2J# notes\r\n' + '~\r\n'.repeat(21) + '\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?1h')
+    await writeAll(
+      before,
+      '\x1b[?1049h\x1b[H\x1b[2J# notes\r\n' + '~\r\n'.repeat(21) + '\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[?1h'
+    )
 
     const saved = cleanReviveSnapshot(serializer.serialize(REVIVE_SERIALIZE_OPTIONS))
     const after = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 })

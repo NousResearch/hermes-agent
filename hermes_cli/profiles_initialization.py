@@ -2,7 +2,6 @@
 import codecs
 import contextlib
 import errno
-import io
 import os
 import re
 import shutil
@@ -286,7 +285,7 @@ def _drop_env_hook_opt_in(env: Path) -> None:
     file that is not UTF-8 differently from the loaders, so such a file is stored as UTF-8."""
     from hermes_cli.dotenv_parser import decode_dotenv_bytes
     raw = env.read_bytes()
-    lines = io.StringIO(decode_dotenv_bytes(raw), newline="")  # split at \n, \r and \r\n, endings kept
+    lines = decode_dotenv_bytes(raw).splitlines(keepends=True)  # as the .env rewriters that split most finely do
     kept = "".join(line for line in lines if not _HOOK_OPT_IN_LINE.match(line)).encode("utf-8")
     if kept != raw.removeprefix(codecs.BOM_UTF8).replace(b"\0", b""):  # a UTF-8 file that lost no line stays as it is
         env.write_bytes(kept)

@@ -214,6 +214,36 @@ def test_editing_another_key_after_import_uncovers_no_opt_in(profile_env, tmp_pa
     assert _opt_in_after_two_loads(imported, edit) == "opt-in: None"
 
 
+# What str.splitlines() ends a line at besides \n and \r; .env files are also rewritten along those.
+_OTHER_LINE_ENDS = {
+    "vertical-tab": b"\x0b", "form-feed": b"\x0c", "file-separator": b"\x1c",
+    "group-separator": b"\x1d", "record-separator": b"\x1e", "next-line": b"\xc2\x85", "latin-1-next-line": b"\x85",
+    "line-separator": b"\xe2\x80\xa8", "paragraph-separator": b"\xe2\x80\xa9",
+}
+
+
+@pytest.mark.parametrize("end", _OTHER_LINE_ENDS.values(), ids=_OTHER_LINE_ENDS)
+def test_cloning_an_imported_profile_uncovers_no_opt_in(profile_env, tmp_path, end):
+    """A clone without channels drops the bot token and writes every remaining piece on its own line."""
+    from hermes_cli.profile_env import load_env_file
+
+    _import_env_bytes(tmp_path, {".env": b"TELEGRAM_BOT_TOKEN=123:abc\nA=1" + end + _OPT_IN + b"B=2\n"})
+    clone = profiles.create_profile("copy", clone_from="recipient", clone_config=True, no_alias=True)
+    assert load_env_file(clone / ".env") == {"A": "1", "B": "2"}
+
+
+@pytest.mark.parametrize("end", _OTHER_LINE_ENDS.values(), ids=_OTHER_LINE_ENDS)
+def test_receiving_a_transferred_profile_uncovers_no_opt_in(profile_env, tmp_path, end):
+    """An agent transfer drops the host's own names right after the import clean-up, line by line."""
+    from hermes_cli.profile_env import load_env_file
+    from hermes_cli.profile_transfer_receive import _drop_host_env
+
+    imported = _import_env_bytes(
+        tmp_path, {".env": b"HERMES_OTHER=1\nA=1" + end + b"export\t" + _OPT_IN + b"B=2\n"})
+    _drop_host_env(imported)
+    assert load_env_file(imported / ".env") == {"A": "1", "B": "2"}
+
+
 def test_import_judges_every_env_line_on_its_own(profile_env, tmp_path):
     """However many lines hide behind one another, all go, quoted or in another case (Windows reads
     names without case); comments and other names stay."""

@@ -662,20 +662,24 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     return names
 
 
-def _project_aliases(project: tuple, entries: list, disabled: set) -> tuple[set, str]:
+def _project_aliases(project: tuple, entries: _PluginInventory, disabled: set) -> tuple[set, str]:
     """``(aliases, blocked)`` for switching the *project* row: the config entries by which the loader knows it and
     no other plugin, and why it stays off when an entry of *disabled* it shares with another plugin must stay."""
     from hermes_cli.plugin_identity import keyed_identity, plugin_identity
     key = project[5]
-    others = [row for row in (*entries, *_project_plugins()) if row[5] != key]
-    own = keyed_identity(key, project[0], {row[5] for row in others})
+    siblings = _project_plugins()
+    others = [row for row in (*entries, *siblings) if row[5] != key]
+    broken = {**entries.errors, **siblings.errors}  # the loader reads no key from these
+    own = keyed_identity(key, project[0], {row[5] for row in others if row[4] not in broken})
     aliases = {key, *own.difference(*(plugin_identity(row[5], row[0]) for row in others))}
     shared = min((own - aliases) & disabled, default=None)
     if shared is None:
         return aliases, ""
-    owners = ", ".join(f"'{row[5]}'" for row in others if _names_plugin(row, shared))
-    return aliases, (f"'{shared}' in plugins.disabled turns off both '{key}' and {owners}. To enable only '{key}', "
-                     f"replace '{shared}' with {owners} in plugins.disabled in config.yaml, then retry.")
+    owners = [row[5] for row in others if _names_plugin(row, shared)]
+    listing = ", ".join(f"'{owner}'" for owner in owners)
+    remedy = (f"Rename one of them to enable only '{key}'." if shared in owners else
+              f"To enable only '{key}', replace '{shared}' with {listing} in plugins.disabled in config.yaml, then retry.")
+    return aliases, f"'{shared}' in plugins.disabled turns off both '{key}' and {listing}. {remedy}"
 
 
 def _activate_key(key: str, *, enable: bool, console=None, force: bool = False,
@@ -1257,7 +1261,9 @@ def _find_project_entry(name: str, entries=None, project=None) -> Optional[tuple
     a name from an installed one."""
     if any(_answers_to(row, name) for row in (_discover_all_plugins() if entries is None else entries)):
         return None
-    return _find_plugin_entry(name, entries=_project_plugins() if project is None else project)
+    project = _project_plugins() if project is None else project
+    # The exact key first: the resolver reads a key core once used as its catalog plugin's name.
+    return next((row for row in project if row[5] == name), None) or _find_plugin_entry(name, entries=project)
 
 
 def _names_plugin(row: tuple, entry: str) -> bool:

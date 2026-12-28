@@ -387,6 +387,32 @@ def test_project_manifest_with_a_non_text_name_does_not_hide_installed_plugins(p
     assert "Source: user" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("installed, manifest, folder, name, entry", [
+    ("shared", "name: [", "team/mine", "shared", "shared"),
+    ("google_meet", "name: google_meet", "google-meet", "google-meet", "google_meet")])
+def test_enable_refuses_while_another_plugins_own_key_keeps_the_project_plugin_off(
+        project_plugins, capsys, installed, manifest, folder, name, entry):
+    """The entry is the other plugin's key, so no replacement can name that plugin alone."""
+    home, root, _enable = project_plugins
+    _write_plugin(home / "plugins", installed, manifest + "\n")
+    _write_plugin(root, folder, f"name: {name}\n")
+    config = home / "config.yaml"
+    before = f"plugins:\n  enabled: []\n  disabled: [{entry}]\n"
+    config.write_text(before, encoding="utf-8")
+    with pytest.raises(SystemExit):
+        plugins_cmd.cmd_enable(folder)
+    shown = " ".join(capsys.readouterr().out.split())
+    assert "Rename one of them" in shown and "replace" not in shown
+    assert config.read_text(encoding="utf-8") == before
+
+
+def test_project_plugin_answers_to_a_full_key_core_once_used(project_plugins):
+    _home, root, _enable = project_plugins
+    _write_plugin(root, "observability/langfuse", "name: mine\n")
+    plugins_cmd.cmd_enable("observability/langfuse")
+    assert _loaded_by_runtime()["observability/langfuse"]["enabled"]
+
+
 def test_installed_plugin_keeps_its_name_beside_a_project_plugin(project_plugins, capsys):
     home, root, _enable = project_plugins
     _write_plugin(home / "plugins", "tools/one", "name: shared\n")

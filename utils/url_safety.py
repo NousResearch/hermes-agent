@@ -535,8 +535,9 @@ class UrlVerdict(Enum):
     BLOCKED = "blocked"
 
 
-def check_url(url: str) -> UrlVerdict:
-    """:func:`is_safe_url` that also tells a refused target from a name that did not resolve."""
+def check_url(url: str, *, public_only: bool = False) -> UrlVerdict:
+    """:func:`is_safe_url` that also tells a refused target from a name that did not resolve.
+    ``public_only`` reads no setting: no opt-out, trusted host or declared fake-ip range applies."""
     try:
         scheme = (urlparse(url).scheme or "").strip().lower()
         if scheme not in _HTTP_SCHEMES:
@@ -555,8 +556,8 @@ def check_url(url: str) -> UrlVerdict:
         if hostname in _BLOCKED_HOSTNAMES:
             logger.warning("Blocked request to internal hostname: %s", hostname)
             return UrlVerdict.BLOCKED
-        allow_all_private = _global_allow_private_urls()
-        allow_private_ip = _allows_private_ip_resolution(hostname, scheme)
+        allow_all_private = not public_only and _global_allow_private_urls()
+        allow_private_ip = not public_only and _allows_private_ip_resolution(hostname, scheme)
         allow_private = allow_all_private or allow_private_ip
         try:
             addr_info = _getaddrinfo(hostname)
@@ -576,7 +577,8 @@ def check_url(url: str) -> UrlVerdict:
             if ip is None:
                 logger.warning("Blocked request — unparseable IP address %r for hostname %s", raw, hostname)
                 return UrlVerdict.BLOCKED
-            reason = _resolved_ip_block_reason(ip, allow_private)
+            reason = ("private/internal address" if public_only and _is_blocked_ip(ip)
+                      else _resolved_ip_block_reason(ip, allow_private))
             if reason is not None:
                 logger.warning("Blocked request to %s: %s -> %s", reason, hostname, ip_str)
                 return UrlVerdict.BLOCKED

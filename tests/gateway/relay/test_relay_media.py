@@ -369,7 +369,7 @@ async def test_download_sends_a_user_agent_on_every_request():
 
     import gateway.relay.media as _media
 
-    def _fake_public(url, *, headers, timeout):
+    def _fake_public(url, *, headers, timeout, public_only):
         seen.append(dict(headers))
         return _Resp()
 
@@ -423,7 +423,7 @@ async def test_disabled_client_refuses_rehosts_but_fetches_public_urls_without_a
         def __exit__(self, *_a):
             return False
 
-    def _fake_public(url, *, headers, timeout):
+    def _fake_public(url, *, headers, timeout, public_only):
         seen.append(dict(headers))
         return _Resp()
 
@@ -479,7 +479,7 @@ async def test_download_never_sends_bearer_to_foreign_origin_with_relay_path(mon
         def __exit__(self, *_a):
             return False
 
-    def _fake_public(url, *, headers, timeout):
+    def _fake_public(url, *, headers, timeout, public_only):
         seen.append((url, dict(headers)))
         return _Resp()
 

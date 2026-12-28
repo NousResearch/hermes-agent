@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import email.message
 import email.utils
+import functools
 import http.client
 import ipaddress
 import json
@@ -33,6 +34,7 @@ from typing import Any, Iterator, Optional
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.event import clean_attachment_filename
 from gateway.relay.auth import make_upgrade_token
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.urllib_security import open_credentialed_url, require_tls_or_loopback
 from utils import normalize_proxy_url, sanitize_no_proxy_entries
 from utils.url_safety import (
@@ -81,18 +83,18 @@ class MediaAddressRefused(ValueError):
     download, the URL must not reach the turn either."""
 
 
-def _require_public(url: str) -> None:
-    verdict = check_url(url)
+def _require_public(url: str, *, public_only: bool = False) -> None:
+    verdict = check_url(url, public_only=public_only)
     if verdict is UrlVerdict.BLOCKED:
         raise MediaAddressRefused(f"not an http(s) URL on a public address: {safe_url_for_log(url)}")
     if verdict is UrlVerdict.UNRESOLVED:
         raise OSError(f"host did not resolve: {safe_url_for_log(url)}")
 
 
-def _refuse_unsafe_redirect(response: Any) -> None:
+def _refuse_unsafe_redirect(response: Any, *, public_only: bool = False) -> None:
     """httpx ``response`` hook: a public URL must not lead to an internal address."""
     if target := redirect_target_from_response(response):
-        _require_public(target)
+        _require_public(target, public_only=public_only)
 
 
 def _environment_proxy_mounts() -> dict[str, Any]:
@@ -153,21 +155,25 @@ class _PublicReply:
 
 
 @contextlib.contextmanager
-def _open_public_url(url: str, *, headers: dict[str, str], timeout: float) -> Iterator[_PublicReply]:
+def _open_public_url(
+    url: str, *, headers: dict[str, str], timeout: float, public_only: bool = False
+) -> Iterator[_PublicReply]:
     """GET a URL the connector passed through from the platform (a CDN link).
 
     Unlike the operator's own connector, that host is not trusted: the URL and every redirect
     must be ``http(s)`` on a public address, checked again on the address actually dialed
-    (``create_ssrf_safe_client``). ``security.allow_private_urls`` applies, as in native adapters.
+    (``create_ssrf_safe_client``). ``security.allow_private_urls`` applies, as in native adapters,
+    unless ``public_only``.
     """
     import httpx
     from socksio import SOCKSError
 
-    _require_public(url)
+    _require_public(url, public_only=public_only)
+    check_redirect = functools.partial(_refuse_unsafe_redirect, public_only=public_only)
     try:
         # An explicit transport keeps httpx from reading the proxy environment itself.
         with create_ssrf_safe_client(
-            timeout=timeout, follow_redirects=True, event_hooks={"response": [_refuse_unsafe_redirect]},
+            public_only=public_only, timeout=timeout, follow_redirects=True, event_hooks={"response": [check_redirect]},
             transport=httpx.HTTPTransport(), mounts=_environment_proxy_mounts(),
         ) as client, client.stream("GET", url, headers={**headers, "Accept-Encoding": "identity"}) as response:
             response.raise_for_status()
@@ -343,7 +349,7 @@ class RelayMediaClient:
         return result[0] if result else None
 
     async def download_with_name(
-        self, url: str, *, suggested_name: Optional[str] = None
+        self, url: str, *, suggested_name: Optional[str] = None, public_only: bool = False
     ) -> Optional[tuple[str, str]]:
         """GET an attachment to a local temp file; return ``(path, original_name)`` or None.
 
@@ -353,7 +359,8 @@ class RelayMediaClient:
         extension), so identical names never collide.
         The bearer is presented only for connector re-host URLs; public URLs
         (e.g. a Discord CDN pass-through) are fetched without it, and one that is not on a
-        public address raises ``MediaAddressRefused``.
+        public address raises ``MediaAddressRefused``. ``public_only`` ignores
+        ``security.allow_private_urls``: the caller could not read whose setting applies.
         """
         if not url:
             return None
@@ -366,13 +373,13 @@ class RelayMediaClient:
         if needs_auth:
             headers["Authorization"] = f"Bearer {self._bearer()}"
 
-        def _get() -> Optional[tuple[str, str]]:
+        def _get(public_only: bool) -> Optional[tuple[str, str]]:
             try:
                 # Inside the try: a malformed URL (`https://[::1/…`) raises ValueError here.
                 opened: Any = (
                     open_credentialed_url(urllib.request.Request(url, headers=headers), timeout=_REQUEST_TIMEOUT_S)
                     if needs_auth
-                    else _open_public_url(url, headers=headers, timeout=_REQUEST_TIMEOUT_S)
+                    else _open_public_url(url, headers=headers, timeout=_REQUEST_TIMEOUT_S, public_only=public_only)
                 )
                 with opened as resp:
                     length = resp.headers.get("Content-Length")
@@ -387,21 +394,22 @@ class RelayMediaClient:
                         return None
                     if not data or len(data) > MEDIA_MAX_BYTES:
                         return None
-                    # Extension matters: vision/file tools sniff by extension.
-                    # Prefer suggested/content-disposition name, then mime, then .bin.
-                    name = clean_attachment_filename(suggested_name) or _content_disposition_filename(
-                        resp.headers.get("Content-Disposition") or ""
-                    )
-                    ext = Path(name).suffix if name else ""
-                    if not ext.isascii() or not ext[1:].isalnum() or len(ext) > 16:
-                        ext = ""
-                    if not ext:
-                        mime = (resp.headers.get("Content-Type") or "").split(";")[0]
-                        ext = mimetypes.guess_extension(mime) or ".bin"
-                    fd, tmp_path = tempfile.mkstemp(prefix="relay_media_", suffix=ext)
-                    with os.fdopen(fd, "wb") as fh:
-                        fh.write(data)
-                    return tmp_path, name
+                # Saved only once the connection closed: an error there would lose the file's path.
+                # Extension matters: vision/file tools sniff by extension.
+                # Prefer suggested/content-disposition name, then mime, then .bin.
+                name = clean_attachment_filename(suggested_name) or _content_disposition_filename(
+                    resp.headers.get("Content-Disposition") or ""
+                )
+                ext = Path(name).suffix if name else ""
+                if not ext.isascii() or not ext[1:].isalnum() or len(ext) > 16:
+                    ext = ""
+                if not ext:
+                    mime = (resp.headers.get("Content-Type") or "").split(";")[0]
+                    ext = mimetypes.guess_extension(mime) or ".bin"
+                fd, tmp_path = tempfile.mkstemp(prefix="relay_media_", suffix=ext)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(data)
+                return tmp_path, name
             except MediaAddressRefused as exc:
                 logger.warning("relay media download refused: %s", exc)
                 raise
@@ -409,8 +417,14 @@ class RelayMediaClient:
                 logger.warning("relay media download failed for %s: %s", url, exc)
                 return None
 
+        def _fetch() -> Optional[tuple[str, str]]:
+            try:
+                return _get(public_only)
+            except ConfigBackendUnavailable:  # a SystemExit; an opt-out that cannot be read is off
+                return _get(True)
+
         # to_thread keeps the caller's profile scope: the public-address check reads its config.
-        return await asyncio.to_thread(_get)
+        return await asyncio.to_thread(_fetch)
 
 
 def _content_disposition_filename(header: str) -> str:

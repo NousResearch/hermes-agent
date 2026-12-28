@@ -10,8 +10,9 @@ import http.server
 import os
 import socket
 import threading
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,7 +22,7 @@ from gateway.profile_routing import ProfileRoute
 from gateway.relay.adapter import RelayAdapter
 from gateway.relay.adapter_inbound_media import localize_inbound_media
 from gateway.relay.descriptor import CapabilityDescriptor
-from gateway.relay.media import RelayMediaClient
+from gateway.relay.media import MediaAddressRefused, RelayMediaClient
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -308,7 +309,7 @@ async def test_a_proxy_that_does_not_speak_socks_is_a_failed_download(internal, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client", [True, False])
 async def test_an_unexpected_error_costs_only_its_own_attachment(proxy, monkeypatch, tmp_path, caplog, client):
-    def check(url):
+    def check(url, **_limits):
         if "bad" in url:
             raise RuntimeError(url)
         return url_safety.UrlVerdict.SAFE
@@ -429,14 +430,89 @@ async def test_the_opt_out_is_the_routed_profiles(internal, multiplexed, monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [None, OSError, ConfigBackendUnavailable], ids=["unserved", "unreadable", "backend-down"])
-async def test_a_profile_that_cannot_be_bound_fetches_nothing(internal, multiplexed, monkeypatch, failure):
+async def test_a_profile_this_gateway_does_not_serve_fetches_nothing(internal, multiplexed, monkeypatch):
     adapter = multiplexed(True, True)
-    if failure:
-        async def prepare(_home):
-            raise failure("down")
-
-        monkeypatch.setattr("gateway.profile_scope_prefetch.prepare_profile_scope", prepare)
     urls = [f"http://127.0.0.1:{internal.server_port}{path}" for path in ("/x.png", "/relay/media/m1")]
-    event = await _arrive(adapter, monkeypatch, *urls, profile="work" if failure else "ghost")
-    assert internal.seen == [] and event.media_urls == []
+    event = await _arrive(adapter, monkeypatch, *urls, profile="ghost")
+    assert internal.seen == [] and event.media_urls == [] and event.text == f"look\n{NOTE}\n{NOTE}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [OSError, ConfigBackendUnavailable], ids=["unreadable", "backend-down"])
+async def test_a_profile_that_cannot_be_read_costs_only_its_opt_out(internal, proxy, multiplexed, monkeypatch, failure):
+    """Admission may bind the profile a moment later, so what needs no setting of it is still fetched."""
+    adapter = multiplexed(True, True)
+
+    async def prepare(_home):
+        raise failure("down")
+
+    monkeypatch.setattr("gateway.profile_scope_prefetch.prepare_profile_scope", prepare)
+    private, rehost = (f"http://127.0.0.1:{internal.server_port}{path}" for path in ("/x.png", "/relay/media/m1"))
+    event = await _arrive(adapter, monkeypatch, private, rehost, "http://cdn.example/a.png", profile="work")
+    assert [path for path, _headers in internal.seen] == ["/relay/media/m1"]
+    assert [Path(path).read_bytes() for path in event.media_urls] == [PNG, PNG] and event.text == f"look\n{NOTE}"
+    for path in event.media_urls:
+        Path(path).unlink()
+
+
+@pytest.mark.asyncio
+async def test_an_error_leaving_the_profile_keeps_what_was_downloaded(internal, multiplexed, monkeypatch):
+    adapter = multiplexed(False, False)
+
+    @asynccontextmanager
+    async def scope(_source):
+        yield
+        raise OSError("teardown")
+
+    monkeypatch.setattr(adapter.gateway_runner, "_async_profile_scope_for_source", scope)
+    event = await _arrive(adapter, monkeypatch, f"http://127.0.0.1:{internal.server_port}/relay/media/m1")
+    assert [Path(path).read_bytes() for path in event.media_urls] == [PNG] and event.text == "look"
+    assert len(internal.seen) == 1
+    Path(event.media_urls[0]).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client", [True, False])
+async def test_an_opt_out_that_cannot_be_read_counts_as_off(internal, proxy, monkeypatch, client):
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: past the socket reader it would end the gateway."""
+    def down():
+        raise ConfigBackendUnavailable("down")
+
+    for setting in ("_global_allow_private_urls", "_global_fake_ip_ranges"):
+        monkeypatch.setattr(url_safety, setting, down)
+    event = await _localized("http://cdn.example/a.png", f"http://127.0.0.1:{internal.server_port}/x.png", client=client)
+    assert internal.seen == [] and len(event.media_urls) == 1 and event.text == f"look\n{NOTE}"
+    if client:
+        assert Path(event.media_urls[0]).read_bytes() == PNG
+        Path(event.media_urls[0]).unlink()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["address", "redirect", "dialed-address"])
+async def test_public_only_ignores_the_opt_out_at_every_check(request, internal, monkeypatch, refusal):
+    monkeypatch.setattr(url_safety, "_global_allow_private_urls", lambda: True)
+    url = target = f"http://127.0.0.1:{internal.server_port}/x.png"
+    if refusal == "redirect":
+        url = "http://cdn.example/a.png"
+        request.getfixturevalue("proxy").routes[url] = (302, {"Location": target}, b"")
+    elif refusal == "dialed-address":
+        url = f"http://cdn.example:{internal.server_port}/x.png"
+        answers = iter(["93.184.216.34"])
+        monkeypatch.setattr(url_safety, "_getaddrinfo", lambda _host, port=None: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers, "127.0.0.1"), port or 0))])
+    with pytest.raises(MediaAddressRefused):
+        await _client().download_with_name(url, public_only=True)
+    assert internal.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_fails_to_close_leaves_no_file(monkeypatch, tmp_path):
+    @contextmanager
+    def opened(*_args, **_kwargs):
+        yield SimpleNamespace(headers={}, read=lambda _limit: PNG)
+        raise OSError("close")
+
+    monkeypatch.setattr("gateway.relay.media._open_public_url", opened)
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    assert await _client().download("http://cdn.example/a.png") is None
+    assert list(tmp_path.glob("relay_media_*")) == []

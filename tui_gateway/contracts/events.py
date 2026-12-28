@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, PlanGauge, PromptCacheMiss, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import EmptyPayload, MessageReaction, PlanGauge, PromptCacheMiss, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
 from .provider_auth import ProviderAuthChangedPayload
 from .registry import event
@@ -65,6 +65,8 @@ class GatewayReadyPayload(Payload):
     session_authority: bool | None = None
     # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
     reply_surface: bool | None = None
+    # Accepts ``prompt.submit`` ``hud_origin``; absent on a gateway that would refuse the key.
+    hud_origin: bool | None = None
     # Local owner accepts an explicit first-turn desktop observation request.
     observe_computer: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
@@ -83,6 +85,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: This connection accepts ``client.hello`` ``replay_budget_bytes`` and ``session.events.since``
+    #: ``max_bytes``. Absent on an owner that would refuse those keys.
+    replay_paging: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -178,7 +183,8 @@ class MessageStartPayload(Payload):
     user_attachment_refs: list[str] | None = None
     #: Originating client's submission id so the submitter skips duplicating its optimistic bubble.
     user_submission_id: str | None = None
-    #: True when the human prompt exceeded the inline start-frame cap and should hydrate on settle.
+    #: True when the stored prompt says more than ``user_text`` (a quote header, a queue batch) or it is
+    #: absent (over the inline cap): the client re-reads the stored row at settle.
     user_prompt_deferred: bool | None = None
     #: True when the deferred prompt is a compiled queue batch: its single stored row joins several
     #: sends, so a client showing only some of them must hydrate at settle.
@@ -214,6 +220,8 @@ class MessageDeltaPayload(StreamDeltaPayload):
 
 event("message.delta", MessageDeltaPayload, doc="One streamed chunk of the assistant reply (null text: segment boundary).")
 event("reasoning.delta", StreamDeltaPayload, doc="One streamed chunk of the model's reasoning.")
+event("reasoning.started", EmptyPayload,
+      doc="The model opened a thinking block; its text may come much later, in one piece, or never.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
 event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")
 
@@ -347,6 +355,9 @@ class MessageCompletePayload(Payload):
     #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
     #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
     unsaved: str | None = None
+    #: ``display.runtime_footer`` of this reply. ``text`` ends with it (blank line before it); the reply's
+    #: stored row keeps it as ``display_metadata.runtime_footer``, so a viewer that draws it itself strips it.
+    runtime_footer: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")

@@ -6,11 +6,21 @@ import { $lastApprovalContentPane } from './session-focus'
 /** Plugin-agnostic Overview side-panel contribution: lets any main-area plugin workspace (such as
  *  a group chat) render its Overview inside the shared Overview pane without core importing any
  *  specific plugin. */
+/** A group chat's own folder, independent of any private chat. */
+export interface GroupWorkspace {
+  cwd: string
+  connectionId: string
+  profile: string
+  busy: boolean
+  change: (cwd: string) => Promise<void>
+}
+
 export interface OverviewContribution {
   /** Stable identity key for this contribution. */
   key: string
   /** Main-tab workspace pane id when mounted in a main tab; omitted for in-panel fallback. */
   paneId?: string
+  workspace?: GroupWorkspace
   /** Renders the contribution inside the Overview pane slot. */
   render: () => ReactNode
 }

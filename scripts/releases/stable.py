@@ -566,7 +566,9 @@ def validate_claim(metadata: object, *, version: str, attempt: int, commit: str)
               {*base, *legacy, "includeTermux"}, {*base, *legacy, "includeMacosIntel", "includeTermux"})
     if set(metadata) not in shapes:
         raise ValueError("Stable claim metadata is invalid")
-    return {**metadata, "lanes": lane_set.claim_lanes(metadata)}
+    lanes = lane_set.claim_lanes(metadata)
+    lane_set.require_allowed(lanes, "stable")
+    return {**metadata, "lanes": lanes}
 
 
 def stamped_claim(raw: str, *, tag: str, commit: str) -> dict:

@@ -19,8 +19,14 @@ import json
 import logging
 import os
 import threading
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from agent.message_metadata import MESSAGE_UID, TOOL_CALL_UID, TOOL_CALL_UIDS
+from agent.subagents.effect_occurrences import _occurrence_uids, pending_calls
+from session_rules.tool_outcomes import is_unfinished_tool_result
 
 logger = logging.getLogger(__name__)
 
@@ -97,10 +103,103 @@ def _underlying(name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, An
     return out
 
 
+@dataclass(eq=False)
+class _Attempt:
+    """One stored message and the tool results behind it, reduced to what pairing reads."""
+
+    rows: list[dict[str, Any]]
+    names: tuple[tuple[str, Any], ...] = ()  # what a carried copy of these calls can be recognised by, strongest first
+
+
+def _attempt(row: dict[str, Any]) -> _Attempt:
+    calls = [c for c in (row.get("tool_calls") or ()) if isinstance(c, dict)] if row["role"] == "assistant" else []
+    if not calls:
+        return _Attempt([{"role": row["role"]}])
+    names: list[tuple[str, Any]] = [("message", row[MESSAGE_UID])] if row.get(MESSAGE_UID) else []
+    uids = _occurrence_uids(row, calls)
+    if all(uids):
+        names.append(("calls", tuple(uids)))
+    elif not any(uids) and row.get("timestamp") is not None:
+        # Saved before calls had uids, and a uid backfilled later differs per copy. A rotation carries the original's
+        # clock, so the store's own rule for such copies applies (``_display_dedupe_key``). Content alone never does:
+        # an identical later attempt has it too.
+        told = json.dumps([row["timestamp"], row.get("content"), calls], sort_keys=True, default=str)
+        names.append(("time", hashlib.sha256(told.encode("utf-8", "surrogatepass")).hexdigest()))
+    kept = {key: row[key] for key in ("role", "tool_calls", MESSAGE_UID, TOOL_CALL_UIDS) if key in row}
+    return _Attempt([kept], tuple(names))
+
+
+def _outcome(row: dict[str, Any]) -> dict[str, Any]:
+    """A tool row without the text of a finished result: a long-lived child's outputs are most of its history."""
+    kept = {key: row[key] for key in ("role", "tool_call_id", TOOL_CALL_UID, "effect_disposition") if key in row}
+    return {**kept, "content": row["content"] if is_unfinished_tool_result(row) else ""}
+
+
+def _replace_carried(known: dict[tuple[str, Any], list[_Attempt]], segment: list[_Attempt]) -> None:
+    """Let each call *segment* carried over stand for its original in *known*: the copy is what a later result answers.
+
+    The original goes with its own results, which could otherwise settle an identical earlier attempt, and lends the
+    copy its uid, which an approval names. When a name fits several rows nothing is replaced: a call counted twice
+    costs a readback, one taken for another runs again."""
+    named = Counter(name for attempt in segment for name in attempt.names)
+    for copy in segment:
+        original = next((known[name][0] for name in copy.names if named[name] == 1 and len(known.get(name, ())) == 1), None)
+        if original is not None:
+            for name in original.names:
+                known[name].remove(original)
+            copy.rows[0] = {**copy.rows[0], MESSAGE_UID: original.rows[0].get(MESSAGE_UID)}
+            copy.names = tuple(dict.fromkeys((*copy.names, *original.names)))
+            original.rows.clear()
+    for attempt in segment:
+        for name in attempt.names:
+            known.setdefault(name, []).append(attempt)
+
+
+def _segments(store: Any, session_id: str) -> list[str]:
+    """Every segment up to *session_id*, oldest first. One store walk is bounded, and does not say when it stopped
+    short, so walk on from the oldest segment until nothing older turns up (which also ends a parent loop)."""
+    newest_first = {session_id: None}
+    while True:
+        walked = store.lineage.delegated_child_lineage_ids(next(reversed(newest_first)))
+        older = [segment for segment in reversed(walked) if segment not in newest_first]
+        if not older:
+            return list(reversed(newest_first))
+        newest_first.update(dict.fromkeys(older))
+
+
+def saved_transcript(store: Any, sid: str, session_id: str) -> list[dict[str, Any]]:
+    """Every call child *sid* saved up to its segment *session_id*, oldest first, as evidence for :func:`reconcile`:
+    the rows :func:`uncertain_calls` pairs, without other messages' text or finished results' output.
+
+    The live rows alone are not evidence: a compaction archives a call whose outcome is still unknown, and a rotation
+    by an older build left it in the previous segment. Never replay this to the model; it undoes the compaction.
+    Only segments stamped with *sid* count: a child row that does not name its real parent reads as that parent's
+    continuation. A failed read raises, so nothing resumes on part of the evidence."""
+    from agent.subagents.sessions import SUBAGENT_ID_KEY
+    from persistence.conversation.messages import ConversationRequest, TranscriptView
+    evidence: list[_Attempt] = []
+    known: dict[tuple[str, Any], list[_Attempt]] = {}
+    for segment in _segments(store, session_id):
+        if segment != session_id and store.sessions.get(segment).model_config.get(SUBAGENT_ID_KEY) != sid:
+            continue
+        saved: list[_Attempt] = []
+        # Unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is exactly the
+        # crash-after-effect evidence.
+        for message in store.messages.read_conversation(segment, ConversationRequest(view=TranscriptView.DISPLAY)):
+            row = message.as_openai_message()
+            if message.role != "tool":
+                saved.append(_attempt(row))
+            elif saved:
+                saved[-1].rows.append(_outcome(row))
+            else:
+                saved.append(_Attempt([_outcome(row)]))
+        _replace_carried(known, saved)
+        evidence += saved
+    return [row for attempt in evidence for row in attempt.rows]
+
+
 def uncertain_calls(history: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
     """Unresolved mutations, distinguishing repeated calls within a single bridge batch."""
-    from agent.subagents.effect_occurrences import pending_calls
-
     out = []
     for call, uid in pending_calls(history):
         tool = (call.get("function") or {}).get("name") or ""

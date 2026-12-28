@@ -2,7 +2,7 @@
 
 import types
 
-from agent.context_compressor import ContextCompressor, _build_verbatim_user_section
+from agent.compaction.context_compressor import ContextCompressor, _build_verbatim_user_section
 from agent.session_persistence import _db_flush_row
 from agent import turn_context
 from gateway.session_surface import admit_surface, arm_surface_turn, surface_note, surface_turn_scope
@@ -71,7 +71,7 @@ def test_verbatim_block_quotes_spoken_lines_once_and_no_other_view_carries_them(
 
     # Model-only speech stays off display history, memory-provider handoffs and a redacted confirmation.
     from agent.memory_context import provider_visible_messages
-    from agent.replay_cleanup import strip_stale_dangerous_confirmations
+    from agent.compaction.assembly import strip_stale_dangerous_confirmations
     from hermes_cli.web_routers.sessions import _project_for_display
     confirm = {**row("confirm wipe", "User: confirm wipe"), "timestamp": 0}
     from tui_gateway import server

@@ -49,7 +49,7 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
         allow_permanent: choices.includes('always'), edit: prompt.edit, kind: prompt.approval_kind, jobs: prompt.jobs,
-        why: prompt.why, effect: prompt.effect,
+        why: prompt.why, effect: prompt.effect, file_diff: prompt.file_diff,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
@@ -225,6 +225,13 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   // bot chats) is a fresh send on every call, which is what the legacy wire did with it.
   if (method === 'prompt.submit' && !params.submission_id && !params.input_id) { return { ...params, submission_id: randomUuid() } }
 
+  // The question id alone names it on the wire; the chat only routed and attached it (`QuestionSets`).
+  if (method === 'clarify.lock') {
+    const { session_id: _routed, ...lock } = params
+
+    return lock
+  }
+
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
@@ -376,6 +383,16 @@ export class CanonicalDesktopProtocol {
       && (reason === 'revision_conflict' || reason === 'stale_generation')
   }
 
+  // An edit of the chat `session_id` names that travels as `session.mutate` at its cached fences.
+  editsSession(method: string, params: Record<string, unknown>): boolean {
+    if (method === 'slash.exec') { return slashMutation(String(params.command ?? '')) !== null }
+
+    if (method === 'config.set' && params.key === 'model') { return pickerModelMutation(params.value) !== null }
+
+    return method === 'session.branch' || (MUTATION_METHODS.has(method) && !BRANCH_METHODS.has(method)) ||
+      policyEdit(method, params)?.session !== undefined
+  }
+
   // Wire method for a prepared request: composer metadata, branch and the
   // typed `/model <name>` / `/branch [title]` / `/compress [focus]` directives
   // and the dedicated compress action all travel as canonical `session.mutate`;
@@ -394,17 +411,19 @@ export class CanonicalDesktopProtocol {
   // turn). Keyed by operation alone, as Ink's mutateCanonical and the classic PreparedMutations do: a
   // retry after a lost reply re-presents the original target, never one re-derived from a transcript the
   // first attempt already rewound.
-  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false): Record<string, unknown> {
+  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false, pinned?: { generation?: unknown; revision?: unknown }): Record<string, unknown> {
     const owner = canonicalSessionKey(sessionId, profile)
     const key = JSON.stringify([owner, operation, derived ? null : payload])
     this.retireMutations(owner, key)
     const retained = this.mutations.get(key)
 
     if (retained) { return retained }
-    const revision = this.revisions.get(owner)
+    // A derived target's fences are the ones its snapshot was read under (the metadata-only resume), never
+    // whatever a later WS event moved the shared cache to.
+    const revision = typeof pinned?.revision === 'number' ? pinned.revision : this.revisions.get(owner)
 
     if (revision === undefined) { throw new Error('Session revision unavailable; reopen the session before editing metadata') }
-    const generation = this.generations.get(owner)
+    const generation = typeof pinned?.generation === 'number' ? pinned.generation : this.generations.get(owner)
 
     if (withGeneration && generation === undefined) { throw new Error('Session execution identity unavailable; reconnect before this command') }
 
@@ -433,7 +452,8 @@ export class CanonicalDesktopProtocol {
       throw new Error('No retained rewind to replay')
     }
 
-    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived)
+    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived,
+      derived ? { generation: params.expected_generation, revision: params.expected_revision } : undefined)
   }
 
   // A typed /undo or /retry whose reply was lost is still retained for its exact retry.
@@ -625,6 +645,17 @@ export class CanonicalDesktopProtocol {
     this.creates.set(key, String(requestId))
 
     return { ...result, request_id: requestId, source: 'gui' }
+  }
+
+  /** Who raised a prompt this client saw, while the authority has not settled it: survives a redial. */
+  promptOwner(id: string, route: unknown): { sessionId: string; profile: string } | undefined {
+    const exact = this.prompts.get(canonicalSessionKey(id, route))
+    const matches = exact ? [exact] : [...this.prompts.values()].filter(prompt => prompt.prompt_id === id)
+
+    // An id cached under several profiles with no route to pick one is ambiguous: refuse to guess.
+    if (matches.length !== 1 || typeof matches[0].session_id !== 'string') { return undefined }
+
+    return { sessionId: matches[0].session_id, profile: canonicalProfile(matches[0].profile) }
   }
 
   private preparePromptResponse(method: string, params: Record<string, unknown>): Record<string, unknown> {

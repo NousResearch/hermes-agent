@@ -2,10 +2,11 @@
 // relaunch registration (marker + detached waiter) completes BEFORE the OS
 // hand-off. Teardown finishes before the descriptor opens.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { AppInstallerStrategy } from './app-installer'
+import { AppInstallerStrategy, parseCheckOutput } from './app-installer'
 import type { AppInstallerStrategyDeps } from './app-installer'
+import { createAppInstallerStrategy } from './app-installer-client'
 
 interface StrategyFixture {
   deps: AppInstallerStrategyDeps
@@ -16,9 +17,7 @@ function makeDeps(over: Partial<AppInstallerStrategyDeps> = {}): StrategyFixture
   const calls: string[] = []
 
   const deps: AppInstallerStrategyDeps = {
-    python: 'python.exe',
-    module: 'check.module',
-    run: async () => ({ code: 0, stdout: '{"available": true}' }),
+    checkPackage: async () => ({ available: true }),
     channel: 'stable',
     light: false,
     feedBaseUrl: 'https://updates.example/hermes-desktop',
@@ -78,10 +77,7 @@ describe('AppInstallerStrategy.apply', () => {
 
     const { deps, calls } = makeDeps({
       feedBaseUrl: '',
-      run: async () => ({
-        code: 2,
-        stdout: JSON.stringify({ available: true, source_uri: 'https://registered.example/channel.appinstaller' })
-      }),
+      checkPackage: async () => ({ available: true, sourceUri: 'https://registered.example/channel.appinstaller' }),
       installer: {
         prepare: async url => {
           prepared.push(url)
@@ -104,7 +100,7 @@ describe('AppInstallerStrategy.apply', () => {
   ])('rejects an unsafe registered source URI before staging: %s', async (sourceUri: string): Promise<void> => {
     const { deps, calls } = makeDeps({
       feedBaseUrl: '',
-      run: async () => ({ code: 2, stdout: JSON.stringify({ available: true, source_uri: sourceUri }) })
+      checkPackage: async () => ({ available: true, sourceUri })
     })
 
     await expect(new AppInstallerStrategy(deps).apply()).rejects.toThrow()
@@ -113,7 +109,7 @@ describe('AppInstallerStrategy.apply', () => {
 
   it('uses an exact descriptor without a Python check, and rejects unverified prepared packages before teardown', async (): Promise<void> => {
     const { deps, calls } = makeDeps({
-      run: async (): Promise<never> => {
+      checkPackage: async (): Promise<never> => {
         throw new Error('Dynamic channels do not query the registered moving feed')
       },
       feed: {
@@ -287,11 +283,7 @@ it.each([
   'checker %s %s → available=%s error=%s',
   async (code: number, stdout: string, available: boolean | undefined, error: string | undefined): Promise<void> => {
     const { deps }: ReturnType<typeof makeDeps> = makeDeps({
-      run: async (python: string, module: string): Promise<{ code: number; stdout: string }> => {
-        expect([python, module]).toEqual(['python.exe', 'check.module'])
-
-        return { code, stdout }
-      }
+      checkPackage: async () => parseCheckOutput(code, stdout)
     })
 
     expect(await new AppInstallerStrategy(deps).check()).toMatchObject({
@@ -381,7 +373,7 @@ it('pre-stages MSIX in the background while Hermes runs so apply skips staging a
 
   const { deps } = makeDeps({
     appVersion: '26.1130.23.2922',
-    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    checkPackage: async () => ({ available: true }),
     installer: {
       prepare: async (): Promise<string> => {
         events.push('prepare-descriptor')
@@ -444,7 +436,7 @@ it('invalidates a pre-staged MSIX and stages the newer release when the feed adv
 
   const { deps } = makeDeps({
     appVersion: '26.1130.23.2922',
-    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    checkPackage: async () => ({ available: true }),
     installer: {
       prepare: async () => `C:\\temp\\canary-${feedVersion}.appinstaller`,
       open: async () => ''
@@ -504,7 +496,7 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
 
   const { deps } = makeDeps({
     appVersion: '26.1130.23.2922',
-    run: async () => ({ code: 0, stdout: JSON.stringify({ available: true }) }),
+    checkPackage: async () => ({ available: true }),
     installer: {
       prepare: async () => {
         if (offline) {
@@ -544,5 +536,129 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
   expect(registeredHandoff).toEqual({
     stagedPackageFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
     fallbackInstallerFile: 'C:\\temp\\canary-26.1201.2.4413.appinstaller'
+  })
+})
+
+describe('work that starts while the update downloads', () => {
+  const chat = { kind: 'chat', title: 'Long report' }
+  let now = 0
+
+  beforeEach(() => {
+    now = 1_000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+  })
+
+  afterEach(() => void vi.restoreAllMocks())
+
+  const asks = (calls: string[], work: readonly unknown[]) => async () => {
+    calls.push('ask')
+
+    return work
+  }
+
+  const downloading = (calls: string[], takes = 60_000) => async () => {
+    calls.push('stage')
+    await Promise.resolve()
+    now += takes
+
+    return { stagedFullName: 'Hermes_2', version: '2.0.0.0' }
+  }
+
+  it.each([
+    ['this press started', 60_000, async () => null],
+    ['this press started and finished at once', 0, async () => null],
+    ['was already under way', 60_000, (strategy: AppInstallerStrategy) => strategy.prepare()],
+    ['was almost done', 500, (strategy: AppInstallerStrategy) => strategy.prepare()]
+  ])('stops the install before anything is torn down, and the confirmed one does not download again: a download %s', async (_case, takes, begin) => {
+    const stages: string[] = []
+    const { deps, calls } = makeDeps({ emitUpdateProgress: event => void stages.push(event.stage) })
+    const strategy = new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]), stagePackage: downloading(calls, takes) })
+    const background = begin(strategy)
+
+    await expect(strategy.apply()).resolves.toEqual({
+      ok: false,
+      mechanism: 'app-installer',
+      error: 'active-work',
+      activeWork: [chat]
+    })
+    await background
+    expect(calls).toEqual(['prepare', 'stage', 'ask'])
+    // Every window followed the download; this one takes them all back.
+    expect(stages.at(-1)).toBe('activeWork')
+
+    calls.length = 0
+    await expect(strategy.apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+    expect(calls).toEqual(['relaunch-marker', 'teardown', 'quit'])
+  })
+
+  it('stops one downloaded before when looking for a newer one took a while', async () => {
+    const { deps, calls } = makeDeps()
+
+    const strategy = new AppInstallerStrategy({
+      ...deps,
+      activeWork: asks(calls, [chat]),
+      readDescriptorVersion: async () => {
+        now += 10_000
+
+        return '2.0.0.0'
+      },
+      stagePackage: downloading(calls)
+    })
+
+    await strategy.prepare()
+
+    await expect(strategy.apply()).resolves.toMatchObject({ error: 'active-work' })
+    expect(calls.filter(call => call === 'stage')).toHaveLength(1)
+    expect(calls).not.toContain('teardown')
+  })
+
+  it('stops a channel update too', async () => {
+    const { deps, calls } = makeDeps({
+      appVersion: '1.0.0.0',
+      feed: {
+        url: 'https://updates.example/hermes-desktop/channel-builds/abc/win32/update.appinstaller',
+        version: '2.0.0.0',
+        verifyPrepared: async () => {
+          calls.push('verify')
+          now += 60_000
+        }
+      }
+    })
+
+    await expect(new AppInstallerStrategy({ ...deps, activeWork: asks(calls, [chat]) }).apply()).resolves.toMatchObject({
+      error: 'active-work'
+    })
+    expect(calls).toEqual(['prepare', 'verify', 'ask'])
+  })
+
+  it('does not stop it when nothing runs, and is not asked about when it was downloaded before or the user confirmed', async () => {
+    const idle = makeDeps()
+    const slow = { ...idle.deps, activeWork: asks(idle.calls, []), stagePackage: downloading(idle.calls) }
+    await expect(new AppInstallerStrategy(slow).apply()).resolves.toMatchObject({ handedOff: true })
+    expect(idle.calls).toEqual(['prepare', 'stage', 'ask', 'relaunch-marker', 'teardown', 'quit'])
+
+    const quick = makeDeps()
+    const staged = new AppInstallerStrategy({ ...quick.deps, activeWork: asks(quick.calls, [chat]), stagePackage: downloading(quick.calls) })
+    await staged.prepare()
+    await expect(staged.apply()).resolves.toMatchObject({ handedOff: true })
+    expect(quick.calls).not.toContain('ask')
+
+    const confirmed = makeDeps()
+    const sure = { ...confirmed.deps, activeWork: asks(confirmed.calls, [chat]), stagePackage: downloading(confirmed.calls) }
+    await expect(new AppInstallerStrategy(sure).apply({ confirmActiveWork: true })).resolves.toMatchObject({ handedOff: true })
+    expect(confirmed.calls).not.toContain('ask')
+  })
+})
+
+describe('AppInstallerStrategy.activeWork', () => {
+  const client = (activeWork?: AppInstallerStrategyDeps['activeWork']) =>
+    createAppInstallerStrategy({
+      ...makeDeps().deps, activeWork, app: { getPath: () => '', quit: () => {} }, openPath: async () => '',
+      identityName: 'Hermes', resourcesPath: '', log: () => {}
+    })
+
+  it('names what the package gateways are doing, and nothing for Light, which runs none', async () => {
+    await expect(client(async () => [{ kind: 'chat' }]).activeWork()).resolves.toEqual([{ kind: 'chat' }])
+    await expect(client().activeWork()).resolves.toEqual([])
   })
 })

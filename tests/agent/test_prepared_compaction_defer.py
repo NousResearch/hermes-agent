@@ -2,15 +2,18 @@
 prepared-compaction pass is still running, reusing #175172's full-wire fit guard."""
 from __future__ import annotations
 
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from agent import prepared_compaction as pc
-from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+import pytest
+
+from agent.compaction.modes import prepared as pc
+from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.prepared_compaction import (
+from agent.compaction.modes.prepared import (
     PreparedCompaction,
     PreparedSummary,
     _PendingPass,
@@ -21,7 +24,7 @@ from agent.prepared_compaction import (
     note_output_reserve,
     prefix_identities,
 )
-from agent.turn_preflight import compress_after_tool_results
+from agent.compaction.turn.preflight_flow import compress_after_tool_results
 from run_agent import AIAgent
 from tests.waiting import wait_until
 
@@ -394,13 +397,74 @@ def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_clo
         thread.join(timeout=5.0)
 
 
-def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("warm", "read", "guard"), [
+    (True, 8000, ""),
+    (True, 7875, ""),  # exactly 75% of the projected 10,500 tokens
+    (True, 7874, ""),
+    (False, 8000, ""),
+    (True, None, ""),
+    (True, 8000, "window"),
+    (True, 8000, "checkpoint"),
+    (True, 8000, "stop"),
+    (True, 8000, "staged"),
+    (True, 8000, "projection"),
+])
+def test_tool_jump_compacts_inline_and_starts_no_background_pass(tmp_path, monkeypatch, warm, read, guard):
+    """A tool result jumped the request over the threshold. However warm the cache and however much of the
+    last prompt it read, sending the whole history while a fresh background pass runs is not admitted: the
+    turn compacts inline (unless local projection already absorbed the jump) and no pass starts."""
+    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=30000, threshold_tokens=10000)
+    cc._session_id = agent.session_id = "jump"
+    cc.last_prompt_tokens = 8200
+    agent._last_turn_usage = {"prompt_tokens": 8200, "cache_read_tokens": read}
+    agent.compression_checkpoint_required = guard == "checkpoint"
+    agent._interrupt_requested = guard == "stop"
+    note_output_reserve(agent, 20000 if guard == "window" else 1024)
+    msgs = _messages(36)
+    if guard == "staged":
+        agent._steer_undispatched_rows = [(1, msgs[-1], [])]
+    started = threading.Event()
+
+    def generate(*args, **kwargs):
+        started.set()
+        return cc._with_summary_prefix("prepared jump")
+
+    monkeypatch.setattr(cc, "_generate_summary", generate)
+    monkeypatch.setattr("agent.prompt_cache_clock.cache_window", lambda _: {"guaranteed_until": 1e12 if warm else 0})
+    monkeypatch.setattr("agent.compaction.context_accounting.anchored_context_tokens", lambda *_: 10500)
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._project_instead_of_summary",
+                        lambda *_a, **_kw: list(msgs) if guard == "projection" else msgs)
+    inline = MagicMock(return_value=(msgs, "sys"))
+    agent._compress_context = inline
+    verdict = compress_after_tool_results(
+        agent, messages=msgs, system_message="sys", user_message="run tool", active_system_prompt="sys",
+        conversation_history=list(msgs), compression_attempts=0, max_compression_attempts=3,
+        final_response=None, turn_exit_reason="", current_turn_user_idx=35,
+        effective_task_id="jump", turn_compaction_guard=TurnCompactionGuard(),
+    )
+    assert not is_deferred_prepared_active(agent)
+    assert inline.call_count == int(guard != "projection")
+    assert verdict.compression_attempts == inline.call_count
+    assert cc.prepared_compaction._pending is None
+    assert not started.is_set()
+
+
+@pytest.mark.parametrize("overflow", [None, "system", "prefill", "ephemeral"])
+def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch, overflow):
     """compress_after_tool_results defers synchronous compression while a matching pass runs."""
     base_msgs = _messages(24)
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 0.9)
     agent, cc = _new_real_agent(
         tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
     )
+    # Isolate scheduling from local projection, which can independently avoid a summary.
+    monkeypatch.setattr("agent.compaction.turn.preflight_flow._project_instead_of_summary",
+                        lambda _agent, _cc, messages, *_a, **_kw: messages)
+    large = "context " * 4500
+    if overflow == "prefill":
+        agent.prefill_messages = [{"role": "user", "content": large}]
+    if overflow == "ephemeral":
+        agent.ephemeral_system_prompt = large
     cc._session_id = "sess-pt"
     agent.session_id = "sess-pt"
     note_output_reserve(agent, 1024)
@@ -417,27 +481,26 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
     try:
         with (
             patch.object(agent, "_warn_context_overflow_blocked") as warn_blocked,
-            patch("agent.turn_preflight._proactive_tool_result_prune") as proactive_prune,
+            patch("agent.compaction.turn.preflight_flow._proactive_tool_result_prune") as proactive_prune,
         ):
             verdict = compress_after_tool_results(
                 agent,
                 messages=list(base_msgs),
                 system_message="You are helpful.",
                 user_message="run tool",
-                active_system_prompt="You are helpful.",
+                active_system_prompt=large if overflow == "system" else "You are helpful.",
                 conversation_history=list(base_msgs),
                 compression_attempts=0,
                 max_compression_attempts=3,
                 final_response=None,
                 turn_exit_reason="",
                 current_turn_user_idx=1,
-                effective_task_id="t1",
+                effective_task_id="t1", turn_compaction_guard=TurnCompactionGuard(),
             )
         assert not verdict.end_turn
-        assert verdict.compression_attempts == 0
-        assert compress_calls == 0
+        assert verdict.compression_attempts == compress_calls == int(overflow is not None)
         assert len(verdict.messages) == len(base_msgs)
-        assert is_deferred_prepared_active(agent)
+        assert is_deferred_prepared_active(agent) is (overflow is None)
         warn_blocked.assert_not_called()
         proactive_prune.assert_not_called()
     finally:
@@ -637,6 +700,49 @@ def test_default_output_cap_that_fits_still_skips_the_wait(tmp_path, monkeypatch
     finally:
         allow_finish.set()
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+
+@pytest.mark.parametrize("case", ["display", "sidecar", "replay", "tools", "override", "router", "anthropic", "codex"])
+def test_deferral_prices_route_inputs_without_mutating_history(tmp_path, monkeypatch, case):
+    from copy import deepcopy
+
+    rows = _messages(24)
+    agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=12000, threshold_tokens=5000)
+    cc._session_id = agent.session_id = "projection"
+    large = "content " * 10000
+    if case in ("tools", "override"):
+        huge = deepcopy(agent.tools)
+        huge[0]["function"]["description"] = large
+        agent.request_overrides = {"extra_body": {"tools": huge if case == "override" else agent.tools}}
+        if case == "tools":
+            agent.tools = huge
+    elif case == "sidecar":
+        rows[1].update(content=large, api_content="short")
+    else:
+        agent.api_mode = {"anthropic": "anthropic_messages", "codex": "codex_responses"}.get(case, agent.api_mode)
+        rows[2].update({
+            "router": {"reasoning_details": [{"type": "reasoning.text", "text": large}]},
+            "replay": {"codex_reasoning_items": [{"type": "reasoning", "encrypted_content": large}]},
+        }.get(case, {"display_metadata": {"diff": large}}))
+    before = deepcopy(rows)
+    note_output_reserve(agent, 1024)
+    release = threading.Event()
+    _, thread = _make_pending(cc, rows, agent.session_id, release=release)
+    try:
+        from agent.turn_api_request import deferred_request_fits
+        from agent.turn_context import build_api_messages
+
+        expected = case not in ("router", "override")
+        assert defer_for_running_prepared(agent, rows, 5500) is expected
+        assert rows == before
+        agent._current_turn_timestamp = 0
+        outgoing, _ = build_api_messages(agent, rows, current_turn_user_idx=None,
+            ext_prefetch_cache=None, plugin_user_context=None, active_system_prompt=None)
+        payload = agent._build_api_kwargs(outgoing)
+        assert deferred_request_fits(agent, payload, 5500) is expected
+    finally:
+        release.set()
+        thread.join(timeout=5)
 
 
 def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, monkeypatch):

@@ -1,11 +1,15 @@
 import { act, renderHook } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
 import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
 import { gatewayActivationEpoch, setPrimaryGateway, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
+import { $pinnedSessionIds } from '@/store/layout'
+import { $remoteLaunchPicture, _resetRemoteLaunchForTests, installRemoteLaunchBoot } from '@/store/remote-launch'
 import {
+  $gatewayState,
   $selectedStoredSessionId,
   $sessions,
   $sessionsLoadError,
@@ -14,6 +18,7 @@ import {
   setSessionsLoadError,
   setSessionsLoading
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import {
   $sidebarSnapshotRefreshing,
   _resetSidebarSnapshotForTests,
@@ -275,4 +280,120 @@ it('replaces a carried-forward snapshot row for an uncovered gateway when a disp
   })
 
   expect($sessions.get()).toBe(settled)
+})
+
+it.each(['fails', 'is superseded'])(
+  'drops a pinned chat deleted while the app was closed when the first list after a remote launch %s',
+  async how => {
+    const ghost = row('ghost', { connection_id: 'gw-1' })
+    vi.stubGlobal('hermesDesktop', {
+      remoteLaunch: {
+        authMode: 'token',
+        baseUrl: 'https://gw.example:8443',
+        connectionId: 'gw-1',
+        identityFingerprint: 'token:a',
+        profile: 'default',
+        remoteKind: 'url'
+      }
+    })
+    window.localStorage.setItem(
+      'hermes-desktop-remote-launch-picture-v1',
+      JSON.stringify({
+        baseUrl: 'https://gw.example:8443',
+        connectionId: 'gw-1',
+        identity: 'token:a',
+        lastMessages: [],
+        lastSessionId: null,
+        profile: 'default',
+        remoteHost: '',
+        remoteKind: 'url',
+        remoteProfile: '',
+        sessions: [ghost],
+        sshPort: 22,
+        version: 1
+      })
+    )
+    setConnection(null)
+    $gatewayState.set('connecting')
+    _resetRemoteLaunchForTests()
+
+    try {
+      expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+      setConnection(remoteConnection())
+      $pinnedSessionIds.set(['ghost', 'just-started'])
+
+      const first = deferred<SidebarSessionsResponse>()
+      listSidebarSessions
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce(page([row('listed', { connection_id: 'gw-1' })]))
+
+      const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+      let opening!: Promise<unknown>
+
+      act(() => {
+        opening = result.current.refreshSessions().catch(() => undefined)
+      })
+
+      if (how === 'fails') {
+        await act(async () => {
+          first.reject(new Error('timed out'))
+          await opening
+        })
+      }
+
+      // The socket opens, which ends the picture, and a chat starts that no page lists yet.
+      $gatewayState.set('open')
+      expect($remoteLaunchPicture.get()).toBeNull()
+      setSessions(rows => [row('just-started', { connection_id: 'gw-1' }), ...rows])
+
+      await act(async () => {
+        await result.current.refreshSessions()
+      })
+
+      expect(
+        $sessions
+          .get()
+          .map(session => session.id)
+          .sort()
+      ).toEqual(['just-started', 'listed'])
+
+      first.resolve(page([]))
+      await opening
+    } finally {
+      _resetRemoteLaunchForTests()
+      $pinnedSessionIds.set([])
+      $gatewayState.set('idle')
+      vi.unstubAllGlobals()
+    }
+  }
+)
+
+it('an open unsent chat keeps its row from the first paint on, launch after launch', async () => {
+  const scope = sidebarSnapshotScopeForProfile('default')!
+  const unsent = { message_count: 0, title: null, tool_call_count: 0 }
+  const ids = () => $sessions.get().map(session => session.id)
+
+  $sessionTiles.set([{ dir: 'center', storedSessionId: 'draft' }])
+
+  try {
+    // `closed` was as unsent, but its tab is gone: nothing vouches for it.
+    saveSidebarSnapshot(scope, [
+      row('draft', { ...unsent, last_active: 3_000 }),
+      row('closed', { ...unsent, last_active: 2_000 }),
+      row('listed')
+    ])
+    // A gateway lists a chat from its first message on.
+    listSidebarSessions.mockResolvedValue(page([row('listed')]))
+
+    const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+    for (let refresh = 0; refresh < 2; refresh++) {
+      await act(() => result.current.refreshSessions())
+      expect(ids().sort()).toEqual(['draft', 'listed'])
+    }
+
+    expect(readSidebarSnapshot(scope)!.map(session => session.id)).toEqual(['draft', 'listed'])
+  } finally {
+    $sessionTiles.set([])
+  }
 })

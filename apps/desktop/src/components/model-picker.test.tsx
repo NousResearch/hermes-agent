@@ -115,6 +115,15 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('shows the selected route when the last response used a fallback', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    ...OPTIONS,
+    serving_fallback: { model: 'Hermes-4.5', provider: 'nous' }
+  })
+  renderPicker({ currentModel: 'Hermes-4.5', currentProvider: 'nous', sessionId: 's' })
+  expect(await screen.findByText(/Qwen3\.6-27B-UD-Q4_K_XL · llamacpp/)).toBeTruthy()
+})
+
 it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
   vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
   const onOpenChange = vi.fn()
@@ -779,6 +788,24 @@ describe('ModelPickerDialog search ranking', () => {
       const rows = screen.getAllByRole('option').map(el => el.textContent?.trim())
 
       expect(rows).toEqual(expected)
+    })
+  })
+
+  // The ranker took each query letter at its first occurrence, so `opus` and
+  // `opus55` were scattered over `anthropic`/`claude` and Sonnet came first.
+  it.each(['opus', 'opus55'])('puts the model named by %s first', async query => {
+    const catalog = ['qwen/qwen3-coder-plus', 'cohere/command-a-plus', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-opus-5.5']
+
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [{ slug: 'openrouter', name: 'OpenRouter', models: catalog, authenticated: true }]
+    })
+    renderPicker({ currentModel: 'qwen/qwen3-coder-plus', currentProvider: 'openrouter' })
+    await screen.findByText('qwen/qwen3-coder-plus')
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: query } })
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('option')[0]?.textContent?.trim()).toBe('anthropic/claude-opus-5.5')
     })
   })
 

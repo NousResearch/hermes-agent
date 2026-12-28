@@ -285,7 +285,7 @@ class SharedMetricsSender:
                 return None
 
             package_id = str(row[0])
-            derived = row[2] or self._freeze_identity(connection, package_id, row[1])
+            derived = self._freeze_identity(connection, package_id, row[1], frozen=row[2])
             if derived is None:
                 # Unusable row, already marked rejected. Tell the caller to continue.
                 return {"package_id": package_id, "skip": True}
@@ -364,9 +364,12 @@ class SharedMetricsSender:
             self._record(connection, "expired")
 
     def _freeze_identity(
-        self, connection: sqlite3.Connection, package_id: str, payload_json
+        self, connection: sqlite3.Connection, package_id: str, payload_json, *, frozen: str | None = None
     ) -> str | None:
         """Record the transmitted install_id on the row, or reject an unusable one.
+
+        ``frozen`` is the id an earlier claim recorded. It is kept as is, but the payload is read
+        again: the row may have become unreadable since, and ``_body`` rebuilds the request from it.
 
         Rejecting rather than raising matters: an exception would roll back the claim
         transaction and block every healthy package behind this one.
@@ -381,6 +384,8 @@ class SharedMetricsSender:
             install_id = payload.get("install_id") if isinstance(payload, dict) else None
             if not isinstance(payload, dict):
                 reason = f"payload is {type(payload).__name__}, expected object"
+            elif frozen:
+                return str(frozen)
             elif not isinstance(install_id, str) or not install_id.strip():
                 reason = "payload has no usable install_id"
             else:

@@ -116,7 +116,7 @@ def _run_turn_with_compaction(tmp_path, monkeypatch, summary):
 
     from agent import relay_runtime
     from agent.context_compressor import ContextCompressor
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     hermes_home, atof_dir = tmp_path / "hermes-home", tmp_path / "atof"
     hermes_home.mkdir()

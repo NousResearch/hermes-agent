@@ -1,6 +1,6 @@
 from contextlib import nullcontext
 
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     _queue_context_engine_compression_notification,
 )
 from cli import HermesCLI

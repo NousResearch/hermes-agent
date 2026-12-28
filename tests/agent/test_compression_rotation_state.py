@@ -23,7 +23,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.context_compressor import ContextCompressor, _DB_PERSISTED_MARKER
-from agent.conversation_compression import CompressionCommitFence
+from agent.compaction.conversation_compression import CompressionCommitFence
 from agent.message_metadata import DB_ROW_SNAPSHOT
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from persistence_assembly import open_persistence, profile_scope

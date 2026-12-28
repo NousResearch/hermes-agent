@@ -26,8 +26,8 @@ from types import SimpleNamespace
 
 import pytest
 
-import agent.conversation_compression as cc
-from agent.conversation_compression import (
+import agent.compaction.conversation_compression as cc
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     run_compress_context_with_progress_timeout,
 )

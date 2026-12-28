@@ -901,7 +901,7 @@ class GatewaySessionCommandsMixin:
                                               trigger: Optional[str] = None,
                                               session_agent=None) -> ManualCompressionOutcome:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
-        from agent.conversation_compression import finalize_context_engine_compression_notification
+        from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
         from agent.compaction.modes.manual import compress_now, render_compress_result
         from gateway.run import _platform_config_key
 

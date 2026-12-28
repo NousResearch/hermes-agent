@@ -119,12 +119,12 @@ def test_a_holder_of_the_live_summary_still_compacts_after_a_rewind(tmp_path, mo
     if merged:
         agent.context_compressor.protect_first_n = 0
     try:
-        with patch.object(agent.context_compressor, "_generate_summary", return_value=summary_text):
+        with patch.object(agent.context_compressor, "_call_summary_llm", return_value=summary_text):
             agent._compress_context(_loaded(store, sid), "sys", approx_tokens=80_000, trigger="pre_api")
         turns(10)
         current = conversation(store, sid)
         store.messages.rewind_user_turn(sid, -1)
-        with patch.object(agent.context_compressor, "_generate_summary", return_value="SECOND SUMMARY") as summary:
+        with patch.object(agent.context_compressor, "_call_summary_llm", return_value="SECOND SUMMARY") as summary:
             agent._compress_context(current, "sys", approx_tokens=80_000, force=True)
     finally:
         agent.close()

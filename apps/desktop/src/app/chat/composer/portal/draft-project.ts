@@ -44,7 +44,7 @@ export async function applyDraftProject(
   if (!storedId) {
     applyFreshDraftWorkspace({ workspaceTarget: folder })
 
-    $composerDraftOwner.set({ draftKey: $freshDraftKey.get(), ownerKey: agentSidebarKey(owner) })
+    $composerDraftOwner.set({ detached: !project, draftKey: $freshDraftKey.get(), ownerKey: agentSidebarKey(owner) })
 
     if (folder) {
       settleDraftFolder(owner, folder, () => Boolean($activeSessionId.get()))

@@ -5,7 +5,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { SessionViewProvider } from '@/app/chat/session-view'
 import { applyFreshDraftWorkspace, settledFreshDraftCwd } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
-import { newChatProject } from '@/app/session/hooks/use-session-actions/pending-project-create'
+import {
+  buildSendSessionCreate,
+  newChatProject,
+  settlePendingProjectAfterCreate
+} from '@/app/session/hooks/use-session-actions/pending-project-create'
 import { I18nProvider } from '@/i18n'
 import { resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { setInterfaceMode } from '@/store/interface-mode'
@@ -365,4 +369,21 @@ it('waits for a new agent’s project list before calling a folder unclaimed', a
   pickFolder()
   await waitFor(() => expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('p_shop'))
   expect(gateway.request.mock.calls.some(call => call[2] === 'projects.create')).toBe(false)
+})
+
+it('writes No project on the chat main creates, so the default folder cannot file it', async () => {
+  recordPortalBackendProjectSupport(OWNER, true)
+  await applyDraftProject({ owner: OWNER }, ROWS[0])
+  await applyDraftProject({ owner: OWNER }, null)
+
+  const { params, pendingProject } = await buildSendSessionCreate('', null, 'default', false, 'req')
+  expect(params).not.toHaveProperty('project_id')
+  // The send awaits this, so the write is in before the first turn starts.
+  await settlePendingProjectAfterCreate(pendingProject, 'made-1')
+  expect(gateway.file).toHaveBeenCalledWith('made-1', { state: 'detached' }, expect.anything())
+
+  // A folder chosen afterwards in the status bar is the newer word.
+  releasePendingPortalProjectForFolder(OWNER, '/work/docs')
+  const later = await buildSendSessionCreate('/work/docs', null, 'default', false, 'req-2')
+  expect(later.pendingProject.detach).toBe(false)
 })

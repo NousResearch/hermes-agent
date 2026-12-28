@@ -412,6 +412,19 @@ def test_modes_and_times_of_sandbox_files_are_kept(home, tmp_path):
     assert modes["run.sh"] & 0o111 and modes["notes.txt"] == 0o600 and modes[".env"] == 0o600
 
 
+@pytest.mark.platforms("posix")
+def test_an_import_passes_through_a_folder_that_can_be_entered_but_not_listed(home, tmp_path):
+    assets = home / WORKSPACE / "assets"
+    (assets / "inner").mkdir()
+    (assets / "inner" / "a.txt").write_text("old")
+    assets.chmod(0o111)
+    try:
+        assert _import(_archive(tmp_path, {f"{WORKSPACE}/assets/inner/a.txt": "restored"})) is None
+    finally:
+        assets.chmod(0o755)
+    assert [(p.name, p.read_text()) for p in (assets / "inner").iterdir()] == [("a.txt", "restored")]
+
+
 @every_host
 def test_a_keep_host_import_does_not_remove_files_through_a_folder_that_became_a_link(home, tmp_path, monkeypatch):
     (home / WORKSPACE / "assets" / "handler.py").write_text("not in the archive")

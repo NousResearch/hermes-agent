@@ -1,7 +1,7 @@
 name: fund-momentum
 title: Fund Momentum
 repo: https://github.com/schneidavie/fundmomentum
-sha: 92c2ec9a0b5c8467b237feec49a0107a4cbdbbc7
+sha: 5b8c7cfb5c7c736b7f3fe2186c5bb3eabcce8d26
 subdir: hermes-plugin
 description: >-
   VC funds, fresh fund closes and limited partners through Fund Momentum's hosted MCP server
@@ -11,7 +11,9 @@ description: >-
   without a key; search_funds and search_lps charge EUR 0.01 per result returned, so one search can
   cost several credits, other paid tools cost EUR 0.01 to 0.25 per call (credits or MPP payment);
   request_warm_intro costs EUR 50 per intro, charged only after a path is confirmed;
-  send_feedback sends a message to Fund Momentum; privacy policy at https://fundmomentum.vc/privacy.
+  send_feedback sends a message to Fund Momentum; privacy policy at https://fundmomentum.vc/privacy;
+  match_startup forwards your startup description to Anthropic, and tool arguments are kept for
+  up to 90 days.
   Fund Momentum is a commercial service run by Michael Schneider, the publisher of this plugin
 maintainer: Fund Momentum
 tier: community

@@ -33,6 +33,7 @@ import { noteDesktopChatSession } from '@/store/native-notifications'
 import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
+import { draftProjectSettled } from '@/store/portal-project-draft'
 import { flushPresenceForSubmit } from '@/store/presence'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import { replyToWire } from '@/store/reply-target'
@@ -752,7 +753,14 @@ function createPromptSender(
 ): (sent: Record<string, unknown>) => Promise<SubmitReceipt> {
   let presenceFlushed = false
 
-  return sent => {
+  return async sent => {
+    // A tab still moving to a project just picked: go once it is there, not in the old folder.
+    const settling = draftProjectSettled(String(sent.session_id ?? ''))
+
+    if (settling) {
+      await settling
+    }
+
     if (!presenceFlushed && !options?.fromQueue && options?.displayKind !== 'hidden') {
       presenceFlushed = true
       flushPresenceForSubmit()

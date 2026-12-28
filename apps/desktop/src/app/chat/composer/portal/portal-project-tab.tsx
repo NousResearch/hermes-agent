@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useDraftOwner, useFreshDraftCwd } from '@/app/chat/sidebar/provisional-chats'
+import { dropForeignDraftFolder } from '@/app/session/hooks/use-session-actions/fresh-draft-workspace'
 import { Codicon } from '@/components/ui/codicon'
 import { Command, CommandInput, CommandItem, CommandItemCheck, CommandList, CommandSeparator } from '@/components/ui/command'
 import { PathText } from '@/components/ui/path-text'
@@ -15,6 +16,7 @@ import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-p
 import { $draftTabFolders, draftTabFolder } from '@/store/fresh-draft-cwd'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
+import { draftChatKey, mainDraftOwnerKey, trackDraftProjectChange } from '@/store/portal-project-draft'
 import { matchActiveFolderPortalProject } from '@/store/portal-project-folder-match'
 import {
   $pendingPortalProjectForNewChat,
@@ -31,7 +33,7 @@ import {
 import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import { $landedPortalMemberships, portalSessionRowFor, syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { pickProjectFolder } from '@/store/projects'
-import { $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import { $freshDraftKey, $sessions, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 
 import { requestComposerFocus } from '../focus'
@@ -84,6 +86,7 @@ export function PortalProjectTab(props: PortalProjectTabProps) {
 /** Main's new chat: nothing exists yet, the first send creates it. */
 function DraftProjectTab({ busy, disabled }: PortalProjectTabProps) {
   const { connectionId, profile } = useDraftOwner()
+  const draftKey = useStore($freshDraftKey)
   const folder = useFreshDraftCwd()
   const pending = useStore($pendingPortalProjectForNewChat)
   const owner = { connectionId, profile }
@@ -91,12 +94,15 @@ function DraftProjectTab({ busy, disabled }: PortalProjectTabProps) {
   const armed = pending && agentSidebarKey(pending.owner) === agentSidebarKey(owner) ? pending.projectId : null
   const projectId = armed ?? matchActiveFolderPortalProject(entry.projects, [folder])
 
+  // Switching the draft's agent keeps the draft; a folder picked for the last agent must not go along.
+  useEffect(() => dropForeignDraftFolder(), [connectionId, profile])
+
   return (
     <ProjectMenu
       chat={{ owner }}
       disabled={busy || disabled}
       folder={folder}
-      key={chatKey({ owner })}
+      key={`${draftKey}\0${chatKey({ owner })}`}
       projectId={projectId}
     />
   )
@@ -221,21 +227,24 @@ function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId 
     setOpen(next)
   }
 
-  const apply = async (project: null | PortalProject, at?: string) => {
+  // A send of this chat waits for `work`. Main's draft can still be replaced or re-routed meanwhile.
+  const change = async (work: (stillMine: () => boolean) => Promise<void>) => {
     if (!live.current) {
       return
     }
 
+    const changeKey = draftChatKey(chat.runtimeId)
+    const ownerKey = agentSidebarKey(chat.owner)
+    const stillMine = () => Boolean(chat.storedId) || (draftChatKey() === changeKey && mainDraftOwnerKey() === ownerKey)
     setWorking(true)
-
-    try {
-      await applyDraftProject(chat, project, at)
-    } catch (err) {
-      notifyError(err, copy.failed)
-    } finally {
-      setWorking(false)
-    }
+    await trackDraftProjectChange(
+      changeKey,
+      work(stillMine).catch(err => notifyError(err, copy.failed))
+    )
+    setWorking(false)
   }
+
+  const apply = (project: null | PortalProject) => change(() => applyDraftProject(chat, project))
 
   const choose = (project: null | PortalProject) => {
     setOpen(false)
@@ -265,12 +274,14 @@ function ProjectMenu({ chat, disabled, filingUnknown = false, folder, projectId 
     try {
       const picked = await pickProjectFolder(chat.owner)
 
-      if (picked && live.current) {
-        const project = await projectForFolder(chat.owner, picked)
+      if (picked) {
+        await change(async stillMine => {
+          const project = await projectForFolder(chat.owner, picked)
 
-        if (project) {
-          await apply(project, picked)
-        }
+          if (project && stillMine()) {
+            await applyDraftProject(chat, project, picked)
+          }
+        })
       }
     } catch (err) {
       notifyError(err, copy.failed)

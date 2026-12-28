@@ -280,6 +280,11 @@ class PluginSessionMachine(RuleBasedStateMachine):
         stated = max(1024, int(self.window * frac))
         policy, _ = session.on_overflow(template.format(n=stated), stated + 1, now_monotonic=self.now, now_wall=self.now)
         assert policy.context_length == min(before, stated)
+        engine = self.host.context_compressor
+        if policy.context_length < engine.context_length:  # the host adopts it, as turn_overflow does
+            engine.update_model(model="tail", context_length=policy.context_length)
+        # The engine owns the window: the next read lands on it (#176904).
+        assert agent_compaction_session(self.host).policy.context_length == engine.context_length
         self.window = min(self.window, policy.context_length)
 
     @rule(mode=st.sampled_from(("compacted", "fallback", "aborted", "nothing")), trigger=st.sampled_from(

@@ -714,8 +714,13 @@ export function useSessionActions({
       // (same contract as createBackendSessionForSend's starting tokens).
       const startingRouteToken = getRouteToken()
       const startingSelectedStoredId = selectedStoredSessionIdRef.current
-      const params = await desktopSessionCreateParams(resolveNewSessionCwd())
-      const created = await createGatewaySession(null, params, requestGateway)
+      // Capture the draft's exact owner ONCE, before the seconds-long create:
+      // reading it again after the round trip could pick up the profile the
+      // create itself moved the window to, and the prompt would then be routed
+      // on a bare/ambient door (HADESK-1362).
+      const capturedRoute = resolveNewChatOwnerRoute()
+      const params = await desktopSessionCreateParams(resolveNewSessionCwd(), capturedRoute)
+      const created = await createGatewaySession(capturedRoute, params, requestGateway)
       const stored = created.stored_session_id
 
       if (!stored) {
@@ -746,7 +751,10 @@ export function useSessionActions({
         markSessionCreatedThisRun(stored)
         runtimeIdByStoredSessionIdRef.current.set(stored, created.session_id)
         ensureSessionState(created.session_id, stored)
-        upsertOptimisticSession(created, stored, null, text.trim())
+        if (capturedRoute) {
+          setSessionOwnerHint(stored, capturedRoute)
+        }
+        upsertOptimisticSession(created, stored, null, text.trim(), null, undefined, capturedRoute)
         // The route's warm resume paints this cached state as-is, so the first
         // user message has to be in it, as a composer send seeds it.
         const firstMessageId = `user-${created.session_id}`

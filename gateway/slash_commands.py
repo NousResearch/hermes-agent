@@ -24,10 +24,11 @@ from agent.i18n import t
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
-from gateway.platforms.event import MessageEvent
+from gateway.platforms.event import MessageEvent, TextReply
 from gateway.session import AsyncSessionStore, is_single_principal_session
 from gateway.session_detached import chat_running_key
 from gateway.session_transcript import TranscriptReadError
+from gateway.slash_access import policy_for_runner_source
 from gateway.slash_commands_goals import GatewayGoalCommandsMixin
 from gateway.slash_commands_model import GatewayModelCommandsMixin
 from gateway.slash_commands_session import GatewaySessionCommandsMixin
@@ -442,10 +443,15 @@ class GatewaySlashCommandsMixin(
             else:
                 action = tok
                 break
+        # /kanban takes every option of the host CLI, and the central slash gate can expose it to
+        # non-admins via user_allowed_commands: the forms that act on this machine stay with admins,
+        # as /yolo and /approvals do at their side-effect boundary, and a reply attaches no file.
+        host_paths = policy_for_runner_source(self, event.source).is_admin(event.source.user_id)
         try:
-            output = await asyncio.to_thread(run_slash, text)
+            output = await asyncio.to_thread(run_slash, text, host_paths=host_paths)
         except Exception as exc:  # pragma: no cover - defensive
-            return t("gateway.kanban.error_prefix", error=exc)
+            failure = t("gateway.kanban.error_prefix", error=exc)
+            return failure if host_paths else TextReply(failure)
 
         # Auto-subscribe on create, parsing the task id from the CLI's standard success line
         # ("Created t_abcd  (ready, ...)"). With --json there is no such line, so a scripting user
@@ -462,7 +468,8 @@ class GatewaySlashCommandsMixin(
         # Gateway messages have practical length caps; truncate long listings.
         if len(output) > 3800:
             output = output[:3800] + "\n" + t("gateway.kanban.truncated_suffix")
-        return output or t("gateway.kanban.no_output")
+        output = output or t("gateway.kanban.no_output")
+        return output if host_paths else TextReply(output)
 
     async def _kanban_auto_subscribe(self, event: MessageEvent, task_id: str, requested_board) -> bool:
         """Subscribe the event's chat to *task_id* notifications (notify+wake). False when the

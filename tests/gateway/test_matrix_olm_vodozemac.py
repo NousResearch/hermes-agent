@@ -287,7 +287,7 @@ def test_accounts_that_cannot_migrate_write_no_backup(tmp_path):
     _seed_libolm_store(db_path, "@old-bot:example.org")
     assert crypto_migration.backup_if_libolm_store(db_path, "@hermes:example.org", (PASS,)) is None
     assert crypto_migration.backup_if_libolm_store(db_path, "@old-bot:example.org", ("wrong",)) is None
-    assert crypto_migration.latest_backup(db_path) is None
+    assert not list(tmp_path.glob("*backup*"))
 
 
 # ------------------------------------------------------------------ backend selection
@@ -377,7 +377,7 @@ def test_backup_failure_raises_and_leaves_no_partial_copy(tmp_path, monkeypatch)
         connect=lambda *a, **k: _FailingBackup(sqlite3.connect(*a, **k)), Error=sqlite3.Error))
     with pytest.raises(crypto_migration.CryptoStoreBackupError):
         crypto_migration.backup_if_libolm_store(db_path, "@hermes:example.org", (PASS,))
-    assert crypto_migration.latest_backup(db_path) is None
+    assert not list(tmp_path.glob("*backup*"))
 
 
 def test_backup_is_never_world_readable_even_with_open_umask(tmp_path):

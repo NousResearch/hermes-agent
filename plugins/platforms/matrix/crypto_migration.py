@@ -5,7 +5,7 @@ Runs only when the vodozemac backend is active (``crypto_backend``), from
 
 1. :func:`backup_if_libolm_store` -- before the database is opened, copy ``crypto.db`` to
    ``crypto.db.libolm-backup-<UTC timestamp>`` (0600) if this bot's account in it is still a
-   libolm pickle. The migration is one-way, so this copy is the rollback path.
+   libolm pickle. The migration is one-way, so this copy is the last resort if it goes wrong.
 2. :func:`migrate_store_to_vodozemac` -- in one transaction, re-pickle the Olm account, Olm
    sessions and inbound Megolm sessions in vodozemac format under the current pickle key, and
    delete libolm *outbound* Megolm sessions, which vodozemac cannot import. Deleting those loses
@@ -82,6 +82,9 @@ def backup_if_libolm_store(db_path: Path, account_id: str, pickle_keys: Iterable
     when a backup is needed but could not be written: without it there is no way back to libolm,
     so the caller must not open the store.
 
+    Restoring it under the same device is lossy: the homeserver keeps handing out one-time keys
+    uploaded after the copy, which it does not hold. The documented way back is a new access token.
+
     The copy leaves out the Olm and outbound Megolm sessions. Both advance with every message, so
     a restored old copy would encrypt with keys the recipients already used and could not read.
     libolm opens fresh ones instead.
@@ -115,13 +118,7 @@ def backup_if_libolm_store(db_path: Path, account_id: str, pickle_keys: Iterable
     return backup
 
 
-def latest_backup(db_path: Path) -> Path | None:
-    """The newest ``crypto.db.libolm-backup-*`` next to *db_path*, if any."""
-    backups = sorted(db_path.parent.glob(f"{db_path.name}{BACKUP_INFIX}*"))
-    return backups[-1] if backups else None
-
-
-async def libolm_store_problem(crypto_db: Any, account_id: str, pickle_key: str, db_path: Path) -> str | None:
+async def libolm_store_problem(crypto_db: Any, account_id: str, pickle_key: str) -> str | None:
     """Why python-olm cannot open this store (it was migrated to vodozemac), or None if it can.
 
     Checked before mautrix loads the account, so a libolm fallback on a migrated store fails
@@ -135,12 +132,9 @@ async def libolm_store_problem(crypto_db: Any, account_id: str, pickle_key: str,
     try:
         olm.Account.from_pickle(bytes(row["account"]), pickle_key)
     except olm.OlmAccountError:
-        backup = latest_backup(db_path)
-        restore = (f"or stop Hermes and restore {backup} as {db_path}" if backup else
-                   "no libolm backup of it exists")
-        return ("the crypto store cannot be read by python-olm/libolm (it was migrated to "
-                "vodozemac, which is one-way). Set MATRIX_E2EE_BACKEND=vodozemac (or auto), "
-                f"{restore}")
+        return ("the crypto store cannot be read by python-olm/libolm (it was migrated to vodozemac, "
+                "which is one-way). Set MATRIX_E2EE_BACKEND=vodozemac (or auto), or generate a new "
+                "access token so the bot starts libolm as a new device")
     return None
 
 

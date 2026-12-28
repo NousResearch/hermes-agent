@@ -259,7 +259,7 @@ hermes pm install --extra matrix-e2ee
 :::info 从 libolm 升级现有的 E2EE 机器人
 首次以 vodozemac 启动时，会就地迁移 `crypto.db`：身份密钥、设备和所有历史消息的解密密钥都会保留。迁移前，Hermes 会把存储复制为 `crypto.db.libolm-backup-<时间戳>`（权限 `0600`，其中包含机器人的私钥）。如果无法写入该副本，E2EE 设置会停止，存储保持不变。
 
-迁移是单向的。要回到 libolm，请停止网关，将备份恢复为 `crypto.db`，并以 `MATRIX_E2EE_BACKEND=libolm` 启动。迁移后收到的消息的密钥会在回退时丢失。不再需要备份时请将其删除。
+迁移是单向的。要在 Linux 上回到 libolm，请停止网关，安装 `matrix-libolm`，设置 `MATRIX_E2EE_BACKEND=libolm`，并生成新的访问令牌。新令牌会为机器人分配新设备，联系人可以重新与它通信，但它无法读取切换之前的消息。不要只在旧令牌下恢复备份：服务器仍会分发机器人在备份之后创建的一次性密钥，使用这些密钥的联系人发来的消息会丢失。备份仅作为最后手段，确认机器人正常工作后请将其删除。
 :::
 
 ### 启用 E2EE

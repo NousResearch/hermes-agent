@@ -1124,7 +1124,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.warning("Matrix: crypto pickle migration failed — E2EE may not work correctly")
             if _crypto_backend.selected_backend() == _crypto_backend.LIBOLM and not _store_was_reset:
                 from plugins.platforms.matrix.crypto_migration import libolm_store_problem
-                problem = await libolm_store_problem(crypto_db, _acct_id, _pickle_key, self._crypto_db_path)
+                problem = await libolm_store_problem(crypto_db, _acct_id, _pickle_key)
                 if problem:  # fail closed with the remedy, before mautrix touches the store
                     phase = "open the libolm crypto store for the"
                     await crypto_db.stop()

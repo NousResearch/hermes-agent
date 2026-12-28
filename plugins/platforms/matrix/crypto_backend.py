@@ -20,10 +20,9 @@ The selection must happen before anything imports ``mautrix.crypto`` (including
 before every E2EE entry point (the ``matrix-e2ee`` extra may be lazily installed in between).
 
 Rollback after a crypto store was migrated to vodozemac (``crypto_migration``): libolm can no
-longer read it, so switching to ``libolm`` also means restoring the
-``crypto.db.libolm-backup-*`` copy written before the migration. The adapter refuses to open a
-store libolm cannot read rather than letting mautrix fail half-way (see
-``crypto_migration.libolm_store_problem``).
+longer read it, so switching to ``libolm`` also needs a new access token, which starts the bot as
+a new device. Under the old one the adapter refuses to open the store rather than letting
+mautrix fail half-way (see ``crypto_migration.libolm_store_problem``).
 """
 
 from __future__ import annotations

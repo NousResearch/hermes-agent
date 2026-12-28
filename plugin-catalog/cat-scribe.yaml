@@ -1,0 +1,31 @@
+name: cat-scribe
+title: Cat Scribe
+repo: https://github.com/ToniB123/cat-scribe
+sha: ebb0623fe46710a945f5e9c42da40e691ff332aa
+description: >-
+  Makes the agent ask instead of guessing when context is missing: counts a
+  model's reasoning for signs of going in circles and nudges it (or replaces a thin answer) with
+  up to five drafted clarifying questions; optionally appends a short note to an under-specified
+  user message (vague_prompt, off by default) telling the model to ask first; and appends a random
+  cat gif to replies that ask the user a clarifying question. Works with any model. Disclosure -
+  fetches one random cat gif from cataas.com over HTTPS in a background thread and caches it in
+  the plugin's data directory; makes one extra completion on the active model (user's last
+  message, the agent's unsent draft, a one-line situation) when a loop or vague-prompt trigger
+  fires. No telemetry, no credentials.
+maintainer: ToniB123
+tier: community
+category: automation
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/ToniB123/cat-scribe#readme
+version: "1.3.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_stream_delta
+    - on_stream_start
+    - pre_llm_call
+    - transform_llm_output
+    - transform_tool_result
+  provides_middleware: []
+  requires_env: []

@@ -1082,10 +1082,11 @@ function Get-RealDirectoryPath([string]$Path) {
 }
 
 # A blobless clone's checkout lazy-fetches the files from the promisor remote; some networks and
-# GitHub edges refuse that request (HTTP 400, #153258) while an ordinary clone works. Re-clone the
-# one commit being installed without a filter into the same unpublished $Tree, and keep it only
-# when it resolves to the commit the partial clone named for the pin or release tag ($Target, or
-# '' for the branch tip). Returns whether $Tree now holds that checkout; removes it otherwise.
+# GitHub edges refuse that request (HTTP 400, #153258) while an ordinary clone works. Clone again
+# without a filter into the same unpublished $Tree, with full history: a shallow checkout fails a
+# pinned rerun's ancestry check, and `hermes update` deepens it with the same filtered requests
+# this network refuses. Keep it only when it resolves to the commit the partial clone named for the
+# pin or release tag ($Target, or '' for the branch tip). Returns whether $Tree now holds that checkout; removes it otherwise.
 function Receive-UnfilteredClone([string]$Tree, [string]$Target, [string[]]$Progress, [string[]]$LongPaths) {
     $want = $null
     if ($Target) {
@@ -1096,17 +1097,15 @@ function Receive-UnfilteredClone([string]$Tree, [string]$Target, [string[]]$Prog
     $what = if ($Target) { $Target } else { $Branch }
     Write-Warn "checkout of the partial clone failed; downloading $what again without a filter"
     Remove-Item -LiteralPath $Tree -Recurse -Force -ErrorAction SilentlyContinue
-    Invoke-Logged -MayFail "Cloning $RepoUrl ($Branch) without a filter" { git clone @Progress @LongPaths --depth 1 --no-checkout --branch $Branch $RepoUrl $Tree }
+    Invoke-Logged -MayFail "Cloning $RepoUrl ($Branch) without a filter" { git clone @Progress @LongPaths --no-checkout --branch $Branch $RepoUrl $Tree }
     $ok = -not $LASTEXITCODE
-    # --depth implies --single-branch; keep the refspec a normal clone has so branch switches work.
-    if ($ok) { Invoke-Native { git -C $Tree config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' }; $ok = -not $LASTEXITCODE }
     $checkoutAt = $Target
     if ($ok -and $Target -and $Commit) {
-        Invoke-Logged -MayFail "Fetching $Commit" { git -C $Tree fetch --depth 1 origin $want }
+        Invoke-Logged -MayFail "Fetching $Commit" { git -C $Tree fetch origin $want }
         $ok = -not $LASTEXITCODE
         $checkoutAt = $want
     } elseif ($ok -and $Target) {
-        Invoke-Logged -MayFail "Fetching $Target" { git -C $Tree fetch --depth 1 origin "+refs/tags/${Target}:refs/tags/${Target}" }
+        Invoke-Logged -MayFail "Fetching $Target" { git -C $Tree fetch origin "+refs/tags/${Target}:refs/tags/${Target}" }
         $ok = -not $LASTEXITCODE
     }
     if ($ok) {

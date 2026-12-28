@@ -128,6 +128,14 @@ def _stage(tmp_path: Path, url: str, prelude: str) -> subprocess.CompletedProces
     return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=120, check=False)
 
 
+def _assert_ordinary_full_clone(install: Path) -> None:
+    """Later steps need history and must not lazy-fetch: a rerun checks the pin against origin/main,
+    and `hermes update` deepens a shallow checkout with the filtered request the network refuses."""
+    assert _git(install, "rev-parse", "--is-shallow-repository") == "false"
+    assert "partialclonefilter" not in (install / ".git" / "config").read_text()
+    _git(install, "merge-base", "--is-ancestor", "HEAD", "origin/main")
+
+
 _STABLE = "CHANNEL=stable\nlatest_stable_release() { printf v0.1.0; }"
 
 
@@ -145,6 +153,7 @@ def test_refused_partial_checkout_publishes_an_unfiltered_clone(tmp_path, blob_r
     assert _git(install, "rev-parse", "HEAD") == expected
     assert (install / "README").read_text() == "release"
     assert _git(install, "status", "--porcelain") == ""
+    _assert_ordinary_full_clone(install)
     assert _git(install, "config", "--get-all", "remote.origin.fetch") == "+refs/heads/*:refs/remotes/origin/*"
     assert not list(tmp_path.glob(".hermes-clone-*"))
 
@@ -154,7 +163,7 @@ def test_fallback_refuses_a_tag_that_moved_between_the_two_clones(tmp_path, blob
     """The unfiltered clone is published only when the release tag still names the commit it did."""
     url, origin, refused = blob_refusing_origin
     tip = _git(origin, "rev-parse", "main")
-    move_tag = (f'git() {{ command git "$@" || return; case " $* " in *" --depth 1 --no-checkout "*) '
+    move_tag = (f'git() {{ command git "$@" || return; case " $* " in *" --filter="*) ;; *" clone "*"--no-checkout "*) '
                 f'command git -C {shlex.quote(origin.as_posix())} tag -f v0.1.0 {tip} >/dev/null 2>&1 ;; esac; }}')
     result = _stage(tmp_path, url, f"{_STABLE}\n{move_tag}")
     output = result.stdout + result.stderr
@@ -192,4 +201,5 @@ def test_ps1_refused_partial_checkout_publishes_an_unfiltered_clone(tmp_path, bl
     assert _git(install, "rev-parse", "HEAD") == expected
     assert (install / "README").read_text() == "release"
     assert _git(install, "status", "--porcelain") == ""
+    _assert_ordinary_full_clone(install)
     assert not list(tmp_path.glob(".hermes-clone-*"))

@@ -7,7 +7,7 @@ import { type SetURLSearchParams, useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigSchema } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigSchema, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -87,6 +87,8 @@ import { PortalVoiceCards, splitLiveVoiceFields } from './portal-voice-engines'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
+import { useRareFields } from './rare-fields'
+import { RareFieldsNote } from './rare-fields-note'
 import { SettingsCard, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
@@ -240,14 +242,64 @@ function agentPageShowsField(sectionId: string, key: string): boolean {
   return sectionId !== 'advanced' || AGENT_LIMIT_PAGES.has(configSubpageForField('advanced', key) ?? '')
 }
 
+/** The fields this page draws, less the rare ones nobody changed or asked for. */
+function useConfigPageFields({
+  activeSectionId,
+  agentLayout,
+  agentModel,
+  compactAgent,
+  config,
+  portalSafety,
+  scope,
+  sectionFields = [],
+  subpage,
+  target
+}: {
+  activeSectionId: string
+  agentLayout?: boolean
+  agentModel?: boolean
+  compactAgent?: boolean
+  config: HermesConfigRecord | null
+  /** The redesign's Safety is one page over all its subpages. */
+  portalSafety: boolean
+  scope: ProfileScope | undefined
+  sectionFields?: [string, ConfigFieldSchema][]
+  subpage?: string
+  target: null | string
+}) {
+  const owner = useSettingsOwner()
+  const activeConnection = useStore($activeConnectionId)
+  const wholeSection = agentModel || portalSafety || subpage === undefined
+
+  return useRareFields({
+    config,
+    connectionId: owner ? owner.connectionId : activeConnection,
+    enabled: usePortalShell(),
+    fields: sectionFields.filter(([key]) =>
+      compactAgent
+        ? agentPageShowsField(activeSectionId, key)
+        : wholeSection || configSubpageForField(activeSectionId, key) === subpage
+    ),
+    scope,
+    // Only the global pages with tabs have siblings to drop.
+    sectionFields: agentLayout || owner || portalSafety ? undefined : sectionFields,
+    sectionId: activeSectionId,
+    subpage,
+    target
+  })
+}
+
 /** The hidden rail's sibling subpages, one click apart on redesigned global config pages. */
 function ConfigSubpageTabs({
   activeSectionId,
+  emptyPages,
   enabled,
   onChange,
   subpage
 }: {
   activeSectionId: string
+  /** Subpages with nothing to show right now: no tab. */
+  emptyPages: ReadonlySet<string>
   enabled: boolean
   onChange: (page: string) => void
   subpage?: string
@@ -265,7 +317,9 @@ function ConfigSubpageTabs({
     return null
   }
 
-  const pages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0])
+  const pages = settingsSubpages(`config:${activeSectionId}` as Parameters<typeof settingsSubpages>[0]).filter(
+    page => !emptyPages.has(page.id)
+  )
 
   if (pages.length < 2) {
     return null
@@ -769,22 +823,31 @@ function ConfigSettingsInner({
     return sectionFieldEntries(schema, config)
   }, [schema, config])
 
-  const fields = (sectionFields.get(activeSectionId) ?? []).filter(([key]) =>
-    compactAgent
-      ? agentPageShowsField(activeSectionId, key)
-      : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
-  )
-
   const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
+
+  const [searchParams, setSearchParams] = useSearchParams()
+
+  const rare = useConfigPageFields({
+    activeSectionId,
+    agentLayout,
+    agentModel,
+    compactAgent,
+    config,
+    portalSafety,
+    sectionFields: sectionFields.get(activeSectionId),
+    subpage,
+    target: searchParams.get('field'),
+    scope: requestScope
+  })
+
+  const fields = rare.visible
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,
   // or not mounted until the config record lands. The shared highlight hook
   // polls, opens every enclosing disclosure, scrolls, flashes, then drops the
   // param — so it no longer depends on the row existing in the first render.
-  const [searchParams, setSearchParams] = useSearchParams()
-
   useSettingDeepLink(
     `config:${activeSectionId}`,
     page => (compactAgent && activeSectionId !== 'advanced') || subpage === undefined || page === subpage
@@ -796,7 +859,7 @@ function ConfigSettingsInner({
   )
   const fieldReady = useCallback(
     (field: string) => {
-      if (!config || !schema) {
+      if (!config || !schema || !rare.settled) {
         return false
       }
 
@@ -804,7 +867,7 @@ function ConfigSettingsInner({
 
       return targetSubpage === undefined || subpage === undefined || targetSubpage === subpage
     },
-    [activeSectionId, config, schema, subpage]
+    [activeSectionId, config, rare.settled, schema, subpage]
   )
   useDeepLinkHighlight({ elementId: fieldElementId, param: 'field', ready: fieldReady })
 
@@ -864,6 +927,7 @@ function ConfigSettingsInner({
       </ModelSectionSlot>
       <ConfigSubpageTabs
         activeSectionId={activeSectionId}
+        emptyPages={rare.emptyPages}
         enabled={!agentLayout && !owner}
         onChange={page => {
           const next = new URLSearchParams(searchParams)
@@ -885,7 +949,7 @@ function ConfigSettingsInner({
     </SettingsContent>
   )
 
-  if (!config || !schema) {
+  if (!config || !schema || !rare.settled) {
     return (
       <ConfigLoading
         configFailed={configLoadFailed}
@@ -902,15 +966,19 @@ function ConfigSettingsInner({
     )
   }
 
+  const rareNote = <RareFieldsNote count={rare.hiddenCount} />
   const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel)
   if (portalSafety) {
     return renderPage(
-      <PortalSafetySettings
-        config={config}
-        fields={sectionFields.get('safety')}
-        onChange={updateConfig}
-        usageStats={showSharedMetrics}
-      />
+      <>
+        <PortalSafetySettings
+          config={config}
+          fields={fields}
+          onChange={updateConfig}
+          usageStats={showSharedMetrics}
+        />
+        {rareNote}
+      </>
     )
   }
 
@@ -1106,6 +1174,7 @@ function ConfigSettingsInner({
       />
       {activeSectionId === 'voice' && !compactAgent ? <VoiceDesktopRows subpage={subpage} /> : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
+      {rareNote}
     </>
   )
 

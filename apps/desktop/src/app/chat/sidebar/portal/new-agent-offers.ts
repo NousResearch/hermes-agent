@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
@@ -108,7 +109,7 @@ function addRegistryMachines(
   installIds: ReadonlyMap<string, string>
 ) {
   for (const connection of connections) {
-    if (!allowed(connection.id)) {
+    if (isAgentToolsOnlyConnection(connection) || !allowed(connection.id)) {
       continue
     }
 

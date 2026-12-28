@@ -983,7 +983,7 @@ def _restore_compressor_attempt_state(
             and durable_cooldown_authoritative is not False
             and (durable_cooldown_authoritative is True or not bool(snapshot.get("_cooldown_persist_failed", False)))
         ):
-            from agent.compaction.conversation_compression_store import _rollback_durable_cooldown
+            from agent.compaction.persistence.store import _rollback_durable_cooldown
 
             _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
         for name, value in restored.items():

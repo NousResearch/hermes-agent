@@ -1,12 +1,10 @@
-"""Host-side timeout orchestration for ``agent.conversation_compression``.
+"""Compaction locking: lock attestation, deadlines, commit fence, durable lease and timeout guard.
 
-Runs a compression worker on the shared daemon pool under an idle + total-ceiling budget, fence-cancels it
-on a stall, retries once on the pinned fallback route (then the deterministic summary), waits out an admitted
-commit, and tracks the per-thread host-timeout outcome. Split from the facade (FILE_LINES cap), which
-re-exports every name. Names tests and callers patch on ``agent.conversation_compression`` (``time``,
-``resolve_context_compression_timeouts``, the pool getter/admission, ``_await_worker_within_budget``, the
-fallback-route resolver and retry, ``run_compress_context_with_progress_timeout``) are read through
-:func:`_facade` at call time, so a patch there still reaches this code.
+One module that no release or canary shipped, so a process that outlived ``hermes update`` never gets
+a stale copy of it through an old path's shim. Importing it loads only the standard library: every
+first-party dependency is imported inside the function that uses it. Process-wide state (context
+variables, the attestation table, the timeout executor) and classes checked with ``isinstance`` are
+taken over from the old module when a process that started before the update already loaded it.
 """
 
 from __future__ import annotations
@@ -14,12 +12,828 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import logging
+import math
+import sys
 import threading
-from typing import Any, Callable, Optional
+import time
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, TypeVar
 
-from agent.compaction.conversation_compression_deadline import _prior_timeout_failures
-from agent.compaction.conversation_compression_fence import CompressionCommitFence
-from agent.compaction.conversation_compression_telemetry import _emit_compression_attempt_telemetry
+if TYPE_CHECKING:
+    from agent.context_engine.host import CompactionLifecycle
+
+_T = TypeVar("_T")
+
+# Every path that owned each piece of state before the collapse, newest first.
+_ATTESTATION_PATHS = ("agent.compaction.compression_lock_attestation", "agent.compression_lock_attestation")
+_DEADLINE_PATHS = ("agent.compaction.conversation_compression_deadline", "agent.conversation_compression_deadline")
+_FENCE_PATHS = ("agent.compaction.conversation_compression_fence",)
+_TIMEOUT_PATHS = ("agent.compaction.conversation_compression_timeout",)
+
+
+def _prior_state(name: str, kind: type | tuple[type, ...], paths: tuple[str, ...], default: _T) -> _T:
+    """``name`` from the first old module in ``sys.modules`` that really holds it as a ``kind``, else ``default``.
+
+    A forwarding shim still executing (its import is what loads this module) sits in ``sys.modules``
+    without the attribute, so it is skipped instead of shadowing the real old module behind it.
+    """
+    for path in paths:
+        module = sys.modules.get(path)
+        value: Any = module.__dict__.get(name) if module is not None else None
+        if isinstance(value, kind):
+            return value
+    return default
+
+
+# --- compression_lock_attestation -----------------------------------------------------------------
+# Compression lock holders in this process that are proven safe for a concurrent append.
+#
+# A turn may start while another attempt still holds the session's compression lock only when the
+# attempt cannot lose that turn's rows. An in-place attempt with a captured lease watermark is the one
+# such case: its commit archives up to the watermark and keeps every later row live. A rotating
+# attempt falls back to a pre-flush tail ceiling only for older owners, so it is not attested for
+# zero-wait credit. An attempt whose watermark capture failed
+# archives everything. A holder from another process cannot be identified at all. Each attempt attests
+# here itself, after it captures the watermark for its own fixed mode, and withdraws when it releases
+# the lock. Configuration is never read.
+#
+# An attestation also lapses at the attempt's initial lease expiry, read before the lock claim, so it
+# never outlives the row's first ``expires_at``: past that instant a successor may reclaim the row by
+# TTL while this attempt has not released (a failed refresher never withdraws). Refreshes never extend
+# it. The wall clock is the one lock expiry is compared against; the monotonic bound also ends it when
+# the wall clock is stepped back.
+
+@dataclass(frozen=True)
+class DeferredSession:
+    """The snapshot stays detached for queue routing, but only a live holder can block a send."""
+
+    session_id: str
+    holder: str
+    active: Callable[[], bool]
+
+
+class LeaseBound(NamedTuple):
+    """The instant an attestation lapses, on both clocks."""
+
+    wall: float
+    monotonic: float
+
+
+# A process that loaded the old module before ``hermes update`` keeps its context variable, table and
+# classes: a holder attested (or a deferred send published) through the old module stays visible here.
+DeferredSession = _prior_state("DeferredSession", type, _ATTESTATION_PATHS, DeferredSession)  # type: ignore[misc]
+LeaseBound = _prior_state("LeaseBound", type, _ATTESTATION_PATHS, LeaseBound)  # type: ignore[misc]
+deferred_session: ContextVar[DeferredSession | None] = _prior_state(
+    "deferred_session", ContextVar, _ATTESTATION_PATHS, ContextVar("deferred_session", default=None),
+)
+_IN_PLACE_FENCED: dict[str, LeaseBound] = _prior_state("_IN_PLACE_FENCED", dict, _ATTESTATION_PATHS, {})
+
+
+def lease_bound(ttl_seconds: float) -> LeaseBound:
+    """Read before the lock claim: no later than the claimed row's first expiry."""
+    return LeaseBound(time.time() + ttl_seconds, time.monotonic() + ttl_seconds)
+
+
+def attest_in_place_fenced(holder: str, bound: LeaseBound) -> None:
+    """``holder`` is a watermark-fenced in-place attempt until :func:`withdraw` or ``bound``."""
+    _IN_PLACE_FENCED[holder] = bound
+
+
+def withdraw(holder: str) -> None:
+    _IN_PLACE_FENCED.pop(holder, None)
+
+
+def is_in_place_fenced(holder: object) -> bool:
+    """True only for a live, unlapsed attestation of this exact holder string."""
+    bound = _IN_PLACE_FENCED.get(holder) if isinstance(holder, str) else None
+    return bound is not None and time.time() < bound.wall and time.monotonic() < bound.monotonic
+
+
+# --- conversation_compression_deadline ------------------------------------------------------------
+# Compression time limits: the configured idle and total limits, and the fence deadline shared live
+# with the summary stream (sibling of ``conversation_compression``).
+#
+# Compression waits a total time limit for its summary. That limit stops a summary that trickles
+# out a token at a time; on a laptop GPU, reading a 150K-token conversation alone can take longer
+# than the whole limit. Time llama-server spends reading the prompt therefore pushes the fence
+# deadline back (``CompressionCommitFence.extend_deadline``), and hosts read the deadline from the
+# fence instead of adding the configured limit to the time they started waiting.
+
+# Defaults for the in-agent progress-aware wrap; mirror hermes_cli.config.DEFAULT_CONFIG["compression"] keys.
+DEFAULT_CONTEXT_TIMEOUT_SECONDS = 120.0
+DEFAULT_CONTEXT_TOTAL_CEILING_SECONDS = 600.0
+
+
+def resolve_context_compression_timeouts(compression_cfg: Optional[dict] = None) -> tuple[float, float]:
+    """Return ``(idle_timeout_seconds, total_ceiling_seconds)``.
+    ``idle_timeout_seconds <= 0`` disables the progress-aware wrapper. The ceiling is clamped to at least one
+    idle window when the idle budget is positive."""
+    idle = DEFAULT_CONTEXT_TIMEOUT_SECONDS
+    ceiling = DEFAULT_CONTEXT_TOTAL_CEILING_SECONDS
+    cfg = compression_cfg
+    if cfg is None:
+        cfg = {}
+        with contextlib.suppress(Exception):
+            from hermes_cli.config import load_config
+            raw = load_config()
+            maybe = raw.get("compression", {}) if isinstance(raw, dict) else {}
+            cfg = maybe if isinstance(maybe, dict) else {}
+    if isinstance(cfg, dict):
+        # Explicit 0/negative idle disables; a non-positive ceiling is ignored.
+        with contextlib.suppress(TypeError, ValueError):
+            if cfg.get("context_timeout_seconds") is not None:
+                idle = float(cfg["context_timeout_seconds"])
+        with contextlib.suppress(TypeError, ValueError):
+            if cfg.get("context_total_ceiling_seconds") is not None and float(cfg["context_total_ceiling_seconds"]) > 0:
+                ceiling = float(cfg["context_total_ceiling_seconds"])
+    if idle > 0:
+        ceiling = max(ceiling, idle)
+        # #114594: the aux summary attempt legitimately needs up to its own budget (floor 300s), while the
+        # host idle watchdog defaults to 120s. Clamp the idle window up to at least the effective aux
+        # compression timeout so prep/chunking work with no streamed tokens yet is not cut off. Only raises:
+        # an explicit cfg value above the aux budget is kept, and idle never exceeds the ceiling.
+        from agent.auxiliary_client import _effective_aux_timeout
+        _aux_budget = float(_effective_aux_timeout("compression", None))
+        if _aux_budget > 0:
+            ceiling = max(ceiling, _aux_budget)
+            idle = max(idle, min(_aux_budget, ceiling))
+    return idle, ceiling
+
+
+def _prior_timeout_failures(agent: Any) -> int:
+    """Timeout-class failures this session that no healthy summary has cleared yet (type-pinned)."""
+    count = getattr(getattr(agent, "context_compressor", None), "_consecutive_timeout_failures", 0)
+    return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+
+def request_exceeds_model_window(agent: Any, request_tokens: Any) -> Optional[bool]:
+    """Whether a ~``request_tokens`` request cannot be sent at all (above the model's context window).
+    ``None`` when either side is unknown (no compressor / unresolvable window / no estimate), so callers
+    keep their conservative default instead of treating "unknown" as "fits"."""
+    window = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        return None
+    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int):
+        return None
+    return request_tokens > window
+
+
+def configured_output_reserve(agent: Any) -> int:
+    """Output tokens the agent's configured cap reserves in the window (``0`` when uncapped)."""
+    raw_max = agent.max_tokens
+    if not isinstance(raw_max, int) or isinstance(raw_max, bool) or raw_max <= 0:
+        return 0
+    return raw_max
+
+
+def request_fits_with_output_reserve(agent: Any, request_tokens: Any) -> bool:
+    """Whether a ~``request_tokens`` request plus the configured output cap fits the model window.
+    The admission test for sending without an elective compaction; unknown or negative is not a fit."""
+    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int) or request_tokens < 0:
+        return False
+    return request_exceeds_model_window(agent, request_tokens + configured_output_reserve(agent)) is False
+
+
+def resolve_context_compression_hard_ceiling(compression_cfg: Optional[dict] = None) -> float:
+    """``compression.context_hard_ceiling_seconds``: an opt-in outer limit, counted from the moment
+    compaction is requested, that prompt reading cannot push back. ``0`` (default) = off."""
+    cfg = compression_cfg
+    if cfg is None:
+        cfg = {}
+        with contextlib.suppress(Exception):
+            from hermes_cli.config import load_config
+            raw = load_config()
+            maybe = raw.get("compression", {}) if isinstance(raw, dict) else {}
+            cfg = maybe if isinstance(maybe, dict) else {}
+    raw_val = cfg.get("context_hard_ceiling_seconds") if isinstance(cfg, dict) else None
+    if isinstance(raw_val, bool):
+        return 0.0
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        value = float(raw_val or 0)
+        return value if math.isfinite(value) and value > 0 else 0.0
+    return 0.0
+
+
+def effective_ceiling(fence: CompressionCommitFence, ceiling: float, wait_started: float) -> float:
+    """The total limit for a host that started waiting at *wait_started*: the configured
+    *ceiling*, or longer once prompt reading pushed the fence deadline back."""
+    deadline = fence.deadline_monotonic
+    return ceiling if deadline is None else max(ceiling, deadline - wait_started)
+
+
+class CompressionClock:
+    """Keep absolute host deadlines monotonic, discounting sleep only during loopback calls."""
+
+    def __init__(self, monotonic):
+        self.monotonic = monotonic
+        # Publish one snapshot to concurrent host polls, including during silent prefill.
+        self._state: tuple[float, Callable[[], float] | None, float] = (0.0, None, 0.0)
+
+    def credit(self) -> float:
+        saved, sample, start = self._state
+        if sample is None:
+            return saved
+        gap = sample() - start
+        # Ignore sampling jitter between the two clock reads.
+        return saved + (gap if gap >= 0.1 else 0.0)
+
+    def local_call(self):
+        from agent import sleep_clock
+        return self._track(lambda: self.monotonic() - sleep_clock.awake_seconds())
+
+    def share_with_waiter(self):
+        """Follow this pass's live credit only from the moment the host joins."""
+        waiter = _fence_clock.get()
+        return waiter._track(self.credit) if waiter is not None else contextlib.nullcontext()
+
+    @contextlib.contextmanager
+    def _track(self, sample: Callable[[], float]):
+        self._state = (self.credit(), sample, sample())
+        try:
+            yield
+        finally:
+            self._state = (self.credit(), None, 0.0)
+
+    @contextlib.contextmanager
+    def bind(self):
+        token = _fence_clock.set(self)
+        try:
+            yield
+        finally:
+            _fence_clock.reset(token)
+
+
+# The protected provider daemon inherits the caller's copied context.
+# A process started before ``hermes update`` already loaded an old module path; reuse its
+# ContextVar key (and clock class) so a prepared worker loaded afterward stays on the waiting host's clock.
+CompressionClock = _prior_state("CompressionClock", type, _DEADLINE_PATHS, CompressionClock)  # type: ignore[misc]
+_fence_clock: ContextVar[CompressionClock | None] = _prior_state(
+    "_fence_clock", ContextVar, _DEADLINE_PATHS, ContextVar("compression_clock", default=None),
+)
+
+
+@contextlib.contextmanager
+def compression_call_clock(base_url: str, task: str | None, monotonic):
+    from agent import sleep_clock
+    from agent.proxy_bypass import is_loopback_host, split_host_port
+
+    if task != "compression" or not is_loopback_host(split_host_port(base_url)[0]):
+        yield monotonic
+        return
+    clock = _fence_clock.get() or CompressionClock(monotonic)
+    with clock.local_call():
+        yield sleep_clock.awake_seconds
+
+
+@contextlib.contextmanager
+def compression_deadline_scope(fence: Optional[CompressionCommitFence]):
+    """Share *fence*'s deadline with the summary stream, live, and push it back while the
+    server reads the prompt. A stream checks the deadline as it reads, so a later summary
+    call in the same attempt sees the extended deadline too."""
+    from agent.auxiliary_client import aux_stream_deadline
+    from agent.local_prompt_progress import prompt_reading_hook
+
+    if fence is None:
+        yield
+        return
+    with (
+        fence.clock.bind(), aux_stream_deadline(lambda: fence.deadline_monotonic),
+        prompt_reading_hook(fence.extend_deadline),
+    ):
+        yield
+
+
+# --- conversation_compression_fence ---------------------------------------------------------------
+# Deterministic commit-boundary fence for ``agent/compaction/``.
+#
+# Fences timeout cancellation and host unwinds against post-summary session mutation: cancellation
+# either wins before mutation starts or waits for an already-started commit to finish completely.
+
+class CompressionCommitFence:
+    """Fence timeout cancellation against post-summary session mutation.
+
+    The sync worker thread cannot be killed; the fence makes the commit boundary deterministic:
+    cancellation wins before mutation starts, or waits for an already-started commit to finish
+    completely.
+    """
+
+    def __init__(
+        self,
+        total_ceiling_seconds: float | None = None,
+        *,
+        monotonic: Callable[[], float] | None = None,
+    ) -> None:
+        self._monotonic = monotonic or (lambda: time.monotonic())
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._commit_started = False
+        # Lock-free commit-phase marker: readable without self._lock so hosts can observe a hung commit.
+        self._commit_phase = threading.Event()
+        # Lock-free admission revocation on any host unwind so future commits are refused without blocking.
+        self._admission_revoked = False
+        # Holder-qualified durable-lock release hook (no ABA on a replacement holder).
+        self._lock_release_guard = threading.Lock()
+        self._cancelled_lock_release: Optional[Callable[[], None]] = None
+        self._cancelled_lock_release_requested = False
+        self.clock = CompressionClock(self._monotonic)
+        self._last_progress = self._monotonic()
+        self._progress_observed = False
+        self._deadline: float | None = None
+        self._hard_deadline: float | None = None
+        self._retain_cancelled_lock_until_worker_done = False
+        self._commit_watermark_fenced = False
+        if total_ceiling_seconds is not None:
+            self.set_total_ceiling_seconds(total_ceiling_seconds)
+
+    def set_total_ceiling_seconds(self, seconds: float) -> None:
+        """Arm the wall-clock deadline shared by the host and worker."""
+        seconds = float(seconds)
+        if seconds <= 0:
+            raise ValueError("total compression ceiling must be positive")
+        self._deadline = self._capped(self._monotonic() + seconds)
+
+    def set_precommit_deadline_monotonic(self, deadline: float) -> None:
+        """Arm one absolute pre-commit deadline shared across route attempts (primary + stall retry)."""
+        deadline = float(deadline)
+        if deadline <= 0:
+            raise ValueError("compression deadline must be positive")
+        self._deadline = self._capped(deadline)
+
+    def cap_deadline_monotonic(self, hard_deadline: float | None) -> None:
+        """Outer limit (``context_hard_ceiling_seconds``) that no arm or prompt-reading extension passes."""
+        with self._lock:
+            self._hard_deadline = hard_deadline
+            self._deadline = None if self._deadline is None else self._capped(self._deadline)
+
+    def _capped(self, deadline: float) -> float:
+        return deadline if self._hard_deadline is None else min(deadline, self._hard_deadline)
+
+    def extend_deadline(self, seconds: float) -> bool:
+        """Push the armed deadline back by *seconds*. A cancelled attempt or passed deadline stays final."""
+        if seconds <= 0 or not self._lock.acquire(blocking=False):
+            return False
+        try:
+            alive = self._deadline is not None and not self.deadline_exceeded and not self.is_cancelled
+            if alive:
+                self._deadline = self._capped(self._deadline + seconds)
+            return alive
+        finally:
+            self._lock.release()
+
+    def touch_progress(self) -> None:
+        """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
+        self._last_progress = self._monotonic() - self.clock.credit()
+        self._progress_observed = True
+
+    @property
+    def progress_observed(self) -> bool:
+        """Whether semantic provider progress was reported for this attempt."""
+        return self._progress_observed
+
+    @property
+    def deadline_exceeded(self) -> bool:
+        deadline = self.deadline_monotonic
+        return deadline is not None and self._monotonic() >= deadline
+
+    @property
+    def deadline_monotonic(self) -> float | None:
+        """Live absolute deadline, including prompt reading and loopback suspend credit."""
+        return None if self._deadline is None else self._deadline + self.clock.credit()
+
+    def seconds_since_progress(self) -> float:
+        """Seconds since the worker last reported forward progress."""
+        return max(0.0, self._monotonic() - self.clock.credit() - self._last_progress)
+
+    def cancel_before_commit(self, cancel_event: Any = None) -> bool:
+        """Cancel a pending commit (``True``), or block until an active commit finishes (``False``)."""
+        with self._lock:
+            if not self._commit_started:
+                self._cancelled = True
+            if cancel_event is not None:
+                cancel_event.set()
+            return not self._commit_started
+
+    def try_cancel_before_commit(self) -> Optional[bool]:
+        """Non-blocking :meth:`cancel_before_commit`; ``None`` while an active commit owns the fence."""
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if not self._commit_started:
+                self._cancelled = True
+            return not self._commit_started
+        finally:
+            self._lock.release()
+
+    def begin_commit(self, cancel_event: Any = None) -> bool:
+        """Atomically admit commit unless a hard cancellation already won."""
+        self._lock.acquire()
+        if self.is_cancelled or self._admission_revoked or (cancel_event is not None and bool(cancel_event.is_set())):
+            self._cancelled = True
+            self._lock.release()
+            if self._admission_revoked:
+                self.release_cancelled_compression_lock()
+            return False
+        self._commit_started = True
+        self._commit_phase.set()
+        return True
+
+    def finish_commit(self) -> None:
+        """Leave a commit boundary entered by :meth:`begin_commit`."""
+        self._commit_phase.clear()
+        self._lock.release()
+        if self._admission_revoked:
+            self.release_cancelled_compression_lock()
+
+    @property
+    def commit_in_flight(self) -> bool:
+        """Lock-free read: an admitted commit is in progress."""
+        return self._commit_phase.is_set()
+
+    @property
+    def is_cancelled(self) -> bool:
+        """True after cancellation won before the commit boundary."""
+        return self._cancelled or self._admission_revoked or self.deadline_exceeded
+
+    def retain_compression_lock_until_worker_done(self) -> None:
+        """Prevent a timed-out live worker from overlapping a retry."""
+        self._retain_cancelled_lock_until_worker_done = True
+
+    def mark_commit_watermark_fenced(self) -> None:
+        """Record a watermark-bounded commit (later rows survive as tail)."""
+        self._commit_watermark_fenced = True
+
+    @property
+    def commit_watermark_fenced(self) -> bool:
+        """Lock-free read: the worker's commit is watermark-bounded."""
+        return self._commit_watermark_fenced
+
+    def allow_cancelled_lock_release(self) -> None:
+        """Undo :meth:`retain_compression_lock_until_worker_done` once a bounded join proved the worker exited."""
+        self._retain_cancelled_lock_until_worker_done = False
+
+    def revoke_commit_admission(self) -> None:
+        """Revoke FUTURE commit admission without blocking on the fence lock."""
+        self._admission_revoked = True
+        if self._lock.acquire(blocking=False):
+            try:
+                self.release_cancelled_compression_lock()
+            finally:
+                self._lock.release()
+
+    def begin_lock_setup(self) -> bool:
+        """Hold the fence across lock acquisition + release-hook publication so a timeout cannot win between."""
+        self._lock.acquire()
+        if self.is_cancelled or self._admission_revoked:
+            self._lock.release()
+            return False
+        return True
+
+    def finish_lock_setup(self) -> None:
+        """Leave a lock setup boundary entered by :meth:`begin_lock_setup`."""
+        self._lock.release()
+
+    def register_cancelled_lock_release(self, release: Callable[[], None]) -> bool:
+        """Publish the worker's holder-qualified release; if cleanup was already requested, run it and return True."""
+        with self._lock_release_guard:
+            self._cancelled_lock_release = release
+            requested = self._cancelled_lock_release_requested
+        if requested:
+            release()
+        return requested
+
+    def clear_cancelled_lock_release(self, release: Callable[[], None]) -> None:
+        """Forget ``release`` after the worker's normal cleanup finishes."""
+        with self._lock_release_guard:
+            if self._cancelled_lock_release is release:
+                self._cancelled_lock_release = None
+
+    def release_cancelled_compression_lock(self) -> None:
+        """After cancellation won: release the worker's lock (a request ahead of hook publication is retained)."""
+        if self._retain_cancelled_lock_until_worker_done:
+            return
+        with self._lock_release_guard:
+            self._cancelled_lock_release_requested = True
+            release = self._cancelled_lock_release
+        if release is not None:
+            release()
+
+
+# Fences built through the old module before ``hermes update`` still pass ``isinstance`` checks here.
+CompressionCommitFence = _prior_state(  # type: ignore[misc]
+    "CompressionCommitFence", type, _FENCE_PATHS, CompressionCommitFence,
+)
+
+
+# --- conversation_compression_lease ---------------------------------------------------------------
+# Activity heartbeat, durable lock lease refresher, and lease coordination for ``agent/compaction/``.
+
+# Same logger name as the origin module so log records / caplog filters are unchanged.
+_lease_logger = logging.getLogger("agent.compaction.conversation_compression_lease")
+
+COMPACTION_STATUS_MARKER = "Compacting context"
+
+
+@contextlib.contextmanager
+def _swallow(message: str, *, exc_info: bool = False):
+    """Run a best-effort block; on Exception log ``message`` at DEBUG and continue."""
+    try:
+        yield
+    except Exception as exc:  # health: allow BLE001 -- best-effort heartbeat/refresher boundary moved from conversation_compression.py
+        _lease_logger.debug(message, exc_info=True) if exc_info else _lease_logger.debug(message, exc)
+
+
+class _CompressionActivityHeartbeat:
+    """Refresh the agent inactivity tracker while compression blocks in an aux call."""
+
+    def __init__(
+        self,
+        agent: Any,
+        interval_seconds: float | None = None,
+        *,
+        emit_client_status: bool = False,
+        commit_fence: Optional[CompressionCommitFence] = None,
+        persist_activity: bool = True,
+    ) -> None:
+        self._agent, self._commit_fence, self._persist_activity = agent, commit_fence, persist_activity
+        self._suppressed = False
+        if interval_seconds is None:
+            interval_seconds = getattr(agent, "_compression_activity_heartbeat_interval", 60.0)
+        try:
+            interval_seconds = float(interval_seconds or 60.0)
+            if not math.isfinite(interval_seconds):
+                interval_seconds = 60.0
+        except (TypeError, ValueError):
+            interval_seconds = 60.0
+        self._interval_seconds = max(0.1, interval_seconds)
+        self._emit_client_status = emit_client_status
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="compression-activity-heartbeat", daemon=True)
+
+    def start(self) -> _CompressionActivityHeartbeat:
+        self._suppressed = False
+        self._touch("context compression started", allow_terminal_overwrite=True)
+        self._thread.start()
+        return self
+
+    def stop(self, desc: str = "context compression completed") -> None:
+        self._stop.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=1.0)
+        if self._should_suppress():
+            return
+        self._touch(desc, force_persist=True)
+
+    def _should_suppress(self) -> bool:
+        if not self._suppressed and self._commit_fence is not None and self._commit_fence.is_cancelled:
+            self._suppressed = True
+        return self._suppressed
+
+    def _touch(self, desc: str, *, allow_terminal_overwrite: bool = False, force_persist: bool = False) -> None:
+        from agent.session_activity import (
+            ActivityProvenance,
+            normalize_activity_provenance,
+        )
+
+        with _swallow("compression activity heartbeat touch failed", exc_info=True):
+            if not allow_terminal_overwrite:
+                if self._should_suppress():
+                    return
+                current = normalize_activity_provenance(getattr(self._agent, "_last_activity_provenance", None))
+                if current in (ActivityProvenance.AGENT_COMPRESSION_TIMEOUT, ActivityProvenance.AGENT_COMPRESSION_COOLDOWN):
+                    self._suppressed = True
+                    return
+            touch = getattr(self._agent, "_touch_activity", None)
+            if callable(touch):
+                if not allow_terminal_overwrite and self._should_suppress():
+                    return
+                touch(
+                    desc,
+                    provenance=ActivityProvenance.AGENT_COMPRESSION,
+                    force_persist=force_persist,
+                    **({} if self._persist_activity else {"persist": False}),
+                )
+
+    def _emit_progress_status(self) -> None:
+        if not self._emit_client_status:
+            return
+        emit = getattr(self._agent, "_emit_status", None)
+        if not callable(emit):
+            return
+        from agent.context_engine import CompactionProgressText
+
+        try:
+            emit(CompactionProgressText(
+                f"🗜️ {COMPACTION_STATUS_MARKER} — still summarizing earlier conversation so I can continue..."
+            ))
+        except Exception:
+            _lease_logger.debug("status emit error in compression heartbeat", exc_info=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval_seconds):
+            if self._should_suppress():
+                return
+            self._touch("context compression in progress")
+            self._emit_progress_status()
+
+
+class _CompressionLockLeaseRefresher:
+    def __init__(
+        self,
+        db: Any,
+        session_id: str,
+        holder: str,
+        ttl_seconds: float,
+        refresh_interval_seconds: float | None = None,
+        store: Any = None,
+    ) -> None:
+        self._db = db
+        self._store = store
+        self._session_id = session_id
+        self._holder = holder
+        self._ttl_seconds = ttl_seconds
+        if refresh_interval_seconds is None:
+            refresh_interval_seconds = max(1.0, min(60.0, ttl_seconds / 2.0))
+        self._refresh_interval_seconds = max(0.1, float(refresh_interval_seconds))
+        self._max_consecutive_failures = max(1, int(self._ttl_seconds / self._refresh_interval_seconds))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="compression-lock-refresh", daemon=True)
+
+    def start(self) -> _CompressionLockLeaseRefresher:
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout=1.0)
+
+    def _run(self) -> None:
+        consecutive_failures = 0
+        first = True
+        while first or not self._stop.wait(self._refresh_interval_seconds):
+            if first:
+                first = False
+                if self._stop.is_set():
+                    break
+            refreshed = False
+            with _swallow("compression lock refresh raised: %s"):
+                if self._store is not None:
+                    refreshed = self._store.coordination.refresh_compression_lock(
+                        session_id=self._session_id, holder=self._holder, ttl_seconds=self._ttl_seconds
+                    )
+                else:
+                    refreshed = self._db.refresh_compression_lock(
+                        self._session_id, self._holder, ttl_seconds=self._ttl_seconds
+                    )
+            if refreshed:
+                consecutive_failures = 0
+                continue
+            consecutive_failures += 1
+            if consecutive_failures >= self._max_consecutive_failures:
+                _lease_logger.debug(
+                    "compression lock refresh failed %d times in a row; stopping lease refresher for session %s",
+                    consecutive_failures,
+                    self._session_id,
+                )
+                break
+
+
+class _CompressionLease:
+    """Durable lock (holder=None if unlocked). Watermark advances from initial MAX(id) to the adopted
+    snapshot; None means archive everything, with no concurrent-tail protection."""
+
+    def __init__(
+        self,
+        agent: Any,
+        *,
+        db: Any,
+        sid: str,
+        ttl: float,
+        refresh_interval: Any,
+        commit_fence: Optional[CompressionCommitFence],
+        lifecycle: CompactionLifecycle,
+        store: Any = None,
+    ) -> None:
+        self._agent = agent
+        self.db = db
+        self.store = store
+        self.sid = sid
+        self.ttl = ttl
+        self._refresh_interval = refresh_interval
+        self._commit_fence = commit_fence
+        self._lifecycle = lifecycle
+        self.holder: Optional[str] = None
+        self.watermark: Optional[int] = None
+        self.covered_ids: Optional[list[int]] = None
+        self.attest_bound: Optional[LeaseBound] = None
+        self._refresher: Optional[_CompressionLockLeaseRefresher] = None
+        self._released = False
+        self._release_guard = threading.Lock()
+        self._lock_setup_entered = False
+
+    @property
+    def status_emitted(self) -> bool:
+        return self._lifecycle.status_emitted
+
+    def begin_lock_setup(self) -> bool:
+        if self._commit_fence is None:
+            return True
+        self._lock_setup_entered = self._commit_fence.begin_lock_setup()
+        return self._lock_setup_entered
+
+    def finish_lock_setup(self) -> None:
+        if not self._lock_setup_entered or self._commit_fence is None:
+            return
+        self._lock_setup_entered = False
+        self._commit_fence.finish_lock_setup()
+
+    def start_refresher(self) -> None:
+        if self.holder is None:
+            return
+        candidate = _CompressionLockLeaseRefresher(
+            self.db, self.sid, self.holder, self.ttl, self._refresh_interval, store=self.store
+        )
+        with self._release_guard:
+            if not self._released:
+                self._refresher = candidate.start()
+
+    def attest_in_place_fenced(self) -> None:
+        with self._release_guard:
+            bound = self.attest_bound
+            if not self._released and self.holder is not None and self.watermark is not None and bound is not None:
+                attest_in_place_fenced(self.holder, bound)
+
+    def release_holder_only(self) -> None:
+        with self._release_guard:
+            if self._released:
+                return
+            self._released = True
+            if self.holder is not None:
+                withdraw(self.holder)
+            if getattr(self._agent, "_active_compression_lock_holder", None) == self.holder:
+                self._agent._active_compression_lock_holder = None
+            if self._refresher is not None:
+                with _swallow("compression lock refresher stop failed: %s"):
+                    self._refresher.stop()
+            if self.db is not None and self.sid and self.holder:
+                with _swallow("compression lock release failed: %s"):
+                    _release_compression_lock(self)
+
+    def release(self) -> None:
+        try:
+            self._lifecycle.complete()
+        finally:
+            try:
+                self.release_holder_only()
+            finally:
+                try:
+                    if self._commit_fence is not None:
+                        self._commit_fence.clear_cancelled_lock_release(self.release_holder_only)
+                finally:
+                    self.finish_lock_setup()
+
+
+def _release_compression_lock(lease: _CompressionLease) -> None:
+    """Release ``lease``'s holder-qualified durable lock, through the handle when it has one."""
+    if lease.store is not None:
+        lease.store.coordination.release_compression_lock(session_id=lease.sid, holder=lease.holder)
+    else:
+        lease.db.release_compression_lock(lease.sid, lease.holder)
+
+
+def _resolve_lock_api(lock_db: Any, store: Any = None) -> tuple[Any, Optional[Exception]]:
+    """Return ``(try_acquire_compression_lock, lookup_error)`` for ``lock_db``."""
+    if lock_db is None:
+        return None, None
+    if store is not None:
+
+        def try_acquire(sid: str, holder: str, *, ttl_seconds: float) -> bool:
+            return store.coordination.try_acquire_compression_lock(
+                session_id=sid, holder=holder, ttl_seconds=ttl_seconds
+            )
+
+        return try_acquire, None
+    try:
+        try_acquire = lock_db.try_acquire_compression_lock
+    except Exception as exc:
+        return None, exc
+    if not callable(try_acquire):
+        return None, TypeError("compression lock API is present but not callable")
+    return try_acquire, None
+
+
+# --- conversation_compression_timeout -------------------------------------------------------------
+# Host-side timeout orchestration for ``agent.conversation_compression``.
+#
+# Runs a compression worker on the shared daemon pool under an idle + total-ceiling budget, fence-cancels it
+# on a stall, retries once on the pinned fallback route (then the deterministic summary), waits out an admitted
+# commit, and tracks the per-thread host-timeout outcome. Split from the facade (FILE_LINES cap), which
+# re-exports every name. Names tests and callers patch on ``agent.conversation_compression`` (``time``,
+# ``resolve_context_compression_timeouts``, the pool getter/admission, ``_await_worker_within_budget``, the
+# fallback-route resolver and retry, ``run_compress_context_with_progress_timeout``) are read through
+# :func:`_facade` at call time, so a patch there still reaches this code.
 
 logger = logging.getLogger("agent.conversation_compression")
 
@@ -42,8 +856,13 @@ def _monotonic() -> float:
 STALL_INTERRUPTED_FAILURE_CLASS = "stall_interrupted"
 
 # Daemon pool so a fence-cancelled hung worker cannot block interpreter exit; never shut down per call.
-_compress_timeout_executor = None
-_compress_timeout_executor_lock = threading.Lock()
+# A process that loaded the old module before ``hermes update`` keeps its one pool (and the lock guarding it).
+_compress_timeout_executor = _prior_state(
+    "_compress_timeout_executor", concurrent.futures.Executor, _TIMEOUT_PATHS, None,
+)
+_compress_timeout_executor_lock = _prior_state(
+    "_compress_timeout_executor_lock", type(threading.Lock()), _TIMEOUT_PATHS, threading.Lock(),
+)
 
 # Overrun waits proceed in bounded slices so each window logs (escalating); clamped to ceiling for tiny values.
 _COMMIT_OVERRUN_WAIT_SLICE_SECONDS = 30.0
@@ -175,7 +994,10 @@ def resolve_compression_fallback_route() -> Optional[dict]:
     pins the route onto one bounded retry instead. Only the first complete entry: if it errors, the aux
     client's own exception path walks the rest. ``None`` when none is usable (skip compression)."""
     try:
-        from agent.auxiliary_client import _fallback_entry_api_key, _get_auxiliary_task_config
+        from agent.auxiliary_client import (
+            _fallback_entry_api_key,
+            _get_auxiliary_task_config,
+        )
         chain = _get_auxiliary_task_config("compression").get("fallback_chain")
     except Exception:
         logger.debug("compression fallback_chain lookup failed", exc_info=True)
@@ -493,6 +1315,9 @@ def run_compress_context_with_progress_timeout(
     ``precommit_deadline_monotonic``: an absolute deadline inherited from an earlier attempt (the stall
     retry passes the primary's), clamping this attempt's ceiling so the attempts share one budget.
     ``hard_deadline_monotonic``: an outer limit prompt reading cannot extend; the fallback retry inherits it."""
+    from agent.compaction.ui.telemetry import (
+        _emit_compression_attempt_telemetry,
+    )
     if idle_timeout_seconds <= 0:
         raise ValueError(
             "run_compress_context_with_progress_timeout requires "

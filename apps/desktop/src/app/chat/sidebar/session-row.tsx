@@ -462,7 +462,8 @@ function SidebarSessionRowImpl({
           {...middleClickHandlers(() => {
             triggerHaptic('selection')
             openSession(session.id, () => undefined, 'tab', {
-              workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+              workspaceMode: 'sessions',
+              ownerRoute: sessionOwnerRouteFromRow(session)
             })
           })}
           onClick={event => {
@@ -496,11 +497,13 @@ function SidebarSessionRowImpl({
               onPin()
             } else if (action === 'newTab') {
               openSession(session.id, () => undefined, 'tab', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+                workspaceMode: 'sessions',
+                ownerRoute: sessionOwnerRouteFromRow(session)
               })
             } else {
               openSession(session.id, () => undefined, 'window', {
-                workspaceMode: 'sessions', ownerRoute: sessionOwnerRouteFromRow(session)
+                workspaceMode: 'sessions',
+                ownerRoute: sessionOwnerRouteFromRow(session)
               })
             }
           }}

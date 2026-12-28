@@ -10,6 +10,7 @@ tier: "community"
 category: "tools"
 requires_hermes: ">=0.23.0"
 docs_url: "https://firstdataunion.org/sentrook/docs/"
+image: "https://raw.githubusercontent.com/FirstDataUnion/Sentrook/7c6773524f5cf5229ded496927f44d2921cad055/brand/sentrook-banner.png"
 readme: true
 platforms: []
 known_issues:

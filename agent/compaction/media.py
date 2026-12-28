@@ -110,9 +110,18 @@ def _tool_result_parts(content: Any) -> Any:
     return content.get("content") if isinstance(content, dict) and content.get("_multimodal") else content
 
 
+def _rebuilt_row_parts(content: Any) -> Optional[list[tuple[str, Any]]]:
+    """Parts of a tool row rebuilt from the session DB as text whose images ``agent.image_replay``
+    re-attaches on the wire; ``None`` for any other content."""
+    if not isinstance(content, str) or "[screenshot" not in content:
+        return None
+    from agent.image_replay import _split_rebuilt_row
+    return _split_rebuilt_row(content)
+
+
 def _tool_content_has_images(content: Any) -> bool:
-    """True when a tool-result body (part list or ``_multimodal`` envelope) carries images."""
-    return _content_has_images(_tool_result_parts(content))
+    """True when a tool-result body (part list, ``_multimodal`` envelope or rebuilt text row) carries images."""
+    return _content_has_images(_tool_result_parts(content)) or _rebuilt_row_parts(content) is not None
 
 
 def _rewritten(msg: dict[str, Any], content: Any) -> dict[str, Any]:
@@ -133,6 +142,10 @@ def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]
     if isinstance(content, dict) and content.get("_multimodal"):
         summary = content.get("text_summary") or "[screenshot removed to save context]"
         return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+    if (rebuilt := _rebuilt_row_parts(content)) is not None:
+        # Without its marker line the saved path no longer pairs, so later turns leave the row as text.
+        return _rewritten(msg, "\n".join(
+            value if kind == "text" else "[screenshot removed to save context]" for kind, value in rebuilt))
     stripped = _replace_image_parts(content, "[screenshot removed to save context]")
     return None if stripped is None else _rewritten(msg, stripped)
 
@@ -250,7 +263,7 @@ def _strip_historical_media(messages: list[dict[str, Any]], spared: range = rang
         if not isinstance(msg, dict) or not _is_stale(i, msg):
             return None
         content = msg.get("content")
-        if msg.get("role") == "tool" and isinstance(content, dict) and content.get("_multimodal"):
+        if msg.get("role") == "tool" and not isinstance(content, list):
             return _strip_images_from_tool_msg(msg) if _tool_content_has_images(content) else None
         return _rewritten(msg, _strip_images_from_content(content)) if _content_has_images(content) else None
 

@@ -1047,7 +1047,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "model_id": "eleven_multilingual_v2",
         },
         "openai": {
-            "model": "gpt-4o-mini-tts",
+            "model": "gpt-4o-mini-tts",  # retires 2027-01-06: speech.synthesis.openai_realtime takes over
             # gpt-4o-mini-tts: alloy ash ballad cedar coral echo fable marin nova onyx sage shimmer verse.
             # Empty: marin for gpt-*-tts on OpenAI/Nous, alloy for tts-1(-hd) and a custom base_url.
             "voice": "",
@@ -1173,7 +1173,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # null = 3 inside delegated subagents (they run unattended), unlimited for the main agent;
         # an explicit number applies everywhere; 0 = unlimited.
         "max_calls_per_image": None,
-        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db; 0 = off
+        "replay_recent_images": 3,  # newest user images re-sent on turns rebuilt from state.db (tool images all are); 0 = off
     },
     # "Hey Hermes" hands-free wake word: always-on, on-device hotword detection that starts a fresh
     # voice session. Off by default; toggle with /wake.

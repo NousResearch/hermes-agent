@@ -271,6 +271,7 @@ gateway:
     ping:
       completed: "✔ {head} kész — {title}{handoff}"
       review_requested: "👀 {head} átnézésre kész — {title}{handoff}"
+      missing_files: "⚠️ Nincs csatolva, nincs ilyen fájl a feladat munkaterületén: {files}"
       changes_default_reason: "az átnéző visszajelzése módosítást kér"
       reviewer_suffix: " — átnéző: @{reviewer}"
       implementer_suffix: " → megvalósító: @{implementer}"

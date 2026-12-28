@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -34,7 +35,7 @@ from gateway.platforms.api_server_room_grants import _json_error, _room_grant_er
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_busy import apply_if_busy, cancel_queued_run, parse_if_busy
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
-from persistence import AuthorityRefusal
+from persistence import STORE_FAILURES, AuthorityRefusal
 
 
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -1344,11 +1345,15 @@ def _load_owned_run(self, request, *, _api_server, permission: Optional[str], ac
         return None, None, None, None, auth_err
     _openai_error = _api_server._openai_error
     run_id = request.match_info["run_id"]
-    if not self._request_owns_run(request, run_id):
-        return run_id, None, None, None, _run_not_found(_openai_error, run_id)
-    agent = self._active_run_agents.get(run_id)
-    task = self._active_run_tasks.get(run_id)
-    status = self._durable_run_status(request, run_id)
+    try:
+        if not self._request_owns_run(request, run_id):
+            return run_id, None, None, None, _run_not_found(_openai_error, run_id)
+        agent = self._active_run_agents.get(run_id)
+        task = self._active_run_tasks.get(run_id)
+        status = self._durable_run_status(request, run_id)
+    except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
+        from gateway.platforms.api_server_authority_runs import store_error_response
+        return run_id, None, None, None, store_error_response(_openai_error, exc)
     if status is None and active_fallback and (agent is not None or task is not None):
         status = self._set_run_status(run_id, "running")
     if status is None:
@@ -1527,7 +1532,7 @@ async def _respond_authority_run(self, run_id, body, *, kind, _api_server):
     try:
         result = await respond_run(self, run_id, body, kind=kind)
         return web.json_response({'run_id': run_id, **result})
-    except AuthorityRefusal as exc:
+    except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
         return store_error_response(_api_server._openai_error, exc)
 
 
@@ -1556,8 +1561,14 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
         return err
     owned = None
     if getattr(self.gateway_runner, 'session_authority', None) is not None:
-        from gateway.platforms.api_server_authority_runs import run_admission
-        owned = run_admission(self, run_id)
+        from gateway.platforms.api_server_authority_runs import (
+            run_admission,
+            store_error_response,
+        )
+        try:
+            owned = run_admission(self, run_id)
+        except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
+            return store_error_response(_openai_error, exc)
         owned = owned if run_id not in self._stopping_run_ids else None
         agent = None
     # /stop keeps agent refs during cooperative shutdown, so the status gate (not the
@@ -1584,6 +1595,8 @@ async def _handle_steer_run(self, request: web.Request, *, _api_server) -> web.R
                 lambda: authority.steer_agent(SessionRef(authority.profile_id, sid), row['generation'], steer_text))
         except (KeyError, AuthorityRefusal):
             agent = None
+        except (sqlite3.Error, OSError, *STORE_FAILURES) as exc:
+            return store_error_response(_openai_error, exc)
         if not latched and not hasattr(agent, "steer"):
             return _steer_refused(_openai_error, run_id)
         if latched:
@@ -1629,7 +1642,7 @@ async def _handle_stop_run(self, request: web.Request, *, _api_server) -> web.Re
         from gateway.platforms.api_server_authority_runs import stop_run, store_error_response
         try:
             return web.json_response(await stop_run(self, run_id))
-        except AuthorityRefusal as exc:
+        except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
             return store_error_response(_openai_error, exc)
     if status.get("status") in TERMINAL_STATUSES:
         return web.json_response(status)
@@ -1660,12 +1673,12 @@ async def _handle_cancel_run(self, request, *, _api_server):
     from gateway.platforms.api_server_authority_runs import store_error_response
     try:
         cancelled = await cancel_queued_run(self, run_id)
-    except AuthorityRefusal as exc:
+        if cancelled is None:
+            current = (self._durable_run_status(request, run_id) or status).get("status")
+            return _json_error(_openai_error, f"Run is not queued ({current}): {run_id}",
+                               code="run_not_cancellable", status=409)
+    except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
         return store_error_response(_openai_error, exc)
-    if cancelled is None:
-        current = (self._durable_run_status(request, run_id) or status).get("status")
-        return _json_error(_openai_error, f"Run is not queued ({current}): {run_id}",
-                           code="run_not_cancellable", status=409)
     return web.json_response(cancelled)
 
 
@@ -1685,7 +1698,7 @@ async def _handle_resolve_unknown_run(
     try:
         result = await resolve_unknown_run(self, run_id, body)
         return web.json_response({'run_id': run_id, **result})
-    except AuthorityRefusal as exc:
+    except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
         return store_error_response(_api_server._openai_error, exc)
 
 

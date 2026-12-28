@@ -836,3 +836,137 @@ def test_the_ensure_child_answers_once_when_platform_defaults_go_on_installing(t
     result = json.loads(default_plugins._result_path(home, "run-once").read_text(encoding="utf-8"))
     assert result == {"run_id": "run-once", "installed": [], "owed": [], "background": ["chatplat"]}
     assert default_plugins._recorded(home) == {"chatplat"}
+
+
+def _failed_start(tmp_path, monkeypatch, *, raced: bool = False):
+    """One start whose only default fails to install; every later install call is recorded in ``calls``."""
+    entries = [_entry("hermes-security")]
+    home = _setup_env(tmp_path, monkeypatch, entries, [{"entries": [_entry_dict("hermes-security")]}])
+    calls: list[tuple[Path, str]] = []
+
+    def install_into(target: Path, consent=None):
+        def install(name: str, discard=None, on_step=None):
+            calls.append((target, name))
+            return {"ok": False, "raced": raced, "error": "plugin publication paths escape or overlap their home"}
+        return install
+
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
+    code, _payload = default_plugins.ensure_defaults(say=lambda _m: None)
+    assert code == default_plugins.ENSURE_EXIT_OWED and [name for _, name in calls] == ["hermes-security"]
+    calls.clear()
+    return home, entries, calls
+
+
+def test_a_start_right_after_a_failed_install_does_not_wait_for_it_again(tmp_path, monkeypatch):
+    _home, _entries, calls = _failed_start(tmp_path, monkeypatch)
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda run_id, target: pytest.fail("a second installer was started inside the backoff"))
+
+    code, payload = default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert (code, payload["state"]) == (default_plugins.ENSURE_EXIT_OWED, "owed")
+    assert payload["owed"] == ["hermes-security"] and calls == []
+
+
+def test_a_failed_install_is_retried_once_its_backoff_ran_out(tmp_path, monkeypatch):
+    home, _entries, calls = _failed_start(tmp_path, monkeypatch)
+    long_ago = time.time() - 30 * 24 * 3600
+    for stamp in (home / "cache").glob("*.failed"):
+        os.utime(stamp, (long_ago, long_ago))
+
+    default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert [name for _, name in calls] == ["hermes-security"]
+
+
+@pytest.mark.parametrize("change", ["new default", "re-pinned default", "app update"])
+def test_the_backoff_never_delays_something_not_yet_tried(tmp_path, monkeypatch, change):
+    _home, entries, calls = _failed_start(tmp_path, monkeypatch)
+    if change == "new default":
+        entries.append(_entry("hermes-extra"))
+    elif change == "re-pinned default":
+        entries[0] = _entry("hermes-security", sha="b" * 40)
+    else:
+        monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-ensure-2")
+
+    default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert [name for _, name in calls] == [entry.name for entry in entries]
+
+
+def test_an_enable_that_only_lost_a_write_race_is_retried_beside_a_real_failure(tmp_path, monkeypatch):
+    entries = [_entry("hermes-security"), _entry("hermes-extra")]
+    _setup_env(tmp_path, monkeypatch, entries, [{"entries": [_entry_dict(entry.name) for entry in entries]}])
+    calls: list[str] = []
+
+    def install_into(target: Path, consent=None):
+        def install(name: str, discard=None, on_step=None):
+            calls.append(name)
+            return {"ok": False, "raced": name == "hermes-extra", "error": "nope"}
+        return install
+
+    monkeypatch.setattr(lcm_migrate, "_install_into", install_into)
+    default_plugins.ensure_defaults(say=lambda _m: None)
+    calls.clear()
+
+    default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert "hermes-extra" in calls
+
+
+def test_a_profile_created_after_the_failure_installs_at_once(tmp_path, monkeypatch):
+    home, _entries, calls = _failed_start(tmp_path, monkeypatch)
+    profile = home / "profiles" / "fresh"
+    profile.mkdir(parents=True)
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home, profile])
+
+    default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert (profile, "hermes-security") in calls
+
+
+def test_a_backed_off_start_still_records_a_default_installed_by_hand(tmp_path, monkeypatch):
+    entries = [_entry("hermes-security"), _entry("hermes-extra")]
+    home = _setup_env(tmp_path, monkeypatch, entries, [{"entries": [_entry_dict(e.name) for e in entries]}])
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into([], fail=True))
+    default_plugins.ensure_defaults(say=lambda _m: None)
+    (home / "plugins" / "hermes-extra").mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("plugins:\n  enabled: [hermes-extra]\n", encoding="utf-8")
+
+    _code, payload = default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert payload["owed"] == ["hermes-security"]
+    assert default_plugins._recorded(home) == {"hermes-extra"}
+
+
+def test_a_backed_off_start_past_the_catalog_ttl_refreshes_without_waiting(tmp_path, monkeypatch):
+    _home, entries, calls = _failed_start(tmp_path, monkeypatch)
+    monkeypatch.setattr(default_plugins, "_cached_default_entries",
+                        lambda max_age=None: None if max_age is None else list(entries))
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(default_plugins, "_popen_detached", lambda argv: spawned.append(argv))
+    monkeypatch.setattr(default_plugins, "_child_argv", lambda args=(): ["pass", *args])
+    monkeypatch.setattr("hermes_cli._subprocess_compat.reap_in_background", lambda proc: None)
+
+    code, _payload = default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert code == default_plugins.ENSURE_EXIT_OWED
+    assert spawned == [["pass"]] and calls == []
+
+
+def test_a_later_pass_that_only_lost_a_write_race_clears_the_older_failure(tmp_path, monkeypatch):
+    _home, _entries, calls = _failed_start(tmp_path, monkeypatch)
+
+    def raced(target: Path, consent=None):
+        def install(name: str, discard=None, on_step=None):
+            calls.append((target, name))
+            return {"ok": False, "raced": True, "error": "selection changed"}
+        return install
+
+    monkeypatch.setattr(lcm_migrate, "_install_into", raced)
+    default_plugins.install_and_record(say=lambda _m: None)
+    calls.clear()
+
+    default_plugins.ensure_defaults(say=lambda _m: None)
+
+    assert [name for _, name in calls] == ["hermes-security"]

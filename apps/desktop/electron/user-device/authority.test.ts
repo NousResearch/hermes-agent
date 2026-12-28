@@ -35,7 +35,12 @@ const ex = (grant: string, sessionId = 's1', extra: Record<string, unknown> = {}
   ...extra
 })
 
-const authorizeParams = (sessionId = 's1') => ({ device_id: DEVICE, session_id: sessionId, summary: 'ls', tool: 'terminal' })
+const authorizeParams = (sessionId = 's1') => ({
+  device_id: DEVICE,
+  session_id: sessionId,
+  summary: 'ls',
+  tool: 'terminal'
+})
 
 const mintedGrant = (subject: UserDeviceAuthority, sessionId = 's1') => {
   const answer = subject.authorize(authorizeParams(sessionId), MINE)
@@ -68,8 +73,10 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     })
   })
 
-  it('an agent nobody answered for gets a grant only on the user\'s Allow; On grants at once', async () => {
-    const { subject } = authority({ agents: { [userDeviceAgentKey(MINE)]: 'on', [userDeviceAgentKey(REVIEWS)]: 'off' } })
+  it("an agent nobody answered for gets a grant only on the user's Allow; On grants at once", async () => {
+    const { subject } = authority({
+      agents: { [userDeviceAgentKey(MINE)]: 'on', [userDeviceAgentKey(REVIEWS)]: 'off' }
+    })
     const fresh = { ...MINE, profile: 'fresh' }
 
     expect(subject.modeFor(fresh)).toBe('unset')
@@ -88,7 +95,10 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
     // A grant minted for one agent's chat never runs another agent's command under the same chat id.
     const grant = mintedGrant(subject)
 
-    expect(await subject.exec(ex(grant), { ...MINE, profile: 'other' })).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(await subject.exec(ex(grant), { ...MINE, profile: 'other' })).toMatchObject({
+      code: DEVICE_REFUSED,
+      ok: false
+    })
     expect(await subject.exec(ex(grant), MINE)).toMatchObject({ ok: true })
   })
 
@@ -158,7 +168,10 @@ describe('UserDeviceAuthority refuses exec without a live grant for the chat', (
 
     await new Promise(resolve => setTimeout(resolve, 100))
 
-    expect(await subject.exec(ex(grant, 's1', { exec_id: 'dup' }), MINE)).toMatchObject({ code: DEVICE_REFUSED, ok: false })
+    expect(await subject.exec(ex(grant, 's1', { exec_id: 'dup' }), MINE)).toMatchObject({
+      code: DEVICE_REFUSED,
+      ok: false
+    })
     expect(subject.cancel({ device_id: DEVICE, exec_id: 'dup', session_id: 's2' }, MINE)).toEqual({
       ok: true,
       result: { cancelled: false }

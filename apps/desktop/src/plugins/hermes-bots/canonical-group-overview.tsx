@@ -482,7 +482,9 @@ function GroupOverviewItemsSection({ itemRows, loading }: { itemRows: readonly G
       )}
       <div className="portal-overview-card">
         {loading ? (
-          <p className="portal-overview-empty" role="status">{t.common.loading}</p>
+          <p className="portal-overview-empty" role="status">
+            {t.common.loading}
+          </p>
         ) : visibleItems.length === 0 ? (
           <p className="portal-overview-empty">Files from this chat show up here</p>
         ) : (
@@ -507,7 +509,10 @@ export function CanonicalGroupOverview({ group }: { group: ActiveGroupOverview }
   const statusLine = resolveGroupOverviewStatus(group, labels)
   const memberById = useMemo(() => new Map(members.map(member => [member.member_id, member])), [members])
   const peerStatusById = useMemo(
-    () => new Map(peerMemberStates(members, group.driver?.peer_routes).map(({ member, status }) => [member.member_id, status])),
+    () =>
+      new Map(
+        peerMemberStates(members, group.driver?.peer_routes).map(({ member, status }) => [member.member_id, status])
+      ),
     [group.driver?.peer_routes, members]
   )
   const pendingActions = group.driver?.pending_actions ?? []

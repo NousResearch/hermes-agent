@@ -1,0 +1,30 @@
+name: hermes-switchboard
+title: Hermes Switchboard
+repo: https://github.com/pedroberaldo87/Hermes-Switchboard
+sha: 62548c275cedd5c587b197d1c68de44bc9f3464d
+subdir: plugin
+version: "0.1.1"
+description: "See the limits of every AI subscription on the status bar, and change account in every Hermes profile with one click. Claude and OpenAI, on one machine or on all of them; /accounts does it in chat. Disclosure — a change puts the chosen account first and rests the others in every profile, through Hermes's own credential pool, and writes the chosen Claude login folder to the claude_config_dir setting of each profile's config.yaml; if one profile fails, all go back. Changing account does not copy, move or delete a login. Hermes gets the limits from each provider, with the logins it keeps, every one or two minutes while the status bar is open; the plugin makes no network calls of its own and does not open auth.json or .env. Runs claude auth status and, on macOS, scutil and security show-keychain-info; only when you add or renew a login, claude auth login or hermes auth add, and claude auth logout if the wrong account came in. The automatic change at a limit is off until you turn it on. Use by profile, also off, reads the session database of each profile. Keeps account names, the e-mail of each Claude login folder and its settings in plugin-data/hermes-switchboard; no login is kept there. No telemetry. Not affiliated with Nous Research, Anthropic or OpenAI."
+maintainer: pedroberaldo87
+tier: community
+category: desktop
+requires_hermes: ">=1.0.8"
+docs_url: https://github.com/pedroberaldo87/Hermes-Switchboard
+readme: true
+platforms: [macos]
+image: https://raw.githubusercontent.com/pedroberaldo87/Hermes-Switchboard/62548c275cedd5c587b197d1c68de44bc9f3464d/assets/hermes-switchboard.jpg
+screenshots:
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Switchboard/62548c275cedd5c587b197d1c68de44bc9f3464d/docs/screenshots/hero.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Switchboard/62548c275cedd5c587b197d1c68de44bc9f3464d/docs/screenshots/change.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Switchboard/62548c275cedd5c587b197d1c68de44bc9f3464d/docs/screenshots/automatic.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Switchboard/62548c275cedd5c587b197d1c68de44bc9f3464d/docs/screenshots/machines.png
+  - https://raw.githubusercontent.com/pedroberaldo87/Hermes-Switchboard/62548c275cedd5c587b197d1c68de44bc9f3464d/docs/screenshots/hover.png
+known_issues:
+  - "Changing between accounts ran with test accounts only; reading limits ran with real accounts on macOS."
+  - "Claude needs the claude-subscription-directsdk plugin."
+  - "OpenAI: a chat already open may stay on the old account; new chats use the new one."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

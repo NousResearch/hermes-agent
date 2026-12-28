@@ -82,7 +82,7 @@ def carry_compression_automation(agent, old_session_id):
     if isinstance(agent._session_db, RuntimeSessionStore):
         # The owner moved these exact sidecars atomically with child publication.
         return
-    from agent.conversation_compression import _swallow
+    from agent.compaction.conversation_compression import _swallow
     with _swallow('Could not migrate goal on compression: %s'):
         from hermes_cli.goals import migrate_goal_to_session
         migrate_goal_to_session(old_session_id, agent.session_id, reason='compression')
@@ -134,7 +134,7 @@ def _report_compression_timeout(
 ) -> None:
     """Host-side timeout bookkeeping: log, activity stamp, cooldown ladder, user warning."""
     from agent.session_activity import ActivityProvenance
-    from agent.conversation_compression import mark_context_compression_timed_out
+    from agent.compaction.conversation_compression import mark_context_compression_timed_out
     mark_context_compression_timed_out(agent)
     if total_exhausted:
         logger.warning(
@@ -199,7 +199,7 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
     stamped. Imported UNCONDITIONALLY: a silent fallback literal would split the stamping key from the flush's
     and resurrect the duplicate-row bug."""
     from agent.context_compressor import _DB_PERSISTED_MARKER
-    from agent.conversation_compression import _stamp_scoped_twins
+    from agent.compaction.conversation_compression import _stamp_scoped_twins
     if not isinstance(target_messages, list) or not isinstance(source_messages, list):
         return
     for source_message in source_messages:
@@ -215,7 +215,7 @@ def _run_under_progress_timeout(
     The pooled worker must NEVER share the caller's live transcript — a late engine after a host timeout could
     rewrite it. It deep-snapshots on the worker and publishes only via an ADMITTED commit; a no-op/abort
     returns the snapshot unchanged, so the ORIGINAL list is handed back to keep identity semantics."""
-    from agent.conversation_compression import (
+    from agent.compaction.conversation_compression import (
         CompressionCommitFence, request_exceeds_model_window, run_compress_context_with_progress_timeout,
     )
 
@@ -337,7 +337,7 @@ class CompressionFacadeMixin:
         defer_context_engine_notification: bool = False, commit_fence=None, verbatim_tail: list | None = None,
         trigger: str | None = None, snapshot_is_current=None, overflow_reason: str | None = None,
     ) -> tuple:
-        """Forwarder — see ``agent.conversation_compression.compress_context``.
+        """Forwarder — see ``agent.compaction.conversation_compression.compress_context``.
         ``force=True`` (manual /compress) bypasses the summary-failure cooldown; ``bypass_cooldown=True``
         (provider-proven overflow recovery) runs one real attempt while the cooldown stays armed.
 
@@ -352,11 +352,11 @@ class CompressionFacadeMixin:
         # thread-local state guarded by a per-agent lock so overlapping automatic/manual entrypoints cannot
         # clobber each other's outcome (#98741).
         from agent.session_activity import compaction_persists_session_activity
-        from agent.conversation_compression import (
+        from agent.compaction.conversation_compression import (
             CompressionCommitFence, compress_context, reset_context_compression_timeout_outcome,
             resolve_context_compression_timeouts,
         )
-        from agent.compaction.conversation_compression_deadline import resolve_context_compression_hard_ceiling
+        from agent.compaction.persistence.locks import resolve_context_compression_hard_ceiling
         reset_context_compression_timeout_outcome(self)
         # The opt-in hard cap counts from the request, so lease waits and preparation spend it too.
         hard_ceiling = resolve_context_compression_hard_ceiling() if commit_fence is None else 0.0
@@ -594,7 +594,7 @@ class RuntimeSessionCompressionMixin:
             result = self._apply('compression.archive', payload)
             if system_prompt is not None and not atomic:
                 self._store_prompt_after_commit(session_id, system_prompt)
-        from agent.compaction.conversation_compression_archive import post_commit_annotations
+        from agent.compaction.persistence.store import post_commit_annotations
         from agent.runtime_session_store import apply_row_annotations
         with post_commit_annotations():
             apply_row_annotations(compacted_messages, result['annotations'])

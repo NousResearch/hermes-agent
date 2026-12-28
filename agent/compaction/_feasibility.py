@@ -1,6 +1,6 @@
 """When the compression feasibility probe runs: after a main-runtime change, once a request first reaches
 the smallest summariser window, and again when a warm agent meets a compression route other than the one
-it probed. The probe itself is ``check_compression_model_feasibility`` in ``agent.conversation_compression``.
+it probed. The probe itself is ``check_compression_model_feasibility`` in ``agent.compaction.conversation_compression``.
 
 Kept in its own module, re-exported by ``agent.compaction.attempt``: a process updated in place may
 already hold its pre-update ``attempt`` in ``sys.modules``, without these names, so every caller imports
@@ -14,11 +14,11 @@ import contextlib
 import logging
 from typing import Any, Optional
 
-logger = logging.getLogger("agent.conversation_compression")
+logger = logging.getLogger("agent.compaction.conversation_compression")
 
 
 def _probe(agent: Any) -> None:
-    from agent.conversation_compression import check_compression_model_feasibility
+    from agent.compaction.conversation_compression import check_compression_model_feasibility
     check_compression_model_feasibility(agent)
 
 

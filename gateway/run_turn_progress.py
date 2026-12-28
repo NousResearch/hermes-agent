@@ -1282,7 +1282,7 @@ class GatewayTurnProgressMixin:
 
         def present():
             if local_viewer_turn(self):
-                from agent.conversation_compression import compaction_status_kind
+                from agent.compaction.conversation_compression import compaction_status_kind
                 self._publish_execution("status.update", {"kind": compaction_status_kind(event_type, message),
                                                           "text": prepared})
                 return

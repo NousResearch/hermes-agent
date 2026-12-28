@@ -9,6 +9,7 @@ export const zhHantChat = {
     switchProfileFailed: profile => `無法切換到 ${profile}`,
     willSendTo: profile => `將傳送給 ${profile}`,
     placeholderStarting: '正在啟動 Hermes...',
+    placeholderPreparingPlugins: '正在準備更新後的外掛（需要幾分鐘）…',
     placeholderReconnecting: '正在重新連線至 Hermes…',
     placeholderFollowUp: '傳送後續訊息',
     useSuggestion: '使用建議',

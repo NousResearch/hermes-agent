@@ -16,9 +16,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
-from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.modes.prepared import PreparedCompaction
 
 
 @pytest.fixture

@@ -1825,6 +1825,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     providers: {
       connectAccount: string
+      signInCheckFailed: string
       haveApiKey: string
       intro: string
       connected: string
@@ -3201,6 +3202,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     switchProfileFailed: (profile: string) => string
     willSendTo: (profile: string) => string
     placeholderStarting: string
+    placeholderPreparingPlugins: string
     placeholderReconnecting: string
     placeholderFollowUp: string
     /** The key hint after a next-prompt suggestion: accepting fills the draft, never sends. */

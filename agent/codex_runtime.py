@@ -275,7 +275,7 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
                 getattr(agent, "session_id", None) or "none", thread_id, turn_id, force)
     if not force:
         with suppress(Exception):
-            from agent.conversation_compression import COMPACTION_STATUS
+            from agent.compaction.conversation_compression import COMPACTION_STATUS
             agent._emit_status(COMPACTION_STATUS)
     compressor = getattr(agent, "context_compressor", None)
     if compressor is not None:
@@ -304,7 +304,7 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
                   }))
     if not force:
         # Hermes-forced compactions are recorded by their compress_context attempt; this one Codex ran alone.
-        from agent.compaction.compaction_events import publish_provider_native
+        from agent.compaction.ui.display import publish_provider_native
         publish_provider_native(agent)
     return True
 
@@ -891,7 +891,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     # Defense in depth for compression.checkpoint_required: agent init refuses the combination, but
     # api_mode is mutable. Explicit-True check matches compress_context().
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked
+        from agent.compaction.persistence.store import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)

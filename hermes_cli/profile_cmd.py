@@ -309,18 +309,21 @@ def _profile_describe(args):
     auto_flag = bool(getattr(args, "auto", False))
     overwrite_flag = bool(getattr(args, "overwrite", False))
     text_value = getattr(args, "text", None)
+    # "" is a real value here: it clears the description. Only an omitted
+    # --text (None) means "no write requested" (#169253).
+    text_given = text_value is not None
     name = getattr(args, "profile_name", None)
     if all_flag and not auto_flag:
         _die("profile describe: --all requires --auto", 2, err=True)
-    if all_flag and (text_value or name):
+    if all_flag and (text_given or name):
         _die("profile describe: --all is mutually exclusive with a profile name / --text", 2, err=True)
     if not all_flag and not name:
         _die("profile describe: profile name is required (or --all --auto)", 2, err=True)
-    if text_value and auto_flag:
+    if text_given and auto_flag:
         _die("profile describe: --text is mutually exclusive with --auto", 2, err=True)
 
     # Show current description if no operation requested.
-    if name and not text_value and not auto_flag:
+    if name and not text_given and not auto_flag:
         try:
             profile_dir = _describe_target_dir(name)
         except Exception as exc:
@@ -337,10 +340,13 @@ def _profile_describe(args):
         sys.exit(0)
 
     # --text path: just write the user-authored description.
-    if text_value:
+    if text_given:
         try:
             _profiles_mod.write_profile_meta(_describe_target_dir(name), description=text_value, description_auto=False)
-            print(f"Description updated for '{name}'.")
+            if text_value.strip():
+                print(f"Description updated for '{name}'.")
+            else:
+                print(f"Cleared the description for '{name}'.")
         except Exception as exc:
             _die(f"Error: {exc}", err=True)
         sys.exit(0)

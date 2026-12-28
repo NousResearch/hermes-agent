@@ -19,7 +19,6 @@ const { isDesktopFsRemoteMode, notifyError, openPreview } = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/desktop-fs', () => ({
-  desktopFsReadsThisMachine: () => !isDesktopFsRemoteMode(),
   isDesktopFsRemoteMode,
   readDesktopDir: vi.fn(),
   readDesktopFileDataUrl: vi.fn(),

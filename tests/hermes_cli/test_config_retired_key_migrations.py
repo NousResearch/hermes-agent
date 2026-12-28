@@ -101,6 +101,7 @@ _TRIGGER_EVERYTHING = {
     "delegation": {"max_async_children": 7, "max_iterations": 50, "max_concurrent_children": 3},
     "platform_toolsets": {"cli": ["terminal", "bfl", "web"]}, "known_builtin_toolsets": {"cli": ["bfl"]},
     "cron": {"model_drift_guard": True, "bot_chat_delivery_timeout_seconds": 30},
+    "paste_collapse_threshold": 5,
     "gateway": {"multiplex_profile_allowlist": ["a"]},
     "curator": {"stale_after_days": 30, "archive_after_days": 90},
     "mcp_servers": {"s": {"command": "x", "disabled": True}, "t": {"command": "y", "disabled": True}},

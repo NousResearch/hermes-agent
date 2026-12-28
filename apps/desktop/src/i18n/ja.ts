@@ -1444,6 +1444,7 @@ export const jaOverrides = {
     localModels: jaLocalModels,
     providers: {
       connectAccount: 'アカウントを接続',
+      signInCheckFailed: 'このサインインを確認できませんでした',
       haveApiKey: 'API キーをお持ちですか？',
       intro:
         'サブスクリプションでサインインします。API キーのコピーは不要です。Hermes がアプリ内でブラウザーサインインを代行します。',
@@ -2743,6 +2744,7 @@ export const jaOverrides = {
     switchProfileFailed: profile => `${profile} に切り替えられませんでした`,
     willSendTo: profile => `${profile} に送信します`,
     placeholderStarting: 'Hermes を起動中...',
+    placeholderPreparingPlugins: '更新後のプラグインを準備中（数分かかります）…',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',
     useSuggestion: '提案を使う',

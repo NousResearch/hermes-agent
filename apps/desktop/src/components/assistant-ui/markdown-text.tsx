@@ -32,6 +32,7 @@ import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlig
 import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
 import { detectArtifact } from '@/lib/artifact-detect'
@@ -626,15 +627,21 @@ function MarkdownParagraph({
   if (resolved) {
     return (
       <>
-        {resolved.map((segment, index) =>
-          segment.kind === 'directive' ? (
-            <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
-          ) : (
+        {resolved.map((segment, index) => {
+          if (segment.kind === 'directive') {
+            return <TranscriptDirectiveLeaf key={index} streaming={streaming} text={segment.source} />
+          }
+
+          if (segment.kind === 'pending') {
+            return <Skeleton aria-hidden className="h-10 w-full max-w-sm" data-directive-pending="" key={index} />
+          }
+
+          return (
             <p className={paragraphClass} key={index} {...props}>
               {segment.text.trim()}
             </p>
           )
-        )}
+        })}
       </>
     )
   }

@@ -2937,28 +2937,27 @@ def _systemd_watchdog_seconds(hermes_home: str | Path, uid: int | None = None) -
 
 
 def _pm_managed_node_dirs(home: Path) -> list[str]:
-    """Node dirs pm's installed-state records under *home*'s store, resolved
+    """Node dirs pm's installed-state records for *home*'s service, resolved
     via ``Facts.env_for`` (``{{store}}`` templates against the store beside
     the recorded facts). Only dirs present on disk count; a record whose
     store dirs are gone vouches for nothing.
     """
+    from hermes_cli._launchers import service_tool_stores
     from pm.lock import Facts
 
-    store = Path(home) / "tools"
-    facts = Facts(store / "facts.json")
-    dirs: list[str] = []
-    for name in ("node", "npm", "npx"):
-        for value in facts.env_for(name, store).get("PATH") or []:
-            if value and Path(value).is_dir():
-                dirs.append(str(value))
-    return dirs
+    for store in service_tool_stores(PROJECT_ROOT, home):
+        facts = Facts(store / "facts.json")
+        found = [value for name in ("node", "npm", "npx") for value in facts.env_for(name, store).get("PATH") or []]
+        if dirs := [str(value) for value in found if value and Path(value).is_dir()]:
+            return dirs
+    return []
 
 
 def _append_node_dir_for_service(path_entries: list[str], hermes_root: Path | None = None) -> None:
     """Append the Node dir a service unit should use.
 
-    PM's installed-state is the owner: facts.json under the target hermes
-    home's store records node/npm PATH entries, and those dirs — resolved via
+    PM's installed-state is the owner: facts.json in the service's store
+    (``service_tool_stores``) records node/npm PATH entries, and those dirs — resolved via
     Facts.env_for — are used verbatim. With managed Node recorded, consulting
     the invoker's PATH would make a system unit depend on who ran sudo, so
     lookup stops there. The legacy ``<hermes>/node`` tree is the only fallback,

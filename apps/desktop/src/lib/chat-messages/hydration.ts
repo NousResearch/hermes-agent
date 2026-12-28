@@ -509,6 +509,12 @@ function messageUidField(message: SessionMessage): Pick<ChatMessage, 'messageUid
   return {}
 }
 
+function runtimeFooterField(message: SessionMessage): Pick<ChatMessage, 'runtimeFooter'> {
+  const footer = message.role === 'assistant' && parseDisplayMetadata(message.display_metadata)?.runtime_footer
+
+  return typeof footer === 'string' && footer ? { runtimeFooter: footer } : {}
+}
+
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
@@ -533,6 +539,7 @@ function foldIntoToolBubble(
 ): void {
   bubble.parts = [...bubble.parts, ...parts]
   bubble.durableComplete = durableComplete
+  Object.assign(bubble, runtimeFooterField(message))
 
   if (messageInterrupted(message.display_metadata)) {
     bubble.interrupted = true
@@ -1027,6 +1034,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...promptSubmission(message),
       ...replyToField(message),
       ...voiceAsideField(message),
+      ...runtimeFooterField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

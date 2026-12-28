@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction import compression_lock_attestation as attestation
+from agent.compaction.persistence import locks as attestation
 from gateway import run_compression_hold as hold_mod
 from gateway.run_busy import GatewayBusySessionMixin
 from tests.module_clock import install_module_clock
@@ -634,7 +634,7 @@ class _StalledCoordination:
 
 
 def _real_lock(tmp_path, sid, stalled=False):
-    from agent.conversation_compression import _compression_lock_holder
+    from agent.compaction.conversation_compression import _compression_lock_holder
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.fixtures.storage_handles import storage_handle
 
@@ -727,7 +727,7 @@ def _real_in_place_lease(vt, monkeypatch, tmp_path, sid, *, ttl, claim_return):
     """A real lease claimed through the production acquire path on a real state.db row, then attested
     in place. Its refresher never runs (a failed refresher never withdraws). The claim's answer takes
     ``claim_return`` to come back, after the row's expiry was already fixed."""
-    from agent import conversation_compression as cc
+    from agent.compaction import conversation_compression as cc
     from persistence.sqlite.authority import coordination as sqlite_coordination
 
     monkeypatch.setattr(sqlite_coordination, "time", _LeaseClock(vt.clock, monotonic=False))
@@ -753,7 +753,7 @@ def _real_in_place_lease(vt, monkeypatch, tmp_path, sid, *, ttl, claim_return):
 def test_ttl_reclaim_during_cleanup_never_admits_on_unreleased_credit(vt, monkeypatch, tmp_path, reclaim):
     """A stays attested (never released, refresher dead) while its row's first TTL lapses during the hold's
     cleanup and rotating B reclaims it. The final probe read A just before that expiry."""
-    from agent.conversation_compression import _compression_lock_holder
+    from agent.compaction.conversation_compression import _compression_lock_holder
 
     sid, credit, lead = "sess-ttl", BUDGET * 0.75, BUDGET * 0.25
     # A's row expires at claimed + ttl: 0.05*BUDGET after the probe decides, before the claim's answer returned + ttl.
@@ -825,7 +825,7 @@ def test_real_compress_context_stamps_lock_acquisition_with_its_holder(tmp_path)
     import os
     from unittest.mock import patch
 
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.fixtures.storage_handles import storage_handle
 

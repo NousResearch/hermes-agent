@@ -273,7 +273,7 @@ def get_display_message(
 
     if not session_id or type(message_id) is not int or message_id <= 0:
         return None
-    session_ids = _resume_lineage_ids(holder, session_id) if include_ancestors else [session_id]
+    session_ids = _resume_lineage_ids(holder, session_id, display=True) if include_ancestors else [session_id]
     if not session_ids:
         return None
     placeholders = ", ".join("?" for _ in session_ids)

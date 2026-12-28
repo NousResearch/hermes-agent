@@ -212,7 +212,7 @@ def test_compaction_of_a_blocked_turn_never_sends_the_prompt(provider_url, tmp_p
     (home / "config.yaml").write_text(
         f"auxiliary:\n  compression: {{provider: custom, base_url: '{provider_url}', api_key: k, model: m}}\n")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    from agent.conversation_compression import compress_context
+    from agent.compaction.conversation_compression import compress_context
 
     store = open_persistence(profile_scope(home=tmp_path))
     try:

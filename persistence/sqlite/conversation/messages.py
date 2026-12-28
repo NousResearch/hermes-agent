@@ -27,6 +27,7 @@ from session_rules.turns import (
 from .._backend import SQLiteStore, register_repository
 from .._holder import StoreHolder
 from ._store.api_content import set_latest_user_api_content, set_message_api_content
+from ._store.compaction_display import mark_live_replies
 from ._store.compression import (
     clear_compression_failure_cooldown, get_compression_failure_cooldown_row, record_compression_failure_cooldown,
     restore_compression_failure_cooldown_row,
@@ -601,6 +602,8 @@ class SQLiteMessageRepository:
                 tool_preview_chars=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
             )
+            if request.view is TranscriptView.DISPLAY:
+                mark_live_replies(holder, rows)
         return TranscriptPage(
             rows=tuple(_transcript_row(row) for row in rows),
             has_more=has_more,
@@ -733,8 +736,9 @@ class SQLiteMessageRepository:
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
                 tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
-        if result is None:
-            return None
+            if result is None:
+                return None
+            mark_live_replies(holder, result["messages"])
         page = result["pagination"]
         return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
                           limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],

@@ -25,42 +25,42 @@ beforeEach(() => {
 // The pre-fix wiring ran decodeURIComponent + strip on the already-decoded
 // path, turning `/home/...` into a cwd-relative `home/...` that ENOENTs into
 // the handler's silent 404, and threw URIError on filenames with a literal `%`.
-test('resolveMediaStreamFile (hermes-media:// resolveLocalFile) bridges the already-decoded path unchanged', () => {
-  const result = resolveMediaStreamFile('/home/alex/My Clips/clip.mp4')
+test('resolveMediaStreamFile (hermes-media:// resolveLocalFile) bridges the already-decoded path unchanged', async () => {
+  const result = await resolveMediaStreamFile('/home/alex/My Clips/clip.mp4')
 
   assert.equal(bridge.mock.calls.length, 1)
   assert.equal(bridge.mock.calls[0][0], '/home/alex/My Clips/clip.mp4')
   assert.equal(result, BRIDGED)
 })
 
-test('resolveMediaStreamFile keeps percent-sign bytes in filenames intact', () => {
+test('resolveMediaStreamFile keeps percent-sign bytes in filenames intact', async () => {
   // A filename containing a literal `%` (e.g. "100% clip.mp4") arrives
   // decoded; a second decodeURIComponent would throw URIError.
-  resolveMediaStreamFile('/home/alex/100% clip.mp4')
+  await resolveMediaStreamFile('/home/alex/100% clip.mp4')
 
   assert.equal(bridge.mock.calls.length, 1)
   assert.equal(bridge.mock.calls[0][0], '/home/alex/100% clip.mp4')
 })
 
-test('resolveMediaStreamFile tolerates nullish input', () => {
-  const result = resolveMediaStreamFile(undefined as unknown as string)
+test('resolveMediaStreamFile tolerates nullish input', async () => {
+  const result = await resolveMediaStreamFile(undefined as unknown as string)
 
   assert.equal(bridge.mock.calls.length, 1)
   assert.equal(bridge.mock.calls[0][0], '')
   assert.equal(result, BRIDGED)
 })
 
-test('resolveIpcFileReadPath coerces a nullish path to an empty string before bridging', () => {
-  resolveIpcFileReadPath(null)
+test('resolveIpcFileReadPath coerces a nullish path to an empty string before bridging', async () => {
+  await resolveIpcFileReadPath(null)
 
   assert.equal(bridge.mock.calls.length, 1)
   assert.equal(bridge.mock.calls[0][0], '')
 })
 
-test('resolvePreviewTargetPath (previewFileTarget) expands and bridges a plain backend target', () => {
+test('resolvePreviewTargetPath (previewFileTarget) expands and bridges a plain backend target', async () => {
   const expandUserPath = vi.fn((value: string) => value.replace('~', '/home/alex'))
 
-  const result = resolvePreviewTargetPath('~/docs/readme.md', expandUserPath)
+  const result = await resolvePreviewTargetPath('~/docs/readme.md', expandUserPath)
 
   assert.equal(expandUserPath.mock.calls.length, 1)
   assert.equal(expandUserPath.mock.calls[0][0], '~/docs/readme.md')
@@ -69,10 +69,10 @@ test('resolvePreviewTargetPath (previewFileTarget) expands and bridges a plain b
   assert.equal(result, BRIDGED)
 })
 
-test('resolvePreviewTargetPath passes file: URLs through the bridge without expanding', () => {
+test('resolvePreviewTargetPath passes file: URLs through the bridge without expanding', async () => {
   const expandUserPath = vi.fn((value: string) => value)
 
-  resolvePreviewTargetPath('file:///home/alex/report.html', expandUserPath)
+  await resolvePreviewTargetPath('file:///home/alex/report.html', expandUserPath)
 
   assert.equal(expandUserPath.mock.calls.length, 0)
   assert.equal(bridge.mock.calls.length, 1)

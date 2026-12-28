@@ -784,20 +784,64 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
-def _run_write_gate(build_staging):
+def _bundled_write_targets(operations) -> list[str]:
+    """Resolve actual installed package owners, not skill-name-only matches."""
+    from hermes_cli.config import load_config
+    from utils.booleans import parse_bool
+    if not parse_bool(cfg_get(load_config(), "skills", "bundled_write_approval", default=True),
+                      default=True):
+        return []
+    from tools.skills_sync import is_current_bundled_install
+    matched = []
+    for op in operations:
+        name, action = op["name"], op["action"]
+        if action == "create":
+            continue
+        found = _find_skill(name)
+        if not found:
+            continue
+        folder = found["path"]
+        if is_current_bundled_install(folder):
+            matched.append(name)
+        elif action in {"edit", "patch", "write_file"}:
+            # The root SKILL.md may itself be a link into a different package.
+            target = folder / (op.get("file_path") or "SKILL.md")
+            if action == "edit" or (action == "patch" and op.get("content")):
+                target = folder / "SKILL.md"
+            if target.is_symlink() and is_current_bundled_install(target.resolve().parent):
+                matched.append(name)
+    return list(dict.fromkeys(matched))
+
+
+def _run_write_gate(build_staging, *, operations=()):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
     write_approval cannot be imported."""
     try:
+        bundled = _bundled_write_targets(operations)
+    except Exception:
+        logger.warning("Could not check bundled skill ownership", exc_info=True)
+        return tool_error("Cannot verify bundled skill write policy.", success=False)
+    try:
         from approval import write_approval as wa
     except Exception:
-        return None  # fail open
+        if bundled:
+            return tool_error("Cannot load approval gate for bundled skills.", success=False)
+        return None  # preserve existing behavior for non-bundled writes
     decision = wa.evaluate_gate(wa.SKILLS)
-    if decision.allow:
-        return None
     if decision.blocked:
         return tool_error(decision.message, success=False)
+    if bundled and decision.allow:
+        decision = wa._staged(wa.SKILLS, policy="skills.bundled_write_approval")
+    if decision.allow:
+        return None
     payload, gist = build_staging(wa)
+    if bundled:
+        warning = ("Bundled package(s): " + ", ".join(bundled)
+                   + ". Editing shipped content may stop the entire package receiving future upstream updates, including new supporting references. "
+                     "Consider a separate local skill instead.")
+        gist += " — " + warning
+        decision.message += " " + warning
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -812,7 +856,7 @@ def _apply_skill_write_gate(action, name, **payload_kwargs):
                    **{k: v for k, v in payload_kwargs.items() if v is not None}}
         gist_kw = {k: payload[k] for k in ("content", "file_path", "old_string", "new_string") if k in payload}
         return payload, wa.skill_gist(action, name, **gist_kw)
-    return _run_write_gate(_staging)
+    return _run_write_gate(_staging, operations=[{"action": action, "name": name, **payload_kwargs}])
 
 
 _FLAT_OP_KEYS = ("content", "category", "file_path", "file_content", "old_string", "new_string",

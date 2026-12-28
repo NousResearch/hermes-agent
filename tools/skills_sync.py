@@ -187,6 +187,25 @@ def _compute_relative_dest(skill_dir: Path, bundled_dir: Path) -> Path:
     return _skills_dir() / skill_dir.relative_to(bundled_dir)
 
 
+def is_current_bundled_install(directory: Path) -> bool:
+    """Prove current bundled ownership from the installed destination and sync manifest.
+
+    Names alone are ambiguous across categories, profile roots and Hub installs.
+    A locally modified copy remains tracked; an unrelated same-name copy does not.
+    """
+    try:
+        relative = directory.resolve().relative_to(_skills_dir().resolve())
+    except (OSError, ValueError):
+        return False
+    source = _get_bundled_dir()
+    skill_md = source / relative / "SKILL.md"
+    if not skill_md.is_file() or is_excluded_skill_path(skill_md.relative_to(source), root=source):
+        return False
+    original_name = read_skill_name(skill_md, skill_md.parent.name)
+    return (original_name in _read_manifest()
+            and relative.as_posix() not in _read_hub_install_paths())
+
+
 def _strict_tree(directory: Path) -> list[Path]:
     """Every entry under ``directory``; raises OSError instead of skipping an unreadable directory."""
     def _raise(error: OSError) -> None:

@@ -677,7 +677,7 @@ The targeted `patch` is preferred for updates — it's more token-efficient than
 
 ### Gating agent skill writes (`skills.write_approval`)
 
-By default the agent writes skills freely — including from the [background
+By default the agent writes non-bundled skills freely — including from the [background
 self-improvement review](./memory.md#controlling-memory-writes-write_approval)
 that runs after a turn. If you'd rather approve every skill write first
 (small models that misjudge what they learned, secure environments, or just
@@ -685,10 +685,20 @@ wanting eyes on the self-improvement loop), turn on the write-approval gate:
 
 ```yaml
 skills:
-  write_approval: false     # false = write freely (default) | true = require approval
+  write_approval: false     # true = require approval for every otherwise permitted skill write
+  bundled_write_approval: true  # default; false restores the ordinary write policy for bundled skills
 ```
 
-When `write_approval: true`, every `skill_manage` write (create / edit /
+With `bundled_write_approval: true` (including existing profiles without the setting),
+agent edits to upstream-tracked bundled packages are staged for explicit approval,
+including supporting files and mixed batches; normal user-owned, optional, and
+Hub skills continue to follow the global policy and existing ownership guards.
+A deliberate approved edit can still customize a bundle and may prevent future
+upstream updates; use a separate local skill to retain automatic updates. This
+setting does not reset or overwrite existing customizations. Existing lock and
+provider ownership refusals continue to apply.
+
+When `write_approval: true`, every otherwise permitted `skill_manage` write (create / edit /
 patch / delete / write_file / remove_file) is **staged** instead of committed —
 a SKILL.md is too large to review inline, so staging applies regardless of
 whether the write came from a foreground turn or the background review. It

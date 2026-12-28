@@ -1224,6 +1224,10 @@ skills:
   # Set to 0 to disable.
   creation_nudge_interval: 15
 
+  # Require explicit approval for agent edits to upstream-tracked bundled skills.
+  # Other skills keep their existing learning/write policy.
+  bundled_write_approval: true
+
   # External skill directories — share skills across tools/agents without
   # copying them into ~/.hermes/skills/.  Each path is expanded (~ and ${VAR})
   # and resolved to an absolute path.  External dirs are read-only: skill

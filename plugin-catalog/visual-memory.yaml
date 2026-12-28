@@ -3,26 +3,7 @@ title: Visual Memory
 repo: https://github.com/sandstorm12/hermes-plugins
 sha: 8e2e34772512055bd3288f2b67ef2bdf5299deea
 subdir: visual-memory
-description: >-
-  Visual memory for Hermes: images are kept in a local SQLite library with the people in them
-  (local ONNX face recognition on CPU, no GPU), their place, objects, activity and apparent-mood
-  cues, and recalled later — visual_remember, visual_search (word + optional semantic),
-  visual_show, visual_last_seen ("where did I last see my cup?"), visual_summary,
-  visual_timeline, visual_name_face, visual_tag, visual_person, visual_place. New images are
-  captured automatically from the profile's inbound image caches and scan_dirs, and local images
-  that vision_analyze read successfully; tagging (caption, objects, activity, mood, tags) is one
-  structured call on the profile's main model; a short recall line is added before a turn when
-  the message names a known person, place or object. Disclosure: copies images into its plugin
-  data directory (from the profile's image caches, the configured scan dirs, and local images
-  that vision_analyze read successfully); every source path is resolved and checked against
-  Hermes's SDK read policy before it is opened (fail closed), scans stay inside their configured
-  roots, and only a successful permitted read is captured; keeps a copy of the profile's turn
-  context (including its secret scope) in plugin memory for the background worker; sends a
-  downscaled (<=768 px) JPEG and the photo's time string to the main model provider for tagging;
-  with embeddings on, image texts and query texts go to the configured embeddings endpoint
-  (local Ollama by default); `hermes visual-memory fetch-models` downloads the InsightFace
-  buffalo_l archive (~289 MB) and keeps two ONNX face models (~180 MB); onnxruntime is the only
-  Python dependency; no shell commands, no self-updater, no telemetry.
+description: "Visual memory for Hermes: images are kept in a local SQLite library with the people in them (local ONNX face recognition on CPU, no GPU), their place, objects, activity and apparent-mood cues, and recalled later — visual_remember, visual_search (word + optional semantic), visual_show, visual_last_seen (\"where did I last see my cup?\"), visual_summary, visual_timeline, visual_name_face, visual_tag, visual_person, visual_place. New images are captured automatically from the profile's inbound image caches and scan_dirs, and local images that vision_analyze read successfully; tagging (caption, objects, activity, mood, tags) is one structured call on the profile's main model; a short recall line is added before a turn when the message names a known person, place or object. Disclosure — Automatically copies images from the profile's inbound image caches, chosen folders and successful vision_analyze reads into its own library. Face recognition, storage of unnamed faces and photo GPS are on by default. Sends a downscaled copy of each new image to your main model provider for tagging, which uses paid tokens. Optional embeddings send image text and queries to the endpoint you set. Face models are a separate ~289 MB download."
 maintainer: sandstorm12
 tier: community
 category: memory

@@ -22,10 +22,10 @@ export const ENGINE_ACCESS: Record<
   LiveEngineMode,
   {
     vendor: string
-    terms?: (kinds: ReturnType<typeof useVoiceKindsCopy>) => string
+    terms?: (kinds: ReturnType<typeof useVoiceKindsCopy>, nous: boolean) => string
   }
 > = {
-  'gpt-live': { vendor: 'OpenAI', terms: kinds => kinds.gptTerms },
+  'gpt-live': { vendor: 'OpenAI', terms: (kinds, nous) => kinds.gptTerms(nous) },
   'grok-live': { vendor: 'xAI' },
   'gemini-live': { vendor: 'Gemini' },
   'elevenlabs-live': { vendor: 'ElevenLabs', terms: kinds => kinds.elevenTerms }
@@ -98,6 +98,8 @@ export function PortalVoiceEngines({
   const first = isLiveEngineMode(selected) ? selected : selected === 'auto' ? status.mode : 'chained'
   const recommend = selected === 'auto' && !engines.some(mode => status.engines[mode]?.available)
   const changed = ([key]: Field) => defaults && read(key) !== undefined && read(key) !== getNested(defaults, key)
+  // Native details keep the editors mounted for search. The shared deep-link hook opens
+  // the enclosing summary before focusing the field, without changing the saved call type.
   const ordered = engines.toSorted((a, b) => Number(b === first) - Number(a === first))
 
   return (
@@ -114,7 +116,9 @@ export function PortalVoiceEngines({
           const { vendor, terms } = ENGINE_ACCESS[mode]
           const signIn = LIVE_ENGINE_SIGN_IN[mode]
           const authKey = signIn?.authKey
-          const needs = signIn ? kinds.needsSignInOrKey(signIn.plan, vendor) : kinds.needsKey(vendor)
+          const account =
+            signIn && (signIn.account === signIn.plan ? signIn.account : `${signIn.account} (${signIn.plan})`)
+          const needs = account ? kinds.needsSignInOrKey(account, vendor) : kinds.needsKey(vendor)
           const pinned = authKey && read(authKey) && read(authKey) !== 'auto'
           const rows = fields.filter(field => fieldEngine(field) === mode)
           const expanded = Boolean(mode === first || setup || pinned || rows.some(changed))
@@ -131,9 +135,15 @@ export function PortalVoiceEngines({
                 <span className="grid min-w-0 gap-1">
                   <span className="font-medium">
                     {engineShortName(t.composer, mode)}
-                    {suggested && <span className="text-primary ms-2 text-(length:--portal-type-meta-size)">{t.messaging.recommended}</span>}
+                    {suggested && (
+                      <span className="text-primary ms-2 text-(length:--portal-type-meta-size)">
+                        {t.messaging.recommended}
+                      </span>
+                    )}
                   </span>
-                  <span className="text-muted-foreground text-(length:--portal-type-meta-size)">{terms?.(kinds) ?? needs}</span>
+                  <span className="text-muted-foreground text-(length:--portal-type-meta-size)">
+                    {terms?.(kinds, typeof held?.nous === 'boolean') ?? needs}
+                  </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2">
                   {!setup && <span className="font-medium group-open/engine:hidden">{t.messaging.setUp}</span>}

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -513,6 +514,7 @@ def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_ru
         f'cd {project} && . .venv/bin/activate && if true; then rm -rf "$VIRTUAL_ENV"; fi',
         '(rm -rf "${CONDA_PREFIX}")',
         f"APP_DIR={project}; make; (rm -rf $APP_DIR)",
+        "export JAVA_HOME=/opt/jdk; if true; then rm -f /tmp/build.log # keep $HOME\nfi",
         "true & rm ~\x00",  # no account lookup can be made for it: not a path, not an error
     ):
         assert rsp.command_deletes_runtime(command) is None, command
@@ -522,8 +524,16 @@ def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_ru
         "export HERMES_HOME=/tmp/h; if true; then rm -rf ~/hermes-agent/venv; fi",
         "export JAVA_HOME=/opt/jdk && (rm -rf $HOME/hermes-agent/venv)",
         "true & rm -rf $APP_DIR",
+        "(rm -rf ~/hermes-agent/venv) # a note :(",
     ):
         assert rsp.command_deletes_runtime(command) is not None, command
+
+
+def test_a_long_word_is_read_in_linear_time(fake_runtime):
+    command = f"printf %s {'a' * 100_000} | base64 -d > /tmp/x"
+    started = time.monotonic()
+    assert rsp.command_deletes_runtime(command) is None
+    assert time.monotonic() - started < 10  # about a minute when every letter starts a new scan
 
 
 def test_a_find_behind_a_group_is_judged_by_the_runtime_not_by_a_parent_of_it(fake_runtime, tmp_path, monkeypatch):

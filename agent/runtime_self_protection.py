@@ -57,7 +57,7 @@ _GROUPING_WORDS = frozenset({"{", "!", "if", "then", "elif", "else", "while", "u
 # own `cd`, the environment names are withheld from it and set again by an activation.
 _SHELL_OWN_VARS = frozenset({"PWD", "OLDPWD", "VIRTUAL_ENV", "CONDA_PREFIX"})
 _VAR_REF_RE = re.compile(r"\$\{?(\w+)")
-_VAR_ASSIGN_RE = re.compile(r"(\w+)\+?=")
+_VAR_ASSIGN_RE = re.compile(r"\b(\w+)\+?=")  # without the `\b` a long word (base64) takes quadratic time
 
 # Direct-deletion command names (basename, lowercase). `rm` covers POSIX and
 # git-bash; the Windows-native spellings cover cmd (`rd`, `del`, `rmdir /s`)
@@ -266,8 +266,8 @@ def _unread_commands(segment: str, operators: list[int]) -> list[tuple[str, list
         while words and (words[0] in _GROUPING_WORDS or words[0].startswith("(")):
             opened = words[0].lstrip("(") if words[0].startswith("(") else ""  # `(rm x)` needs no space
             words = _strip_prefixes([opened, *words[1:]] if opened else words[1:])
-        if words and (operators or words != read):
-            commands.append((text, words))
+        if words and (operators or words != read):  # up to a comment: `then rm x # keep $HOME`
+            commands.append((text, [words[0], *itertools.takewhile(lambda word: not word.startswith("#"), words[1:])]))
     return commands
 
 

@@ -122,7 +122,7 @@ class CodexSocket:
     def _stale_reason(self, conn: Any, key: Any) -> Optional[str]:
         now = time.monotonic()
         if conn is None:
-            return "first use"
+            return "none open"
         if key != self._key:
             return "credential, headers or route changed"
         if conn.state is not State.OPEN:

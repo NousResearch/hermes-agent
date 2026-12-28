@@ -1455,6 +1455,8 @@ class AIAgent(
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
             request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
+            # Unadvertised: sent anyway, a route the tasks would not take is refused, never silently dropped.
+            model=function_args.get("model"), provider=function_args.get("provider"),
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

@@ -21,7 +21,7 @@ from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
 from session_rules.replay_blocks import (
-    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
+    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
@@ -98,11 +98,11 @@ def is_content_blank(content: Any) -> bool:
 
 
 def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
-    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
-    its replay sidecars, which the converters send instead of ``content``. Unlike
-    ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
-    phase the row already carried replays unchanged; only the added text is new."""
+    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into its replay
+    sidecars, which the converters send instead of ``content``: native text blocks, Codex items and phases keep
+    their place and take the added text. An assistant reply's reasoning no longer fits that text and is dropped."""
     msg.pop("api_content", None)
+    drop_replayed_reasoning(msg)
     for key, spec in ORDERED_REPLAY_SIDECARS.items():
         if isinstance(msg.get(key), list):
             msg[key] = carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)

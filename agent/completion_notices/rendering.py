@@ -242,6 +242,23 @@ def _auto_resume_lines(r: dict) -> list[str]:
     return [notice_line(str(r["subagent_id"]), r["auto_resume"])]
 
 
+def _schema_lines(entry: dict, status: str) -> list[str]:
+    """Name a failed output_schema verdict: a "completed" child whose answer broke the declared
+    contract must not read as a clean result to a parent that gates on the schema. A child that never
+    finished has no answer to judge, so its own failure stands alone. The errors quote the answer's
+    keys and values, so they are the child's words: one short line each, inside the frame."""
+    if status not in _DONE or entry.get("schema_valid") is not False:
+        return []
+    lines = ["SCHEMA: invalid — the final answer does not satisfy the declared output_schema"
+             + (" (after 1 retry)" if entry.get("schema_retries") else "")
+             + "; the text below is the raw, UNVALIDATED answer."]
+    errors = [" ".join(str(error).split()) for error in (entry.get("schema_errors") or [])[:10]]
+    if errors:
+        lines.append(_frame_subagent_text("Schema errors:\n" + "\n".join(
+            f"  - {error[:299]}…" if len(error) > 300 else f"  - {error}" for error in errors)))
+    return lines
+
+
 def _notice_lines(results) -> list[str]:
     """Blank + model_not_found notice block, or [] when the notice does not apply."""
     notice = _delegation_model_not_found_notice(results)
@@ -332,12 +349,14 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
         idx, r_truncated = r.get("task_index", 0), _is_truncated(r)
         r_status, r_summary, r_error = r.get("status", "?"), r.get("summary"), r.get("error")
         r_goal = goals[idx] if idx < len(goals) else r.get("goal", "")
-        icon = "⚠" if r_truncated else ("✓" if r_status in _DONE else "✗")
+        r_schema = _schema_lines(r, r_status)
+        icon = "⚠" if r_truncated or r_schema else ("✓" if r_status in _DONE else "✗")
         header = (f"--- {icon} TASK {idx + 1}/{n}" + (f": {r_goal}" if r_goal else "") + f"  (status={r_status}"
                   + (f", api_calls={r['api_calls']}" if r.get("api_calls") else "")
                   + (f", {r['duration_seconds']}s" if r.get("duration_seconds") is not None else "")
-                  + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else ""))
-        lines += ["", header + ") ---"]
+                  + (", TRUNCATED: hit max_iterations — work may be incomplete" if r_truncated else "")
+                  + (", SCHEMA INVALID" if r_schema else ""))
+        lines += ["", header + ") ---", *r_schema]
         if r_status in _DONE and r_summary:
             if r_truncated:
                 lines.append(_TRUNCATED_SUMMARY_NOTE)
@@ -398,7 +417,7 @@ def _format_async_delegation(evt: dict) -> str:
         f"Status: {status}" + (f"   API calls: {evt['api_calls']}" if evt.get("api_calls") is not None else "")
         + f"   Duration: {evt.get('duration_seconds', '?')}s"
         + (" [TRUNCATED: hit max_iterations — work may be incomplete]" if truncated else ""),
-        "--- RESULT ---"]
+        "--- RESULT ---", *_schema_lines(evt, status)]
     if status in _DONE and summary:
         if truncated:
             lines.append(_TRUNCATED_SUMMARY_NOTE)

@@ -41,7 +41,7 @@ def test_repeated_whole_copies_are_one_result(tmp_path, monkeypatch, left_as, tu
     from run_agent import AIAgent
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    monkeypatch.setattr("agent.compaction.context_compressor.call_llm", _aux_llm)
     db = open_persistence(profile_scope(home=tmp_path))
     try:
         with patch("agent.process_bootstrap.OpenAI"):

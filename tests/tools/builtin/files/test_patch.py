@@ -476,6 +476,44 @@ def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     assert "block_anchor" in (r_mixed.note or "") and str(approx) in r_mixed.note and str(exact) not in r_mixed.note
 
 
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_block_anchor_wrong_region_is_rejected(tmp_path, mode):
+    """The first and last lines match, the middle names a line the file does not have: the tool must
+    report an error that shows the real lines and leave the on-disk file byte-identical."""
+    content = "def handler(request):\n    audit_log(request.user_id)\n    return process(request)\n"
+    target = tmp_path / "service.py"
+    target.write_text(content, encoding="utf-8")
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    old, new = (content.replace("audit_log(request.user_id)", call).rstrip("\n")
+                for call in ("validate(request.token)", "rate_limit(request)"))
+    result = (fops.patch_replace(str(target), old, new) if mode == "replace" else
+              fops.patch_v4a(_make_v4a_update(str(target), old.split("\n"), new.split("\n"))))
+    assert result.success is False and "Did you mean" in result.error and "audit_log" in result.error
+    assert target.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_refused_lookalike_is_not_reported_as_already_applied(tmp_path, mode):
+    """The new text already stands in another function: that says nothing about the refused edit.
+    Sending an edit again after it landed is still a no-op success."""
+    target = tmp_path / "cache.py"
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+
+    def send(old, new):
+        return (fops.patch_replace(str(target), old, new) if mode == "replace" else
+                fops.patch_v4a(_make_v4a_update(str(target), [old], [new])))
+
+    content = "def load():\n    return response.text()\n\ndef cached():\n    return cached_value\n"
+    target.write_text(content, encoding="utf-8")
+    refused = send("    return response.json()", "    return cached_value")
+    assert refused.success is False and "response.text()" in refused.error
+    assert target.read_text(encoding="utf-8") == content
+
+    for _ in range(2):  # the second call finds only the text the first one wrote
+        assert send("    return response.text()", "    return response.json()").success is True
+    assert target.read_text(encoding="utf-8") == content.replace("text()", "json()")
+
+
 def test_patch_shape_gate_v4a_layer_and_sensitive_header_blocking(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     target = tmp_path / "edit.txt"

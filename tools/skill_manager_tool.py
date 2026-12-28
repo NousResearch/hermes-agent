@@ -629,7 +629,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
     batch = _batch_history.get()
     history = [] if batch is None else batch.setdefault(os.path.realpath(target), [])
-    if not match_error and (stale := _stale_match_error(history, content, old_string, strategy)):
+    if stale := _stale_match_error(history, content, old_string, strategy, match_error):
         return _err(stale) | {"file_preview": _clip(content, 500, "...")}
     if match_error:
         with suppress(Exception):

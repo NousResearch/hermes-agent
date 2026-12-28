@@ -406,6 +406,52 @@ _PRECISE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] not in SIMILARI
 _SIMILARITY_TIER = [entry for entry in STRATEGIES if entry[0] in SIMILARITY_STRATEGIES]
 _WHOLE_LINE_STRATEGIES = [entry for entry in STRATEGIES if entry[0] == "line_trimmed"]
 
+# They run only once old_string is known not to be in the file, so a match is safe only while every
+# line it would overwrite is one the caller named with a slip in it.
+_LINE_FLOOR = 0.70
+_WORD_FLOOR = 0.80
+LOOKALIKE_ERROR = "Could not find a match for old_string in the file (the closest block has a different line in it)"
+LANDED_ERROR = "Could not find a match for old_string in the file (new_string is already in its place)"
+# Comparisons, logic, and arithmetic after an operand (so not a list bullet or ``*args``).
+_OPERATOR = re.compile(r"[=!]==?|[<>]=?|&&?|\|\|?|!(?=[\w(!])|(?<=[\w)\]]) *[-+*/%](?!>)")
+_DECISIVE = frozenset({"==", "!=", "<=", ">=", "&&", "||", "!", "not", "and", "or", "no", "never", "return", "raise"})
+
+
+def _alike(a: str, b: str, floor: float) -> bool:
+    return a == b or SequenceMatcher(None, a, b).ratio() >= floor
+
+
+def _words(line: str) -> list[str]:
+    """Lowercase words of ``line``; ``userName`` and ``user_name`` split alike, digits are left out."""
+    return re.findall(r"[^\W\d_]+", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", line).lower())
+
+
+def _same_logic(ours: str, asked: str) -> bool:
+    """No operator swapped for another, no decisive operator or word added or dropped (a dropped argument is a slip)."""
+    old, new = ([op.strip()[:2] for op in _OPERATOR.findall(line)] for line in (ours, asked))
+    if len(old) == len(new) and old != new:
+        return False
+    return ([t for t in old + _words(ours) if t in _DECISIVE] == [t for t in new + _words(asked) if t in _DECISIVE])
+
+
+def _same_line(ours: str, asked: str) -> bool:
+    """Whether ``asked`` is the file line ``ours`` with a slip in it, not a different line.
+
+    The whole-line ratio alone cannot tell: ``refund(card, amount)`` is 0.80 of
+    ``charge(card, amount)``. So a word swapped for another must resemble it too."""
+    ours, asked = _unicode_normalize(ours).strip(), _unicode_normalize(asked).strip()
+    if "".join(ours.split()) == "".join(asked.split()):
+        return True  # only the spacing differs
+    if not _alike(ours, asked, _LINE_FLOOR) or not _same_logic(ours, asked):
+        return False
+    old, new = _words(ours), _words(asked)
+    for tag, i, j, k, l in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        # Uneven runs are one word split differently (``username`` / ``user_name``): compare them joined.
+        pairs = zip(old[i:j], new[k:l]) if j - i == l - k else [("".join(old[i:j]), "".join(new[k:l]))]
+        if tag == "replace" and not all(_alike(a, b, _WORD_FLOOR) for a, b in pairs):
+            return False
+    return True
+
 
 def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string's",
                   where: str = "") -> Optional[str]:
@@ -433,9 +479,11 @@ def boundary_note(strategies: Iterable[Optional[str]], target: str = "old_string
 def is_already_applied(content: str, old_string: str, new_string: str, error: Optional[str] = None) -> bool:
     """True when the edit is already present (re-sent edit -> success-shaped no-op).
     Conservative: new_string non-trivial (>= 8 chars) and present EXACTLY; old_string gone.
-    ``error``: a match refused over its blank lines was found and still holds the old text, so
-    new_string elsewhere in the file says nothing about it."""
-    if error == OMITTED_BLANK_LINE_ERROR:
+    ``error``: a match refused over its blank lines, or over a line old_string does not name, was
+    found and does not hold new_string, so new_string elsewhere in the file says nothing about it."""
+    if error == LANDED_ERROR:
+        return True
+    if error in (OMITTED_BLANK_LINE_ERROR, LOOKALIKE_ERROR):
         return False
     if not new_string or len(new_string.strip()) < 8 or new_string not in content:
         return False
@@ -570,6 +618,17 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
             drift_err = _detect_escape_drift(content, matches, old_string, new_string)
             if drift_err:
                 return content, 0, None, drift_err
+
+        # After the drift check, whose more specific error should win.
+        if strategy_name in SIMILARITY_STRATEGIES and not all(
+                _same_line(ours, asked) for start, end in matches
+                for ours, asked in zip(content[start:end].split("\n"), old_string.split("\n"))):
+            # Stop here: a weaker strategy would move the edit to another block.
+            start, end = matches[0]
+            start, end = start + len(content[start:end]) - len(content[start:end].lstrip()), len(content[:end].rstrip())
+            landed = _strategy_exact(content, new_string) if new_string else []  # a re-sent edit covers the block
+            _note_edit_match(None, "no_match")
+            return content, 0, None, LANDED_ERROR if any(s <= start and end <= e for s, e in landed) else LOOKALIKE_ERROR
 
         effective_new = _maybe_unescape_new_string(new_string, content, matches, old_string)
         new_content = _apply_replacements(

@@ -1297,7 +1297,8 @@ export interface HermesConnection {
   ssh?: { port?: null | number }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
-  source?: 'env' | 'local' | 'settings'
+  // 'profile': the profile's own saved override, which wins over the window's saved connection.
+  source?: 'env' | 'local' | 'profile' | 'settings'
   token: string
   wsUrl: string
   logs: string[]

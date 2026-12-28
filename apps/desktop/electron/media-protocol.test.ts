@@ -570,12 +570,30 @@ describe('createMediaProtocolHandler', () => {
     }
   })
 
-  it("does not name this machine's chat to a profile override that may not know it", async () => {
-    const deps = dependencies()
+  it('names the chat and its profile to a profile override, then only the file when that chat is unknown (#174620)', async () => {
+    const fetchRemote = vi
+      .fn<MediaProtocolDependencies['fetchRemote']>()
+      .mockResolvedValueOnce(new Response('{"detail":"Session not found"}', { status: 404 }))
+      .mockResolvedValueOnce(new Response('bytes', { status: 206 }))
+
+    const deps = dependencies({
+      fetchRemote,
+      resolveRemoteConnection: vi.fn(async () => ({
+        authMode: 'token' as const,
+        baseUrl: 'https://override.test',
+        mode: 'remote' as const,
+        source: 'profile',
+        token: 'secret'
+      }))
+    })
+
     const url = 'hermes-media://remote/%2Fsrv%2Fclip.mp4?connectionId=local&profile=work&sessionId=sess-1'
 
     expect((await createMediaProtocolHandler(deps)(request(url))).status).toBe(206)
-    expect(new URL(vi.mocked(deps.fetchRemote).mock.calls[0][0]).searchParams.has('session_id')).toBe(false)
+    expect(fetchRemote.mock.calls.map(([asked]) => new URL(asked).search)).toEqual([
+      '?path=%2Fsrv%2Fclip.mp4&profile=work&session_id=sess-1',
+      '?path=%2Fsrv%2Fclip.mp4'
+    ])
   })
 
   it('hands a local owner file URL clip to the local reader as a native path', async () => {

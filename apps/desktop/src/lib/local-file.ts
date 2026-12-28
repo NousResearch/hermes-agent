@@ -58,10 +58,16 @@ export function agentIsHere({ connectionId, sessionId }: Pick<FileOrigin, 'conne
     return false
   }
 
-  const owner = connectionId?.trim() || (sessionId && sessionFileOwnerScope(sessionId)?.connectionId) || ''
+  const chat = sessionId ? sessionFileOwnerScope(sessionId) : null
+  const owner = connectionId?.trim() || chat?.connectionId || ''
+  const shown = $connection.get()
 
-  // The window's own connection answers with its live mode: a `local` profile can be routed to SSH.
-  return owner && owner !== $connection.get()?.connectionId ? owner === LOCAL_CONNECTION_ID : !isDesktopFsRemoteMode()
+  // The window's own connection answers with its live mode: a `local` profile can be routed to SSH,
+  // or by its own saved override to another gateway, whose connection is not the `local` one (#174620).
+  const overridden = shown?.source === 'profile' && (!chat || chat.profile === shown.profile)
+  const windowOwns = !owner || owner === shown?.connectionId || (owner === LOCAL_CONNECTION_ID && overridden)
+
+  return windowOwns ? !isDesktopFsRemoteMode() : owner === LOCAL_CONNECTION_ID
 }
 
 /** `path` as this computer opens it: a Windows shell writes `/c/Users/a` for `C:/Users/a`. */

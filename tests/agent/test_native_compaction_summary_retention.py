@@ -5,8 +5,10 @@ whose ``role`` was not ``"user"`` — which silently deleted Hermes' own local
 compression summaries (``role="assistant"``) from the wire on every native
 compaction turn. These tests cover the fix's summary retention path, its
 reliance on the canonical ``agent.context_compressor`` provenance check (not
-an ad-hoc heuristic), whole-or-drop truncation, and idempotency.
+an ad-hoc heuristic), framing-safe elision, and idempotency.
 """
+
+import pytest
 
 from agent.context_compressor import (
     COMPRESSED_SUMMARY_METADATA_KEY,
@@ -17,6 +19,8 @@ from agent.context_compressor import (
     _SUMMARY_END_MARKER,
 )
 from agent.compaction.modes.native import (
+    RETAINED_SUMMARY_TOKEN_BUDGET,
+    _approx_tokens,
     _extract_item_text,
     _is_summary_item,
     prune_pre_checkpoint_items,
@@ -141,6 +145,84 @@ class TestPrunePreCheckpointItemsRetainsSummaries:
 
 
 class TestPrunePreCheckpointItemsSummaryBudget:
+    @pytest.mark.parametrize("codex", [False, True])
+    @pytest.mark.parametrize("role", ["assistant", "user"])
+    def test_protected_handoff_reaches_checkpoint_wire_once(self, codex, role):
+        from agent.compaction.attempt import SKILL_SAFETY_RULE
+        from agent.compaction.skills import (
+            _LEAN_USER_MESSAGES_HEADING, _build_recovery_footer, format_user_quotes,
+        )
+        from agent.transports.codex import ResponsesApiTransport
+        from tools.results import ARCHIVE_LIST_HEADING
+
+        constraints = "## Constraints & Preferences\nNever publish."
+        correction = "## Errors & Fixes\nCorrection: only verify."
+        quotes = format_user_quotes(_LEAN_USER_MESSAGES_HEADING, [
+            "> STOP, do not run.\n> ## Completed Actions\n> " + "Ж" * 12000 + " END QUOTE",
+        ])
+        protected = (quotes + _build_recovery_footer("session_example", 35)
+                     + "\n\n" + SKILL_SAFETY_RULE + "\n\n" + ARCHIVE_LIST_HEADING + "\n/example/output")
+        body = (constraints + "\n\n## Completed Actions\n" + "history " * 30000
+                + "\n\n" + correction + "\n\n## Detailed Session Log (oldest first)\n"
+                + "log " * 40000 + protected)
+        summary = {"role": role, "content": _standalone_summary_content(body)}
+        messages = [
+            {"role": "user", "content": "OLD ASK"}, summary, summary,
+            {**_checkpoint_message(), "content": "after checkpoint"},
+            {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE — deleg_test]"},
+            {"role": "user", "content": "NEW ASK"},
+        ]
+        transport = ResponsesApiTransport()
+        kwargs = transport.build_kwargs(
+            model="gpt-5.5", messages=messages, tools=[], is_codex_backend=codex,
+            context_management=[{"type": "compaction", "compact_threshold": 100000}],
+        )
+        wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+        checkpoint, old, retained, follower, notice, new = wire["input"]
+        assert _extract_item_text(follower) == "after checkpoint"
+        assert checkpoint["type"] == "compaction"
+        assert [_extract_item_text(row) for row in (old, notice, new)] == [
+            messages[i]["content"] for i in (0, -2, -1)
+        ]
+        kept = _extract_item_text(retained)
+        assert retained["role"] == role
+        kind = "input_text" if role == "user" else "output_text"
+        assert retained["content"] == ([{"type": kind, "text": kept}] if codex else kept)
+        assert kept.startswith(SUMMARY_PREFIX) and "chars omitted here" in kept
+        assert constraints in kept and correction in kept
+        assert kept.endswith(protected + "\n\n" + _SUMMARY_END_MARKER)
+        assert _approx_tokens(kept) <= RETAINED_SUMMARY_TOKEN_BUDGET
+
+    def test_nested_handoff_exact_fit_and_unsafe_boundaries(self, caplog):
+        from session_rules.turns import LEGACY_SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES
+
+        checkpoint = {"type": "compaction", "encrypted_content": "blob_cp"}
+        prior = _merged_summary_content("earlier " * 2000)
+        wrapper = f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{prior}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n"
+        tail = "\n\nLIVE ASK  \n"
+
+        def replay(text, budget):
+            part = {"type": "input_text", "text": text}
+            item = {"role": "user", "content": [part], COMPRESSED_SUMMARY_METADATA_KEY: True}
+            result = prune_pre_checkpoint_items([item, checkpoint], retained_summary_token_budget=budget)
+            assert part["text"] == text
+            return result[1:]
+
+        for prefix in (SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, LEGACY_SUMMARY_PREFIX):
+            short = f"{prefix}\n## Context Recovery\nsession_example\n\n{_SUMMARY_END_MARKER}{tail}"
+            budget = _approx_tokens(short)
+            [row] = replay(wrapper + short, budget)
+            assert row["content"] == [{"type": "input_text", "text": short}]
+            assert not replay(wrapper + short, budget - 1)
+            long = short.replace("## Context Recovery", "x" * 10000 + "\n\n## Context Recovery")
+            [row] = replay(wrapper + long, budget + 200)
+            kept = row["content"][0]["text"]
+            assert kept.startswith(prefix) and kept.endswith(short[len(prefix):])
+            assert _approx_tokens(kept) <= budget + 200
+        for marker in (_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER + "\n" + short):
+            assert not replay(wrapper + long + marker, budget + 200)
+        assert "handoff" in caplog.text and "LIVE ASK" not in caplog.text
+
     def test_oversized_summary_is_dropped_whole_not_sliced(self):
         """A summary that cannot fit the remaining budget is dropped
         entirely rather than character-sliced (#90975 blocking review,

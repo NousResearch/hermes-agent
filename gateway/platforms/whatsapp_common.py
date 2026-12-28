@@ -24,6 +24,7 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
 from gateway.platforms.helpers import MD_LINK_LABEL, link_label_and_url
+from utils.urls import mask_urls
 
 
 logger = logging.getLogger(__name__)
@@ -286,6 +287,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             return content
         result, fences = _stash(r"```[\s\S]*?```", self._sanitize_outbound_text(content), "FENCE")
         result, codes = _stash(r"`[^`\n]+`", result, "CODE")
+        result, restore_urls = mask_urls(result)
         # Italic *text* → _text_ BEFORE bold so **bold** doesn't become italic;
         # lookarounds skip list bullets and bold delimiters.
         result = re.sub(r"(?<!\*)\*(?!\s|\*)([^*\n]*?\S[^*\n]*?)\*(?!\*)", r"_\1_", result)
@@ -294,6 +296,7 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         result = re.sub(r"~~(.+?)~~", r"~\1~", result)
         result = re.sub(r"^#{1,6}\s+(.+)$", _header_to_bold, result, flags=re.MULTILINE)
         result = re.sub(r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)", link_label_and_url, result)  # [text](url) → text (url)
+        result = restore_urls(result)
         for tag, saved in (("FENCE", fences), ("CODE", codes)):
             for i, original in enumerate(saved):
                 result = result.replace(f"\x00{tag}{i}\x00", original)

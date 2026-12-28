@@ -17,12 +17,13 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Callable, Iterator, MutableMapping, Optional
+from typing import Any, Callable, Iterable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
 from gateway.platforms.event import MessageEvent
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
+from utils.urls import mask_urls
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +438,14 @@ def strip_prose_markdown(text: str, strip: Callable[[str], str]) -> str:
     return re.sub(re.escape(prefix) + r"(\d+)\x00", lambda m: code[int(m[1])], prose)
 
 
+def apply_markdown_rules(prose: str, rules: Iterable[tuple[str | re.Pattern[str], str]]) -> str:
+    """Run ``(pattern, replacement)`` *rules* over *prose* in order; web addresses keep every character."""
+    prose, restore_urls = mask_urls(prose)
+    for pattern, repl in rules:
+        prose = re.sub(pattern, repl, prose)
+    return restore_urls(prose)
+
+
 def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
     r"""Strip markdown formatting for plain-text platforms (SMS, iMessage, etc.).
 
@@ -445,8 +454,7 @@ def strip_markdown(text: str, *, keep_link_targets: bool = False) -> str:
     """
 
     def strip(prose: str) -> str:
-        for pattern, repl in _STRIP_RULES:
-            prose = pattern.sub(repl, prose)
+        prose = apply_markdown_rules(prose, _STRIP_RULES)
         prose = _MD_LINK_RE.sub(_keep_link_target if keep_link_targets else _drop_link_target, prose)
         return _NEWLINE_SQUEEZE_RE.sub("\n\n", prose).strip()
 

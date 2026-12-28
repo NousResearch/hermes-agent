@@ -1,0 +1,219 @@
+import { expect, it, vi } from 'vitest'
+
+import { type ConnectionRegistry, normalizeRegistry } from './connection-registry'
+import { dialUrlRoute, followEditedGateway, routeFollowingGateway, saveGatewayEdit } from './connection-route-follow'
+import { resolveDesktopRemoteRoute } from './desktop-remote-route'
+
+const URL = 'https://gateway.example.invalid'
+const token = { encoding: 'plain', value: 'saved-token' }
+const signIn = { authMode: 'oauth', token: undefined }
+
+const list = (gateway: Record<string, unknown> = {}, more: Record<string, unknown>[] = [], primary = 'gw') =>
+  normalizeRegistry({
+    version: 2,
+    primary,
+    connections: [
+      { id: 'local', kind: 'local', label: 'This device' },
+      { id: 'gw', kind: 'remote', label: 'Gateway', url: URL, authMode: 'token', token, ...gateway },
+      ...more
+    ]
+  })
+
+const stale = (url = `${URL}/`): Record<string, any> => ({
+  mode: 'remote',
+  remote: { url, authMode: 'oauth' },
+  profiles: { research: { mode: 'remote', url: 'https://research.example.invalid', authMode: 'oauth' } }
+})
+
+const row = (registry: ConnectionRegistry) => registry.connections.find(c => c.id === 'gw')!
+const same = (secret: unknown) => secret
+
+function disk(config = stale()) {
+  const state = { config, registry: null as ConnectionRegistry | null }
+
+  const io = {
+    readConfig: () => state.config,
+    writeConfig: (next: Record<string, any>) => {
+      state.config = next
+    },
+    writeRegistry: (next: ConnectionRegistry) => {
+      state.registry = next
+    },
+    encode: same,
+    log: vi.fn()
+  }
+
+  return { state, io }
+}
+
+it.each([
+  ['edited', list(signIn), 'gw'],
+  [
+    'added',
+    normalizeRegistry({ version: 2, connections: [{ id: 'local', kind: 'local', label: 'This device' }] }),
+    'local'
+  ]
+])('a token saved for an %s gateway is what the next launch dials', async (_name, before, primary) => {
+  const { io, state } = disk()
+  await saveGatewayEdit(row(list()), before, io)
+
+  expect(state.registry?.primary).toBe(primary)
+  expect(resolveDesktopRemoteRoute({ config: state.config, registry: state.registry! })).toMatchObject({
+    authMode: 'token',
+    source: 'settings',
+    token
+  })
+  expect(state.config.profiles).toEqual(stale().profiles)
+})
+
+it('stores the carried token and headers the way Desktop stores its own', () => {
+  const headers = { 'CF-Access': { encoding: 'plain', value: 'access' } }
+  const encode = (secret: any) => ({ encoding: 'safeStorage', value: `sealed:${secret.value}` })
+
+  expect(routeFollowingGateway(stale(), row(list({ headers })), encode)?.remote).toEqual({
+    url: `${URL}/`,
+    authMode: 'token',
+    token: { encoding: 'safeStorage', value: 'sealed:saved-token' },
+    headers: { 'CF-Access': { encoding: 'safeStorage', value: 'sealed:access' } }
+  })
+})
+
+it.each([
+  ['another gateway', stale('https://other.example.invalid')],
+  ['the same host under another path', stale(`${URL}/Team`)],
+  ['a local route', { mode: 'local', remote: { url: URL } }],
+  ['an SSH route', { mode: 'ssh', remote: { host: 'box.example.invalid' } }]
+])('leaves %s alone', (_name, config) => {
+  expect(routeFollowingGateway(config, row(list()), same)).toBeNull()
+})
+
+it('paths that differ only in case are different gateways', () => {
+  expect(routeFollowingGateway(stale(`${URL}/Team`), row(list({ url: `${URL}/team` })), same)).toBeNull()
+})
+
+it('new proxy headers reach a route that signs in, and leave its sign-in alone', () => {
+  const headers = { 'CF-Access': { encoding: 'plain', value: 'rotated' } }
+  const next = routeFollowingGateway(stale(), row(list({ ...signIn, headers })), same)
+  expect(next?.remote).toEqual({ url: `${URL}/`, authMode: 'oauth', headers })
+})
+
+it('a secret Desktop may not store fails the save before either file changes', async () => {
+  const { io, state } = disk()
+
+  const encode = () => {
+    throw new Error('no keyring')
+  }
+
+  await expect(saveGatewayEdit(row(list()), list(signIn), { ...io, encode })).rejects.toThrow('no keyring')
+  expect(state).toEqual({ config: stale(), registry: null })
+
+  // The Webapp already saved its edit, so that one is only logged.
+  followEditedGateway(list(signIn), list(), 'gw', { ...io, encode })
+  expect(state.config).toEqual(stale())
+  expect(io.log).toHaveBeenCalledWith(expect.stringContaining('no keyring'))
+})
+
+it('a secret that cannot be read is saved to the list only', async () => {
+  const { io, state } = disk()
+  await saveGatewayEdit(row(list()), list(signIn), { ...io, encode: () => null })
+  expect(row(state.registry!).token).toEqual(token)
+  expect(state.config).toEqual(stale())
+})
+
+it('a rename or a switch to sign-in keeps the working route', async () => {
+  const working = { mode: 'remote', remote: { url: URL, authMode: 'token', token } }
+
+  for (const [entry, config] of [
+    [row(list({ label: 'Renamed' })), stale()],
+    [row(list(signIn)), working]
+  ] as const) {
+    const { io, state } = disk(config)
+    await saveGatewayEdit(entry, list(), io)
+    expect(state.config).toEqual(config)
+    expect(row(state.registry!)).toEqual(entry)
+  }
+})
+
+it('a failed list write restores the route', async () => {
+  const { io, state } = disk()
+
+  const writeRegistry = () => {
+    throw new Error('disk full')
+  }
+
+  await expect(saveGatewayEdit(row(list()), list(signIn), { ...io, writeRegistry })).rejects.toThrow('disk full')
+  expect(state.config).toEqual(stale())
+})
+
+it('a token changed by the Webapp reaches the route, a rename does not', () => {
+  const { io, state } = disk()
+  followEditedGateway(list(), list({ label: 'Renamed' }), 'gw', io)
+  expect(state.config).toEqual(stale())
+  followEditedGateway(list(signIn), list(), 'gw', io)
+  expect(state.config.remote).toMatchObject({ authMode: 'token', token })
+})
+
+// --- files that already disagree -------------------------------------------
+
+const refused = Object.assign(new Error('not signed in'), { needsOauthLogin: true })
+
+function dialing(
+  registry: ConnectionRegistry,
+  failure: Error | null = refused,
+  tokenFailure: Error | null = null,
+  hasSignIn = false
+) {
+  const dial = vi.fn(async (route: any) => {
+    if (route.authMode === 'oauth' && failure) {
+      throw failure
+    }
+
+    return { authMode: route.authMode, token: route.token }
+  })
+
+  const verify = async () => {
+    if (tokenFailure) {
+      throw tokenFailure
+    }
+  }
+
+  const route = resolveDesktopRemoteRoute({ config: stale(), registry }) as Parameters<typeof dialUrlRoute>[0]
+
+  return { dial, connection: dialUrlRoute(route, registry, { dial, hasSignIn: () => hasSignIn, verify, log: vi.fn() }) }
+}
+
+it('uses the saved token when the gateway refuses the sign-in', async () => {
+  await expect(dialing(list()).connection).resolves.toMatchObject({ authMode: 'token', connectionId: 'gw', token })
+})
+
+it('keeps a sign-in that works', async () => {
+  const { connection, dial } = dialing(list(), null)
+  await expect(connection).resolves.toMatchObject({ authMode: 'oauth' })
+  expect(dial).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['the gateway cannot be reached', list(), new Error('timeout'), null, false],
+  ['the saved token is refused too', list(), refused, Object.assign(new Error('401'), { statusCode: 401 }), false],
+  ['a stored sign-in is refused', list(), refused, null, true],
+  ['the saved gateway signs in as well', list(signIn), refused, null, false],
+  ['no saved gateway has this address', list({ url: 'https://other.example.invalid' }), refused, null, false]
+])('reports the original error when %s', async (_name, registry, failure, tokenFailure, hasSignIn) => {
+  await expect(dialing(registry, failure, tokenFailure, hasSignIn).connection).rejects.toBe(failure)
+})
+
+it('a timeout while checking the token stays a timeout, so startup retries', async () => {
+  const timeout = new Error('timeout')
+  await expect(dialing(list(), refused, timeout).connection).rejects.toBe(timeout)
+})
+
+it('with two rows for one address, only the primary one is used', async () => {
+  const other = { encoding: 'plain', value: 'other-account' }
+  const twin = [{ id: 'twin', kind: 'remote', label: 'Twin', url: URL, authMode: 'token', token: other }]
+  await expect(dialing(list({}, twin, 'twin')).connection).resolves.toMatchObject({
+    connectionId: 'twin',
+    token: other
+  })
+  await expect(dialing(list({}, twin, 'local')).connection).rejects.toBe(refused)
+  await expect(dialing(list(signIn, twin)).connection).rejects.toBe(refused)
+})

@@ -2,6 +2,8 @@
 
 import json
 import os
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -9,8 +11,11 @@ from hermes_cli import plugins
 from hermes_cli.plugin_validate import validate_plugin_dir
 from terminal_backends.backends import _create_environment
 from terminal_backends.environment import EnvironmentConnectionError
+from terminal_backends.lifecycle import get_active_env
 from terminal_backends.process_registry import ProcessRegistry
 from terminal_backends.streams import exec_prefix
+from tests.waiting import wait_until
+from tools.code_kernel_remote import execute_in_remote_kernel
 from tools.terminal_tool import terminal_tool
 from tools.terminal_tool_result import _apply_output_transform_hook
 
@@ -237,3 +242,25 @@ def test_a_chat_keeps_its_sandbox_backend_across_a_plugin_reload(mode, tmp_path,
     code, error = run("disabled")
     assert code == -1 and f"Unknown environment type: {backend}" in error
     assert "disabled" not in ran.read_text()
+
+
+@pytest.mark.parametrize("mode", ["host"], indirect=True)
+def test_a_replaced_sandbox_closes_after_its_last_job_and_python_kernel(mode, tmp_path, monkeypatch):
+    _isolation, folder, _pid = mode
+    monkeypatch.setenv("TERMINAL_ENV", "sdkcontainer")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    wait_for_go = f"while [ ! -e {tmp_path}/go ]; do sleep 0.1; done"
+    assert json.loads(terminal_tool(wait_for_go, task_id="jobs", background=True))["exit_code"] == 0
+    cell = execute_in_remote_kernel(
+        "import os; print(os.getpid())", env=get_active_env("jobs"), env_type="sdkcontainer", task_env_id="jobs",
+        sandbox_tools=frozenset(), timeout=20, max_tool_calls=1, reset=False)
+    assert cell is not None
+    kernel = Path(f"/proc/{int(cell['stdout'])}/cmdline") if sys.platform == "linux" else None
+
+    plugins.discover_plugins(force=True)
+    assert json.loads(terminal_tool("true", task_id="jobs"))["exit_code"] == 0
+    assert not (folder / "closed").exists()  # the job still runs in the old sandbox
+    (tmp_path / "go").touch()
+    wait_until((folder / "closed").exists, what="the old sandbox closed when its job ended")
+    if kernel is not None:
+        wait_until(lambda: not kernel.exists() or not kernel.read_bytes(), what="its Python process stopped")

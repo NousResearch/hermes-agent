@@ -367,8 +367,9 @@ def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[
     return "".join(out)
 
 
-# How much of a file ``write_file`` reads for its line endings when nothing else needs its text.
-EOL_SCAN_BYTES = 2_000_000
+# How much of a file ``write_file`` reads for its line endings when nothing else needs its text. A Desktop device
+# returns only the last 1 MiB of a command's output.
+EOL_SCAN_BYTES = 1_000_000
 
 
 def with_file_line_endings(content: str, on_disk: str) -> str:

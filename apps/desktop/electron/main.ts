@@ -551,7 +551,8 @@ import {
   parseQuickEntrySettingsPatch,
   parseQuickEntrySubmit,
   quickEntryWindowBounds,
-  sanitizeQuickEntrySettings
+  sanitizeQuickEntrySettings,
+  writeQuickEntrySettingsFile
 } from './quick-entry'
 import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
@@ -12075,10 +12076,10 @@ function readQuickEntrySettings() {
 
 function writeQuickEntrySettings(settings) {
   try {
-    fs.mkdirSync(path.dirname(QUICK_ENTRY_CONFIG_PATH), { recursive: true })
-    fs.writeFileSync(QUICK_ENTRY_CONFIG_PATH, JSON.stringify(settings, null, 2), 'utf8')
+    writeQuickEntrySettingsFile(QUICK_ENTRY_CONFIG_PATH, settings)
   } catch (error) {
     rememberLog(`[quick-entry] write failed: ${errorMessage(error)}`)
+    throw error
   }
 }
 

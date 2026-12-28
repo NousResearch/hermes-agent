@@ -86,7 +86,7 @@ def test_no_cell_is_lost_on_whatsapp_or_signal():
 
     rng = random.Random(1227)
     pool = ["Berlin", "Jan", "PAID", "3", "", "a longer note about the trip",
-            "https://example.com/a", "https://example.org/a-very-long-path-for-a-phone-screen"]
+            "https://example.com/_release_/notes", "https://example.org/a-very-long-path-for-a-phone-screen"]
     for _ in range(400):
         width = rng.randint(2, 4)
         rows = [[rng.choice(pool) for _ in range(rng.randint(2, width + 2))] for _ in range(rng.randint(1, 4))]
@@ -99,6 +99,13 @@ def test_no_cell_is_lost_on_whatsapp_or_signal():
                 assert len(re.findall(rf"(?<![\w/]){re.escape(cell)}(?![\w/-])", text)) >= count, (cell, table, rendered)
 
 
+def test_operators_and_wildcards_are_not_markup():
+    from gateway.platforms.helpers import fence_markdown_tables
+
+    text = fence_markdown_tables("| **Key** | Value |\n|---|---|\n| size | 2**10 + 3**4 |\n| path | src/**/a/**/b |", 40)
+    assert "2**10 + 3**4" in text and "src/**/a/**/b" in text and "**Key**" not in text
+
+
 def test_repeated_and_overflow_cells_stay_labelled():
     assert convert_table_to_bullets(
         "| From | To | Route |\n|---|---|---|\n| Berlin | Berlin | https://example.com |"
@@ -106,3 +113,13 @@ def test_repeated_and_overflow_cells_stay_labelled():
     assert convert_table_to_bullets(
         "| Date | Ref |\n|---|---|\n| Jan | A1 |\n| Feb | B2 | PAID |"
     ) == "**Jan**\n• Ref: A1\n\n**Feb**\n• Ref: B2\n• PAID"
+
+
+def test_link_table_cells_carry_no_stray_markup():
+    from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
+    from plugins.platforms.signal.signal_format import markdown_to_signal
+
+    table = "| Item | Link |\n|---|---|\n| **Lamp** | [mail](mailto:a-long-address-for-orders@example.com) |"
+    assert WhatsAppBehaviorMixin().format_message(table) == (
+        "*Lamp*\n• Link: mail (mailto:a-long-address-for-orders@example.com)")
+    assert markdown_to_signal(table)[0].startswith("Lamp\n• Link: ")

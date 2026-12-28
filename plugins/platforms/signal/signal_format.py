@@ -26,6 +26,8 @@ _INLINE_PATTERNS = [
     (re.compile(r"(?<!\*)\*(?!\*| )(.+?)(?<!\*)\*(?!\*)"), "ITALIC"),
     (re.compile(r"(?<!\w)_(?!_)(.+?)(?<!_)_(?!\w)"), "ITALIC")]
 
+_URL_RE = re.compile(r"https?://[^\s*<>)\]]+")
+
 
 def _utf16_len(s: str) -> int:
     """Length of *s* in UTF-16 code units."""
@@ -97,10 +99,11 @@ def markdown_to_signal(text: str) -> tuple[str, list[str]]:
     occupied: list[tuple[int, int]] = list(code_blocks)
     bounds = [0, *(b for block in sorted(code_blocks) for b in block), len(text)]
     gaps = [(bounds[i], bounds[i + 1]) for i in range(0, len(bounds), 2) if bounds[i] < bounds[i + 1]]
+    urls = [match.span() for match in _URL_RE.finditer(text)]  # a marker inside an address is part of it
     for pattern, style in _INLINE_PATTERNS:
         for match in (m for gs, ge in gaps for m in pattern.finditer(text, gs, ge)):
             ms, me = match.start(), match.end()
-            if not any(ms < oe and me > os for os, oe in occupied):
+            if not any(ms < oe and me > os for os, oe in occupied) and not any(us < ms < ue for us, ue in urls):
                 all_matches.append((ms, me, match.start(1), match.end(1), style))
                 occupied.append((ms, me))
     all_matches.sort()

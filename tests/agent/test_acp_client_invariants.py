@@ -360,6 +360,13 @@ def test_agent_error_data_is_masked_before_it_is_cut(tmp_path, pad):
     assert _LEAKED_KEY[:14] not in shown
 
 
+def test_agent_error_data_masks_a_token_with_no_known_shape(tmp_path):
+    """An echoed request header carries an opaque token; only the outbound scrub knows ``Bearer`` by name."""
+    data = {"headers": {"Authorization": "Bearer Zq7xW2pLk9TtVb3Nc8Rd5Fy1Hj6Gm4Sa"}}
+    shown = ApiErrorSummaryMixin._summarize_api_error(_agent_error(tmp_path, data))
+    assert "Authorization" in shown and "Zq7xW2pLk9" not in shown
+
+
 _STDIN_CLOSING_ACP_CLI = """import os, sys, time
 os.close(0)  # stops reading: the client's first write hits a closed pipe
 open(sys.argv[1], "w").close()

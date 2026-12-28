@@ -40,7 +40,7 @@ from agent.acp_openai_bridge import (
 from agent.api_error_summary import ReportedCauseError
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_for_egress, redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
 
 logger = logging.getLogger(__name__)
@@ -141,7 +141,7 @@ def _rpc_error_detail(err: Any) -> str:
     detail = data.strip() if isinstance(data, str) else json.dumps(data, ensure_ascii=False, default=str)
     if detail == str(err.get("message") or "").strip():
         return ""
-    detail = redact_sensitive_text(detail)
+    detail = redact_for_egress(detail, urls=True)
     return detail if len(detail) <= _RPC_ERROR_DATA_MAX_CHARS else detail[:_RPC_ERROR_DATA_MAX_CHARS] + "…"
 
 

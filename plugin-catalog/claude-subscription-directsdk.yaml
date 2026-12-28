@@ -1,6 +1,6 @@
 name: claude-subscription-directsdk
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 1e834f0eec1106d19354d5f58a0e564854ecd73f
+sha: 1b6b4148f3c6d11617caa9bca7b5ad634cba7df6
 subdir: claude-subscription-directsdk
 description: Experimental model provider that runs Hermes turns on a Claude Pro/Max subscription through
   the official Claude Code CLI (the Agent SDK path), so no separate API key or per-token bill. Requires
@@ -18,8 +18,8 @@ tier: official
 category: models
 requires_hermes: ">=0.21.4"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/claude-subscription-directsdk
-version: "0.5.11"
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/1e834f0eec1106d19354d5f58a0e564854ecd73f/assets/claude-subscription-directsdk.jpg
+version: "0.5.12"
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/1b6b4148f3c6d11617caa9bca7b5ad634cba7df6/assets/claude-subscription-directsdk.jpg
 platforms: []
 capabilities:
   provides_tools: []

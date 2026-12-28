@@ -131,7 +131,7 @@ async function startLiveSession(
   return { handlers, session, ws }
 }
 
-function fakeDisplay() {
+function fakeDisplay(options: { frame?: () => Uint8ClampedArray } = {}) {
   const track = Object.assign(new EventTarget(), {
     readyState: 'live',
     stop: vi.fn()
@@ -143,14 +143,18 @@ function fakeDisplay() {
   vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(3840)
   vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(2160)
   const drawImage = vi.fn()
+  const getImageData = vi.fn(() => ({
+    data: options.frame?.() ?? new Uint8ClampedArray([1, 2, 3, 4])
+  }))
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    drawImage
+    drawImage,
+    getImageData
   } as unknown as CanvasRenderingContext2D)
   const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback, type) => {
     callback(new Blob([new Uint8Array([1, 2, 3])], { type }))
   })
 
-  return { drawImage, encode, getDisplayMedia, stream, track }
+  return { drawImage, encode, getDisplayMedia, getImageData, stream, track }
 }
 
 describe('GeminiLiveSession', () => {
@@ -205,6 +209,35 @@ describe('GeminiLiveSession', () => {
     session.close()
     expect(track.stop).toHaveBeenCalledTimes(2)
     expect($geminiScreenSharing.get()).toBe(false)
+  })
+
+  it('sends a changed screen at most once per second and skips unchanged samples', async () => {
+    const { session, ws } = await startLiveSession()
+    const { startGeminiScreenShare, stopGeminiScreenShare } = await import('./gemini-screen-share')
+    let pixels = new Uint8ClampedArray([1, 2, 3, 4])
+    const { encode } = fakeDisplay({ frame: () => pixels })
+    vi.useFakeTimers()
+    await startGeminiScreenShare()
+    await vi.advanceTimersByTimeAsync(0)
+    const frames = () => ws.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(encode).toHaveBeenCalledTimes(1)
+    expect(frames()).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(750)
+    expect(encode).toHaveBeenCalledTimes(1)
+
+    pixels = new Uint8ClampedArray([5, 6, 7, 8])
+    await vi.advanceTimersByTimeAsync(249)
+    expect(encode).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(encode).toHaveBeenCalledTimes(2)
+    expect(frames()).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(encode).toHaveBeenCalledTimes(2)
+    expect(frames()).toHaveLength(2)
+    stopGeminiScreenShare()
+    session.close()
   })
 
   it('releases capture immediately on connection loss, even with a JPEG still encoding', async () => {

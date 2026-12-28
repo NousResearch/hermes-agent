@@ -34,6 +34,8 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setattr(Path, "home", lambda: home)
+    # Docker's mount refusal also reads the OS account's Hermes root, from the password database.
+    monkeypatch.setattr("hermes_constants._account_home", lambda: home)
     monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
     monkeypatch.delenv("TERMINAL_CWD", raising=False)
     monkeypatch.delenv("MESSAGING_CWD", raising=False)

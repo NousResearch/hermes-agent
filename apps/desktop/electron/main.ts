@@ -140,7 +140,6 @@ import { createBundleSkewChecker } from './bundle-skew'
 import {
   BUNDLE_SWAP_RELAUNCH_FAILSAFE_MS,
   detectBundleSwap,
-  readBundleSwapStamp,
   relaunchIntoSwappedBundle
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
@@ -159,11 +158,9 @@ import { applyConnectionChange, cancelSshStateForward, teardownSshState } from '
 import {
   connectionInstallIds,
   evictConnectionCaches,
-  readSshInventory,
   rosterSourceErrors,
   sshInventoryAttemptedAt,
-  sshRosterCache,
-  startSshRead
+  sshRosterCache
 } from './connection-caches'
 import {
   apiRequestRegistryConnectionId,
@@ -231,7 +228,6 @@ import {
   setPrimaryConnection,
   type SharedRegistryProfileScope,
   shouldDeferLocalEnumeration,
-  shouldRetrySshInventory,
   sshReuseTokenEnvelope,
   updateEligibility
 } from './connection-registry'
@@ -246,7 +242,7 @@ import { describeCrashReason, installCrashForensics } from './crash-forensics'
 import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
-import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
+import { createPreflightGatewayRunner, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS, defaultPluginsBootStep } from './default-plugins-preflight'
 import { looksLikeDesktopAppBinary } from './desktop-app-binary'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { createDesktopLogBuffer } from './desktop-log-buffer'
@@ -311,7 +307,7 @@ import {
 } from './find-in-page'
 import { createFirstRunSetupGate, type LocalSetupKind, reachesEveryWindow } from './first-run-setup-gate'
 import { registerFsIpc } from './fs-ipc'
-import { directoryExists, fileExists, isGitCheckout } from './fs-probes'
+import { directoryExists, fileExists, isGitCheckout, resolveVersionRoot } from './fs-probes'
 import { type ConnectionsChange, createDesktopGatewayConnectionsStore, type RegistrySnapshots } from './gateway-connections-store'
 import { downloadViaTokenToFile as downloadViaNativeGatewayToFile } from './gateway-download-transport'
 import type {
@@ -632,7 +628,7 @@ import {
   writeSecretStoragePolicy
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
-import { selectRunnableBinary } from './select-runnable-binary'
+import { binaryRuns, cachedBinaryResolver, selectRunnableBinary } from './select-runnable-binary'
 import { onSessionEnd } from './session-end'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
@@ -657,10 +653,12 @@ import { SshConfigProbe } from './ssh-config-probe'
 import { assertBootstrapNotSuperseded, createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection } from './ssh-connection'
 import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, sshGatewayAttachErrorKind, sshGatewayBootstrapResult, sshGatewayConnectionDescriptor, withSshGatewayAttachKind } from './ssh-gateway-attach'
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
+import { createSshProfileInventory, profileNamesFromApi } from './ssh-profile-inventory'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
+import { createSyncReceiptReader } from './sync-receipt'
 import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
@@ -1855,7 +1853,7 @@ function registerMediaProtocol(): void {
       // as-is; bridge it to a UNC/drive form first, same as directory reads.
       // The protocol handler already percent-decoded the pathname, so this
       // boundary bridges only — re-decoding/stripping would corrupt the path.
-      const { resolvedPath } = await resolveReadableFileForIpc(resolveMediaStreamFile(filePath), {
+      const { resolvedPath } = await resolveReadableFileForIpc(await resolveMediaStreamFile(filePath), {
         automatic: true,
         purpose: 'Media stream'
       })
@@ -2036,23 +2034,31 @@ let bootProgressState = {
 // renamed inode. Unref'd so it never holds the process open.
 function startChromiumLogWatcher(file) {
   const io = {
-    size: f => {
+    size: async f => {
       try {
-        return fs.statSync(f).size
+        return (await fs.promises.stat(f)).size
       } catch {
         return null // Not created yet — nothing has been logged.
       }
     },
-    truncate: f => fs.truncateSync(f, 0)
+    truncate: f => fs.promises.truncate(f, 0)
   }
 
-  const timer = setInterval(() => {
+  let checking = false
+  const timer = setInterval(async () => {
+    if (checking) {
+      return
+    }
+
+    checking = true
     try {
-      if (reclaimActiveLogIfOversized(file, io)) {
+      if (await reclaimActiveLogIfOversized(file, io)) {
         rememberLog(`[diagnostics] truncated oversized Chromium log ${file}`)
       }
     } catch {
       // Best-effort — an unbounded log beats a crashed shell.
+    } finally {
+      checking = false
     }
   }, ACTIVE_LOG_POLL_MS)
 
@@ -3055,34 +3061,6 @@ function getVenvPython(venvRoot) {
 // normal HERMES_DASHBOARD_READY stdout line and no ready-file side channel is
 // needed.
 
-// resolveGitBinary — locate git.exe on Windows. A fresh installer-driven
-// install only has PortableGit under %LOCALAPPDATA%\hermes\git (never on
-// PATH), so a bare spawn('git') ENOENTs and self-update checks fail with
-// "Couldn't check for updates". Bundled payload and PortableGit first, then UGit
-// (see ./git-binary-candidates), then standard Git-for-Windows locations,
-// then PATH. Cached after first probe.
-let _gitBinaryCache: string | null = null
-
-// A binary can exist on disk and still be unlaunchable — on macOS an
-// Intel-only build ahead on PATH (e.g. a pre-Rosetta-removal Homebrew)
-// fails at spawn time with errno -86 (EBADARCH), which callers then report
-// as an update-server/network problem. Probing `git --version` before
-// committing to a candidate skips such entries; the existence-only
-// fallback keeps behaviour unchanged where the probe itself cannot run.
-function binaryRuns(candidate) {
-  try {
-    execFileSync(candidate, ['--version'], {
-      stdio: 'ignore',
-      timeout: 5000,
-      windowsHide: true
-    })
-
-    return true
-  } catch {
-    return false
-  }
-}
-
 function findPathCandidates(command) {
   const pathEntries = String(process.env.PATH || '')
     .split(path.delimiter)
@@ -3101,21 +3079,11 @@ function findPathCandidates(command) {
   return candidates
 }
 
-function resolveGitBinary(): string | null {
-  if (_gitBinaryCache && fileExists(_gitBinaryCache)) {
-    return _gitBinaryCache
-  }
-
+const resolveGitBinary = cachedBinaryResolver(async () => {
   if (!IS_WINDOWS) {
     const candidates = findPathCandidates('git')
-    const fallbackDirs = POSIX_SANE_PATH_ENTRIES
-    const selected = resolvePosixGitBinary({ candidates, fallbackDirs, fileExists, binaryRuns })
 
-    if (selected) {
-      _gitBinaryCache = selected
-    }
-
-    return selected
+    return resolvePosixGitBinary({ candidates, fallbackDirs: POSIX_SANE_PATH_ENTRIES, fileExists, binaryRuns })
   }
 
   // The bundled payload's Git (a Store/MSIX install has no other), fixed
@@ -3128,22 +3096,14 @@ function resolveGitBinary(): string | null {
     readdirSync: dir => fs.readdirSync(dir)
   })
 
-  _gitBinaryCache = candidates.find(fileExists) || findOnPath('git') || 'git'
-
-  return _gitBinaryCache
-}
+  return candidates.find(fileExists) || findOnPath('git') || 'git'
+}, fileExists)
 
 // resolveGhBinary — locate the GitHub CLI. GUI-launched apps get a minimal PATH
 // that omits Homebrew (/opt/homebrew/bin, /usr/local/bin) where `gh` usually
 // lives, so a bare spawn('gh') ENOENTs even though `gh` works in the user's
 // terminal. Check the common install locations first, then PATH. Cached.
-let _ghBinaryCache: string | null = null
-
-function resolveGhBinary() {
-  if (_ghBinaryCache) {
-    return _ghBinaryCache
-  }
-
+const resolveGhBinary = cachedBinaryResolver(async () => {
   const candidates: string[] = []
 
   if (IS_WINDOWS) {
@@ -3164,16 +3124,14 @@ function resolveGhBinary() {
   // an Intel-only build from a stale Homebrew) must not shadow a working one
   // further down the list, and PATH is only consulted when none of the
   // explicit candidates is usable.
-  const selected = selectRunnableBinary({
+  const selected = await selectRunnableBinary({
     candidates,
     fileExists,
     binaryRuns
   })
 
-  _ghBinaryCache = selected || findOnPath('gh') || 'gh'
-
-  return _ghBinaryCache
-}
+  return selected || findOnPath('gh') || 'gh'
+})
 
 // ─── Self-update (git-pull against the running backend's hermes root) ──────
 
@@ -3434,7 +3392,7 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     ): Promise<SourceUpdate | null> =>
       readSourceUpdate({
         python: await findPythonForRoot(updateRoot),
-        git: resolveGitBinary(),
+        git: await resolveGitBinary(),
         updateRoot,
         hermesHome: HERMES_HOME,
         branchConfigPath: DESKTOP_UPDATE_CONFIG_PATH,
@@ -4335,9 +4293,9 @@ async function handOffWindowsBootstrapRecovery(reason) {
 // .hermes-update-result.json for the relaunched Desktop to surface. It shows
 // its own tiny shim window (or nothing, headless) — this process only needs
 // to leave. Checkouts that predate the script get the manual card once.
-function readJson(filePath) {
+async function readJson(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'))
+    return JSON.parse(await fs.promises.readFile(filePath, 'utf8'))
   } catch {
     return null
   }
@@ -4370,14 +4328,14 @@ async function isSourceRuntimeUsable(root: string): Promise<boolean> {
   return (await resolveSourceInstallationBackend(root, [], { hermesHome: HERMES_HOME })) !== null
 }
 
-function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
+async function activeRuntimeState(backend: SourceBackend | null): Promise<ActiveRuntimeState> {
   // We DELIBERATELY do NOT verify that the checkout is currently at the
   // pinned commit -- users update via the in-app update path or `hermes
   // update`, which moves HEAD legitimately. The marker only attests "a
   // desktop-managed bootstrap ran here at least once"; runtime usability is
   // what decides whether we can actually launch.
   const state: ActiveRuntimeState = classifyActiveRuntime(
-    readBootstrapMarker(),
+    await readBootstrapMarker(),
     BOOTSTRAP_MARKER_SCHEMA_VERSION,
     backend !== null
   )
@@ -4385,7 +4343,7 @@ function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
   // The canonical install stamp (written next to the runtime by the bootstrap)
   // tells the UI where this runtime came from. Prefer it over the marker so
   // the Runtime row reflects the actual install provenance.
-  state.canonicalInstallStamp = readCanonicalInstallStamp()
+  state.canonicalInstallStamp = await readCanonicalInstallStamp()
 
   return state
 }
@@ -4393,9 +4351,9 @@ function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
 /** Read the checkout-owned install stamp in the canonical runtime root
  *  (`ACTIVE_HERMES_ROOT/install-stamp.json`), written by the Python
  *  completion tail. Returns null when absent or unreadable. */
-function readCanonicalInstallStamp() {
+async function readCanonicalInstallStamp() {
   try {
-    const raw = fs.readFileSync(path.join(ACTIVE_HERMES_ROOT, 'install-stamp.json'), 'utf8')
+    const raw = await fs.promises.readFile(path.join(ACTIVE_HERMES_ROOT, 'install-stamp.json'), 'utf8')
     const parsed = JSON.parse(raw)
 
     if (parsed && typeof parsed === 'object' && typeof parsed.source === 'string') {
@@ -4803,7 +4761,7 @@ async function resolveHermesBackend(backendArgs: string[], progress?: typeof adv
     resolveSourceInstallationBackend(ACTIVE_HERMES_ROOT, backendArgs, bootstrapRepairRequested ? { hermesHome: HERMES_HOME } : BOOT_RUNG_PROBE)
   )
 
-  const activeRuntime: ActiveRuntimeState = activeRuntimeState(activeBackend)
+  const activeRuntime: ActiveRuntimeState = await activeRuntimeState(activeBackend)
 
   if (activeBackend && !bootstrapRepairRequested) {
     if (!activeRuntime.hasValidMarker) {
@@ -4971,7 +4929,7 @@ async function ensureRuntime(
         }
       },
       writeMarker: writeBootstrapMarker,
-      gitBinary: resolveGitBinary()
+      gitBinary: await resolveGitBinary()
     })
 
     bootstrapAbortController = null
@@ -5320,7 +5278,7 @@ async function previewFileTarget(rawTarget: string, baseDir: string, automatic: 
   // final read) hit the real file rather than a drive-relative C:\home\... miss.
   let resolved = resolvePreviewFilePath(
     raw,
-    resolvePreviewTargetPath(raw, expandUserPath),
+    await resolvePreviewTargetPath(raw, expandUserPath),
     base,
     app.getPath('home'),
     HERMES_HOME,
@@ -10805,7 +10763,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
 
     const connection = running ?? await ensureLocalGateway(
       await preflightGateway.prepare(setup.backend, primaryProfile, {
-        onBefore: () => advanceBootProgress(DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_BOOT_MESSAGE, 45),
+        onPhase: phase => advanceBootProgress(...defaultPluginsBootStep(phase)),
         onAfter: async () => { localBackendLifecycle.assertCanStart(); backendConnectionState.assertCurrentAttempt(connectionAttempt); await advanceBootProgress('backend.starting', 'Starting Hermes gateway...', 55) }
       }),
       undefined,
@@ -13097,14 +13055,14 @@ ipcMain.handle('hermes:window:openInTerminal', async (_event, sessionId, opts) =
 
     const { cwd } = sanitizeWorkspaceCwd(opts?.cwd)
     const scriptDir = path.join(app.getPath('userData'), 'open-in-terminal')
-    fs.mkdirSync(scriptDir, { recursive: true })
+    await fs.promises.mkdir(scriptDir, { recursive: true })
 
     const scriptPath = path.join(
       scriptDir,
       `hermes-${crypto.randomBytes(6).toString('hex')}${terminalScriptExtension()}`
     )
 
-    fs.writeFileSync(
+    await fs.promises.writeFile(
       scriptPath,
       buildTerminalScript({
         args: backend.args,
@@ -13347,7 +13305,10 @@ ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, c
   // Roster enumeration deliberately does not dial connect-on-demand SSH
   // sources. Publish one credential-free seed route so a plugin can be the
   // first caller that opens the tunnel.
-  const sshSeeds = undialedSshRouteSeeds(agents, registry.connections)
+  const sshSeeds = undialedSshRouteSeeds(
+    agents,
+    registry.connections.map(source => ({ ...source, ...machineNotes.of(source) }))
+  )
 
   if (sshSeeds.length > 0) {
     agents = [
@@ -13532,7 +13493,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
     if (result?.reachable) {
       sshInventoryAttemptedAt.delete(entry.id)
       sshRosterCache.delete(entry.id)
-      await probeSshProfileInventory(entry)
+      await sshProfileInventory.probe(entry)
     }
 
     return result
@@ -13609,7 +13570,6 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
 // Connection caches live in ./connection-caches, which states (and tests) the invariant they share:
 // each is keyed by connection id and is only valid while that id names the same machine, so
 // removing a connection or re-pointing it must evict them (`evictConnectionCaches`).
-const SSH_INVENTORY_RETRY_MS = 60_000
 
 // A roster source whose credential is gone (gateway reauth, a Cloud agent
 // without a portal session, or a refused OAuth gateway) shows Sign in.
@@ -13628,58 +13588,22 @@ const announceAgentRosterChanged = () => sendToEveryWindow(BrowserWindow.getAllW
 const probeConnectionInstallId = (connectionId: string, descriptor: any) =>
   probeCachedConnectionInstallId(connectionId, () => fetchJsonForBackend(descriptor, '/api/status', { timeoutMs: 8_000 }))
 
-async function probeSshProfileInventory(connection) {
-  if (
-    !shouldRetrySshInventory(
-      sshRosterCache.has(connection.id),
-      sshInventoryAttemptedAt.get(connection.id),
-      Date.now(),
-      SSH_INVENTORY_RETRY_MS
-    )
-  ) {
-    return
-  }
+const sshProfileInventory = createSshProfileInventory({
+  openSession: config =>
+    createSshProbeConnection(config, { rememberLog: sshRememberLog, sshBinary: desktopSshBinary(), ...desktopSshBudgets }),
+  connectedProfiles: id => {
+    const connected = [...sshConnections].some(([scope, state]) =>
+      state.registryConnectionId === id || String(scope).startsWith(backendScopePrefix(id)))
 
-  sshInventoryAttemptedAt.set(connection.id, Date.now())
-
-  const sshConfig = normalizeSshConfig({
-    mode: 'ssh',
-    host: connection.host,
-    user: connection.user,
-    port: connection.port,
-    keyPath: connection.keyPath,
-    remoteHermesPath: connection.remoteHermesPath
-  })
-
-  if (!sshConfig) {
-    return
-  }
-
-  const isCurrent = startSshRead(connection.id)
-
-  const ssh = createSshProbeConnection(
-    { host: sshConfig.host, user: sshConfig.user, port: sshConfig.port, keyPath: sshConfig.keyPath },
-    { rememberLog: sshRememberLog, sshBinary: desktopSshBinary(), ...desktopSshBudgets }
-  )
-
-  try {
-    const platform = await ssh.open().then(() => detectRemotePlatform(ssh, sshConfig.remoteHermesPath || ''))
-    await readSshInventory(connection.id, {
-      isCurrent,
-      profiles: () => remoteLifecycle.listRemoteHermesProfiles(ssh, platform),
-      installId: () => remoteLifecycle.readRemoteInstallId(ssh, platform),
-      announce: announceAgentRosterChanged
-    })
-  } catch (error: any) {
-    sshRememberLog(`[ssh] profile inventory failed for ${connection.id}: ${error?.message || error}`)
-  } finally {
-    try {
-      await ssh.close()
-    } catch {
-      void 0
-    }
-  }
-}
+    return connected
+      ? ensureRegistryBackend(id, null, '', { passive: true }).then(backend => fetchJsonForBackend(backend, '/api/profiles', { timeoutMs: 8_000 }))
+      : null
+  },
+  notes: machineNotes,
+  announceRoster: announceAgentRosterChanged,
+  announceConnection: connectionId => broadcastConnectionsChanged({ connectionId, reason: 'saved' }),
+  log: sshRememberLog
+})
 
 const localRouteForRoster = () =>
   resolveRegistryLocalRoute('default', {
@@ -13721,14 +13645,19 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
           // respawn Spark/Mini every Bot Mode poll (~5s), then the mux died
           // (ECONNRESET / liveness probe drop).
           if (connection.kind === 'ssh') {
-            await probeSshProfileInventory(connection)
+            const read = await sshProfileInventory.read(connection)
+
+            if (!read) {
+              return null
+            }
+
             // The inventory probe learns the backend's install id on its own session; carrying it
             // here is what lets two ssh addresses for one machine collapse to one row.
             raw = {
               connection,
               profiles: null,
               error: 'connect-on-demand',
-              installId: connectionInstallIds.get(connection.id)?.id
+              installId: read.installId
             }
           } else {
             // Same connect-on-demand courtesy for the forced-local path: when
@@ -13768,19 +13697,11 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
             // The install-id probe is TTL-cached, so the 5s roster poll usually
             // pays zero extra requests; on a miss it runs beside /api/profiles.
 
-            const profiles = Array.isArray(body?.profiles)
-              ? body.profiles.map(p => String(p?.name || '').trim()).filter(Boolean)
-              : []
+            const profiles = profileNamesFromApi(body)
 
             const profileMetadata = Array.isArray(body?.profiles)
               ? profileMetadataFromApiProfiles(body.profiles)
               : undefined
-
-            // The root HERMES_HOME is an agent too; enumerations that omit it
-            // (older backends list only named profiles) still get a default row.
-            if (!profiles.includes('default')) {
-              profiles.unshift('default')
-            }
 
             raw = {
               connection,
@@ -13826,7 +13747,7 @@ async function enumerateRegistryAgentSources(registry = readAvailableConnections
           ...(raw.profileMetadata ? { profileMetadata: raw.profileMetadata } : {})
         }
       })
-    )
+    ).then(sources => sources.filter(source => source !== null))
   )
 }
 
@@ -15037,7 +14958,7 @@ ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
 ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   // Backend-reported paths are WSL/POSIX (`/home/...`, `/mnt/c/...`); on a
   // Windows host bridge them to a UNC/drive form, same as directory reads.
-  const bridgedPath = resolveIpcFileReadPath(filePath)
+  const bridgedPath = await resolveIpcFileReadPath(filePath)
 
   try {
     return await readFileDataUrlForIpc(bridgedPath, {
@@ -15070,7 +14991,7 @@ ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFile
 // can exceed the default 16 MiB preview ceiling (and still fit the gateway
 // WebSocket frame limit after base64 expansion).
 ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
-  const bridgedPath = resolveIpcFileReadPath(filePath)
+  const bridgedPath = await resolveIpcFileReadPath(filePath)
 
   try {
     return await readFileDataUrlForIpc(bridgedPath, {
@@ -15090,8 +15011,8 @@ ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
 ipcMain.handle('hermes:readFileText', async (_event, filePath, options) => {
   try {
     const { resolvedPath, stat, handle } = await openTextPreviewForIpc(
-      resolveIpcFileReadPath(filePath),
-      options?.workspaceRoot === undefined ? undefined : resolveIpcFileReadPath(options.workspaceRoot),
+      await resolveIpcFileReadPath(filePath),
+      options?.workspaceRoot === undefined ? undefined : await resolveIpcFileReadPath(options.workspaceRoot),
       options?.automatic === true
     )
     try {
@@ -15158,7 +15079,7 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
       // On a Windows host with a WSL backend the cwd may be a POSIX/WSL path;
       // bridge it to a UNC/drive form the native dialog can actually open.
       const bridged = IS_WINDOWS
-        ? resolvePickerDefaultPath(String(options.defaultPath), undefined, options?.profile)
+        ? await resolvePickerDefaultPath(String(options.defaultPath), undefined, options?.profile)
         : String(options.defaultPath)
 
       resolvedDefaultPath = bridged ? path.resolve(bridged) : undefined
@@ -15944,23 +15865,24 @@ function resolveHermesVersion(scope: { connectionId?: string; profile?: string }
 // report in-sync rather than risk a false "your install is torn" warning.
 const checkRendererSkew = createBundleSkewChecker(
   INSTALL_STAMP,
-  (args, options) => runOptionalGit(resolveGitBinary(), args, options, execGit),
+  async (args, options) => runOptionalGit(await resolveGitBinary(), args, options, execGit),
   // Only a LIVE marker defers the warning: Desktop never deletes a dead one,
   // so a leftover file would otherwise suppress it indefinitely.
   { isUpdating: async () => updateInFlight || isQuittingForHandoff || Boolean(await readLiveUpdateMarker(HERMES_HOME)) }
 )
 
-async function detectRendererSkew() {
-  return checkRendererSkew(resolveUpdateRoot())
+function versionRoot() {
+  return resolveVersionRoot(process.env.HERMES_DESKTOP_HERMES_ROOT, IS_PACKAGED ? null : SOURCE_REPO_ROOT, ACTIVE_HERMES_ROOT)
 }
 
 // Re-resolve this install's version (never the connected backend's) just before showing the native
 // About panel, so an in-place `hermes update` shows without a restart. macOS only (no-op elsewhere).
 function showAboutPanelFresh(): void {
-  void Promise.all([
-    detectRendererSkew(),
-    resolveDesktopClientVersion(INSTALL_STAMP, resolveUpdateRoot(), HERMES_HOME, app.getVersion())
-  ]).then(([skew, version]) => {
+  void versionRoot().then(async root => {
+    const [skew, version] = await Promise.all([
+      checkRendererSkew(root),
+      resolveDesktopClientVersion(INSTALL_STAMP, root, HERMES_HOME, app.getVersion())
+    ])
     const info: AppVersionInfo = appVersionInfo(INSTALL_STAMP, version, app.getVersion())
     // The product name already identifies canary and commit builds. Never pass
     // through empty/placeholder: the panel would render the bundle's 0.0.0 (#124581).
@@ -15975,10 +15897,16 @@ function showAboutPanelFresh(): void {
 }
 
 ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string; profile?: string }) => {
-  const [skew, backend, client] = await Promise.all([
-    detectRendererSkew(),
+  // Resolve once per request so the displayed path, install ID and version agree.
+  const root = await versionRoot()
+  const [skew, backend, client, canonical, installedByScript, hermesRuntime, diskStamp] = await Promise.all([
+    checkRendererSkew(root),
     resolveHermesVersion(scope),
-    resolveDesktopClientVersion(INSTALL_STAMP, resolveUpdateRoot(), HERMES_HOME, app.getVersion())
+    resolveDesktopClientVersion(INSTALL_STAMP, root, HERMES_HOME, app.getVersion()),
+    canonicalizeInstallPath(root),
+    isInstallerCreatedCheckout(),
+    resolveHermesRuntime(root),
+    IS_PACKAGED ? readJson(path.join(process.resourcesPath, 'install-stamp.json')) : null
   ])
 
   return {
@@ -15986,7 +15914,7 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
     platform: process.platform,
-    hermesRoot: resolveUpdateRoot(),
+    hermesRoot: root,
     hermesHome: HERMES_HOME,
     bundleOutOfSync: skew.outOfSync,
     bundleCommitsBehind: skew.desktopCommitsBehind,
@@ -15994,23 +15922,23 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
     // this install's per-install channel record and its installs/<sha16>/
     // state folder. Same value `hermes update --install-id` prints; About
     // renders it as `sha16 (path)`.
-    installId: installIdForRoot(resolveUpdateRoot(), canonicalizeInstallPath),
+    installId: installIdForRoot(canonical),
     // The artifact kind of THIS app plus whether the runtime checkout came
     // from a bootstrap installer script — About's Distribution row
     // disambiguates installer shells, bundles, and script installs from these.
     payload: INSTALL_STAMP?.payload,
-    installedByScript: isInstallerCreatedCheckout(),
+    installedByScript,
     // What this build carries and where an external backend runs from.
     // Bundled artifacts always run their payload; light artifacts have no
     // runtime and only reach remote backends. External builds classify from
     // the install stamp (git/docker/nix), 'unknown' when it can't be told.
-    hermesRuntime: resolveHermesRuntime(),
+    hermesRuntime,
     // True when the bundle on disk is not the one this process loaded — a
     // plain app restart (no rebuild, no installer) clears the skew above.
     // Packaged only: a dev `--build-only` rewrites build/install-stamp.json
     // under a running `pnpm start`, which is a rebuild the developer asked for,
     // not a torn install to offer a restart for.
-    bundleSwapPending: IS_PACKAGED && detectBundleSwap(INSTALL_STAMP, readBundleSwapStamp(process.resourcesPath))
+    bundleSwapPending: IS_PACKAGED && detectBundleSwap(INSTALL_STAMP, diskStamp)
   }
 })
 
@@ -16027,36 +15955,16 @@ ipcMain.handle('hermes:app:relaunch', async () => {
   void exitAfterBackendShutdown(0)
 })
 
-/** The latest pm/venv/plugin-operation receipt — the machine-readable
- *  surface every medium reads (CLI: `hermes pm status`). Returned as one
- *  parsed JSON object: { kind, outcome, venv_rebuild, plugin_bisect,
- *  plugin_checks, ... } or null when no operation has run yet. The file
- *  lives at <HERMES_HOME>/logs/update_receipts/latest.json — written by
- *  pm syncs (bisect disables, failed rebuilds), plugin update checks,
- *  and (embedded) updates. */
-function readLatestSyncReceipt(): Record<string, unknown> | null {
-  const receiptPath = path.join(HERMES_HOME, 'logs', 'update_receipts', 'latest.json')
-
-  try {
-    const text = fs.readFileSync(receiptPath, 'utf8')
-    // tolerate a BOM (hermes writes plain, but editors touch configs)
-    const stripped = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-
-    return JSON.parse(stripped)
-  } catch {
-    return null
-  }
-}
-
+const readLatestSyncReceipt = createSyncReceiptReader(HERMES_HOME)
 ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt())
 
 // Python's Path.resolve() equivalent for install-id derivation: realpath when
 // the path exists, plain resolve otherwise. Must stay byte-compatible with
 // boot_bootstrap._install_key or the CLI and the app would compute two
 // different ids for one install.
-function canonicalizeInstallPath(p: string): string {
+async function canonicalizeInstallPath(p: string): Promise<string> {
   try {
-    return fs.realpathSync(p)
+    return await fs.promises.realpath(p)
   } catch {
     return path.resolve(p)
   }
@@ -16068,13 +15976,14 @@ function canonicalizeInstallPath(p: string): string {
  *  `hermes update` preserves the file, so a manual clone never grows one. A
  *  missing checkout (sealed bundled payloads, remote backends) is not
  *  installer-created. */
-export function isInstallerCreatedCheckout(root: string | null = ACTIVE_HERMES_ROOT): boolean {
+export async function isInstallerCreatedCheckout(root: string | null = ACTIVE_HERMES_ROOT): Promise<boolean> {
   if (!root) {
     return false
   }
 
   try {
-    return fs.existsSync(path.join(root, path.basename(BOOTSTRAP_COMPLETE_MARKER)))
+    await fs.promises.access(path.join(root, path.basename(BOOTSTRAP_COMPLETE_MARKER)))
+    return true
   } catch {
     return false
   }
@@ -16085,7 +15994,7 @@ export function isInstallerCreatedCheckout(root: string | null = ACTIVE_HERMES_R
  *  the canonical-root checkout stamp plus the bootstrap marker, or the app
  *  stamp's `source`, so About's Runtime row names
  *  git/docker/nix/desktop-bootstrap instead of a bare "external". */
-function resolveHermesRuntime() {
+async function resolveHermesRuntime(root: string) {
   const stamp = INSTALL_STAMP as InstallStamp | null
 
   if (stamp?.payload === 'light') {
@@ -16096,13 +16005,12 @@ function resolveHermesRuntime() {
     return { type: 'embedded' }
   }
 
-  const root = resolveUpdateRoot()
-  const canonicalStamp = readCanonicalInstallStamp()
+  const canonicalStamp = await readCanonicalInstallStamp()
 
   // A desktop first-launch bootstrap is attested by the bootstrap-complete
   // marker, not by the stamp: the stamp is the checkout's own identity
   // (source: git, written by the Python completion tail).
-  if (canonicalStamp?.updateMechanism === 'self' && readBootstrapMarker()) {
+  if (canonicalStamp?.updateMechanism === 'self' && (await readBootstrapMarker())) {
     return { type: 'desktop-bootstrap', root }
   }
 
@@ -16295,12 +16203,12 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
   try {
     if (IS_WINDOWS) {
       scriptPath = path.join(app.getPath('temp'), `hermes-uninstall-${Date.now()}.cmd`)
-      fs.writeFileSync(scriptPath, buildWindowsCleanupScript(scriptArgs))
+      await fs.promises.writeFile(scriptPath, buildWindowsCleanupScript(scriptArgs))
       runner = process.env.ComSpec || 'cmd.exe'
       runnerArgs = ['/c', scriptPath]
     } else {
       scriptPath = path.join(app.getPath('temp'), `hermes-uninstall-${Date.now()}.sh`)
-      fs.writeFileSync(scriptPath, buildPosixCleanupScript(scriptArgs), { mode: 0o755 })
+      await fs.promises.writeFile(scriptPath, buildPosixCleanupScript(scriptArgs), { mode: 0o755 })
       runner = '/bin/bash'
       runnerArgs = [scriptPath]
     }

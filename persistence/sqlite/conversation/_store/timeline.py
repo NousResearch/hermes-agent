@@ -250,10 +250,10 @@ def _lineage_read(db, session_id, read):
     snapshot). With a pooled reader every statement shares ONE read snapshot. Without one (the web routes'
     read-only store) nothing can be pinned, since a nested read takes the store's lock again, so each read
     is its own: the display list is still one transaction, and the jump page checks its own rows."""
-    if len(_resume_lineage_ids(db, session_id)) < 2:
+    if len(_resume_lineage_ids(db, session_id, display=True)) < 2:
         return None
     with db.transcript_read_snapshot():
-        lineage = _resume_lineage_ids(db, session_id)
+        lineage = _resume_lineage_ids(db, session_id, display=True)
         return (read(lineage),) if len(lineage) > 1 else None
 
 

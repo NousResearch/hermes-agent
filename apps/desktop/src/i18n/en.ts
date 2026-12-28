@@ -3611,6 +3611,7 @@ export const en: Translations = {
     switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
     willSendTo: profile => `Will send to ${profile}`,
     placeholderStarting: 'Starting Hermes...',
+    placeholderPreparingPlugins: 'Preparing plugins after an update (a few minutes)…',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
     useSuggestion: 'Use suggestion',

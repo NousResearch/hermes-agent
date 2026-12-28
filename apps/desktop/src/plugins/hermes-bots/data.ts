@@ -13,7 +13,7 @@ import type { QueryFunctionContext } from '@tanstack/react-query'
 import { isBackfilledFacePng } from './avatar-image'
 import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
-import { findQualifiedMentionBot } from './mention-match'
+import { findQualifiedMentionBot, keepOwnMentionForms } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
 import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
 import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
@@ -1581,7 +1581,8 @@ export function isActiveRosterBot(
     return Boolean(activeId) && activeId === botId && botName === activeName
   }
 
-  if (activeId && activeId !== 'local' && botId && activeId !== botId) {
+  // 'local' is a machine like any other; only an unknown id falls back to the name.
+  if (activeId && botId && activeId !== botId) {
     return false
   }
 
@@ -1722,6 +1723,9 @@ export function resolveRosterMentions(
       }
     }
   }
+
+  const own = members.find(bot => bot?.name && isActiveRosterBot(bot, active))
+  keepOwnMentionForms(byForm, formsByBot, own, active.connectionId)
 
   const mentioned: RosterRow[] = []
   const seen = new Set<string>()

@@ -356,7 +356,7 @@ class CompressionFacadeMixin:
             CompressionCommitFence, compress_context, reset_context_compression_timeout_outcome,
             resolve_context_compression_timeouts,
         )
-        from agent.compaction.conversation_compression_deadline import resolve_context_compression_hard_ceiling
+        from agent.compaction.persistence.locks import resolve_context_compression_hard_ceiling
         reset_context_compression_timeout_outcome(self)
         # The opt-in hard cap counts from the request, so lease waits and preparation spend it too.
         hard_ceiling = resolve_context_compression_hard_ceiling() if commit_fence is None else 0.0
@@ -594,7 +594,7 @@ class RuntimeSessionCompressionMixin:
             result = self._apply('compression.archive', payload)
             if system_prompt is not None and not atomic:
                 self._store_prompt_after_commit(session_id, system_prompt)
-        from agent.compaction.conversation_compression_archive import post_commit_annotations
+        from agent.compaction.persistence.store import post_commit_annotations
         from agent.runtime_session_store import apply_row_annotations
         with post_commit_annotations():
             apply_row_annotations(compacted_messages, result['annotations'])

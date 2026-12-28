@@ -157,7 +157,7 @@ def environment() -> dict[str, list[tuple[str, bool | str]]]:
     from hermes_cli.terminal_env import TERMINAL_CONFIG_ENV_MAP
 
     rows: list[tuple[str, str, bool | str]] = [(f"terminal.{key}", env, False) for key, env in TERMINAL_CONFIG_ENV_MAP.items()]
-    source = (ROOT / current_path("gateway/run.py")).read_text(encoding="utf-8")
+    source = (ROOT / current_path("gateway/run.py")).read_text(encoding="utf-8-sig")
     rows += [(f"{section}.{key}", env, False) for name, section in _GATEWAY_BRIDGES.items()
              for key, env in _source_dict(source, name).items() if env not in _INTERNAL_ENV]
     rows += [(f"gateway.{key}", env, True) for key, env in (*_FLAG_ENVS, ("media_delivery_allow_dirs", _ALLOW_DIRS_ENV))]
@@ -255,7 +255,7 @@ def main() -> int:
     args = parser.parse_args()
     text, shown = build(), OUTPUT.relative_to(ROOT).as_posix()
     if args.check:
-        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8") != text:
+        if not OUTPUT.exists() or OUTPUT.read_text(encoding="utf-8-sig") != text:
             print(f"{shown} is stale: run scripts/gen_settings_reference.py")
             return 1
         return 0

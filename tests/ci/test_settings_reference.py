@@ -28,7 +28,7 @@ def _without_links(page: str) -> list[str]:
 
 
 def test_page_is_current(generator):
-    current = generator.OUTPUT.read_text(encoding="utf-8")
+    current = generator.OUTPUT.read_text(encoding="utf-8-sig")
     assert _without_links(current) == _without_links(generator.build()), (
         "apps/docs/content/en/reference/settings.md is stale. Run: scripts/gen_settings_reference.py")
 
@@ -39,7 +39,7 @@ def test_listed_flags_and_variables_exist(generator):
     assert set(generator.FLAGS) <= options
 
     for key, name, _wins, reader in generator.SINGLE_ENV:
-        assert name in (ROOT / current_path(reader)).read_text(encoding="utf-8"), (key, name, reader)
+        assert name in (ROOT / current_path(reader)).read_text(encoding="utf-8-sig"), (key, name, reader)
 
 
 def test_config_set_accepts_every_listed_setting_without_a_typo_notice(generator, monkeypatch, tmp_path):

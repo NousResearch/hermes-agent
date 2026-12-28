@@ -4,7 +4,6 @@ Real PTB ``Application`` + ``Updater.start_webhook`` against the local Bot API s
 ``setWebhook`` answers 502: startup must retry, succeed and leave the webhook registered (#141397).
 """
 
-import socket
 
 import pytest
 
@@ -16,14 +15,9 @@ from telegram.ext import Application
 from gateway.config import PlatformConfig
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from tests.fakes.platforms.telegram_standin import TelegramStandin
+from tests.loopback_ports import listen_port as _free_port
 
 pytestmark = pytest.mark.platforms("posix")
-
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 @pytest.mark.asyncio

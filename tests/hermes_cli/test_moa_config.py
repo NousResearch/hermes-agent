@@ -36,6 +36,15 @@ def _enabled_refs(refs):
     return [{**slot, "enabled": True} for slot in refs]
 
 
+@pytest.mark.parametrize("value", [[], {}])
+def test_empty_collections_do_not_enable_moa_or_an_advisor(value):
+    slot = {"provider": "local", "model": "one", "enabled": value}
+    preset = {"enabled": value, "reference_models": [slot]}
+    config = {"presets": {"local": preset}}
+    assert exact_moa_preset_name(config, "local") is None
+    assert resolve_moa_preset(config, "local")["reference_models"][0]["enabled"] is False
+
+
 def test_normalize_moa_config_uses_default_named_preset():
     cfg = normalize_moa_config({})
 

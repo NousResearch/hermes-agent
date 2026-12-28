@@ -159,7 +159,7 @@ def upsert_incident(
 ) -> tuple[str, bool]:
     """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
     is_new)``. An existing row for the signature refreshes
-    ``last_seen_at``/``error``/``output_file`` and keeps its state — a ``closed`` incident stays
+    ``last_seen_at``/``error``/``failure_type``/``output_file`` and keeps its state — a ``closed`` incident stays
     closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
     ``detected`` so the operator is alerted once more. A changed error text mints a new incident."""
     job_id = str(job_id or "")
@@ -178,12 +178,12 @@ def upsert_incident(
             reopen = row["state"] == "resolved"
             conn.execute(
                 """UPDATE cron_incidents
-                   SET last_seen_at=?, error=?, output_file=?,
+                   SET last_seen_at=?, error=?, failure_type=?, output_file=?,
                        state=CASE WHEN state='resolved' THEN 'detected' ELSE state END,
                        alerted_at=CASE WHEN state='resolved' THEN NULL ELSE alerted_at END,
                        closed_at=CASE WHEN state='resolved' THEN NULL ELSE closed_at END
                    WHERE id=?""",
-                (now, stored_error, output_file, incident_id),
+                (now, stored_error, failure_type, output_file, incident_id),
             )
             return incident_id, reopen
         conn.execute(
@@ -239,6 +239,12 @@ def ack_incident(incident_id: str) -> bool:
     return set_incident_state(incident_id, "closed")
 
 
+DELIVERY_FAILURE_TYPE = "delivery_failed"
+"""``failure_type`` of a lane-keyed incident for a run whose result the platform refused
+(``cron.delivery_outcome``). The run itself may have succeeded, so a successful run does not
+resolve it; only a later clean send does (``resolve_delivery_incidents``)."""
+
+
 def close_incidents_for_recovered_job(job_id: str) -> int:
     """Mark every open incident for ``job_id`` ``resolved`` after a successful run; returns how many.
     Without this the ledger only ever grows: a one-off failure (a config drift skip, a provider
@@ -247,12 +253,23 @@ def close_incidents_for_recovered_job(job_id: str) -> int:
     one install). ``resolved`` is distinct from the operator's ``closed`` on purpose: a repeat of the
     same error re-opens a resolved incident and alerts again (see ``upsert_incident``), whereas
     ``closed`` keeps that signature silent."""
+    return _resolve_open(job_id, "failure_type != ?")
+
+
+def resolve_delivery_incidents(job_id: str) -> int:
+    """Resolve the job's open delivery incidents after a clean send. A successful run resolves
+    every other incident before its own send is known, so it must not touch these: otherwise a
+    lane that refuses every run would re-open (and re-notify) on every tick."""
+    return _resolve_open(job_id, "failure_type = ?")
+
+
+def _resolve_open(job_id: str, type_clause: str) -> int:
     now = _hermes_now().isoformat()
     with _transaction() as conn:
         cursor = conn.execute(
-            """UPDATE cron_incidents SET state='resolved', closed_at=?
-               WHERE job_id=? AND state IN ('detected', 'alerted')""",
-            (now, str(job_id or "")),
+            "UPDATE cron_incidents SET state='resolved', closed_at=?"
+            " WHERE job_id=? AND state IN ('detected', 'alerted') AND " + type_clause,
+            (now, str(job_id or ""), DELIVERY_FAILURE_TYPE),
         )
         return int(cursor.rowcount or 0)
 

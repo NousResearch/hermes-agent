@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
@@ -57,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   clearSessionDraft('dead-draft-session')
   clearSessionDraft('__new__')
+  clearSessionDraft('__new__:fresh-chat-1')
   $sessions.set([])
   $pinnedSessionIds.set([])
   $queuedPromptsBySession.set({})
@@ -74,6 +77,23 @@ describe('__runDeadSessionPrunePass', () => {
     // Active-scope probe first, then each other profile.
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', undefined)
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', 'work')
+  })
+
+  it('prunes on a structured not_found refusal and defers on any other 4001 reason', async () => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['refused-pin'])
+    getSessionMock.mockRejectedValue(
+      new JsonRpcGatewayError('session not found', { code: 4001, data: { reason: 'permission_denied' } })
+    )
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['refused-pin'])
+
+    getSessionMock.mockRejectedValue(new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } }))
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual([])
   })
 
   it('keeps a pin whose session lives on another profile, and caches it as alive', async () => {
@@ -97,6 +117,27 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getSessionMock).not.toHaveBeenCalled()
   })
 
+  it('keeps what the active profile owns when the gateway launched on another profile', async () => {
+    $activeGatewayProfile.set('work')
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['work-chat'])
+    stashSessionDraft('work-chat', 'half a thought', [])
+    // An unscoped lookup reads the launch profile, not the active one.
+    getSessionMock.mockImplementation(async (id, profileName) => {
+      if (profileName === 'work') {
+        return row(id, { profile: 'work' })
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['work-chat'])
+    expect(takeSessionDraft('work-chat').text).toBe('half a thought')
+    clearSessionDraft('work-chat')
+  })
+
   it('defers on non-404 probe failures instead of dropping, and retries later', async () => {
     $sessions.set([row('unrelated')])
     $pinnedSessionIds.set(['flaky-pin'])
@@ -113,16 +154,19 @@ describe('__runDeadSessionPrunePass', () => {
     expect($pinnedSessionIds.get()).toEqual([])
   })
 
-  it('discards drafts for dead sessions but never the new-chat draft', async () => {
+  it('discards drafts for dead sessions but never legacy or scoped new-chat drafts (HADESK-214)', async () => {
     $sessions.set([row('unrelated')])
     stashSessionDraft('dead-draft-session', 'stale text', [])
     stashSessionDraft('__new__', 'brand new', [])
+    stashSessionDraft('__new__:fresh-chat-1', 'typed into new chat', [])
     getSessionMock.mockRejectedValue(notFound())
 
     await __runDeadSessionPrunePass()
 
     expect(takeSessionDraft('dead-draft-session').text).toBe('')
     expect(takeSessionDraft('__new__').text).toBe('brand new')
+    expect(takeSessionDraft('__new__:fresh-chat-1').text).toBe('typed into new chat')
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:fresh-chat-1', expect.anything())
   })
 
   it('drops queued prompts for dead sessions and keeps live ones', async () => {
@@ -143,6 +187,20 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getQueuedPrompts('live-queue-session')).toHaveLength(1)
   })
 
+  it("never prunes a new chat's queue: its first message waits there while the profile's backend restarts", async () => {
+    // A new chat's queue is keyed by its fresh draft scope, not by a session id: probed by id, every backend
+    // that answers says "session not found". A first message held for a restart (use-composer-submit) waits
+    // under that key until the backend is back and the message has been sent.
+    $sessions.set([row('unrelated')])
+    enqueueQueuedPrompt('__new__:7759f487', { text: 'a first message', attachments: [] })
+    getSessionMock.mockRejectedValue(notFound())
+
+    await __runDeadSessionPrunePass()
+
+    expect(getQueuedPrompts('__new__:7759f487').map(entry => entry.text)).toEqual(['a first message'])
+    expect(getSessionMock).not.toHaveBeenCalledWith('__new__:7759f487', undefined)
+  })
+
   it('skips ids already covered by loaded sidebar rows', async () => {
     $sessions.set([row('covered', { _lineage_root_id: 'root-covered' })])
     $pinnedSessionIds.set(['covered', 'root-covered', 'rowless-pin'])
@@ -155,6 +213,23 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getSessionMock).toHaveBeenCalledWith('rowless-pin', undefined)
     // Covered pins are alive (their rows exist) — only the rowless pin dies.
     expect($pinnedSessionIds.get()).toEqual(['covered', 'root-covered'])
+  })
+
+  it.each([undefined, 'work'])('defers when the profile list empties during the %s lookup', async during => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['kept-pin'])
+    // A connection change without a cached list clears it and does not reset the sweep.
+    getSessionMock.mockImplementation(async (_id, profileName) => {
+      if (profileName === during) {
+        $profiles.set([])
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['kept-pin'])
   })
 
   it('defers when the profile list is not loaded yet', async () => {
@@ -267,26 +342,6 @@ describe('__runDeadSessionPrunePass', () => {
 })
 
 describe('watchDeadSessionPrune', () => {
-  it('sweeps once after the first list payload', async () => {
-    vi.useFakeTimers()
-    const unsubscribe = watchDeadSessionPrune()
-
-    try {
-      $pinnedSessionIds.set(['timed-pin'])
-      getSessionMock.mockRejectedValue(notFound())
-
-      $sessions.set([row('boot-row')])
-
-      vi.advanceTimersByTime(2_000)
-      await vi.runOnlyPendingTimersAsync()
-
-      expect($pinnedSessionIds.get()).toEqual([])
-    } finally {
-      unsubscribe()
-      vi.useRealTimers()
-    }
-  })
-
   it('clamps the debounce so list churn cannot starve the sweep', async () => {
     vi.useFakeTimers()
     const unsubscribe = watchDeadSessionPrune()

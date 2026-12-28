@@ -39,6 +39,7 @@ the lock fd and write nothing, so they cannot leak or outlive custody of the che
 """
 
 from __future__ import annotations
+from typing import Any
 
 import contextlib
 import logging
@@ -112,7 +113,7 @@ _RUN: dict = {"ran": False, "refused": None}
 def _refuse(argv: Sequence[str], cause: object, *, receipted: bool = False) -> CustodyRefused:
     """The :class:`CustodyRefused` for ``argv``: logged, noted in the receipt (unless the caller
     already did) and kept as this run's first refusal."""
-    argv = list(argv) if isinstance(argv, (list, tuple)) else [argv]
+    argv = list(argv) if isinstance(argv, (list, tuple)) else [str(argv)]
     exc = CustodyRefused(argv, cause)
     detail = f"{exc.reason}: {' '.join(str(arg) for arg in argv[:2])}"
     if not receipted:
@@ -426,7 +427,8 @@ def _run_owner_watched(argv: Sequence[str], kwargs: dict, *, watch_owner: bool =
         except subprocess.TimeoutExpired as exc:
             _kill_tree(proc)
             try:
-                exc.stdout, exc.stderr = proc.communicate(timeout=_DRAIN_SECONDS)
+                exc_obj: Any = exc
+                exc_obj.stdout, exc_obj.stderr = proc.communicate(timeout=_DRAIN_SECONDS)
             except subprocess.TimeoutExpired:
                 # A helper git started still holds the pipes: leave them to the reader threads.
                 proc.stdin = proc.stdout = proc.stderr = None

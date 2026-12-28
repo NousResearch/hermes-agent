@@ -18,7 +18,8 @@ def _write(path, port):
 
 
 def _readers():
-    from hermes_cli.config import load_config, load_config_readonly, read_raw_config
+    from hermes_cli.config import (
+        load_config, load_config_readonly, read_raw_config, require_readable_config_before_write)
     from hermes_cli.config_backend import read_config_doc_readonly
     from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.config import get_config_path
@@ -29,6 +30,7 @@ def _readers():
         'read_raw_config': lambda: read_raw_config(),
         'load_user_config_effective': lambda: load_user_config_effective(path),
         'read_config_doc_readonly': lambda: read_config_doc_readonly(path),
+        'require_readable_config_before_write': lambda: require_readable_config_before_write(path),
     }
 
 
@@ -50,10 +52,14 @@ def coarse_clock(monkeypatch):
     """Every stat signature reports one frozen mtime/ctime tick, like a coarse filesystem clock; the
     returned clock is what ``utils`` reads as now, so a test can move past the racy window."""
     import utils
-    real, tick = utils.file_signature, time.time_ns()
-    monkeypatch.setattr(utils, 'file_signature', lambda st: (tick, *real(st)[1:3], tick))
+    import utils.files
+    real, tick = utils.files.file_signature, time.time_ns()
+    # The config backend reads ``file_signature`` from ``utils`` at call time; ``file_cache_version``
+    # reads it in ``utils.files``. Both are config readers' signatures.
+    for module in (utils, utils.files):
+        monkeypatch.setattr(module, 'file_signature', lambda st: (tick, *real(st)[1:3], tick))
     clock = _Clock(tick)
-    monkeypatch.setattr(utils, 'time', clock)
+    monkeypatch.setattr(utils.files, 'time', clock)
     return clock
 
 
@@ -61,22 +67,22 @@ def coarse_clock(monkeypatch):
 def digest_opens(monkeypatch):
     """Paths opened through ``utils`` (the cache-key content digest, and some parsers)."""
     import builtins
-    import utils
+    import utils.files
     opened = []
 
     def _open(file, *args, **kwargs):
         opened.append(os.fspath(file))
         return builtins.open(file, *args, **kwargs)
 
-    monkeypatch.setattr(utils, 'open', _open, raising=False)
+    monkeypatch.setattr(utils.files, 'open', _open, raising=False)
     return opened
 
 
 @pytest.fixture
 def frozen_now(monkeypatch):
     """``utils`` reads now as the test's start, so every file the test writes stays racy (fresh)."""
-    import utils
-    monkeypatch.setattr(utils, 'time', _Clock(time.time_ns()))
+    import utils.files
+    monkeypatch.setattr(utils.files, 'time', _Clock(time.time_ns()))
 
 def test_same_size_rewrite_in_one_tick_reaches_every_config_reader(coarse_clock):
     from hermes_cli.config import get_config_path

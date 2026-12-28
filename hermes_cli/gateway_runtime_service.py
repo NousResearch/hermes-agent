@@ -19,6 +19,7 @@ from xml.parsers.expat import ExpatError
 
 from gateway.runtime_contract import RuntimeState
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_platform.resolver import system_tool
 
 
 class RuntimeStartError(RuntimeError):
@@ -72,8 +73,10 @@ class ExistingService:
     running: bool = False
 
 
-def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8"):
-    return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
+def _run(argv: list[str] | tuple[str, ...], deadline: float, *, encoding: str | None = "utf-8",
+         executable: str | None = None):
+    # *executable*: the program to start, so argv[0] (and the failure detail) keeps the name users know.
+    return subprocess.run(argv, executable=executable, stdin=subprocess.DEVNULL, capture_output=True,
                           text=encoding is not None, encoding=encoding, errors="strict" if encoding else None,
                           creationflags=windows_hide_flags(), timeout=remaining(deadline), check=False)
 
@@ -213,15 +216,18 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
     domains = [f"gui/{os.getuid()}", f"user/{os.getuid()}"]  # windows-footgun: ok — native launchd only
     found = []
     loaded = []
+    hosting = []  # domains that can host a job (not 125): a headless account has no gui/<uid>
     for domain in domains:
         result = _run(["launchctl", "print", f"{domain}/{label}"], deadline)
+        if result.returncode != 125:
+            hosting.append(domain)
         if result.returncode == 0:
             loaded.append(result.stdout)
             found.append(ExistingService("launchd", ("launchctl", "kickstart", f"{domain}/{label}"),
                                          "state = running" in result.stdout))
             continue
-        # launchctl's native absent-service code; other errors retain uncertainty.
-        if result.returncode != 113:
+        # A missing service (113) or unsupported domain (125) cannot host this job.
+        if result.returncode not in {113, 125}:
             raise RuntimeStartError("service_manager_unavailable")
     if len(found) > 1:
         raise RuntimeStartError("service_scope_conflict", "conflict")
@@ -232,7 +238,8 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
         definition = _verify_binding(plistlib.loads, read_definition(plist))
         _verify_binding(verify_launchd_plist, definition, label, home)
         # Load ONLY the existing file, never bootout/rewrite or kickstart -k.
-        return ExistingService("launchd", ("launchctl", "bootstrap", domains[0], str(plist)))
+        # Same domain the installer picks (``gateway_launchd``): user/<uid> when gui/<uid> can't host.
+        return ExistingService("launchd", ("launchctl", "bootstrap", (hosting or domains[1:])[0], str(plist)))
     return None
 
 
@@ -248,21 +255,22 @@ def refresh_ready_owner_launcher(home: Path, observed) -> None:
     if observed.state != "ready" or sys.platform != "win32":
         return
     from hermes_cli.gateway_runtime import control_home_for
-    from hermes_cli.gateway_windows import refresh_dead_launcher
+    from hermes_cli.gateway_windows_store import refresh_dead_launcher
     owner = control_home_for(home, observed.endpoint)
     refresh_dead_launcher(owner, _windows_task_name(owner))
 
 
 def _windows(home: Path, deadline: float) -> ExistingService | None:
-    from hermes_cli.gateway_windows import _decode_schtasks_output, refresh_dead_launcher
+    from hermes_cli.gateway_windows import _decode_schtasks_output
+    from hermes_cli.gateway_windows_store import launcher_blocked, refresh_dead_launcher
     name = _windows_task_name(home)
     # Before the task runs it, and for the next logon: a Store update deletes the launcher's interpreter.
     refresh_dead_launcher(home, name)
 
-    def query(refusal: str, *argv: str) -> str:
+    def query(refusal: str, *argv: str, executable: str | None = None) -> str:
         # schtasks/whoami write the console code page, and /XML declares UTF-16 over those bytes:
         # decode like the drift check does (#116193) instead of the locale codec or raw bytes (#139083).
-        result = _run(list(argv), deadline, encoding=None)
+        result = _run(list(argv), deadline, encoding=None, executable=executable)
         if result.returncode:
             output = _decode_schtasks_output(result.stderr or result.stdout or b"")
             raise RuntimeStartError(refusal, detail=_child_failure(argv, result.returncode, output))
@@ -272,15 +280,37 @@ def _windows(home: Path, deadline: float) -> ExistingService | None:
     # Orphaned TaskCache entries print localized one-field diagnostics among the rows (#142140). Only a
     # well-formed row can name our task, so skipping the rest can only fall through to the unmanaged path.
     if any(len(row) == 3 and row[0].lstrip("\\") == name for row in rows):
-        from hermes_cli.gateway_runtime_service_identity import verify_windows_task
+        from hermes_cli.gateway_runtime_service_identity import LogonOnlyTask, verify_windows_task
         unverified = "service_identity_unverified"
         definition = query(unverified, "schtasks.exe", "/Query", "/TN", name, "/XML")
-        accounts = list(csv.reader(io.StringIO(query(unverified, "whoami.exe", "/USER", "/FO", "CSV", "/NH"))))
+        # By path: Git for Windows' GNU whoami (rejects /USER) can come first by bare name (#157356).
+        accounts = list(csv.reader(io.StringIO(query(unverified, "whoami.exe", "/USER", "/FO", "CSV", "/NH",
+                                                     executable=system_tool("whoami.exe")))))
         if len(accounts) != 1 or len(accounts[0]) != 2:
             raise RuntimeStartError("service_identity_unverified", detail=(
                 f"whoami.exe /USER printed {len(accounts)} row(s) of {[len(row) for row in accounts]} field(s), "
                 "expected one account and SID"))
-        _verify_binding(verify_windows_task, definition, home, *accounts[0])
+        try:
+            _verify_binding(verify_windows_task, definition, home, *accounts[0], task_name=name)
+        except RuntimeStartError as exc:
+            if exc.reason != "service_disabled":
+                raise
+            # A disabled task never starts this gateway, and the bare reason code told nobody why (#125437 M):
+            # name the task and the two ways back.
+            raise RuntimeStartError("service_disabled", detail=(
+                f'The Scheduled Task "{name}" that starts this gateway is disabled. Enable it in Task Scheduler '
+                f'or run: schtasks /Change /TN "{name}" /ENABLE  (or `hermes gateway install` to register it '
+                "again).")) from None
+        except LogonOnlyTask:
+            # The registration installers made before the wscript launcher still runs this home's .cmd
+            # wrapper, with a logon trigger and no restart policy. Running it would open a console
+            # window, so it is left for the next logon like a Startup-folder entry (below). Re-registering
+            # it is `hermes gateway start` / `install`, never client startup.
+            return None
+        if launcher_blocked(home, name):
+            # A Store install with its app execution alias off (else the repair above replaced this
+            # launcher): the task cannot start Python inside the package, the unmanaged start can.
+            return None
         return ExistingService("windows", ("schtasks.exe", "/Run", "/TN", name))
     # A Startup-folder entry (the fallback when Scheduled Task install was declined/blocked) is login
     # persistence only, with no start verb or identity to verify. Starting a stopped owner is the

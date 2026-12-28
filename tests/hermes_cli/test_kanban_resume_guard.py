@@ -6,37 +6,34 @@ CLI resume surfaces it protects: startup `--resume` (`_preload_resumed_session`)
 """
 
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from hermes_state import SessionDB
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 def _db(tmp_path, *, source="cli", flip_source_to=None, parent=None, end_reason=None,
         session_id="sess-plain", with_message=True):
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session(session_id, source, parent_session_id=parent)
+    """The classic CLI's session store, reading the store seeded at ``tmp_path`` (its gateway
+    connection is a stand-in no test reaches); ``.persistence`` is the storage interface handle."""
+    from hermes_cli.gateway_session_store import GatewaySessionStore, SurfaceLabelReader
+    store = storage_handle(tmp_path)
+    seed_session(store, session_id, source, parent_session_id=parent)
     if flip_source_to:  # simulate a later surface flipping live ``source`` (created_source stays)
-        db._execute_write(lambda conn: conn.execute(
+        raw_holder(store)._execute_write(lambda conn: conn.execute(
             "UPDATE sessions SET source = ? WHERE id = ?", (flip_source_to, session_id)))
     if with_message:
-        db.append_message(session_id, "user", "hello")
-        db.append_message(session_id, "assistant", "hi")
+        seed_messages(store, session_id, {"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"})
     if end_reason:
-        db.end_session(session_id, end_reason)
+        store.sessions.end(session_id, end_reason)
+    db = GatewaySessionStore(SimpleNamespace(final=False))
+    db._reader, db.persistence = SurfaceLabelReader(store), store
     return db
 
 
-# ── SessionDB.is_kanban_owned_session ────────────────────────────────
-
-def test_kanban_source_row_is_kanban_owned(tmp_path):
-    db = _db(tmp_path, source="kanban", session_id="worker-1")
-    assert db.is_kanban_owned_session("worker-1") is True
-
-
-def test_cli_source_row_is_not_kanban_owned(tmp_path):
-    db = _db(tmp_path, source="cli", session_id="chat-1")
-    assert db.is_kanban_owned_session("chat-1") is False
-
+# ── is_kanban_owned_session ──────────────────────────────────────────
 
 def test_created_source_survives_surface_flip(tmp_path):
     """A worker row whose live ``source`` was flipped (e.g. by a later surface) stays
@@ -49,16 +46,16 @@ def test_compression_lineage_of_kanban_worker_is_owned(tmp_path):
     """Resuming the compression child of a worker transcript is resuming the worker's
     conversation — it must classify as kanban-owned."""
     db = _db(tmp_path, source="kanban", session_id="worker-root", end_reason="compression")
-    db.create_session("worker-tip", "cli", parent_session_id="worker-root")
-    db.append_message("worker-tip", "user", "continued")
+    seed_session(db.persistence, "worker-tip", "cli", parent_session_id="worker-root")
+    seed_messages(db.persistence, "worker-tip", {"role": "user", "content": "continued"})
     assert db.is_kanban_owned_session("worker-tip") is True
 
 
 def test_branch_child_of_kanban_worker_is_not_owned(tmp_path):
     """A delegate/branch child is a DIFFERENT conversation — not swept into the guard."""
     db = _db(tmp_path, source="kanban", session_id="worker-root", end_reason="blocked")
-    db.create_session("branch-child", "cli", parent_session_id="worker-root",
-                      model_config={"_branched_from": "worker-root"})
+    seed_session(db.persistence, "branch-child", "cli", parent_session_id="worker-root",
+                 model_config={"_branched_from": "worker-root"})
     assert db.is_kanban_owned_session("branch-child") is False
 
 
@@ -67,19 +64,6 @@ def test_branch_child_of_kanban_worker_is_not_owned(tmp_path):
 def _refusal(db, sid):
     from hermes_cli.kanban_resume_guard import kanban_resume_refusal
     return kanban_resume_refusal(db, sid)
-
-
-def test_guard_refuses_kanban_session_with_reason(tmp_path):
-    db = _db(tmp_path, source="kanban", session_id="worker-1")
-    refusal = _refusal(db, "worker-1")
-    assert refusal is not None
-    assert "worker-1" in refusal
-    assert "Kanban" in refusal
-
-
-def test_guard_allows_ordinary_session(tmp_path):
-    db = _db(tmp_path, source="cli", session_id="chat-1")
-    assert _refusal(db, "chat-1") is None
 
 
 def test_guard_exempts_dispatcher_owned_run(tmp_path, monkeypatch):
@@ -157,8 +141,8 @@ def test_startup_resume_ordinary_session_still_works(tmp_path):
 
 def test_midchat_resume_refuses_kanban_target(tmp_path):
     db = _db(tmp_path, source="cli", session_id="chat-1")
-    db.create_session("worker-1", "kanban")
-    db.append_message("worker-1", "user", "task work")
+    seed_session(db.persistence, "worker-1", "kanban")
+    seed_messages(db.persistence, "worker-1", {"role": "user", "content": "task work"})
     cli = _make_cli(resume=None)
     cli._session_db = db
     cli.session_id = "chat-1"

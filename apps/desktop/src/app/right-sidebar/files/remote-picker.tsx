@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { useI18n } from '@/i18n'
-import { createRemoteDir, readDesktopDir, setDesktopFsRemotePicker } from '@/lib/desktop-fs'
+import { createRemoteDir, type DesktopFsSessionScope, readDesktopDir, setDesktopFsRemotePicker } from '@/lib/desktop-fs'
 import { displayPath, pathLeaf } from '@/lib/display-path'
 import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
@@ -45,6 +45,8 @@ function childPath(parent: string, name: string) {
 interface PendingSelection {
   defaultPath: string
   resolve: (paths: string[]) => void
+  /** Whose filesystem this pick browses (a machine's agent); absent = the window's. */
+  scope?: DesktopFsSessionScope
   title: string
 }
 
@@ -60,16 +62,27 @@ export function RemoteFolderPicker() {
   const [newFolderName, setNewFolderName] = useState<string | null>(null)
   const [newFolderError, setNewFolderError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  // Bumped whenever a pick ends or is replaced: a New folder reply from an earlier pick is dropped.
+  const pickGeneration = useRef(0)
+  // The open pick's resolver, so a newer pick can settle (empty) the one it replaces.
+  const pendingResolve = useRef<((paths: string[]) => void) | null>(null)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- holds the open pick's resolver; no reactive state is copied.
   useEffect(() => {
     setDesktopFsRemotePicker({
-      selectPaths: options =>
+      selectPaths: (options, scope) =>
         new Promise(resolve => {
           const defaultPath = clean(options?.defaultPath || '/')
+          // A newer pick replaces the open one: its caller gets an empty answer (never hangs
+          // busy) and its in-flight New folder can no longer move or relabel this pick.
+          pickGeneration.current += 1
+          pendingResolve.current?.([])
+          pendingResolve.current = resolve
           setCurrentPath(defaultPath)
           setNewFolderName(null)
           setNewFolderError(null)
-          setPending({ defaultPath, resolve, title: options?.title || r.remotePickerTitle })
+          setCreating(false)
+          setPending({ defaultPath, resolve, scope, title: options?.title || r.remotePickerTitle })
         })
     })
 
@@ -85,7 +98,7 @@ export function RemoteFolderPicker() {
     setLoading(true)
     setError(null)
 
-    void readDesktopDir(currentPath)
+    void (pending.scope ? readDesktopDir(currentPath, pending.scope) : readDesktopDir(currentPath))
       .then(result => {
         if (!active) {
           return
@@ -143,6 +156,12 @@ export function RemoteFolderPicker() {
   }
 
   const close = (paths: string[] = []) => {
+    pickGeneration.current += 1
+
+    if (pending && pendingResolve.current === pending.resolve) {
+      pendingResolve.current = null
+    }
+
     pending?.resolve(paths)
     setPending(null)
     setEntries([])
@@ -165,14 +184,24 @@ export function RemoteFolderPicker() {
 
     setCreating(true)
     setNewFolderError(null)
+    const generation = pickGeneration.current
+    const current = () => pickGeneration.current === generation
+    const target = childPath(currentPath, name)
 
     try {
-      const created = await createRemoteDir(childPath(currentPath, name))
-      navigate(clean(created))
+      const created = await (pending?.scope ? createRemoteDir(target, pending.scope) : createRemoteDir(target))
+
+      if (current()) {
+        navigate(clean(created))
+      }
     } catch (err) {
-      setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
+      if (current()) {
+        setNewFolderError(r.remotePickerCreateFolderFailed(err instanceof Error ? err.message : String(err)))
+      }
     } finally {
-      setCreating(false)
+      if (current()) {
+        setCreating(false)
+      }
     }
   }
 

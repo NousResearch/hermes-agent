@@ -18,6 +18,8 @@ MINIMAX_OAUTH = "minimax-oauth"
 
 # Attribute read with getattr only: reading it never invokes the callable.
 SOURCE_ATTR = "hermes_credential_source"
+# Stable credential identity read the same way (``CommandTokenSource.cache_identity``, ``endpoint_memo_key``).
+IDENTITY_ATTR = "cache_identity"
 
 # Credential source -> i18n key. Both display surfaces resolve labels here.
 SOURCE_LABEL_KEYS = {
@@ -31,10 +33,13 @@ UNKNOWN_LABEL_KEY = "cli.config.token_provider"
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 
-def tag_credential_source(provider: _F, source: str) -> _F:
-    """Record *source* on *provider* and return it (a no-op for objects that refuse attributes)."""
+def tag_credential_source(provider: _F, source: str, *, identity: Optional[str] = None) -> _F:
+    """Record *source* on *provider* and return it (a no-op for objects that refuse attributes). *identity*, when
+    given, becomes its ``cache_identity``: the stable account it mints for, which callers compare without calling it."""
     try:
         setattr(provider, SOURCE_ATTR, source)
+        if identity is not None:
+            setattr(provider, IDENTITY_ATTR, identity)
     except (AttributeError, TypeError):
         pass
     return provider

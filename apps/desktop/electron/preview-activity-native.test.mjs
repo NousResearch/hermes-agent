@@ -2,10 +2,28 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { mkdtempSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { app, BrowserWindow, session } from 'electron'
+
+// The modules under test load through Node's type stripping, which resolves
+// only exact paths, while their own relative imports are extensionless (the
+// app bundles them, and the renderer's tsconfig rejects `.ts` specifiers).
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (/^\.\.?\//.test(specifier) && !/\.[cm]?[jt]s$/.test(specifier)) {
+      try {
+        return nextResolve(`${specifier}.ts`, context)
+      } catch {
+        // Not a sibling .ts module: resolve the specifier as written.
+      }
+    }
+
+    return nextResolve(specifier, context)
+  }
+})
 
 // Real Electron, not a mocked frame or a debugger with focus emulation.
 const runtimeDir = mkdtempSync(join(tmpdir(), 'hermes-preview-activity-'))

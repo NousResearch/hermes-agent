@@ -5,8 +5,7 @@ import type { GatewayEventPayload } from '@/lib/chat-messages'
 import {
   completionErrorText,
   delegateTaskPayloads,
-  hasSessionInfoStatePatch,
-  sessionInfoStatePatch,
+  streamFlushFloor,
   toTodoPayload
 } from './utils'
 
@@ -29,15 +28,6 @@ describe('toTodoPayload', () => {
     expect(toTodoPayload(payload({ name: 'todo_list' }))?.tool_id).toBe('todo-live')
     expect(toTodoPayload(payload({ name: 'web_search' }))).toBeUndefined()
     expect(toTodoPayload(undefined)).toBeUndefined()
-  })
-})
-
-describe('sessionInfoStatePatch / hasSessionInfoStatePatch', () => {
-  it('extracts only present runtime fields', () => {
-    const patch = sessionInfoStatePatch(payload({ model: 'gpt', fast: true, branch: 'main' }))
-    expect(patch).toMatchObject({ model: 'gpt', fast: true, branch: 'main' })
-    expect(hasSessionInfoStatePatch(patch)).toBe(true)
-    expect(hasSessionInfoStatePatch(sessionInfoStatePatch(payload({})))).toBe(false)
   })
 })
 
@@ -76,13 +66,11 @@ describe('delegateTaskPayloads', () => {
       expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'failed' })
     }
   )
+})
 
-  it('maps a successful completion to completed', () => {
-    const [spec] = delegateTaskPayloads(
-      payload({ name: 'delegate_task', result: { status: 'success', summary: 'done' } }),
-      'complete'
-    )
-
-    expect(spec).toMatchObject({ event_type: 'subagent.complete', status: 'completed' })
+describe('streamFlushFloor', () => {
+  it('still stretches with measured cost and never exceeds the ceiling', () => {
+    expect(streamFlushFloor(20, false, false)).toBe(60)
+    expect(streamFlushFloor(120, false, false)).toBe(250)
   })
 })

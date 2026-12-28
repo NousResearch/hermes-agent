@@ -22,7 +22,7 @@ from gateway.hosted_room_peer import (
     issue_room_grant,
     verify_room_grant,
 )
-from tools import approval_context
+from approval import context as approval_context
 from tui_gateway.hosted_room_peer_http import PeerRunsHTTPError
 from tui_gateway.hosted_room_service import _RouteStatusPeerClient
 
@@ -136,7 +136,9 @@ def test_profile_routed_child_takes_the_stricter_of_room_and_own_approval_mode(
         reset_room_execution_policy(policy_token)
 
 
-def test_room_catalog_fails_closed_when_remote_approvals_are_off():
+def test_approvals_off_lends_as_manual_but_process_wide_yolo_is_refused(monkeypatch):
+    assert _policy(approval_mode="off") == _policy(approval_mode="manual")
+    monkeypatch.setattr("approval.gate._YOLO_MODE_FROZEN", True)  # outranks a room policy
     with pytest.raises(ValueError, match="requires manual or smart approvals"):
         catalog_mapping(
             installation_id="install-peer",
@@ -203,11 +205,11 @@ def test_room_agent_uses_target_policy_toolsets_and_turn_limit(monkeypatch):
     )
     monkeypatch.setattr("gateway.run._current_max_iterations", lambda: 999)
     monkeypatch.setattr(
-        "hermes_cli.tools_config._get_platform_tools",
+        "tools.toolsets._get_platform_tools",
         lambda *_: {"terminal", "file", "web"},
     )
     adapter = APIServerAdapter(PlatformConfig(enabled=True))
-    monkeypatch.setattr(adapter, "_ensure_session_db", lambda: None)
+    monkeypatch.setattr(adapter, "_ensure_store", lambda: None)
 
     adapter._create_agent(
         session_id="room-session",

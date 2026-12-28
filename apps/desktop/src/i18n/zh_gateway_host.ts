@@ -7,6 +7,8 @@ export const zhGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hermes 主机',
   webappHostDesc:
     'Webapp 始终运行在提供它的 Hermes 主机上。下方已保存的连接是这台机器的列表，与 Hermes Desktop 应用共享；其他网关通过此主机访问。',
+  useTokenInstead: '改用会话 token',
+  signInInstead: '改为登录',
   webappOauthPaste: {
     title: '完成登录',
     description: '如果登录标签页停在无法打开的地址（此浏览器不在网关所在的机器上），请将该地址粘贴到这里。',
@@ -52,6 +54,23 @@ export const zhGatewayHost: GatewayHostTranslations = {
     lanUnencrypted: '连接未加密：同一网络中的其他人可能读取你发送和接收的内容。',
     noLan: '这台电脑没有其他设备可以访问的网络地址。',
     modePublic: '我自己的网址',
-    modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`
+    modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`,
+    multiAccount: providers =>
+      `通过 ${providers} 登录可能允许多个账户进入。每个登录的人都以你的身份操作，使用相同的聊天、记忆、智能体和终端。请为每个人提供独立的配置文件或 Hermes 实例。`,
+    multiAccountDocs: '每个 Hermes 只有一个所有者'
+  },
+  userDevice: {
+    section: '你的电脑',
+    title: '在此电脑上执行',
+    description:
+      '允许这个运行在另一台机器上的智能体在这台电脑上运行命令、读取和编辑文件以及使用应用。每个智能体有各自的设置。Hermes 的命令审批仍然适用。',
+    overviewDescription: '在这台电脑上运行命令、编辑文件和使用应用',
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      '需要 Git for Windows 才能在此运行命令。请从 git-scm.com 安装，然后重启 Hermes。',
+    computerUseOn: '电脑操控可用。',
+    computerUseOff: '此电脑未安装电脑操控。',
+    failed: '无法更改此设置',
+    notAsked: '尚未询问：该智能体第一次想使用这台电脑时，Hermes 会先问你。'
   }
 }

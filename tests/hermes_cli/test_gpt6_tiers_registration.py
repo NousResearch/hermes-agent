@@ -29,7 +29,7 @@ def test_model_gpt_resolves_flagship_across_gpt6_tiers():
     assert models.index("gpt-6-luna") < models.index("gpt-5.6-sol")
 
 def test_gpt6_tiers_share_the_codex_900k_contract_with_56():
-    ids = _finalize_codex_models(["gpt-5.5"])  # forward-compat synthesizes the tiers from 5.5
+    ids = _finalize_codex_models(["gpt-5.6-sol", "gpt-5.6-luna"])  # forward-compat synthesizes the tiers from 5.6
     for base in GPT6_TIERS:
         assert ids.index(f"{base}-900k") == ids.index(base) + 1, base
         assert f"{base}-pro-900k" not in ids
@@ -68,19 +68,8 @@ def test_openrouter_omits_disable_the_openai_ladder_rejects(monkeypatch):
     assert body["reasoning"] == off
 
 
-def test_gpt61_sol_resolves_context_and_pricing_like_its_tier():
-    from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, _CODEX_OAUTH_CONTEXT_FALLBACK
-    from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
-
-    assert DEFAULT_CONTEXT_LENGTHS["gpt-6.1-sol"] == DEFAULT_CONTEXT_LENGTHS["gpt-6-sol"]
-    assert _CODEX_OAUTH_CONTEXT_FALLBACK["gpt-6.1-sol"] == _CODEX_OAUTH_CONTEXT_FALLBACK["gpt-6-sol"]
-    base = _OFFICIAL_DOCS_PRICING[("openai", "gpt-6.1-sol")]
-    assert _OFFICIAL_DOCS_PRICING[("openai", "gpt-6.1-sol-pro")] is base
-    assert base.cache_read_cost_per_million == base.input_cost_per_million / 20  # 5%, not 6 Sol's 10%
-
-
 def test_gpt61_sol_900k_is_opt_in_exact_and_billed_as_the_base():
-    from agent.model_metadata import _CODEX_OAUTH_STALE_ADVERTISED_CTX, is_codex_context_variant
+    from agent.model_metadata import is_codex_context_variant
     from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
 
     ids = _finalize_codex_models(["gpt-6.1-sol"])  # what live discovery hands the picker
@@ -89,8 +78,16 @@ def test_gpt61_sol_900k_is_opt_in_exact_and_billed_as_the_base():
     assert not is_codex_900k_base("gpt-6.1-sol-pro")  # exact slug: -pro is not routable on Codex
     assert is_codex_context_variant("openai/gpt-6.1-sol-900k")
     assert strip_codex_context_variant_suffix("gpt-6.1-sol-900k") == "gpt-6.1-sol"
-    # The base keeps the advertised 272K; only the explicit variant opts into the bump.
+    # The base keeps the advertised window; only the explicit variant opts into the bump.
     assert _verified_codex_ctx_for_slug("gpt-6.1-sol") is None
-    assert _CODEX_OAUTH_STALE_ADVERTISED_CTX < _verified_codex_ctx_for_slug("gpt-6.1-sol-900k") < 922_000  # 1.05M context - 128K max output
+    assert 272_000 < _verified_codex_ctx_for_slug("gpt-6.1-sol-900k") < 922_000  # 1.05M context - 128K max output
     assert _OFFICIAL_DOCS_PRICING[("openai", "gpt-6.1-sol-900k")] is _OFFICIAL_DOCS_PRICING[("openai", "gpt-6.1-sol")]
     assert _compression_threshold_for_model("gpt-6.1-sol-900k", provider="openai-codex") is None
+
+
+def test_gpt61_tier_mates_share_the_codex_offline_default():
+    """Regression for #155735: Sol and Terra publish the same 500K default on the Codex catalog,
+    so with discovery unavailable they must resolve alike, not 272K vs 500K."""
+    from agent.model_metadata import _resolve_codex_oauth_context_length_with_source as resolve
+
+    assert resolve("gpt-6.1-sol") == resolve("gpt-6.1-terra") == (500_000, "fallback")

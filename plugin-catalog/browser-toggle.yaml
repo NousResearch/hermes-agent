@@ -1,13 +1,13 @@
-# Browser Toggle — one titlebar button that opens and hides the built-in browser.
+# Browser Toggle — one status-bar button that opens and hides the built-in browser.
 name: browser-toggle
 repo: https://github.com/jcperdomoybarra/web-browser-button-plugin
-sha: b0b88856fa246296647e8697b80bf4bc2e723540
-description: "One titlebar button, next to HUD mode, that opens and hides the built-in browser: the same action as Ctrl+Shift+L. Label follows the active UI language. Front-end only: no agent calls, no network, no API keys. Disclosure — works by pressing the browser shortcut (Ctrl/⌘+Shift+L); breaks if the user rebinds it."
+sha: b79b66d45989d5046732132cbca9b749486b207b
+description: "One globe button in the status bar that opens and hides the built-in browser: the same action as Ctrl+Shift+L (Cmd+Shift+L on macOS), run through ctx.runAction('view.showBrowser') with a shortcut fallback on older hosts. Works on the classic and the redesigned shell; the tooltip shows the app's own label and keybind. Front-end only: no agent calls, no network, no API keys. Disclosure — on hosts older than v0.21.7 (no ctx.runAction) the click dispatches the browser shortcut's chord, so it stops working there if the user rebinds the shortcut."
 maintainer: jcperdomoybarra
 tier: community
 category: desktop
 requires_hermes: ">=0.21.6"
-version: "1.0.0"
+version: "2.1.0"
 readme: true
 capabilities:
   provides_tools: []

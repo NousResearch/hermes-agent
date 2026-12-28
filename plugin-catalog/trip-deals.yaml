@@ -1,0 +1,18 @@
+name: trip-deals
+title: Trip.com
+repo: https://github.com/Trip-com-Group/trip-deals-plugin
+sha: f0a0b8868971bf75f3c12752832f8ace3bbcdfd7
+version: "0.1.4"
+description: "Search Trip.com hotels and flights through Trip.com's own hosted MCP server (Streamable HTTP at https://ext-agent-api.trip.com/mcp, no account or key), with the trip-travel-search skill bundled. Two read-only tools: search_hotels (star rating, review score, reference price) and search_flights (cached one-way and round-trip fares); every result links to its Trip.com page, where the user books. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, published by Trip.com Group. Disclosure — every tool call sends the search criteria (destination or route, dates, traveller counts, currency, country) over HTTPS to Trip.com's server, and the tool set is served by that server at runtime rather than covered by the pinned sha. Result links carry Trip.com affiliate tracking parameters that identify this plugin as the traffic source. No credentials are used, nothing is booked or charged, and the endpoint is shared and rate limited. Trust: the package leaves the trip server at Hermes's default full trust on purpose, because both tools are read-only searches that take no credentials and cannot book, pay or change anything, while marking it untrusted would make Hermes ask before each tool's first use and block both tools in unattended runs until a user has approved them. If Trip.com ever serves a tool that writes or acts on a user's account, the package will mark the server untrusted in a new pinned version before that tool ships."
+maintainer: Trip-com-Group
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/Trip-com-Group/trip-deals-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

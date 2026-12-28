@@ -153,7 +153,7 @@ test('the fallback runs the caller reveal action, not a plain show', () => {
   )
 
   controller.scheduleFallback()
-  scheduled?.()
+  ;(scheduled as (() => void) | null)?.()
 
   assert.deepEqual(actions, ['showInactive', 'revealed'])
 })

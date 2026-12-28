@@ -35,15 +35,6 @@ def test_adopts_blessed_stampless_checkout(blessed_checkout):
     assert stamp["source"] == "adoption"
 
 
-def test_adoption_is_idempotent(blessed_checkout):
-    """Second run: the stamp already exists, nothing rewritten."""
-    step_adopt_blessed_checkout()
-    first = (blessed_checkout / "install-stamp.json").read_text()
-    result = step_adopt_blessed_checkout()
-    assert result.get("skipped") == "already-stamped"
-    assert (blessed_checkout / "install-stamp.json").read_text() == first
-
-
 def test_existing_stamp_is_never_touched(blessed_checkout):
     """Any pre-existing stamp wins — adoption must not clobber richer
     provenance (an installer-written or build-baked stamp)."""

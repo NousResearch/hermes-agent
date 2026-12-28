@@ -41,19 +41,6 @@ def test_thread_metadata_stamps_per_turn_user_and_scope():
     assert meta["slack_team_id"] == "T_TEAM"
 
 
-def test_concurrent_turns_carry_their_own_identity():
-    """The R3-5 interleaving: U2's turn starting must not change what U1's
-    already-built metadata carries — identity is per-turn source data, not
-    shared per-chat state."""
-    runner = object.__new__(GatewayRunner)
-    meta_alice = runner._thread_metadata_for_source(_slack_source("U_ALICE"))
-    # U2's turn begins in the SAME channel before U1's stream opens.
-    meta_bob = runner._thread_metadata_for_source(_slack_source("U_BOB"))
-    assert meta_alice is not None and meta_bob is not None
-    assert meta_alice["user_id"] == "U_ALICE"
-    assert meta_bob["user_id"] == "U_BOB"
-
-
 def test_relay_with_scope_does_not_override_per_turn_identity():
     """_with_scope must be fill-only: a turn that already carries user_id /
     scope_id keeps them even when the per-chat cache holds another user

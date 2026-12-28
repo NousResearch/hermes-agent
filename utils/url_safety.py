@@ -816,13 +816,19 @@ _REDIRECTED_FROM = "hermes_redirected_from"
 def _note_redirect(response: Any) -> None:
     """``response`` hook: mark the request whose answer is a redirect httpx can follow."""
     if getattr(response, "has_redirect_location", False):
-        response.request.extensions[_REDIRECTED_FROM] = str(response.request.url)
+        response.request.extensions[_REDIRECTED_FROM] = response.request.url
 
 
 def _redirect_hop_url(request: Any) -> Optional[str]:
-    """The URL of *request* when it is a redirect hop (a re-send of the redirected request is not)."""
-    origin, url = request.extensions.get(_REDIRECTED_FROM), str(request.url)
-    return url if origin is not None and url != origin else None
+    """The URL to check when *request* is a redirect hop (a re-send of the redirected request is not).
+    Userinfo the hop inherited from the same origin is left out: the caller put it there, not the
+    redirect. Userinfo the redirect added, changed or took to another origin stays, and is refused."""
+    origin, url = request.extensions.get(_REDIRECTED_FROM), request.url
+    if origin is None or url == origin:
+        return None
+    if url.userinfo and (url.scheme, url.netloc, url.userinfo) == (origin.scheme, origin.netloc, origin.userinfo):
+        url = url.copy_with(userinfo=b"")
+    return str(url)
 
 
 def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
@@ -867,8 +873,9 @@ def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     """``httpx.AsyncClient`` with connect-time SSRF validation: direct HTTP(S) connections are
     resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
     certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
-    the client follows is also checked with :func:`is_safe_url` before it is sent, proxied or
-    not; a name that does not resolve here is left to the proxy or the connect-time check. Sends
+    the client follows is also checked against the :func:`is_safe_url` policy before it is sent,
+    proxied or not, with two exceptions: a name that does not resolve here is left to the proxy or
+    the connect-time check, and a login kept from the same origin is accepted. Sends
     ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
     client = httpx.AsyncClient(**_with_redirect_check(

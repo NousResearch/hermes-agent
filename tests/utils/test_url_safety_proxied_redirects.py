@@ -157,6 +157,50 @@ def test_an_unresolvable_redirect_is_refused_at_connect_on_a_direct_connection(p
     assert proxy.seen == [START]
 
 
+WITH_LOGIN = "http://user:pw@media.example/start"
+
+
+def test_a_redirect_that_keeps_the_callers_own_login_is_followed(proxy):
+    proxy.redirects = {START: (302, "/next"), "http://media.example/next": (302, "/last")}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        response = client.get(WITH_LOGIN)
+    assert response.status_code == 200
+    assert response.request.headers["authorization"].startswith("Basic ")
+    assert proxy.seen == [START, "http://media.example/next", "http://media.example/last"]
+
+
+@pytest.mark.asyncio
+async def test_async_redirect_that_keeps_the_callers_own_login_is_followed(proxy):
+    proxy.redirects = {START: (302, "/next")}
+    async with create_ssrf_safe_async_client(timeout=5, follow_redirects=True) as client:
+        assert (await client.get(WITH_LOGIN)).status_code == 200
+    assert proxy.seen == [START, "http://media.example/next"]
+
+
+def test_a_kept_login_does_not_exempt_an_internal_host_from_the_check(proxy):
+    start = "http://127.0.0.1:9/start"
+    proxy.redirects = {start: (302, "/internal")}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get("http://user:pw@127.0.0.1:9/start")
+    assert proxy.seen == [start]
+
+
+@pytest.mark.parametrize("first, location", [
+    (START, "http://user:pw@media.example/next"),
+    (WITH_LOGIN, "http://other:pw@media.example/next"),
+    (WITH_LOGIN, "http://user:pw@cdn.example/next"),
+    (WITH_LOGIN, "http://user:pw@media.example:8080/next"),
+    (WITH_LOGIN, "https://user:pw@media.example/next"),
+], ids=["added", "changed", "other-host", "other-port", "other-scheme"])
+def test_a_login_the_redirect_brings_is_refused(proxy, first, location):
+    proxy.redirects = {START: (302, location)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get(first)
+    assert proxy.seen == [START]
+
+
 def test_a_later_hop_of_a_redirect_chain_is_checked(proxy):
     proxy.redirects = {START: (302, PUBLIC), PUBLIC: (307, INTERNAL)}
     with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:

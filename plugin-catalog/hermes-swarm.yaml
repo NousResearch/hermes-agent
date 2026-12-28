@@ -1,7 +1,7 @@
 name: hermes-swarm
 title: "hermes-swarm"
 repo: https://github.com/mtlam1028/hermes-swarm
-sha: 60b8449a67eef3e1fb66831d6e8488a618588ce8
+sha: 969557593d4331b1a1e20cbebeee7076d645d6b9
 description: >-
   Antigravity-style /swarm for Hermes: a coordinator splits a task across named
   workers with clean context, a public append-only board carries every handoff,

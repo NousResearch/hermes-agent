@@ -123,5 +123,6 @@ describe('::setting', () => {
 
     expect((await screen.findByRole('switch')).matches(':disabled')).toBe(true)
     expect(screen.getByText(/administrator/)).toBeTruthy()
+    expect(screen.getByText('Open in Settings').closest('button')!.matches(':disabled')).toBe(false)
   })
 })

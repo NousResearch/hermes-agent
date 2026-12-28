@@ -20,6 +20,9 @@ EXEC_FLAG = "script execution via -e/-c flag"
 @pytest.mark.parametrize("command", [
     # The `-i` belongs to a later command.
     "perl -v && grep -i host ~/.ssh/config",
+    "ruby --version && ssh -i ~/.ssh/id_ed25519 host true",
+    "ruby --disable-gems report.rb; ssh -i ~/.ssh/id_ed25519 host true",
+    "ruby-mri --version && grep -i host ~/.ssh/config",
     "ruby script.rb; ssh -i ~/.ssh/id_ed25519 host true",
     "perl -v && grep -i model ~/.hermes/config.yaml",
     "perl report.pl > out.txt 2>&1 && scp -i ~/.ssh/id_ed25519 out.txt host:",
@@ -59,6 +62,11 @@ def test_a_launched_programs_i_flag_reports_the_script_execution(command):
     ("perl -0 -pi -e 's/a/b/' ~/.ssh/config", SENSITIVE),
     ("perl -F -pi -e 's/a/b/' ~/.ssh/config", SENSITIVE),
     ("perl -I lib -pi -e 's/a/b/' ~/.ssh/config", SENSITIVE),
+    ("ruby --disable-gems -pi edit.rb ~/.ssh/config", SENSITIVE),
+    ("ruby --disable-gems -pi -e '1' ~/.ssh/config", SENSITIVE),
+    ("ruby --verbose --disable-gems -pi edit.rb ~/.hermes/config.yaml", HERMES),
+    ("ruby-mri -pi -e '1' ~/.ssh/config", SENSITIVE),
+    ("perl-5.38 -pi edit.pl ~/.ssh/config", SENSITIVE),
     ("ruby -r uri --encoding utf-8 -pi -e 'gsub(/a/,\"b\")' ~/.ssh/config", SENSITIVE),
     ("perl 2>/dev/null $OPTS -pi -e 's/a/b/' ~/.ssh/config", SENSITIVE),
     ("perl &>/dev/null '-p' '-i' -e 's/a/b/' ~/.ssh/config", SENSITIVE),

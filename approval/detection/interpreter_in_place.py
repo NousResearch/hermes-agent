@@ -14,8 +14,9 @@ _NEXT_WORD_VALUE = {"perl": frozenset("eEI"), "ruby": frozenset("eErICX")}
 # `:` starts the value of `perl -d:Mod` / `-V:name` and `ruby -W:category`.
 _ATTACHED_VALUE = {"perl": frozenset("CDFMmx:"), "ruby": frozenset("Fx:")}
 
+# Packaged interpreters can have suffixes such as ruby-mri, perl-5.38 or .exe.
 # The word may close a quote or a substitution (`"/usr/bin/perl" -pi`, `${P:-perl} -pi`, `$(which perl) -pi`).
-_INTERPRETER_RE = re.compile(r"""\b(perl|ruby)\b(?:\.exe)?[)"'`}]*(?=[\s<>&]|$)""", re.IGNORECASE)
+_INTERPRETER_RE = re.compile(r"""\b(perl|ruby)\b(?:[-.][\w.-]+)?[)"'`}]*(?=[\s<>&]|$)""", re.IGNORECASE)
 # `$(command -v perl 2>/dev/null) -pi`: the substitution's output is the interpreter.
 _SUBSTITUTED_RE = re.compile(r"""(?:\$\([^()`]*\b(perl|ruby)\b[^()`]*\)|`[^`]*\b(perl|ruby)\b[^`]*`)["']?""", re.IGNORECASE)
 # `P=perl; $P -pi`, `for p in perl ruby; do $p -pi`, `read p <<< perl`: the variable may hold it.
@@ -54,9 +55,6 @@ def _read_word(text: str, pos: int) -> tuple[int, bool]:
 
 def _switch_word(word: str, family: str) -> tuple[bool, bool]:
     """``(edits in place, the next word is a value)`` for one dash-prefixed word."""
-    if word.startswith("--"):
-        # `ruby --encoding utf-8 -pi`: which long options take a word varies by version, so assume it may.
-        return False, "=" not in word
     for index, letter in enumerate(word[1:], start=2):
         if letter == "i":
             return True, False
@@ -69,7 +67,7 @@ def _switch_word(word: str, family: str) -> tuple[bool, bool]:
 
 def _may_edit_in_place(text: str, pos: int, family: str) -> bool:
     """Whether the interpreter whose name ends at *pos* reads an ``-i``, or its switches cannot be read."""
-    value_next = False
+    value_next = after_long = False
     while True:
         while pos < len(text) and text[pos].isspace() and text[pos] != "\n":
             pos += 1
@@ -81,11 +79,19 @@ def _may_edit_in_place(text: str, pos: int, family: str) -> bool:
         if redirect:
             continue
         word = text[start:pos].translate({ord('"'): None, ord("'"): None})
-        if start == pos or word == "--":
+        if start == pos:
             return False
-        if value_next:
-            value_next = False
-        elif word.startswith("-") and len(word) > 1:
+        # A long option may take a separate value (--encoding utf-8) or none (--disable-gems).
+        # In the latter case a following -pi must still be examined as a switch.
+        if value_next or (after_long and not word.startswith("-")):
+            value_next = after_long = False
+            continue
+        if word == "--":
+            return False
+        after_long = word.startswith("--") and "=" not in word
+        if word.startswith("--"):
+            continue
+        if word.startswith("-") and len(word) > 1:
             in_place, value_next = _switch_word(word, family)
             if in_place:
                 return True

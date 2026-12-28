@@ -55,16 +55,27 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
 
   // YAML comments run from a `#` at the start or after whitespace, outside quotes,
   // to the end of the line. The comment Hermes' own writer keeps beside the
-  // documented opt-out must not make the reader drop it.
+  // documented opt-out must not make the reader drop it. Only a quote that
+  // starts the value or a flow-list element opens a quoted scalar, so the
+  // apostrophe in `C:\Users\O'Brien` is literal; inside one, `\"` (double)
+  // and `''` (single) are escapes, not the closing quote.
   const stripComment = (raw: string) => {
+    const flow = raw.trimStart().startsWith('[')
+    const opensQuote = (before: string) => (flow ? /^\s*\[(.*,)?\s*$/.test(before) : !before.trim())
     let quote = ''
 
     for (let k = 0; k < raw.length; k += 1) {
       const ch = raw[k]
 
       if (quote) {
-        quote = ch === quote ? '' : quote
-      } else if (ch === '"' || ch === "'") {
+        const escaped = quote === '"' ? ch === '\\' : ch === "'" && raw[k + 1] === "'"
+
+        if (escaped) {
+          k += 1
+        } else if (ch === quote) {
+          quote = ''
+        }
+      } else if ((ch === '"' || ch === "'") && opensQuote(raw.slice(0, k))) {
         quote = ch
       } else if (ch === '#' && (k === 0 || /\s/.test(raw[k - 1]))) {
         return raw.slice(0, k).trimEnd()

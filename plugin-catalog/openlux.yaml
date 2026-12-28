@@ -1,0 +1,18 @@
+name: openlux
+title: OpenLux
+repo: https://github.com/Cognis-AI-Pte-Ltd/openlux-integrations
+sha: dcdd29f9b15e30a32bd6d818af4ce50e7d8e8a8c
+subdir: packages/hermes-provider/openlux
+description: "OpenLux — one OpenAI-compatible key for Claude, GPT, Gemini, DeepSeek, GLM, Qwen and more; /model picker filtered to tool-capable chat models. Disclosure — sends your prompts, tool results and OPENLUX_API_KEY to api.openlux.ai, a third-party gateway (Cognis AI Pte. Ltd.) that forwards them to the upstream vendor serving the chosen model; billed to your OpenLux account."
+maintainer: openlux-dev
+tier: community
+category: models
+docs_url: https://github.com/Cognis-AI-Pte-Ltd/openlux-integrations/tree/main/packages/hermes-provider#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - OPENLUX_API_KEY
+version: "0.2.0"
+requires_hermes: ">=1.1.0"

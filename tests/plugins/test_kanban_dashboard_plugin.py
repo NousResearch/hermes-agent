@@ -1258,11 +1258,11 @@ def test_notify_subs_shares_the_router_auth_gate(kanban_home):
 
 
 # ---------------------------------------------------------------------------
-# Config-backend outage at the report boundary (Vera t_0c28c529 #401 P2)
+# Config-backend outage at the report boundary (review P2)
 # ---------------------------------------------------------------------------
 #
 # ``ConfigBackendUnavailable`` is a ``SystemExit``, so ``_gateway_home_rows``'s
-# ``except Exception`` cannot catch it — at 66c79b7 it escaped the mounted
+# ``except Exception`` cannot catch it — before the fix it escaped the mounted
 # notify-subs route (the whole ASGI request). The report's own boundary
 # (``_home_channel_keys``) must degrade to unknown home matches +
 # ``info_partial``, while the existing home-subscribe routes keep the config
@@ -1285,7 +1285,7 @@ def _authed_dashboard_client(kanban_home):
 
 
 def _inject_backend_outage(monkeypatch):
-    """Vera's seam: the gateway YAML layer raises the real backend exception."""
+    """The review seam: the gateway YAML layer raises the real backend exception."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
     import gateway.config_loader
 
@@ -1335,13 +1335,32 @@ def test_notify_subs_config_backend_unavailable_empty_task_still_partial(kanban_
 
 def test_notify_subs_config_backend_unavailable_leaves_home_routes_fail_closed(kanban_home, monkeypatch):
     """The narrow boundary must not leak into the existing routes: the
-    home-channels route still lets ``ConfigBackendUnavailable`` propagate,
-    exactly as the config fail-closed policy dictates."""
+    home-channel reader still lets ``ConfigBackendUnavailable`` propagate,
+    exactly as the config fail-closed policy dictates. Deterministic unit
+    seam — the mounted-request variant depended on cache/order state."""
+    from hermes_cli import kanban_db_notify as kbn
     exc_cls = _inject_backend_outage(monkeypatch)
+    with pytest.raises(exc_cls):
+        kbn.configured_home_channels()
+
+
+def test_home_routes_unknown_home_keeps_absence_semantics(kanban_home, monkeypatch):
+    """Counterpart: a genuinely unconfigured platform keeps the established
+    absence semantics (200 list without it / 404 not-configured) — the outage
+    signal must not swallow the unknown-home answer."""
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "abc:fake")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "disc_fake")
+    monkeypatch.setenv("DISCORD_HOME_CHANNEL", "9999999")
+    monkeypatch.setenv("DISCORD_HOME_CHANNEL_NAME", "Main Discord")
     c = _authed_dashboard_client(kanban_home)
     auth = {"authorization": "Bearer tok"}
-    with pytest.raises(exc_cls):
-        c.get("/api/plugins/kanban/home-channels", headers=auth)
+    t = c.post("/api/plugins/kanban/tasks", json={"title": "no-home"}, headers=auth).json()["task"]["id"]
+    r = c.get("/api/plugins/kanban/home-channels", headers=auth)
+    assert r.status_code == 200, r.text
+    assert {h["platform"] for h in r.json()["home_channels"]} == {"discord"}
+    p = c.post(f"/api/plugins/kanban/tasks/{t}/home-subscribe/telegram", headers=auth)
+    assert p.status_code == 404, p.text
+    assert "No home channel configured" in p.text
 
 
 def test_notify_subs_config_backend_unavailable_unit_seam_keeps_ordinary_exits(kanban_home, monkeypatch):

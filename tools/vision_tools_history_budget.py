@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Generator, Optional
 
-from agent.context_compressor import _image_payload
+from agent.compaction.context_compressor import _image_payload
 from agent.image_replay import native_image_handles, shorten_attachment_notes
 from tools.registry import tool_error
 

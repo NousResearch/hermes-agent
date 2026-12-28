@@ -161,7 +161,7 @@ def test_codex_gpt55_autoraise_still_applies_to_builtin_compressor():
 
     with (
         patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
-        patch("agent.context_compressor.get_model_context_length", return_value=272_000),
+        patch("agent.compaction.context_compressor.get_model_context_length", return_value=272_000),
         patch("tools.schemas.get_tool_definitions", return_value=[]),
         patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),

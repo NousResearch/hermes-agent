@@ -808,7 +808,7 @@ def test_chat_messages_to_responses_input_drops_foreign_id_for_codex_backend():
 
 @pytest.mark.parametrize("persisted_flag", [True, False], ids=["tagged", "content_only"])
 def test_responses_replays_merged_assistant_summary(persisted_flag):
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER,
         _MERGED_SUMMARY_DELIMITER, _SUMMARY_END_MARKER,
     )

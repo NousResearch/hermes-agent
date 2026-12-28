@@ -15,8 +15,8 @@ from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
 )
 from session_rules.turns import (
-    LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER,
-    _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
+    LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _HISTORICAL_SUMMARY_PREFIXES, _MERGED_PRIOR_CONTEXT_HEADER,
+    _MERGED_SUMMARY_DELIMITER, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
 
 
@@ -80,12 +80,12 @@ def _sql_after_marker(marker: str) -> str:
     return f"SUBSTR(m.content, INSTR(m.content, {_sql_literal(marker)}) + {len(marker)})"
 
 
-# Match the whole introduction shared by current and legacy prefixes, so a message that merely starts with the
-# bracketed label is not a compaction carrier.
-_PREVIEW_LONG_FORM_PREFIX = SUMMARY_PREFIX.split("Do NOT answer", 1)[0]
-
-
-_PREVIEW_SUMMARY_PREFIXES = (_PREVIEW_LONG_FORM_PREFIX, LEGACY_SUMMARY_PREFIX)
+# Match the opening sentence of every prefix ever stored ("... into the summary below"), so a message that merely
+# starts with the bracketed label is not a compaction carrier and a reworded prefix keeps older rows hidden.
+_PREVIEW_SUMMARY_PREFIXES = (
+    *dict.fromkeys(prefix.partition(" below")[0] + " below" for prefix in (SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES)),
+    LEGACY_SUMMARY_PREFIX,
+)
 
 
 _PREVIEW_STANDALONE_SUMMARY_SQL = _sql_starts_with("m.content", _PREVIEW_SUMMARY_PREFIXES)

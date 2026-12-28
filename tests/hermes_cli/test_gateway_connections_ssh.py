@@ -50,7 +50,12 @@ from hermes_cli.gateway_connections_ssh_transport import (
     validate_ssh_target,
     with_remote_timeout,
 )
-from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
+from terminal_backends.remote_common import (
+    copy_after_begin_marker,
+    login_shell_quote,
+    posix_exec_command,
+    unframe_exec_output,
+)
 from tests.waiting import wait_until
 
 OID = "0123456789abcdef0123456789abcdef"
@@ -358,6 +363,14 @@ def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(sh
     assert unframe_exec_output(noisy.stdout) == direct.stdout
     assert noisy.returncode == direct.returncode
     assert unframe_exec_output("Linux\n") == "Linux\n"  # unframed (Windows) output passes through
+
+    # `RequestTTY force` in ~/.ssh/config: the remote terminal ends every line with \r\n.
+    crlf = noisy.stdout.replace("\n", "\r\n")
+    assert unframe_exec_output(crlf) == direct.stdout.replace("\n", "\r\n")
+    copied: list[bytes] = []
+    copy_after_begin_marker(iter([crlf.encode()[i:i + 7] for i in range(0, len(crlf.encode()), 7)] + [b""]).__next__,
+                            copied.append)
+    assert b"".join(copied).startswith(direct.stdout.replace("\n", "\r\n").encode())
 
 
 @pytest.mark.platforms("posix")

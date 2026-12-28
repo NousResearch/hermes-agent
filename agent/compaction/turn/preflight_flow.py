@@ -962,6 +962,15 @@ def _should_compress_now(compressor: Any, tokens: int, overflow: bool) -> tuple[
     return compressor.should_compress(tokens), None
 
 
+def _cooldown_block_reason(cooldown: Any) -> Optional[str]:
+    """The ``cooldown:<s>`` block reason for an active summary-failure cooldown record, or None."""
+    if not cooldown:
+        return None
+    remaining = cooldown.get("remaining_seconds") if isinstance(cooldown, dict) else None
+    seconds = float(remaining) if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) else 0.0
+    return f"cooldown:{max(0.0, seconds):.0f}"
+
+
 def _pass_noop_signal(agent: Any, *, unchanged: bool) -> Optional[str]:
     """Why an automatic pass left the rows ``unchanged`` without failing: ``"lock"`` when another path holds
     the compaction lock, the transient guard's block reason when one no-oped it, else None."""
@@ -983,7 +992,8 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     never proof the request cannot shrink, so it must not end the turn as ``compression_exhausted`` (the
     gateway resets the session on that); a block that can be re-armed every turn (``unread_rows``) defers
     a bounded number of consecutive overflow turns. Only those deferrals count; a lock wait, a self-clearing
-    pause, a committed pass or an answered turn clears the streak."""
+    pause, a committed pass, an answered turn or a session switch clears the streak; a pass that committed
+    nothing does not."""
     if not signal:
         return None
     from agent.compaction.decision import CompactionSnapshot, self_clearing
@@ -999,7 +1009,7 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     )
     lock = signal == "lock"
     storage_block = not lock and not self_clearing(signal)  # re-armed every turn while rows cannot be read
-    streak = int(vars(agent).get("_overflow_deferral_streak") or 0) if storage_block else 0
+    streak = _overflow_deferral_streak(agent) if storage_block else 0
     decision = session.evaluate(
         CompactionSnapshot(
             prompt_tokens=request_tokens, threshold_tokens=session.policy.threshold,
@@ -1012,7 +1022,17 @@ def overflow_noop_deferral_reason(agent: Any, request_tokens: int, signal: Optio
     if not decision.is_benign_deferral:
         return None
     agent._overflow_deferral_streak = streak + 1 if storage_block else 0
+    agent._overflow_deferral_session = agent.session_id
     return "lock" if decision.action == "defer_lock" else "transient_block"
+
+
+def _overflow_deferral_streak(agent: Any) -> int:
+    """Consecutive ``unread_rows`` overflow deferrals counted in the agent's current session. A run counted
+    in another session (``/new``, ``/resume``, ``/branch`` switched it since) is not this session's run."""
+    state = vars(agent)
+    if state.get("_overflow_deferral_session") != agent.session_id:
+        return 0
+    return int(state.get("_overflow_deferral_streak") or 0)
 
 
 def _overflow_noop_deferral(
@@ -1185,11 +1205,11 @@ def run_preflight_compression(
                     v.pending_moa_prepared_request = None
             else:
                 _reset_retry_state_after_compaction(agent)
-                agent._overflow_deferral_streak = 0
+                _committed = _compaction_committed(agent, v.messages, _pre_api_input)
+                if _committed:
+                    agent._overflow_deferral_streak = 0
                 turn_compaction_guard.note_compaction(
-                    agent,
-                    elective=not provider_overflow_preflight,
-                    committed=_compaction_committed(agent, v.messages, _pre_api_input),
+                    agent, elective=not provider_overflow_preflight, committed=_committed,
                 )
                 # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
                 # in-place compaction returns list(messages), so including staged rows here would
@@ -1216,14 +1236,10 @@ def run_preflight_compression(
                 return _done("continue")
         finally:
             reattach_undispatched_steer_rows(v.messages, _detached_steers)
-    elif provider_overflow_preflight and _compression_cooldown:
-        # Provider proved the request cannot fit and the compressor is unavailable:
-        # don't resend; let the next user turn retry after cooldown.
-        agent._persist_session(v.messages, v.conversation_history)
-        return _done("return", _compression_deferred_result(
-            agent, v.messages, v.api_call_count, reason="transient_block"
-        ))
-    elif _eligible and not defer_preflight(request_pressure_tokens) and _compression_cooldown:
+    elif (
+        _eligible and not provider_overflow_preflight and not defer_preflight(request_pressure_tokens)
+        and _compression_cooldown
+    ):
         # Summary-LLM cooldown blocks compression: deduped warning only when over
         # threshold (should_compress_info reason is None below it).
         _block_reason = _blocked_compress_reason(compressor, request_pressure_tokens)
@@ -1247,9 +1263,13 @@ def run_preflight_compression(
         # Recovery that did bring the request under the window is sent, though still over the threshold:
         # exhausting would reset a chat the model can read. A second rejection finds the attempts spent.
         # A pass that no-oped on a held lock or a lapsing guard, or that admission declined for one, defers.
+        # So does a summary cooldown that held the pass back: it lapses on its own, and running the pass
+        # through it would buy another summary call on a route that just failed. Fit is checked first, so a
+        # rebuilt request the model can read is sent rather than deferred.
         if not request_fits_with_output_reserve(agent, request_pressure_tokens):
             return _done("return", _overflow_noop_deferral(
-                agent, v, request_pressure_tokens, _noop_signal or _admission[1],
+                agent, v, request_pressure_tokens,
+                _noop_signal or _admission[1] or _cooldown_block_reason(_compression_cooldown),
             ) or _exhausted_result())
         v._provider_overflow_recovery_pending = False
     return _done("fallthrough")
@@ -1356,11 +1376,6 @@ def compress_after_tool_results(
             ))
         if _projected is not messages:
             messages = _projected
-            return _verdict(False)
-        # Only a real tool-result jump that local projection couldn't absorb needs a new worker.
-        if _anchored is not None and not turn_compaction_guard.paused and defer_for_running_prepared(
-            agent, messages, _real_tokens, start_after_jump=True,
-        ):
             return _verdict(False)
         agent._deferred_prepared_pass = None
         compression_attempts += 1

@@ -16,6 +16,7 @@ from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
 from gateway.session_private_reply import bind_later_lane
+from gateway.session_worker_return import claimed_execution
 from agent.stream_diag import claimed_turn_trace
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
@@ -35,9 +36,6 @@ busy_acceptance = ContextVar('busy_acceptance', default=None)
 # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
 # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
 busy_commit = ContextVar('busy_commit', default=None)
-# ``(authority, session_id, generation, workers)`` of the claim ``_execute_claimed`` is running, for
-# ``mark_worker_returned``; ``workers`` collects the turn workers started under it (``note_claim_worker``).
-claimed_execution: ContextVar = ContextVar('claimed_execution', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
@@ -513,54 +511,6 @@ async def _execute_claimed(authority, ref, row):
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
         admitted_live.reset(live_token)
-
-
-def note_claim_worker(worker):
-    """``start_turn_worker``: *worker* runs this claim's agent; ``mark_worker_returned`` waits for its
-    ``worker_done``. A no-op outside an authority claim."""
-    claim = claimed_execution.get()
-    if claim is not None:
-        claim[3].append(worker)
-
-
-def worker_completed(result):
-    """``_run_agent_await_turn_worker``: the turn's worker returned *result* normally. Mark the claim
-    now, before ``_run_agent`` awaits stream cleanup and delivery; -> *result*."""
-    mark_worker_returned()
-    return result
-
-
-def mark_worker_returned():
-    """The running claim's turn got its worker's result back (``worker_completed``, and again once the
-    outer ``_run_agent`` returned, for paths without a local worker); only delivery and post-turn work
-    (stream cleanup, response shaping, hooks, transcript) is left before ``_execute_claimed`` stores the
-    result, unless a follow-up under this claim adopts an agent again (``adopt_agent`` clears it). From here a Stop or steer has no live turn to reach (``worker_returned``). Not written
-    when that await was cancelled or raised, nor when it returned on an inactivity timeout with a
-    worker of this claim unfinished: that worker may still be running (hard-interrupted, yet perhaps
-    stuck in a tool, or still building an agent no Stop has reached), so Stops must keep reaching
-    and latching for it. Only for the claim ``authority.executing`` still names; settlement clears it
-    (``clear_worker_returned``)."""
-    claim = claimed_execution.get()
-    live = None if claim is None else claim[0].sessions.get(claim[1])
-    if live is None:
-        return
-    authority, session_id, generation, workers = claim
-    if any(not worker.worker_done.is_set() for worker in workers):
-        return
-    with live.event_stream.lock:
-        if authority.executing.get(session_id) == generation:
-            authority._worker_returned[session_id] = generation
-
-
-def worker_returned(authority, session_id, generation):
-    """``mark_worker_returned`` recorded *generation*'s claim; callers hold event_stream.lock."""
-    return authority._worker_returned.get(session_id) == generation
-
-
-def clear_worker_returned(authority, session_id, generation):
-    """Drop the mark at settlement, unless it already names a later claim."""
-    if authority._worker_returned.get(session_id) == generation:
-        del authority._worker_returned[session_id]
 
 
 def _wait_evidence(authority, ref, row, source, event):

@@ -4,6 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from gateway.session_worker_return import clear_worker_returned
 from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
@@ -439,7 +440,6 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
                 live.event_stream.execution = {}
                 live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
-                from gateway.session_ingress import clear_worker_returned
                 clear_worker_returned(authority, ref.session_id, row['generation'])
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)

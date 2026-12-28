@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     import httpx
 
 _PAGE_START = re.compile(
-    r"\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*)*<(?:!doctype\s+html|html|head)\b",
+    r"\ufeff?\s*(?:<\?xml[^>]*>\s*)?(?><!--.*?-->\s*)*<(?:!doctype\s+html|html|head)\b",
     re.IGNORECASE | re.DOTALL,
 )
 _WRONG_ADDRESS_STATUSES = frozenset({404, 405})
@@ -35,14 +35,14 @@ def _is_page(text: str) -> bool:
 
 
 def _copy(base_url: str, request: Any) -> str:
-    """What happened and what to check, naming the address without its credentials, query or fragment."""
+    """What happened and what to check, naming only the address's scheme, host and port: a path can carry an access token."""
     import httpx
 
     from agent.redact import redact_sensitive_text
 
     url = httpx.URL(base_url) if base_url else request.url
     host = f"[{url.host}]" if ":" in url.host else url.host
-    shown = redact_sensitive_text(f"{url.scheme}://{host}{f':{url.port}' if url.port else ''}{url.path.rstrip('/')}")
+    shown = redact_sensitive_text(f"{url.scheme}://{host}{f':{url.port}' if url.port else ''}")
     hint = "" if re.search(r"/v\d", request.url.path) else " Many servers need it to end in /v1."
     return (f"The address {shown} returned a web page instead of a model reply. "
             f"Check the base URL in your model settings (`hermes model`).{hint} If the server is still starting or "

@@ -2,6 +2,8 @@
 
 import gzip
 import json
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ from agent.turn_failure_copy import nonretryable_copy
 from run_agent import AIAgent
 
 _PAGE = b"<!doctype html><html><head><title>Open WebUI</title></head><body>app</body></html>"
-_BASE = "http://user:s3cret@box.example:3000/?key=abc"
+_BASE = "http://user:s3cret@box.example:3000/9f8e7d6c5b4a/?key=abc"
 
 
 def _call(status, body, *, stream, headers=None):
@@ -24,7 +26,7 @@ def _call(status, body, *, stream, headers=None):
     reply = httpx.Response(status, headers={"content-type": "text/html; charset=utf-8", **(headers or {})}, stream=httpx.ByteStream(body))
     http = httpx.Client(transport=httpx.MockTransport(lambda request: reply))
     client = install_llm_response_hook(OpenAI(
-        api_key="k", base_url="http://box.example:3000", max_retries=0, http_client=http))
+        api_key="k", base_url="http://box.example:3000/9f8e7d6c5b4a", max_retries=0, http_client=http))
     try:
         answer = client.chat.completions.create(
             model="m", messages=[{"role": "user", "content": "hi"}], stream=stream)
@@ -43,7 +45,15 @@ def test_web_page_names_the_address_without_credentials(stream, status, body, he
     assert (verdict.retryable, verdict.should_fallback) == (True, True)
     copy = nonretryable_copy(verdict, provider="custom", model="m", summary="", agent=SimpleNamespace())
     assert "http://box.example:3000 returned a web page" in copy and "base URL" in copy
-    assert "s3cret" not in copy and "abc" not in copy
+    for text in (copy, AIAgent._summarize_api_error(error), str(error) if status == 200 else ""):
+        assert not [part for part in ("s3cret", "abc", "9f8e7d6c5b4a", "/chat/completions") if part in text]
+
+
+def test_many_leading_comments_do_not_stall_page_detection():
+    code = ("from agent.web_page_response import _is_page; c = '<!-- a -->\\n' * 1000; "
+            "print(_is_page(c + '<div>x</div>'), _is_page(c + '<!doctype html>'))")
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=30, check=True)
+    assert done.stdout.split() == ["False", "True"]
 
 
 @pytest.mark.parametrize("status", [200, 404])

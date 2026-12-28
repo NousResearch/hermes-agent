@@ -536,7 +536,10 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
         elif len(matching_keys) == 1:
             provider_key = matching_keys[0]
         else:
-            provider_key = custom_provider_slug(name).removeprefix("custom:")
+            slug = provider_key = custom_provider_slug(name).removeprefix("custom:")
+            suffix = 2
+            while provider_key in providers:
+                provider_key, suffix = f"{slug}-{suffix}", suffix + 1
     entry = providers.get(provider_key)
     legacy = cfg.get("custom_providers")
     if isinstance(legacy, list):
@@ -559,6 +562,11 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
             cfg["custom_providers"] = remaining
     if not isinstance(entry, dict):
         entry = {}
+        if api_key and not key_env:
+            from hermes_cli.config_secret_refs import endpoint_api_key_env, secret_key_env_for
+            key_env = secret_key_env_for(endpoint_api_key_env(base_url), api_key, base_url)
+    else:
+        api_key = ""
     providers[provider_key] = entry
     entry["name"] = name
     entry["api"] = base_url
@@ -576,7 +584,9 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
         entry.pop("model", None)
     if api_mode:
         entry["transport"] = api_mode
-        entry.pop("api_mode", None)
+    else:
+        entry.pop("transport", None)
+    entry.pop("api_mode", None)
 
     if model and context_length:
         _ensure_dict_section(entry, "models")[model] = {"context_length": context_length}
@@ -586,19 +596,33 @@ def _save_custom_provider(base_url, api_key="", model="", context_length=None, n
     print(f'  💾 Saved to custom providers as "{name}" (edit in config.yaml)')
 
 
+def _saved_custom_providers(cfg) -> list[tuple]:
+    """``(container, key, entry)`` for every saved endpoint, keyed and legacy."""
+    rows = []
+    keyed = cfg.get("providers")
+    if isinstance(keyed, dict):
+        rows += [(keyed, key, entry) for key, entry in keyed.items()
+                 if isinstance(entry, dict) and (entry.get("api") or entry.get("url") or entry.get("base_url"))]
+    legacy = cfg.get("custom_providers")
+    if isinstance(legacy, list):
+        rows += [(legacy, index, entry) for index, entry in enumerate(legacy)]
+    return rows
+
+
 def _remove_custom_provider(config):
     """Let the user remove a saved custom provider from config.yaml."""
     from hermes_cli.config import load_config, save_config
     cfg = load_config()
-    providers = cfg.get("custom_providers") or []
-    if not isinstance(providers, list) or not providers:
+    providers = _saved_custom_providers(cfg)
+    if not providers:
         print("No custom providers configured.")
         return
 
     print("Remove a custom provider:\n")
     choices = [
-        f"{entry.get('name', 'unnamed')} ({_short_url(entry.get('base_url', ''))})" if isinstance(entry, dict) else str(entry)
-        for entry in providers]
+        f"{entry.get('name') or key} ({_short_url(entry.get('api') or entry.get('url') or entry.get('base_url', ''))})"
+        if isinstance(entry, dict) else str(entry)
+        for _, key, entry in providers]
     choices.append("Cancel")
 
     idx = _radiolist("Select provider to remove:", list(choices))
@@ -620,10 +644,10 @@ def _remove_custom_provider(config):
         print("No change.")
         return
 
-    removed = providers.pop(idx)
-    cfg["custom_providers"] = providers
+    container, key, _ = providers[idx]
+    removed = container.pop(key)
     save_config(cfg)
-    removed_name = removed.get("name", "unnamed") if isinstance(removed, dict) else str(removed)
+    removed_name = (removed.get("name") or key) if isinstance(removed, dict) else str(removed)
     print(f'✅ Removed "{removed_name}" from custom providers.')
 
 
@@ -1014,7 +1038,7 @@ def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict
         _add("llamacpp", "Local models (run open models on this machine — no account or API key)", [],
              active == "llamacpp")
     ordered.append(("custom", "Custom endpoint (enter URL manually)", []))
-    if isinstance(config.get("custom_providers"), list) and config.get("custom_providers"):
+    if _saved_custom_providers(config):
         ordered.append(("remove-custom", "Remove a saved custom provider", []))
     ordered.append(("reasoning", "Reasoning effort for the current model...", []))
     ordered.append(("aux-config", "Configure auxiliary models...", []))

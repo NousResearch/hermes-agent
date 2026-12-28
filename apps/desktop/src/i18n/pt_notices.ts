@@ -8,6 +8,11 @@ export const ptNotices = {
     message: reason =>
       `Renderização por software ativa — display remoto detectado (${reason}). A aceleração por GPU está desativada para evitar tremulação.`
   },
+  previewDraft: {
+    discardTitle: 'Descartar as alterações não salvas?',
+    discardBody: label => `${label} tem edições que você não salvou. Fechar a aba as descarta.`,
+    discardConfirm: 'Descartar alterações'
+  },
   butterbar: {
     goTo: (index, total) => `Mostrar aviso ${index} de ${total}`,
     legal: {
@@ -44,5 +49,5 @@ export const ptNotices = {
   }
 } satisfies Pick<
   Translations,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer'
+  'remoteDisplayBanner' | 'previewDraft' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'connectorOffer'
 >

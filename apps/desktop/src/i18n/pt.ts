@@ -47,6 +47,7 @@ import { ptThemePicker } from './pt_theme_picker'
 import { ptUninstallSection } from './pt_uninstall_section'
 import { ptUpdateChannel } from './pt_update_channel'
 import { ptUpdateWait } from './pt_update_wait'
+import { ptVersionHistory } from './pt_version_history'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ptOverrides = {
@@ -4515,6 +4516,10 @@ export const ptOverrides = {
       pinnedTo: title => `Fixado em ${title}`,
       pinnedToOtherChat: 'Fixado em outro chat',
       readOnlyScope: 'Visualização somente leitura — preparar, reverter e commit se aplicam a Não commitado',
+      turnDiffLabel: 'Diff do turno · Somente leitura',
+      readOnlyTurnDiff: 'Diff do turno somente leitura — capturado das edições deste turno',
+      returnToChatFolder: 'Voltar para a pasta da conversa',
+      switchRepo: 'Trocar de repositório',
       commit: 'Commit',
       commitAndPush: 'Commit e push',
       commitPlaceholder: shortcut => `Mensagem (${shortcut} para commitar)`,
@@ -5263,7 +5268,8 @@ export const ptOverrides = {
       sentMessage: count => `${count} entrada${count === 1 ? '' : 's'} de log adicionad${count === 1 ? 'a' : 'as'} ao composer`
     },
     web: ptPreviewWeb,
-    reportExport: ptReportExport
+    reportExport: ptReportExport,
+    versionHistory: ptVersionHistory
   },
 
   interfaceMode: {

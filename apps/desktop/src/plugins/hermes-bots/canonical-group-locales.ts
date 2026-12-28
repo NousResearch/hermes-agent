@@ -1873,7 +1873,7 @@ export const CANONICAL_GROUP_LOCALES = {
     statusApprovals: '{count} aguardando aprovação',
     statusAttention: 'Precisa de atenção: {count}',
     stopped:
-      'Parada pedida. Os turnos que aguardam confirmação continuam visíveis; use Retry ou Discard onde forem oferecidos.',
+      'Parada pedida. Os turnos que aguardam confirmação continuam visíveis; use Tentar de novo ou Descartar onde forem oferecidos.',
     pendingActionUnconfirmed:
       'Não foi possível confirmar esta ação. Atualize o chat de grupo para conferir o status.',
     sendRefused: 'O gateway recusou esta mensagem. Edite-a e envie de novo.',
@@ -1947,34 +1947,49 @@ export const CANONICAL_GROUP_LOCALES = {
       'Não foi possível confirmar que o chat de grupo terminou. O computador de um bot pode estar dormindo ou offline. Tente de novo quando ele voltar.',
     disbandKept: 'O chat de grupo foi mantido. {reason}',
     disbandPeerUnreachable:
-      'O trabalho dele foi parado. O computador de um membro não está respondendo. Reconecte aquele computador e tente Disolver de novo.',
+      'O trabalho dele foi parado. O computador de um membro não está respondendo. Reconecte aquele computador e tente dissolver de novo.',
     disbandStopPending:
-      'Os bots deste chat de grupo ainda não confirmaram todos que pararam. Tente Disolver de novo quando confirmarem. Para um turno que espera, use Retry ou Discard se forem oferecidos no chat de grupo.',
+      'Os bots deste chat de grupo ainda não confirmaram todos que pararam. Tente dissolver de novo quando todos confirmarem. Para um turno em espera, use Tentar de novo ou Descartar se essas ações forem oferecidas no chat de grupo.',
     disbandMemberHomeUnknown:
-      'O chat de grupo ainda pode estar trabalhando, mas um dos perfis de bot dele não está mais configurado no computador que roda o chat de grupo. Adicione esse perfil de volta em hosted_rooms.profiles para que a Parada dele possa ser confirmada, e tente Disolver de novo.',
+      'O chat de grupo ainda pode estar trabalhando, mas um dos perfis de bot dele não está mais configurado no computador que roda o chat de grupo. Adicione esse perfil de volta em hosted_rooms.profiles para que seja possível confirmar que ele parou, e tente dissolver de novo.',
     disbandInProgress:
-      'Não foi possível concluir a dissolução. Espere um instante, confira o chat de grupo e tente Disolver de novo se precisar.',
+      'Não foi possível concluir a dissolução. Espere um instante, confira o chat de grupo e tente dissolver de novo se precisar.',
     disbandRevokeUnsupported:
-      'O trabalho dele foi parado. Um membro não pode remover o acesso dele a este chat de grupo. Atualize o Hermes no computador desse membro e tente Disolver de novo.',
+      'O trabalho dele foi parado. Um membro não pode remover o acesso dele a este chat de grupo. Atualize o Hermes no computador desse membro e tente dissolver de novo.',
     disbandServiceRequired:
-      'O Hermes precisa estar rodando no computador que roda este chat de grupo para parar os bots dele e remover o acesso deles. Inicie ou reconecte o Hermes lá e tente Disolver de novo.',
-    peerStartWithoutRetry: 'Use Retry para estes bots no chat de grupo novo.',
+      'O Hermes precisa estar rodando no computador que roda este chat de grupo para parar os bots dele e remover o acesso deles. Inicie ou reconecte o Hermes lá e tente dissolver de novo.',
+    peerStartWithoutRetry: 'Use Tentar de novo para esses bots no chat de grupo novo.',
     peerStartWithoutKept:
       'O chat de grupo novo foi criado e o original foi mantido. {reason} Dissolva o original quando estiver pronto.',
     createdNotJoined:
-      'O chat de grupo foi criado, mas {names} ainda não entrou. O chat de grupo diz o motivo; use Retry lá.',
+      'O chat de grupo foi criado, mas {names} ainda não entrou. O chat de grupo diz o motivo; use Tentar de novo lá.',
     peerNotJoinedBadge: 'não entrou',
     peerOfflineBadge: 'offline',
     peerRejoinBadge: 'acesso expirado',
     peerNotJoined: '{name} ainda não entrou neste chat de grupo.',
     peerRejoin:
-      'O acesso de {name} a este chat de grupo terminou. Para convidar de novo, use Retry a partir de um Desktop conectado ao computador dele.',
+      'O acesso de {name} a este chat de grupo terminou. Para convidar de novo, use Tentar de novo a partir de um Desktop conectado ao computador dele.',
     peerAway:
       'Não foi possível alcançar o computador de {name}. A próxima mensagem para ele vai tentar de novo.',
+    peerUpdateFirst:
+      'O Hermes em {connection} é antigo demais para entrar sem configuração. Atualize o Hermes lá e verifique de novo. Sem a atualização: {reason}',
+    peerAttention:
+      '{name} não pode responder até alguém conferir o Hermes no computador dele. Verifique se ele está com login feito e atualizado lá e escolha Tentar de novo.',
+    peerSignIn:
+      'O computador que executa este chat de grupo não está mais com login feito no computador de {name}. Entre lá de novo, em Máquinas nas Configurações, e escolha Tentar de novo.',
+    peerMachineRemoved:
+      'O computador de {name} não está mais salvo no computador que executa este chat de grupo. Adicione-o lá de novo, em Máquinas nas Configurações, e escolha Tentar de novo.',
+    peerJoinPaused: '{name} ainda não pode responder. {reason}',
+    peerAttentionBadge: 'precisa de atenção',
+    peerConnecting: 'Conectando a {name}…',
+    peerOffline: '{name} em {machine} está offline. Ele responde quando {machine} voltar.',
+    peerOfflineUnnamed: '{name} está offline. Ele responde quando o computador dele voltar.',
+    peerBack: '{name} voltou a ficar online. As mensagens em espera serão respondidas.',
+    peerWaiting: 'Mensagens em espera: {count}.',
     peerRetryFailed:
       'Não foi possível reconectar {name}. Verifique se o Hermes está rodando no computador dele e tente de novo.',
     peerJoinConnect:
-      '{name} não entrou: conecte ao computador onde ele roda e escolha Retry.',
+      '{name} não entrou: conecte ao computador onde ele roda e escolha Tentar de novo.',
     peerStartWithout: 'Começar um chat de grupo novo sem {name}',
     peerStartWithoutConfirm:
       'Um chat de grupo novo começa com os outros bots. O original só termina quando todos entram e cada membro original confirma a Parada e a revogação de acesso. Se algum passo falhar, os dois chats de grupo ficam. As mensagens anteriores não são copiadas. Usar esta ação de novo depois da criação faz outro chat de grupo.',

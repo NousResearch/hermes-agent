@@ -7,6 +7,8 @@ export const ptGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Host do Hermes',
   webappHostDesc:
     'A Webapp sempre roda no host do Hermes que a serve. A lista de conexões salvas abaixo é a deste computador, compartilhada com o app Hermes Desktop; outros gateways são acessados por este host.',
+  useTokenInstead: 'Usar um token de sessão em vez disso',
+  signInInstead: 'Entrar em vez disso',
   webappOauthPaste: {
     title: 'Concluir login',
     description:

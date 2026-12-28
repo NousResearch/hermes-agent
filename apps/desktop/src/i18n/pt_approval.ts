@@ -4,6 +4,8 @@ export const ptApproval: ApprovalCopy = {
   gatewayDisconnected:
     'O Hermes está offline neste momento. O comando continua aguardando a sua resposta (até o timeout da aprovação). Reconecte e envie-a novamente.',
   sendFailed: 'Não foi possível enviar a sua resposta',
+  alreadyAnswered: 'Esta solicitação já foi respondida. A sua escolha não foi confirmada.',
+  permanentUnconfirmed: 'Esta solicitação já foi respondida. O acesso permanente não foi confirmado.',
   reconnect: 'Reconectar',
   timedOutSystemLine:
     'A aprovação expirou — o comando não foi executado. Peça para o Hermes tentar de novo ou aumente o limite em Configurações → Segurança → Timeout de aprovação.',

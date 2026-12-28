@@ -4,6 +4,8 @@ export const ptClarify: ClarifyCopy = {
   notReady: 'A solicitação de esclarecimento ainda não está pronta',
   gatewayDisconnected: 'O Hermes está offline neste momento. Reconecte e envie-a novamente.',
   sendFailed: 'Não foi possível enviar a resposta de esclarecimento',
+  alreadyClosed:
+    'Esta pergunta já havia sido encerrada, então o Hermes pode não ter usado a sua resposta. Envie como mensagem se ainda for relevante.',
   loadingQuestion: 'Carregando a pergunta…',
   other: 'Outra (digite a sua resposta)',
   placeholder: 'Digite a sua resposta…',

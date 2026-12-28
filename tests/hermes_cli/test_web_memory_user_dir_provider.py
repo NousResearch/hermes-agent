@@ -92,6 +92,21 @@ def test_user_dir_host_block_provider_serves_its_declared_config(user_dir_honcho
     assert (field["key"], field["value"]) == ("workspace", "from-user-dir")
 
 
+@pytest.mark.parametrize("config", ["{}\n", "security: yes\n"], ids=["loads", "load-error"])
+def test_user_dir_provider_stays_selectable_whether_or_not_the_config_loads(user_dir_honcho, config):
+    from hermes_constants import get_hermes_home
+    from starlette.testclient import TestClient
+
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    (get_hermes_home() / "config.yaml").write_text(config, encoding="utf-8")
+    client = TestClient(app, headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    resp = client.get("/api/config/schema")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["fields"]["memory.provider"]["options"] == ["", "honcho"]
+
+
 def test_user_dir_provider_oauth_flow_resolves_from_its_directory(user_dir_honcho):
     from hermes_cli.memory_oauth import _resolve_flow
 

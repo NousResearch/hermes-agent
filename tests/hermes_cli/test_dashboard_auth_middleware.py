@@ -15,6 +15,9 @@ without any external IDP.  Exercises:
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -203,6 +206,31 @@ def test_config_schema_names_the_owners_providers_to_verified_callers_only(gated
     else:
         gated_app.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
     assert "mycompany-voice" in voices()
+
+
+def test_config_schema_hides_memory_plugins_installed_before_start_from_signed_out_callers():
+    """The built-in schema is built on import, so a memory plugin already on disk when the server
+    starts must not be frozen into it. Needs a fresh process: this one has imported it already."""
+    from hermes_constants import get_hermes_home
+    plugin = get_hermes_home() / "plugins" / "mycompany-memory"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text('"""register_memory_provider"""\n', encoding="utf-8")
+    script = """
+import json
+from fastapi.testclient import TestClient
+from hermes_cli import web_server
+client = TestClient(web_server.app, base_url="http://127.0.0.1")
+def options(headers):
+    response = client.get("/api/config/schema", headers=headers)
+    return response.json()["fields"]["memory.provider"]["options"]
+print(json.dumps([options({}), options({web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})]))
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8",
+                            env={**os.environ, "HERMES_HOME": str(get_hermes_home())}, timeout=120, check=False)
+    assert result.returncode == 0, result.stderr
+    signed_out, signed_in = json.loads(result.stdout.splitlines()[-1])
+    assert signed_out == [""]
+    assert "mycompany-memory" in signed_in
 
 
 # ---------------------------------------------------------------------------

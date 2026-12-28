@@ -4,8 +4,7 @@ repo: https://github.com/solanaleanapp/hermes-solana-tools
 sha: "3099b73d1c837ccf7523e56a27e71095403cb6a6"
 subdir: plugins/solana-stake-distribution
 version: "0.1.0"
-description: >-
-  Summarize a Solana getVoteAccounts snapshot offline. Aggregate exact lamports by node identity and measure the one-third threshold without an RPC connection.
+description: "Summarize a Solana getVoteAccounts snapshot offline. Aggregate exact lamports by node identity and measure the one-third threshold without an RPC connection. Disclosure — Offline analysis of supplied data. Your model sees inputs and results. Distinct node identities need not represent independent operators."
 maintainer: solanaleanapp
 tier: community
 category: tools

@@ -1110,17 +1110,36 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 /* ── Zone tab strips ──────────────────────────────────────────────────────────────────────── */
 
-/* Multi-tab titlebar strip: speaks the same chrome tile family as the single-tab pill
-   (.portal-session-tab-title, Figma 16292:15297) — crisp r3 corners, quiet transparent inactive
-   tabs over the band, and a calm filled tile (--portal-surface-chrome + hairline rim) for the
-   active tab with no accent underline bar. */
+/* Multi-tab strip: quiet transparent inactive tabs over the band, and the active tab on the surface
+   OF THE PANE IT OPENS. --ui-chat-surface-background is the bridge's role for that pane (tokens/
+   bridge.css: the chat stage, a page body, a page's own surface), so the open tab reads as a piece of
+   the pane below rather than a tile lying on it — and in light mode it can never be the darker,
+   recessed chip an ink fill makes of it (the band and the pane are the SAME surface here: light
+   #f9f9f9, dark #0e0e1b), which was the reported inversion. The pane's fill alone cannot separate
+   the two, so the selection is carried by the one brand rule in the tab's own last pixel row
+   (HADESK-88) plus a control rim; both are AA-exempt contrast-wise only as texture — the rule is the
+   indicator and clears 3:1 in both modes (portal-tab-surface.test.ts). */
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
   --pane-tab-strip-bg: transparent;
-  --pane-tab-active-bg: transparent;
+  --pane-tab-active-bg: var(--ui-chat-surface-background);
   align-items: center;
   gap: 0.25rem;
   padding-inline: 0;
   background-color: transparent;
+}
+
+/* A side tool pane's surface is its panel fill, not the root's chat surface: these zones paint
+   themselves with --portal-sidebar-panel-background (portal-artwork.css), so their strip's open tab
+   sits on it too, under Glass and artwork alike. */
+:root[data-shell='portal']
+  [data-tree-group]:is(
+    [data-zone-pane='files'],
+    [data-zone-pane='review'],
+    [data-zone-pane^='preview-tile']
+  )
+  > [data-panel-header]
+  [data-zone-tabstrip] {
+  --pane-tab-active-bg: var(--portal-sidebar-panel-background);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tablist'] {
@@ -1254,15 +1273,25 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   color: var(--portal-nav-ink-active);
 }
 
+/* The open tab wears its pane's own surface, one crisp control rim, and the brand rule that names it
+   as the open one. One inset box-shadow carries both so no layer stacks on the hover wash (the
+   idle tab's only hover paint): the rim's 3:1 job is the rule's, never a doubled tint. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true'] {
-  background-color: var(--portal-nav-fill-selected);
-  box-shadow: none;
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-control),
+    inset 0 -2px 0 var(--portal-text-brand);
   color: var(--portal-nav-ink-active);
   font-weight: var(--portal-weight-medium);
 }
 
+/* Hovering the open tab keeps it the open tab: no wash, no second box, the same rim and rule. */
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-active='true']:hover {
-  background-color: var(--portal-nav-fill-selected);
+  background-color: var(--pane-tab-active-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--portal-stroke-control),
+    inset 0 -2px 0 var(--portal-text-brand);
+  color: var(--portal-nav-ink-active);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {

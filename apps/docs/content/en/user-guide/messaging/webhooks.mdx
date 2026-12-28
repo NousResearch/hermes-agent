@@ -619,6 +619,8 @@ For dynamic subscriptions, add the `toolsets` key by editing `~/.hermes/webhook_
 }
 ```
 
+**Updating a dynamic subscription removes this key.** Running `hermes webhook subscribe` again for the same name, saving the same name again from the dashboard, or subscribing to the same [MCP event](../features/mcp.md) again rewrites the route without `toolsets`, and its runs go back to the platform-level webhook list. Add the key again after an update. For a limit that must last, such as leaving out MCP servers, use `platform_toolsets.webhook` as shown above; it applies to every webhook route without its own `toolsets` list.
+
 Behavior and safety properties:
 
 - The route list **replaces** the platform-level webhook toolset resolution for that route's runs (it is not merged). An explicit empty list (`toolsets: []`) is an override too: that route gets no platform toolsets and no MCP servers, the same as `platform_toolsets.webhook: []`.

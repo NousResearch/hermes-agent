@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { LiveTranscriptFragment } from '@/lib/voice-live'
 
-import { delegationPrompt } from './live-voice-prompt'
+import { answeredByVoice, delegationPrompt } from './live-voice-prompt'
 
 const user = (text: string, at: number): LiveTranscriptFragment => ({
   endMs: at + 100,
@@ -106,6 +106,15 @@ describe('delegationPrompt: request boundaries', () => {
 
   it('every answered small-talk exchange of a chat stays out of the next request', () => {
     const CHAT: [string, string][] = [
+      ['Chi sei?', 'Sono il tuo assistente vocale e sono qui per aiutarti.'],
+      ['Ciao, come stai', 'Sto bene, grazie per averlo chiesto.'],
+      ['Allora, cos’è un vulcano', 'È una struttura geologica della crosta terrestre.'],
+      ['Perche\u0301 il cielo è blu', 'La luce blu si diffonde di più.'],
+      ['Cosa significa e-mail', 'Vuol dire posta elettronica in inglese.'],
+      ['Qual è la differenza tra TCP e UDP?', 'TCP garantisce la consegna, UDP no.'],
+      ['Hai un nome?', 'Sì, il mio nome è Hermes.'],
+      ['Sei un assistente?', 'Sì, sono il tuo assistente.'],
+      ['Che ore sono', 'Sono le nove del mattino.'],
       ["Hi. Quick one to start. What's the capital of Australia", 'The capital of Australia is Canberra.'],
       ['And about how long does it take to climb it', 'About six hours up and three or four down.'],
       ['Cool. Remind me, what was the height you said, in meters', 'It is 3,776 meters tall.'],
@@ -118,6 +127,32 @@ describe('delegationPrompt: request boundaries', () => {
 
       expect(prompt, `${question} / ${answer}`).toBe(ask)
     }
+  })
+
+  const listening = 'Certo, ti ascolto, vai pure.'
+
+  it.each([
+    ['Puoi trovare un ristorante', listening],
+    ['Potresti prenotare per due?', listening],
+    ['Riesci a trovare un tavolo', listening],
+    ['Vorresti cercare un ristorante?', listening],
+    ['Per favore trova un ristorante', listening],
+    ['Ti dispiace prenotare un tavolo?', listening],
+    ['Quando puoi prenotare per due?', listening],
+    ['Quanto fa due più due e prenota un tavolo da Nopa', 'Due più due fa quattro.'],
+    ['Quanto fa due più due e prenota un tavolo?', 'Due più due fa quattro.'],
+    ['Che ore sono, aggiungi anche il meteo', 'Sono le nove del mattino.'],
+    ['Chi sei poi trova un ristorante', 'Sono il tuo assistente vocale.'],
+    ['Chi sei e puoi prenotare un tavolo?', 'Sono il tuo assistente vocale.'],
+    ['Sei persone', listening],
+    ['È per due', listening],
+    ['Quanto costa un volo per Roma?', 'Controllo subito i prezzi per te.'],
+    ['Come up with a plan', "Sure, I'm all ears, go ahead."]
+  ])('keeps the entire request across a voice reply to "%s"', (request, reply) => {
+    const context = [user(request, 0), voice(reply, 200)]
+
+    expect(answeredByVoice(context, context[0])).toBe(false)
+    expect(delegationPrompt([...context, user('per domani', 400)]).prompt).toBe(`${request} per domani`)
   })
 
   it('review R2: a full answer to the question half of an utterance never drops its work half', () => {

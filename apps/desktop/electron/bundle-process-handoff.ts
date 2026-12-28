@@ -332,6 +332,53 @@ function replaceUnquotedSystemdLine(line: string, newPayloadRoot: string, prevTr
   return `${key}=${value}`
 }
 
+function unescapeSystemd(value: string): string {
+  return value.replace(/\\([\\"])|%(%)|\$(\$)/g, (_full, escaped, percent, dollar) => escaped ?? percent ?? dollar)
+}
+
+/** A directory's real path. An already removed payload still resolves through its symlinked parents. */
+function canonicalDir(dir: string): string {
+  try {
+    return fs.realpathSync(dir)
+  } catch {
+    const parent = path.dirname(dir)
+
+    return parent === dir ? dir : path.join(canonicalDir(parent), path.basename(dir))
+  }
+}
+
+/**
+ * Every spelling of `payloadRoot` the unit uses, longest first. With `/home` linked to `/var/home` the
+ * unit names `/var/home/...` while Desktop holds `/home/...`; replacing the shorter one first would
+ * rewrite the tail of the longer one and keep its prefix.
+ */
+function payloadSpellings(unitText: string, payloadRoot: string): string[] {
+  const root = payloadRoot.replace(/\/+$/, '')
+  const real = canonicalDir(root)
+  const tail = `/${path.basename(path.dirname(root))}/${path.basename(root)}`
+  const tails = [...new Set([tail, escapeSystemdDoubleQuoted(tail)])].map(escapeRegExp).join('|')
+  const spellings = new Set([root])
+
+  for (const line of unitText.split('\n')) {
+    for (const match of line.matchAll(new RegExp(`(?:${tails})(?=[/:"'\\s]|$)`, 'g'))) {
+      const upTo = line.slice(0, match.index + match[0].length)
+
+      // The text before may hold other paths (`PATH=/usr/bin:/var/home/...`), so try each path start.
+      for (const start of upTo.matchAll(/(?<=^|[\s=:"'@+!-])\//g)) {
+        const candidate = unescapeSystemd(upTo.slice(start.index))
+
+        if (canonicalDir(candidate) === real) {
+          spellings.add(candidate)
+
+          break
+        }
+      }
+    }
+  }
+
+  return [...spellings].sort((a, b) => b.length - a.length)
+}
+
 function extractReferencedBundlePayloadRoots(unitText: string): string[] {
   const roots = new Set<string>()
   const re = /(?:^|(?<=[=:"']))(\/[^"'\r\n]*?\/hermes\/bundles\/[^/"'\r\n]+\/agent-payload)/gm
@@ -451,6 +498,41 @@ function retargetMissingPrivateLauncher(unitText: string, payloadRoot: string): 
   }
 
   return { text: lines.join('\n') }
+}
+
+/** Move the unit off its superseded payload (unless `repairOnly`), then off a launcher the new one lacks. */
+function rewriteUnitForPayload(
+  unitText: string,
+  newPayloadRoot: string,
+  opts: { previousPayloadDir?: string | null; repairOnly?: boolean }
+): { text: string } | { error: string } {
+  let superseded: string[] = []
+
+  if (!opts.repairOnly) {
+    superseded = opts.previousPayloadDir
+      ? payloadSpellings(unitText, opts.previousPayloadDir)
+      : extractReferencedBundlePayloadRoots(unitText)
+          .filter(
+            root =>
+              canonicalDir(root) !== canonicalDir(newPayloadRoot) && isStableBundledStamp(readPayloadInstallStamp(root))
+          )
+          .flatMap(root => payloadSpellings(unitText, root))
+          .sort((a, b) => b.length - a.length)
+  }
+
+  let text = superseded.reduce((unit, root) => rewriteSystemdBundlePayloadPaths(unit, newPayloadRoot, root), unitText)
+
+  for (const root of payloadSpellings(text, newPayloadRoot)) {
+    const retargeted = retargetMissingPrivateLauncher(text, root)
+
+    if ('error' in retargeted) {
+      return retargeted
+    }
+
+    text = retargeted.text
+  }
+
+  return { text }
 }
 
 type UnitRewrite = { unitPath: string; name: string; before: string; after: string }
@@ -575,33 +657,15 @@ export async function refreshLinuxBundledGatewayService(
 
     try {
       const text = await fs.promises.readFile(unitPath, 'utf8')
-      let rewritten = text
+      const result = rewriteUnitForPayload(text, newPayloadRoot, opts)
 
-      if (opts.repairOnly) {
-        // Only the private-launcher retarget below.
-      } else if (opts.previousPayloadDir) {
-        rewritten = rewriteSystemdBundlePayloadPaths(text, newPayloadRoot, opts.previousPayloadDir)
-      } else {
-        for (const candidateRoot of extractReferencedBundlePayloadRoots(text)) {
-          if (path.resolve(candidateRoot) === path.resolve(newPayloadRoot)) {
-            continue
-          }
-
-          if (isStableBundledStamp(readPayloadInstallStamp(candidateRoot))) {
-            rewritten = rewriteSystemdBundlePayloadPaths(rewritten, newPayloadRoot, candidateRoot)
-          }
-        }
-      }
-
-      const retargeted = retargetMissingPrivateLauncher(rewritten, newPayloadRoot)
-
-      if ('error' in retargeted) {
+      if ('error' in result) {
         failedAny = true
-        opts.log(`[install] left systemd unit ${entry.name} unchanged: ${retargeted.error}`)
+        opts.log(`[install] left systemd unit ${entry.name} unchanged: ${result.error}`)
         continue
       }
 
-      rewritten = retargeted.text
+      const rewritten = result.text
 
       if (rewritten !== text) {
         await replaceUnit(unitPath, text, rewritten)

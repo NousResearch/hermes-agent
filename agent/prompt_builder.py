@@ -1002,6 +1002,7 @@ def _declared_session_workspace() -> str:
         from agent.runtime_cwd import scoped_session_cwd
         cwd = (scoped_session_cwd() or "").strip()
     except Exception:
+        logger.debug("declared session workspace unavailable; the remote hint will omit it", exc_info=True)
         return ""
     return cwd if cwd and cwd not in {".", "~", "auto", "cwd"} else ""
 

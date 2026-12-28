@@ -67,6 +67,7 @@ def _remote_context_file_cap(context_length: Optional[int]) -> int:
     try:
         budget = int(_pb._get_context_file_max_chars(context_length))
     except Exception:
+        logger.debug("remote context-file budget unavailable; using the default cap", exc_info=True)
         return _REMOTE_CONTEXT_MAX_FILE_BYTES
     return max(_REMOTE_CONTEXT_MIN_FILE_BYTES, min(budget, _REMOTE_CONTEXT_MAX_FILE_BYTES))
 

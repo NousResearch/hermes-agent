@@ -47,8 +47,10 @@ def _seed_recovery(tmp_path, monkeypatch, rows):
     return st, db, rows
 
 
-def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, monkeypatch):
+@pytest.mark.parametrize("spent", [0, 1])
+def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, monkeypatch, spent):
     st, db, rows = overflow
+    st.compression_attempts = spent
     retry = TurnRetryState()
     events = []
     monkeypatch.setattr(compaction_events, "compaction_target_available", lambda *a, **kw: True)
@@ -59,7 +61,7 @@ def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, 
     assert st.agent._compress_context.call_count == 0
     assert verdict.action == "break" and retry.restart_with_compressed_messages
     assert verdict.provider_overflow_recovery_pending
-    assert verdict.compression_attempts == 1
+    assert verdict.compression_attempts == spent + 1
     event, = events
     assert (event["method"], event["trigger"], event["overflow_reason"]) == (
         "deterministic_prune", "overflow", "context_overflow",
@@ -112,11 +114,12 @@ def test_followup_compaction_keeps_the_original_read_accessible(tmp_path, monkey
 
 
 @pytest.mark.parametrize("reason", [
-    "archive", "checkpoint", "system", "tools", "output", "no_read", "last_attempt", "structural_backoff", "breaker",
+    "archive", "checkpoint", "system", "tools", "output", "no_read", "last_attempt", "one_left", "structural_backoff", "breaker",
 ])
 def test_overflow_falls_back_without_committing_an_unusable_prune(overflow, reason, monkeypatch):
     st, db, _ = overflow
     st.max_compression_attempts = 1 if reason == "last_attempt" else 3
+    st.compression_attempts = 2 if reason == "one_left" else 0
     st.agent.compression_checkpoint_required = reason == "checkpoint"
     st.agent.max_tokens = 65535 if reason == "output" else 0
     if reason == "structural_backoff":
@@ -286,9 +289,11 @@ def test_archive_pointers_must_fit_before_rewriting_the_session(overflow, tmp_pa
     assert not list((tmp_path / "cache" / "pruned").iterdir())
 
 
-def test_retry_rebuilds_the_request_in_the_turn_loop(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reject_retry", [False, True])
+def test_retry_rebuilds_the_request_in_the_turn_loop(tmp_path, monkeypatch, reject_retry):
     from unittest.mock import MagicMock
 
+    from agent.compaction.stubs import prune_for_overflow
     from run_agent import AIAgent
     from tests.agent.test_proactive_prune_loop_wiring import _make_tool_defs, _tool_response, _stop_response
 
@@ -320,16 +325,18 @@ def test_retry_rebuilds_the_request_in_the_turn_loop(tmp_path, monkeypatch):
     error = Exception("This model's maximum context length is 65536 tokens. However, your messages resulted in 82000 tokens.")
     error.status_code = 400
     send = agent.client.chat.completions.create
-    send.side_effect = [*calls, error, _stop_response()]
+    send.side_effect = [*calls, error, error if reject_retry else _stop_response()]
     originals = [f"file{i} " + "x" * 78000 for i in range(4)]
     with (
         patch("tools.calls.handle_function_call", side_effect=originals) as dispatch,
-        patch.object(agent, "_compress_context", side_effect=AssertionError("unexpected compaction")) as summarize,
+        patch("agent.compaction.stubs.prune_for_overflow", wraps=prune_for_overflow) as archive,
+        patch.object(agent, "_compress_context", side_effect=lambda rows, system, **kw: (rows, system)) as summarize,
         patch.object(agent, "_cleanup_task_resources"),
     ):
         result = agent.run_conversation("Read all four reports.")
-    assert summarize.call_count == 0
-    assert result["completed"], str(result.get("error"))[:300]
+    assert archive.call_count == 1
+    assert summarize.call_count == int(reject_retry)
+    assert result["completed"] is not reject_retry, str(result.get("error"))[:300]
     assert dispatch.call_count == 4
     assert send.call_count == 6
     rejected = [m["content"] for m in send.call_args_list[-2].kwargs["messages"] if m["role"] == "tool"]

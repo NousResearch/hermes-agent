@@ -131,7 +131,7 @@ class _Recovery(OverflowVerdict):
     result: Optional[dict[str, Any]] = None
     provider_overflow_recovery_pending: bool = False
     is_context_length_error: bool = False
-    archive_retry_allowed: bool = False
+    archive_retry_allowed: bool = True
 
     def done(self, action: str, result: Optional[dict[str, Any]] = None) -> OverflowVerdict:
         self.action, self.result = action, result
@@ -508,7 +508,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
     policy, decision = agent_compaction_session(agent).on_overflow(
         error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
     )
-    st.archive_retry_allowed = decision.allow
+    st.archive_retry_allowed = st.archive_retry_allowed and decision.allow
     if not decision.allow:
         logger.debug("%sOverflow recovery guard: %s", agent.log_prefix, decision.reason)
     new_ctx = policy.context_length if policy.context_length < old_ctx else None
@@ -553,7 +553,7 @@ def _shrink_context_request(st: _Recovery, retry: TurnRetryState) -> tuple[Optio
     from agent.compaction.stubs import prune_for_overflow
 
     tokens = st.request_tokens()
-    if st.archive_retry_allowed and st.compression_attempts == 1 and st.max_compression_attempts > 1:
+    if st.archive_retry_allowed and st.compression_attempts < st.max_compression_attempts:
         pruned = prune_for_overflow(st.agent, st.messages, tokens, st.effective_task_id)
         if pruned is not st.messages:
             st.messages = pruned
@@ -676,7 +676,7 @@ def recover_from_overflow(
     messages: list[dict[str, Any]], api_messages: Any, system_message: Any,
     active_system_prompt: Any, conversation_history: Any, approx_tokens: int,
     compression_attempts: int, max_compression_attempts: int, api_call_count: int,
-    effective_task_id: Any,
+    effective_task_id: Any, archive_retry_available: bool = True,
 ) -> OverflowVerdict:
     """413 payload-too-large and context-length recovery (compress + retry, output-cap
     clamp, provider-reported context limit, endpoint hard-cap hints). Order is
@@ -690,7 +690,7 @@ def recover_from_overflow(
         max_compression_attempts=max_compression_attempts, messages=messages,
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
-        overflow_reason=getattr(classified.reason, "value", None),
+        overflow_reason=getattr(classified.reason, "value", None), archive_retry_allowed=archive_retry_available,
     )
 
     # An endpoint whose hard cap no recovery can meet (a provider profile's

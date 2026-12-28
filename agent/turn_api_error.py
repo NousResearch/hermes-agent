@@ -51,6 +51,7 @@ class ApiErrorVerdict:
     compression_attempts: Any
     _provider_overflow_recovery_pending: Any
     result: Optional[dict[str, Any]] = None
+    archive_retry_available: bool = True
 
 
 def handle_api_error(
@@ -60,6 +61,7 @@ def handle_api_error(
     compression_attempts: Any, max_compression_attempts: Any, api_call_count: Any,
     api_request_id: Any, api_start_time: Any, effective_task_id: Any, turn_id: Any,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
+    archive_retry_available: bool = True,
 ) -> ApiErrorVerdict:
     """Recover from ``api_error`` in the original order. Every fallback activation must leave
     the retry loop with ``restart_with_rebuilt_messages`` armed (``"break"``) so the pre-API
@@ -77,6 +79,7 @@ def handle_api_error(
             approx_tokens=approx_tokens, retry_count=retry_count, max_retries=max_retries,
             compression_attempts=compression_attempts,
             _provider_overflow_recovery_pending=_provider_overflow_recovery_pending, result=result,
+            archive_retry_available=archive_retry_available and not _provider_overflow_recovery_pending,
         )
 
     # Stop spinner silently — retry status is buffered and only flushed when every
@@ -215,7 +218,7 @@ def handle_api_error(
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         approx_tokens=approx_tokens, compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, api_call_count=api_call_count,
-        effective_task_id=effective_task_id,
+        effective_task_id=effective_task_id, archive_retry_available=archive_retry_available,
     )
     messages = _ov.messages
     active_system_prompt = _ov.active_system_prompt

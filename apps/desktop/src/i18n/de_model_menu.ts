@@ -32,12 +32,16 @@ export const deModelMenu = {
   allowanceRemaining: (percent: string) => `${percent} % übrig`,
   modelShares: 'Nutzungsanteil je Modell',
   usageUnavailable: 'Nutzung vorübergehend nicht verfügbar',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% übrig, Stand ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent} % übrig · zurückgesetzt ${time}` : `${percent} % übrig`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'Konto' : 'Konten'}`,
   poolLimited: (limited: number, total: number) => `${limited}/${total} Konten limitiert`,
   poolAccount: (number: number) => `Konto ${number}`,
   poolUnknown: 'Nutzung nicht verfügbar',
+  sessionExpired: 'Sitzung abgelaufen',
+  sessionExpiredDetail: 'Deine Sitzung ist abgelaufen. Verbinde dich erneut, um fortzufahren.',
+  signInExpired: (provider: string) => (provider ? `Anmeldung bei ${provider} abgelaufen` : 'Anmeldung abgelaufen'),
   poolUnavailable: 'Erneut anmelden',
   usageTip: (provider: string) => `${provider} ist fast am Nutzungslimit.`,
   usageWindow: (label: string, percent: number, time: null | string) =>

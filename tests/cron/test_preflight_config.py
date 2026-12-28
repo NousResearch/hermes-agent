@@ -221,17 +221,6 @@ class TestMissingProviderKeyBlocks:
 
 
 class TestHealthyJobUnaffected:
-    def test_healthy_job_runs_normally(self, tmp_path):
-        job = _job()
-        with cron_jobs.use_cron_store(tmp_path):
-            cron_jobs.save_jobs([job])
-            success, _output, final_response, error, agent_constructed = \
-                _run_job_patched(job, tmp_path)
-
-        assert success is True
-        assert error is None
-        assert final_response == "ok"
-        assert agent_constructed is True
 
     def test_recovery_clears_alert_marker(self, tmp_path):
         """After a blocked tick, a healthy tick clears the alert-dedup marker

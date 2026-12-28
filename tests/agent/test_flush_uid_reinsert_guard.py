@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.context_compressor import _DB_PERSISTED_MARKER
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
 from persistence.conversation.messages import ConversationRequest, NewMessage, TranscriptRead, TranscriptView
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation, transcript_rows
@@ -115,6 +115,35 @@ def test_restored_history_rows_are_not_reinserted(store, tmp_path):
         "flush after restore re-inserted durable rows: "
         f"{n_after_turn_one} -> {n_after_restore}"
     )
+
+
+def test_rotation_copied_replay_notice_never_becomes_a_durable_result(store, tmp_path):
+    """A partial batch reloads with a projected UNKNOWN notice for the unanswered call. Compaction's
+    rotation copy (``_fresh_compaction_message_copy``) drops the persist marker; the next flush must
+    still not append the notice as a real tool row, which coverage would then skip."""
+    from agent.compaction.context_compressor import _fresh_compaction_message_copy
+
+    agent = _make_agent(store, tmp_path)
+    sid = agent.session_id
+
+    def call(cid):
+        return {"id": cid, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}
+
+    agent._flush_messages_to_session_db([
+        {"role": "user", "content": "go", "timestamp": 1000.0},
+        {"role": "assistant", "content": "", "tool_calls": [call("a"), call("b")], "timestamp": 1001.0},
+        {"role": "tool", "tool_call_id": "a", "content": "result a", "timestamp": 1002.0},
+        {"role": "user", "content": "next", "timestamp": 1003.0},
+    ])
+    before = _row_count(store, sid)
+    restored = conversation(store, sid, _REPAIRED)
+    assert [m["tool_call_id"] for m in restored if m.get("_projected_orphan")] == ["b"]
+
+    agent._flush_messages_to_session_db([_fresh_compaction_message_copy(m) for m in restored])
+
+    assert _row_count(store, sid) == before
+    reloaded = conversation(store, sid, _REPAIRED)
+    assert [m["tool_call_id"] for m in reloaded if m.get("role") == "tool" and not m.get("_projected_orphan")] == ["a"]
 
 
 def test_restored_snapshot_rewrite_still_lands(store, tmp_path):

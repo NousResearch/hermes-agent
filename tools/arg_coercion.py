@@ -8,6 +8,7 @@ conservative: originals are kept whenever a repair is not unambiguous.
 
 import json
 import logging
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
@@ -38,12 +39,24 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # pragma: no cover — never break dispatch
         pass
 
+    entry = registry.get_entry(tool_name)
+    strict = entry is not None and entry.strict_args
+
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
         if not prop_schema:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if strict and isinstance(expected, list) and "null" in expected:
+            non_null = [kind for kind in expected if kind != "null"]
+            if len(non_null) == 1:
+                expected = non_null[0]
+        if strict and isinstance(value, (list, dict)):
+            args[key] = _normalize_json_strings_for_schema(value, prop_schema, parameters, keep_strings=True)
+            continue
+        if strict and (not isinstance(value, str) or expected not in ("integer", "array")):
+            continue
         is_container = isinstance(value, (list, tuple))
 
         # Bare non-list value for an array schema. Strings go through
@@ -54,7 +67,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             if isinstance(value, str):
                 coerced = _coerce_value(value, expected, schema=prop_schema)
                 if coerced is not value:
-                    args[key] = coerced
+                    args[key] = _normalize_json_strings_for_schema(
+                        coerced, prop_schema, parameters, keep_strings=strict
+                    )
                     continue
                 if value.strip().startswith("["):
                     logger.warning("coerce_tool_args: %s.%s looks like a JSON array string "
@@ -141,11 +156,14 @@ def _normalize_json_strings_for_schema(
     value: Any,
     schema: Any,
     root_schema: Any = None,
+    *,
+    keep_strings: bool = False,
 ) -> Any:
     """Recursively parse JSON-encoded strings where the schema expects array/object.
 
     Schema-guided: a string is only parsed when its schema position expects a
     container, so legitimate JSON-looking ``type: string`` fields survive.
+    ``keep_strings`` (strict tools) also leaves a string alone when a union accepts both.
     Returns the same object when nothing changed (identity = cheap no-op check).
 
     Ported from cline/cline#11803, adapted to hermes-agent's coercion layer.
@@ -157,6 +175,8 @@ def _normalize_json_strings_for_schema(
     schema = resolve_local_schema_ref(schema, root_schema)
 
     if isinstance(value, str):
+        if keep_strings and _schema_accepts_kind(schema, "string", root_schema):
+            return value
         trimmed = value.strip()
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
@@ -176,7 +196,7 @@ def _normalize_json_strings_for_schema(
             return value
         out = [
             _normalize_json_strings_for_schema(
-                item, items_schema, root_schema=root_schema
+                item, items_schema, root_schema=root_schema, keep_strings=keep_strings
             )
             for item in value
         ]
@@ -190,7 +210,7 @@ def _normalize_json_strings_for_schema(
         for k, prop_schema in props.items():
             if k in value and isinstance(prop_schema, dict):
                 out[k] = _normalize_json_strings_for_schema(
-                    value[k], prop_schema, root_schema=root_schema
+                    value[k], prop_schema, root_schema=root_schema, keep_strings=keep_strings
                 )
         return out if any(out[k] is not v for k, v in value.items()) else value
 
@@ -203,12 +223,41 @@ def _coerce_value(value: str, expected_type, schema: dict | None = None):
         return None
 
     if isinstance(expected_type, list):
+        # A string the fragment already accepts needs no repair — else the next member always won
+        # ("00123" -> 123, "1.10" -> 1.1, "false" -> False). One its enum/const/pattern/length
+        # rejects still tries the other members ("1" -> 1 for enum [1, 2]), and a JSON-encoded list or
+        # object is still unpacked when the union allows that container.
+        if "string" in expected_type and _string_meets_constraints(value, schema):
+            container = {"[": "array", "{": "object"}.get(value.strip()[:1])
+            expected_type = [container] if container in expected_type else []
         return next((r for t in expected_type if (r := _coerce_value(value, t, schema=schema)) is not value), value)
 
     coercer = _SCALAR_COERCERS.get(expected_type)
     if coercer is not None:
         return coercer(value)
     return None if expected_type == "null" and value.strip().lower() == "null" else value
+
+
+def _string_meets_constraints(value: str, schema: dict | None) -> bool:
+    """True when string *value* passes the fragment's string-applicable keywords (enum, const,
+    pattern, minLength, maxLength). A pattern Python cannot compile cannot justify a repair: it passes."""
+    if not isinstance(schema, dict):
+        return True
+    if isinstance(schema.get("enum"), list) and value not in schema["enum"]:
+        return False
+    if "const" in schema and schema["const"] != value:
+        return False
+    if isinstance(schema.get("minLength"), int) and len(value) < schema["minLength"]:
+        return False
+    if isinstance(schema.get("maxLength"), int) and len(value) > schema["maxLength"]:
+        return False
+    pattern = schema.get("pattern")
+    if isinstance(pattern, str):
+        try:
+            return re.search(pattern, value) is not None
+        except re.error:
+            return True
+    return True
 
 
 def _schema_allows_null(schema: dict | None) -> bool:

@@ -45,7 +45,7 @@ async function connected() {
 
   const handlers: VoiceLiveHandlers = {
     onClosed: () => undefined,
-    onDelegation: (id, context, options) =>
+    onDelegation: (id, context, options) => {
       delegations.push({
         id,
         prompt: context
@@ -54,7 +54,8 @@ async function connected() {
           .join(''),
         utterance: options?.utterance,
         ...(options?.action === 'aside' && { aside: true })
-      }),
+      })
+    },
     onError: () => undefined
   }
 

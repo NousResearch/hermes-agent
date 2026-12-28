@@ -70,7 +70,7 @@ export interface WaiterStaging {
 export type SpawnWaiter = (
   command: string,
   args: string[],
-  opts: { detached: boolean; stdio: 'ignore'; windowsHide: boolean; cwd: string }
+  opts: { detached: boolean; stdio: 'ignore'; windowsHide: boolean; cwd: string; env: NodeJS.ProcessEnv }
 ) => ChildProcess
 
 export interface RelaunchWaiterDeps {
@@ -128,40 +128,20 @@ export function waiterLogTail(
   return `${file}:\n${lines.length ? lines.join('\n') : 'no lines from this attempt'}`
 }
 
-/** Pure: the exact argv the waiter is spawned with. */
-export function buildRelaunchWaiterArgs(options: RelaunchWaiterOptions, readyFile: string): string[] {
-  const args = [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    options.scriptPath,
-    '-ProcessId',
-    String(options.processId),
-    '-ProcessStartTimeMs',
-    String(options.processStartTimeMs),
-    '-IdentityName',
-    options.identityName,
-    '-ReadyFile',
-    readyFile,
-    '-TimeoutSeconds',
-    String(options.timeoutSeconds ?? DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS)
-  ]
-
-  if (options.stagedPackageFullName) {
-    args.push('-StagedPackageFullName', options.stagedPackageFullName)
+export function buildRelaunchWaiterArgs(
+  options: RelaunchWaiterOptions,
+  readyFile: string
+): Record<string, string | number> {
+  return {
+    ProcessId: options.processId,
+    ProcessStartTimeMs: options.processStartTimeMs,
+    IdentityName: options.identityName,
+    ReadyFile: readyFile,
+    TimeoutSeconds: options.timeoutSeconds ?? DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS,
+    ...(options.stagedPackageFullName ? { StagedPackageFullName: options.stagedPackageFullName } : {}),
+    ...(options.fallbackInstallerFile ? { FallbackInstallerFile: options.fallbackInstallerFile } : {}),
+    ...(options.gatewayPauseRecord ? { GatewayPauseRecord: options.gatewayPauseRecord } : {})
   }
-
-  if (options.fallbackInstallerFile) {
-    args.push('-FallbackInstallerFile', options.fallbackInstallerFile)
-  }
-
-  if (options.gatewayPauseRecord) {
-    args.push('-GatewayPauseRecord', options.gatewayPauseRecord)
-  }
-
-  return args
 }
 
 /** Stage outside the package so its replacement does not invalidate the waiter. */
@@ -228,22 +208,19 @@ export async function startRelaunchWaiter(
     // cancellation root and returns the script's exit code.
     // The PowerShell grandchild survives Electron's libuv job being closed.
     const wrapped = wrapHandoffForDetachedConsole(
-      {
-        command: POWERSHELL_PATH,
-        args: buildRelaunchWaiterArgs({ ...options, scriptPath: staging.scriptPath }, staging.readyFile),
-        scriptPath: staging.scriptPath
-      },
-      [],
-      true
+      staging.scriptPath,
+      buildRelaunchWaiterArgs(options, staging.readyFile),
+      // Don't pin the package or the stage dir the waiter deletes.
+      os.tmpdir(),
+      process.env
     )
 
-    child = spawn(path.win32.resolve(POWERSHELL_PATH, '../../../cmd.exe'), wrapped.args, {
+    child = spawn(wrapped.command, wrapped.args, {
       detached: wrapped.detached,
       stdio: 'ignore',
       windowsHide: true,
-      // A working directory pins its folder: keep it out of the package, which
-      // the swap replaces, and out of the stage dir, which the script deletes.
-      cwd: os.tmpdir()
+      cwd: wrapped.cwd,
+      env: wrapped.env
     })
   } catch (error) {
     log(`[updates] relaunch waiter: spawning ${POWERSHELL_PATH} threw: ${errorText(error)}`)

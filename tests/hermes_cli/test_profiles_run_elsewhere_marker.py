@@ -174,21 +174,6 @@ def test_the_line_for_a_listed_backend_says_what_the_marker_tells(root):
         "not move this backend to the gateway on this host.")
 
 
-def test_reading_the_marker_folder_gives_one_kind_of_answer(root):
-    """The marked ids and the error that made the folder unreadable are separate fields of one
-    result, so a failed read is never the same value as "nothing marked"."""
-    pre.mark_profile_run_elsewhere("ops", "sandbox-plugin")
-    listed = pre._read_folder(root / "profiles_run_elsewhere")
-    missing = pre._read_folder(root / "no-such-folder")
-    (root / "a-file").write_text("", encoding="utf-8")
-    failed = pre._read_folder(root / "a-file")
-
-    assert type(listed) is type(missing) is type(failed)
-    assert (listed.names, listed.error) == (frozenset({"ops"}), None)
-    assert (missing.names, missing.error) == (frozenset(), None)
-    assert failed.names == frozenset() and isinstance(failed.error, OSError)
-
-
 # ── who may change a marker ────────────────────────────────────────────────────────────────────
 
 

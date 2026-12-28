@@ -1,3 +1,4 @@
+import type { ResolvedOwner } from '@/api/client'
 import { $voiceSpeechFailure, type VoiceSpeechFailure } from '@/store/voice-speech-failure'
 
 import { TtsProviderError } from './voice-client-direct'
@@ -55,8 +56,8 @@ export function reportVoiceSpeechFailure(error: unknown): void {
 }
 
 /** The call's agent cannot speak at all (its TTS check failed): said once, at call start. */
-export function reportVoiceSpeechUnavailable(): void {
-  $voiceSpeechFailure.set({ detail: 'text_to_speech unavailable', provider: null, reason: 'unavailable' })
+export function reportVoiceSpeechUnavailable(owner: ResolvedOwner): void {
+  $voiceSpeechFailure.set({ detail: 'text_to_speech unavailable', owner, provider: null, reason: 'unavailable' })
   console.warn('[voice-tts] this call cannot speak replies: the agent has no usable voice (TTS)')
 }
 

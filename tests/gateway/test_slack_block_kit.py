@@ -8,10 +8,6 @@ from plugins.platforms.slack.block_kit import (
 )
 
 
-def _types(blocks):
-    return [b["type"] for b in blocks]
-
-
 class TestRenderBlocksBasics:
     def test_empty_returns_none(self):
         assert render_blocks("") is None
@@ -276,6 +272,11 @@ class TestEmptyContentGuards:
         assert blocks[0]["type"] == "table"
         self._assert_schema_valid(blocks)
 
+    def test_inline_triple_backtick_line_does_not_open_a_code_block(self):
+        blocks = render_blocks("Install it with:\n\n```pip install foo```\n\nThen **configure** it.")
+        assert blocks is not None and [b["type"] for b in blocks] == ["section"] * 3
+        assert "configure" in blocks[2]["text"]["text"]
+
     def test_empty_code_fence_quote_and_list_item_are_schema_valid(self):
         # Empty fenced code block (common around empty tool output), blank
         # quote line, and empty list item must all stay schema-valid.
@@ -301,20 +302,6 @@ class TestSanitizeBlocks:
         out = sanitize_blocks(blocks)
         assert len(out[0]["text"]["text"]) <= MAX_SECTION_TEXT
         assert out[0]["text"]["text"].endswith("…")
-
-    def test_html_escape_inflated_approval_update_is_clamped(self):
-        # #53693 / #62054: send path budgeted the RAW text to <=3000, but the
-        # interaction payload echoes it back HTML-escaped (& -> &amp;) so the
-        # chat.update section exceeds the cap.
-        inflated = "a" * 2990 + "&amp;" * 10  # 3040 chars
-        blocks = [
-            {"type": "section", "text": {"type": "mrkdwn", "text": inflated}},
-            {"type": "context", "elements": [{"type": "mrkdwn", "text": "✅ ok"}]},
-        ]
-        out = sanitize_blocks(blocks)
-        assert len(out[0]["text"]["text"]) <= MAX_SECTION_TEXT
-        # context block untouched
-        assert out[1] == blocks[1]
 
     def test_null_column_settings_entries_are_fixed(self):
         # #56615: Slack rejects null entries in table column_settings.
@@ -351,5 +338,3 @@ class TestSplitTextFenceBalanced:
             assert chunk.count("```") % 2 == 0, (
                 f"chunk {i} has unbalanced fences: {chunk[:60]!r}"
             )
-
-

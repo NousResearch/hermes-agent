@@ -23,6 +23,15 @@ export interface PlannedSwitch {
 }
 
 /**
+ * V8 flags every window gets unless the user sets the same flag. Left alone, V8 lets the
+ * window's heap grow to several times what is in use before a full collection, and the
+ * window keeps that memory afterwards. 50 starts one at about 1.5x what the last one kept.
+ * It costs extra collection work while a reply streams. `--heap-growing-percent=0` in
+ * `desktop.electron_flags` is V8's own behaviour.
+ */
+const DEFAULT_JS_FLAGS: readonly string[] = ['--heap-growing-percent=50']
+
+/**
  * Read the two launch keys out of `config.yaml` text without a YAML parser
  * (the main bundle ships none). Deliberately narrow: a top-level `desktop:`
  * mapping with two-space-indented `electron_flags` (flow list, block list with
@@ -137,9 +146,14 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
  * single `js-flags` switch — appendSwitch replaces, so applying them one by
  * one would silently drop all but the last. Other `--name[=value]` entries
  * pass through as their own switches. Flags already present on `argv` are not
- * re-applied (the `hermes desktop` launcher put them there).
+ * re-applied (the `hermes desktop` launcher put them there). `defaultJsFlags` are
+ * added last, each only when none of those sources sets that flag.
  */
-export function planLaunchSwitches(cfg: DesktopLaunchConfig, argv: readonly string[] = []): PlannedSwitch[] {
+export function planLaunchSwitches(
+  cfg: DesktopLaunchConfig,
+  argv: readonly string[] = [],
+  defaultJsFlags: readonly string[] = []
+): PlannedSwitch[] {
   const jsFlagParts: string[] = []
   const others: PlannedSwitch[] = []
   const argvSwitches = new Set<string>()
@@ -200,6 +214,11 @@ export function planLaunchSwitches(cfg: DesktopLaunchConfig, argv: readonly stri
     jsFlagParts.push(`--max-old-space-size=${Math.floor(cfg.rendererMaxOldSpaceMb)}`)
   }
 
+  // V8 reads `_` and `-` in a flag name alike.
+  const flagName = (flag: string) => flag.split('=')[0].replaceAll('_', '-')
+  const chosen = new Set(jsFlagParts.map(flagName))
+  jsFlagParts.push(...defaultJsFlags.filter(flag => !chosen.has(flagName(flag))))
+
   const planned = [...others]
 
   if (jsFlagParts.length > 0) {
@@ -215,7 +234,7 @@ export function applyLaunchSwitches(
   cfg: DesktopLaunchConfig,
   argv: readonly string[]
 ): void {
-  for (const planned of planLaunchSwitches(cfg, argv)) {
+  for (const planned of planLaunchSwitches(cfg, argv, DEFAULT_JS_FLAGS)) {
     if (planned.value === undefined) {
       commandLine.appendSwitch(planned.name)
     } else {
@@ -223,7 +242,7 @@ export function applyLaunchSwitches(
     }
 
     console.log(
-      `[hermes] desktop launch switch from config.yaml: --${planned.name}${planned.value === undefined ? '' : `=${planned.value}`}`
+      `[hermes] desktop launch switch: --${planned.name}${planned.value === undefined ? '' : `=${planned.value}`}`
     )
   }
 }

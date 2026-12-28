@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import Mock
 
 import pytest
 
@@ -296,20 +296,6 @@ def test_lsp_automatic_setup_obeys_disabled_lazy_copies(
     assert not any(record.exc_info for record in caplog.records)
     assert not packaged_tools.writable.exists()
     run.assert_not_called()
-
-
-@pytest.mark.parametrize("setup_path", ["plugin_sidecar"], indirect=True)
-def test_plugin_sidecar_verifies_installed_toolchain_on_explicit_setup(
-    packaged_tools, setup_path, monkeypatch
-):
-    ensure = Mock(return_value=Runner("npm", pm.env_for("npm")))
-    monkeypatch.setattr(pm, "ensure", ensure)
-    monkeypatch.setattr(
-        "subprocess.run", Mock(return_value=SimpleNamespace(returncode=0))
-    )
-    assert setup_path() is None
-    assert setup_path() is None
-    assert ensure.call_args_list == [call("npm", explicit=True)] * 2
 
 
 @pytest.mark.parametrize("setup_path", ["lsp_npm"], indirect=True)

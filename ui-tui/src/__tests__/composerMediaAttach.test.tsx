@@ -51,13 +51,17 @@ afterEach(() => {
 })
 
 // The real composer hook behind the real TextInput; the gateway answers media.attach for clips
-// and image.attach for anything else, at once.
-function mount() {
+// and image.attach for anything else, at once (or rejects both with `fail`).
+function mount(fail?: Error) {
   resetUiState()
   patchUiState({ sid: 'sess' })
 
   const request = vi.fn((method: string, params: { path?: string }) => {
     const path = params.path ?? ''
+
+    if (fail && (method === 'media.attach' || method === 'image.attach')) {
+      return Promise.reject(fail)
+    }
 
     if (method === 'media.attach') {
       const [file, ...rest] = path.split(' ')
@@ -76,9 +80,10 @@ function mount() {
   const stdin = new FakeInput()
   const stdout = Object.assign(new PassThrough(), { columns: 100, isTTY: false, rows: 24 })
   let composer!: ReturnType<typeof useComposerState>
+  const sys = vi.fn()
 
   function Harness() {
-    composer = useComposerState({ gw: { request } as any, submitRef: { current: () => {} }, sys: vi.fn() })
+    composer = useComposerState({ gw: { request } as any, submitRef: { current: () => {} }, sys })
 
     return (
       <TextInput
@@ -107,6 +112,7 @@ function mount() {
 
   return {
     request,
+    sys,
     get composer() {
       return composer
     },
@@ -148,6 +154,19 @@ it('/image with a video path attaches it through media.attach as a video chip', 
 
   expect(methods(h)).toEqual(['media.attach'])
   expect(h.composer.state.input).toBe('[[ Video: clip.mp4 ]]')
+})
+
+it('an attach the gateway never answers says Hermes is slow, never the method or the timeout', async () => {
+  for (const [path, method] of [['/v/clip.mp4', 'media.attach'], ['/i/shot.png', 'image.attach']] as const) {
+    const h = mount(new Error(`request timed out after 120s: ${method}`))
+    await settle()
+    await h.composer.actions.attachImagePath(path)
+    await settle()
+
+    const shown = h.sys.mock.calls.map(([line]) => String(line)).join('\n')
+    expect(shown).toMatch(/taking too long/)
+    expect(shown).not.toMatch(/attach|120s|timed out/)
+  }
 })
 
 it('deleting a clip chip detaches that clip from the standalone queue', async () => {

@@ -94,7 +94,11 @@ def test_api_and_ws_pending_controls_share_identity(tmp_path):
                             await asyncio.sleep(.05)
                     async with client.get(url + '/' + run) as response:
                         projected = await response.json()
-                    assert projected['pending_controls'] == [prompt], projected
+                    def _without_tick(item):
+                        return {k: v for k, v in item.items() if k != 'remaining_s'}
+                    assert [_without_tick(p) for p in projected['pending_controls']] == [_without_tick(prompt)], projected
+                    if 'remaining_s' in prompt:
+                        assert 0 <= projected['pending_controls'][0]['remaining_s'] <= prompt['remaining_s']
                     body = {'request_id': prompt['prompt_id'], 'execution_generation': prompt['execution_generation']}
                     body.update({'choice': 'once'} if kind == 'approval' else {'answer': 'BLUE'})
                     path = '/' + run + ('/approval' if kind == 'approval' else '/clarify')

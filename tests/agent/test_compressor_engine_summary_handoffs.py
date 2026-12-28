@@ -25,7 +25,7 @@ from unittest.mock import patch
 # collection time (before any test runs) instead.
 import agent.conversation_loop
 
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 
 ENGINE_HEADERS = [
     "[Recent Summary (d0, node 1492)]\nbody of the recent memory",
@@ -42,7 +42,7 @@ def _engine_row(body: str = "condensed memory") -> dict:
 
 
 def _compressor(context_length: int = 64_000) -> ContextCompressor:
-    with patch("agent.context_compressor.get_model_context_length", return_value=context_length):
+    with patch("agent.compaction.context_compressor.get_model_context_length", return_value=context_length):
         return ContextCompressor(
             model="test-model", quiet_mode=True, config_context_length=context_length,
             protect_first_n=0, protect_last_n=4, summary_target_ratio=0.20,

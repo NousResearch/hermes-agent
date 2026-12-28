@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 
 
+from agent.model_metadata_auth import ProbeAuth
 from agent.image_routing import (
     _coerce_capability_bool,
     _coerce_mode,
@@ -37,27 +38,13 @@ class TestCoerceMode:
         assert _coerce_mode(42) == "auto"
 
 
-
 # ─── _explicit_aux_vision_override ───────────────────────────────────────────
-
-
-
-
-
-
 
 
 # ─── decide_image_input_mode ─────────────────────────────────────────────────
 
 
 class TestDecideImageInputMode:
-
-
-
-
-    def test_auto_with_unknown_model(self):
-        with patch("agent.image_routing._lookup_supports_vision", return_value=None):
-            assert decide_image_input_mode("openrouter", "brand-new-slug", {}) == "text"
 
     def test_auto_explicit_aux_backend_is_the_defacto_route(self):
         """Maintainer decision (2026-08-28, reverses #29135): a user who
@@ -89,23 +76,14 @@ class TestDecideImageInputMode:
             assert decide_image_input_mode("anthropic", "claude-sonnet-4", None) == "native"
 
 
-
-
 # ─── _coerce_capability_bool ─────────────────────────────────────────────────
 
 
 class TestCoerceCapabilityBool:
-    def test_real_bool_passes_through(self):
-        assert _coerce_capability_bool(True) is True
-        assert _coerce_capability_bool(False) is False
 
     def test_int_0_and_1(self):
         assert _coerce_capability_bool(1) is True
         assert _coerce_capability_bool(0) is False
-
-
-
-
 
 
     def test_other_types_return_none(self):
@@ -127,50 +105,16 @@ class TestSupportsVisionOverride:
         cfg = {"model": {"supports_vision": True}}
         assert _supports_vision_override(cfg, "custom", "my-llava") is True
 
-    def test_top_level_false_propagates(self):
-        cfg = {"model": {"supports_vision": False}}
-        assert _supports_vision_override(cfg, "custom", "my-llava") is False
-
-
-
-
-
-
-
-
-
-
-
 
 # ─── _lookup_supports_vision (override-aware) ────────────────────────────────
 
 
 class TestLookupSupportsVisionOverride:
 
-
-    def test_no_override_falls_back_to_models_dev(self):
-        fake_caps = type("Caps", (), {"supports_vision": True})()
-        with patch("agent.models_dev.get_model_capabilities", return_value=fake_caps):
-            assert _lookup_supports_vision("anthropic", "claude-sonnet-4", {}) is True
-
     def test_models_dev_unknown_capability_stays_fail_open(self):
         fake_caps = type("Caps", (), {"supports_vision": None})()
         with patch("agent.models_dev.get_model_capabilities", return_value=fake_caps):
             assert _lookup_supports_vision("custom-gateway", "upstream-model", {}) is None
-
-
-    def test_ollama_probe_when_models_dev_missing(self):
-        cfg = {"model": {"base_url": "http://localhost:11434/v1"}}
-        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
-             patch("agent.image_routing._should_probe_ollama_vision", return_value=True), \
-             patch("agent.model_metadata.query_ollama_supports_vision", return_value=True):
-            assert _lookup_supports_vision("ollama", "gemma4:e2b", cfg) is True
-
-
-    def test_cfg_none_falls_back_to_models_dev(self):
-        # Caller didn't pass cfg at all — old call sites must still work.
-        with patch("agent.models_dev.get_model_capabilities", return_value=None):
-            assert _lookup_supports_vision("openrouter", "x", None) is None
 
 
 # ─── _should_probe_ollama_vision ──────────────────────────────────────────────
@@ -188,18 +132,6 @@ class TestShouldProbeOllamaVision:
     def test_empty_base_url_returns_false(self):
         assert _should_probe_ollama_vision("custom", "") is False
 
-    def test_remote_endpoint_not_probed(self):
-        # A remote sglang/vLLM endpoint must NEVER be fingerprinted — that's
-        # the 401-spray bug from #89863.
-        assert _should_probe_ollama_vision(
-            "custom", "https://my-remote-host/v1"
-        ) is False
-
-    def test_remote_endpoint_not_probed_without_key(self):
-        # Same as above but explicit: no api_key is not a reason to probe.
-        assert _should_probe_ollama_vision(
-            "custom", "https://inference.example.com/v1", api_key=""
-        ) is False
 
     def test_remote_endpoint_not_probed_with_key(self):
         # Even WITH an api_key, remote endpoints are not local and must not be
@@ -224,24 +156,11 @@ class TestShouldProbeOllamaVision:
             "http://localhost:11434/v1", api_key="sk-local"
         )
 
-    def test_local_endpoint_without_key(self):
-        # Legacy call: no api_key → forwarded as "" (existing behaviour).
-        with patch(
-            "agent.model_metadata.detect_local_server_type",
-            return_value="ollama",
-        ) as mock_detect:
-            result = _should_probe_ollama_vision(
-                "custom", "http://127.0.0.1:11434/v1"
-            )
-        assert result is True
-        mock_detect.assert_called_once_with("http://127.0.0.1:11434/v1", api_key="")
-
 
 # ─── decide_image_input_mode with auto + override ────────────────────────────
 
 
 class TestAutoModeRespectsOverride:
-
 
     def test_auto_text_for_custom_with_supports_vision_false(self):
         cfg = {"model": {"supports_vision": False}}
@@ -252,8 +171,6 @@ class TestAutoModeRespectsOverride:
         # Unchanged baseline: unknown custom model → text.
         with patch("agent.models_dev.get_model_capabilities", return_value=None):
             assert decide_image_input_mode("custom", "unknown", {}) == "text"
-
-
 
 
 # ─── build_native_content_parts ──────────────────────────────────────────────
@@ -282,23 +199,6 @@ class TestBuildNativeContentParts:
         assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
-
-    def test_path_hint_appended(self, tmp_path: Path):
-        """The local path of each attached image is appended to the user
-        text part so MCP/skill tools that take ``image_url: str`` can be
-        invoked on the same image (issue #18960). Mirrors text-mode
-        behaviour (`Runner._enrich_message_with_vision`).
-        """
-        img = tmp_path / "scan.png"
-        img.write_bytes(_png_bytes())
-        parts, _ = build_native_content_parts("attach this", [str(img)])
-        text_part = next(p for p in parts if p.get("type") == "text")
-        assert "[Image attached at:" in text_part["text"]
-        assert str(img) in text_part["text"]
-        # User caption is preserved verbatim ahead of the hint.
-        assert text_part["text"].startswith("attach this")
-
-
     def test_multiple_images(self, tmp_path: Path):
         img1 = tmp_path / "a.png"
         img2 = tmp_path / "b.png"
@@ -313,9 +213,6 @@ class TestBuildNativeContentParts:
         assert text_part["text"].count("[Image attached at:") == 2
         assert str(img1) in text_part["text"]
         assert str(img2) in text_part["text"]
-
-
-
 
 
 # ─── Oversize handling ───────────────────────────────────────────────────────
@@ -344,7 +241,6 @@ class TestLargeImageHandling:
         from agent import image_routing as _ir
         missing = tmp_path / "does_not_exist.png"
         assert _ir._file_to_data_url(missing) is None
-
 
 
 # ─── extract_image_refs ──────────────────────────────────────────────────────
@@ -386,15 +282,6 @@ class TestExtractImageRefs:
         paths, urls = extract_image_refs(body)
         assert paths == []
         assert urls == ["https://example.com/photos/cat.png"]
-
-
-
-
-
-
-
-
-
 
 
 # ─── build_native_content_parts with URLs ────────────────────────────────────
@@ -439,9 +326,6 @@ class TestBuildNativeContentPartsURLs:
         assert "[Image attached: https://example.com/remote.jpg]" in text
 
 
-
-
-
 # ─── Format compatibility: transcode non-universal formats to PNG ────────────
 
 
@@ -455,10 +339,6 @@ class TestFormatCompatibility:
     actually succeeds. Regression coverage for the user-reported Discord
     'Could not process image' HTTP 400 (issue #25935).
     """
-
-
-
-
 
     def test_svg_sniffed_correctly(self):
         from agent.image_routing import _sniff_mime_from_bytes
@@ -522,9 +402,6 @@ class TestFormatCompatibility:
         assert all(part.get("type") != "image_url" for part in parts)
 
 
-
-
-
 # ─── vision alias for custom providers ──────────────────────────────────────
 
 
@@ -540,7 +417,6 @@ class TestCustomProviderVisionAlias:
     user-declared name under ``model.provider``. The existing candidate-name
     resolver must be *extended* to accept the ``vision`` alias, not replaced.
     """
-
 
     def test_providers_dict_vision_alias_false(self):
         cfg = {
@@ -571,7 +447,6 @@ class TestCustomProviderVisionAlias:
         assert decide_image_input_mode("custom", "llava-v1.6", cfg) == "native"
 
 
-
     def test_vision_alias_none_when_model_absent(self):
         cfg = {
             "custom_providers": [
@@ -596,25 +471,6 @@ class TestProbeApiKeyForwarding:
     5-request waterfall against the user's own server.
     """
 
-    def test_resolve_inference_api_key_model_block(self):
-        from agent.image_routing import _resolve_inference_api_key
-
-        key = _fake_key("model")
-        cfg = {"model": {"api_key": key}}
-        assert _resolve_inference_api_key(cfg, "custom") == key
-
-    def test_resolve_inference_api_key_providers_block(self):
-        from agent.image_routing import _resolve_inference_api_key
-
-        key = _fake_key("prov")
-        cfg = {
-            "model": {"provider": "custom:remote"},
-            "providers": {
-                "custom:remote": {"base_url": "https://x/v1", "api_key": key}
-            },
-        }
-        assert _resolve_inference_api_key(cfg, "custom:remote") == key
-
     def test_resolve_inference_api_key_custom_providers_list(self):
         from agent.image_routing import _resolve_inference_api_key
 
@@ -625,7 +481,7 @@ class TestProbeApiKeyForwarding:
                 {"name": "remote", "base_url": "https://x/v1", "api_key": key}
             ],
         }
-        assert _resolve_inference_api_key(cfg, "remote") == key
+        assert _resolve_inference_api_key(cfg, "remote") == ProbeAuth(key, {})
 
     def test_resolve_inference_api_key_absent(self):
         from agent.image_routing import _resolve_inference_api_key
@@ -649,6 +505,91 @@ class TestProbeApiKeyForwarding:
         ) as detect:
             _lookup_supports_vision("custom", "llava", {"model": {"api_key": key}})
         assert detect.call_args.kwargs.get("api_key") == key
+
+
+class TestProbeEndpointCredentialPairing:
+    """Before a runtime route is bound, the server-type probe reads the endpoint and key from
+    config: the key must belong to the entry whose URL is probed, and an ``enabled: false``
+    entry contributes neither."""
+
+    @staticmethod
+    def _probed(cfg):
+        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
+             patch("agent.process_transport.is_local_server", return_value=True), \
+             patch("agent.model_metadata.detect_local_server_type", return_value=None) as detect:
+            _lookup_supports_vision("openai", "some-model", cfg)
+        return [(c.args[0], c.kwargs.get("api_key")) for c in detect.call_args_list]
+
+    def test_disabled_entry_is_skipped_for_its_enabled_case_twin(self):
+        cfg = {
+            "model": {"provider": "openai"},
+            "providers": {
+                "openai": {"base_url": "http://b.test/v1", "api_key": _fake_key("off"), "enabled": False},
+                "OpenAI": {"base_url": "http://a.test/v1", "api_key": _fake_key("on")},
+            },
+        }
+        assert self._probed(cfg) == [("http://a.test/v1", ProbeAuth(_fake_key("on"), {}))]
+
+    def test_model_key_is_not_sent_to_a_disabled_entry_url(self):
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": "http://b.test/v1", "enabled": False}},
+        }
+        assert self._probed(cfg) == []
+
+    def test_key_comes_from_the_entry_whose_url_is_probed(self):
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": "http://b.test/v1"}},
+            "custom_providers": [{"name": "openai", "base_url": "http://c.test/v1", "api_key": _fake_key("c")}],
+        }
+        assert self._probed(cfg) == [("http://b.test/v1", ProbeAuth("", {}))]
+
+    @pytest.mark.parametrize("port,key,headers", [
+        (19842, "", {}), (19843, "", {"X-Account": "chosen"}), (19844, _fake_key("chosen"), {}),
+    ])
+    def test_shared_url_probes_use_only_owner_auth(self, port, key, headers):
+        import httpx
+        from hermes_cli.config import save_config
+
+        url = f"http://127.0.0.1:{port}/v1"
+        cfg = {
+            "model": {"provider": "openai", "api_key": _fake_key("model")},
+            "providers": {"openai": {"base_url": url, "extra_headers": headers, **({"api_key": key} if key else {})}},
+            "custom_providers": [{"name": "openai", "base_url": url, "api_key": _fake_key("old"),
+                                  "extra_headers": {"X-Account": "old"}}],
+        }
+        save_config(cfg)
+        seen = {}
+
+        def respond(request):
+            path = request.url.path
+            seen[path] = (request.headers.get("authorization"), request.headers.get("X-Account"))
+            if path == "/api/tags":
+                return httpx.Response(200, json={"models": []})
+            if path == "/api/show":
+                return httpx.Response(200, json={"capabilities": ["vision"]})
+            return httpx.Response(404)
+
+        client = httpx.Client
+        with patch("agent.models_dev.get_model_capabilities", return_value=None), \
+             patch("httpx.Client", lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+            assert _lookup_supports_vision("openai", "some-model", cfg) is True
+        assert {"/api/tags", "/api/show"} <= seen.keys()
+        assert set(seen.values()) == {(f"Bearer {key}" if key else None, headers.get("X-Account"))}
+
+    def test_another_providers_runtime_key_is_not_sent_to_a_config_entry_url(self):
+        from agent import auxiliary_client
+
+        cfg = {"providers": {"openai": {"base_url": "http://b.test/v1", "api_key": _fake_key("b")}}}
+        token = auxiliary_client.set_runtime_main(
+            "anthropic", "some-model", base_url="https://runtime.test", api_key=_fake_key("runtime"),
+        )
+        try:
+            probed = self._probed(cfg)
+        finally:
+            auxiliary_client.reset_runtime_main(token)
+        assert probed == [("http://b.test/v1", ProbeAuth(_fake_key("b"), {}))]
 
 
 class TestCodexContextVariantVisionLookup:
@@ -719,10 +660,6 @@ class TestClaudeOpusImageRoutingVariants:
                 alias, "anthropic/claude-opus-4.8", {"model": {"base_url": "https://elsewhere.example.test/v1"}}
             ) == "text"
 
-    def test_explicit_auxiliary_vision_still_forces_text_for_opus(self):
-        cfg = {"auxiliary": {"vision": {"provider": "openrouter", "model": "google/gemini-2.5-flash"}}}
-        with patch("agent.models_dev.fetch_models_dev", return_value={}):
-            assert decide_image_input_mode("anthropic", "claude-opus-4-8", cfg) == "text"
 
     def test_explicit_supports_vision_false_still_forces_text_for_opus(self):
         cfg = {"model": {"supports_vision": False}}

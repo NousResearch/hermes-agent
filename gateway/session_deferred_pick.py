@@ -6,6 +6,7 @@ drain at the next claim boundary, when nothing is executing. The running turn ke
 A level rides in the same slot beside the model pick and commits first, as ``apply_pending_reasoning``
 runs before a model pick: a level picked with a later model pick wins, a later level replaces it.
 """
+import asyncio
 import logging
 
 from persistence.core.errors import AuthorityRefusal
@@ -70,7 +71,13 @@ async def _commit(authority, ref, entry, operation):
     except AuthorityRefusal as exc:
         if exc.reason == 'session_busy':
             return None
-        return {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
+        result = {'session_id': ref.session_id, 'operation': operation, 'status': 'refused', 'reason': exc.reason}
+        if exc.reason == 'provider_reauth_required' and exc.field:
+            result['field'] = exc.field
+        if exc.detail and (exc.field == 'payload.effort' or exc.reason in {
+                'provider_reauth_required', 'model_resolution_failed'}):
+            result['detail'] = exc.detail
+        return result
     except Exception:
         # Resolving the pick failed (provider auth, catalog, resolver crash). This runs before the
         # claim, so letting it escape would kill or wedge the drain on the same pick forever.
@@ -79,7 +86,7 @@ async def _commit(authority, ref, entry, operation):
                 'reason': operation + '_resolution_failed'}
 
 
-async def _commit_level(authority, ref, raw, pick):
+async def _commit_level(authority, ref, raw, pick, live):
     """Commit the level deferred in *pick* (stored as *raw*) and drop it from the slot. Returns the
     remaining slot value, or None when nothing is left or a worker still holds the transcript."""
     from gateway.session_persistence import authority_persistence
@@ -88,11 +95,42 @@ async def _commit_level(authority, ref, raw, pick):
         return None
     if result.get('status') == 'refused':
         logger.warning('Deferred reasoning pick on %s not applied: %s', ref.session_id, result['reason'])
+        live.event_stream.publish(ref.session_id, result, event_type='session.updated')
     runtime = authority_persistence(authority).aio.runtime
     if 'application_id' not in pick:
         await runtime.forget_deferred_pick(ref.session_id, stored=raw)
         return None
     return await runtime.replace_deferred_pick(ref.session_id, stored=raw, pick=pick)
+
+
+async def adopt_configured_model(authority, ref, live):
+    """A chat created before its profile had a model takes the configured one, once, as ``/model reset``
+    does: committed before its next turn, so a later change of the profile's default never moves it."""
+    from uuid import uuid4
+    from gateway.config import Platform
+    from gateway.session_local_migration import bot_chat_row
+    from gateway.session_local_recovery import local_adapter_map
+    from gateway.session_mutation_model import awaits_first_model, configured_default
+    from gateway.session_persistence import authority_persistence
+    from hermes_cli.anon_auth import GUEST_MODEL
+    # The published policy: an ordinary chat's turn reads nothing more here.
+    policy = getattr(local_adapter_map(authority).get(Platform.LOCAL), 'policies', {}).get(live.source.chat_id)
+    if policy is None or not awaits_first_model(policy):
+        return
+    store = authority_persistence(authority)
+    row = await store.aio.sessions.get(ref.session_id)
+    # Already served: by a model, or by an endpoint configured without naming one (a branch inherits its prompt).
+    if row.model or row.system_prompt_hash or row.api_call_count or bot_chat_row(row):
+        return
+    model, _provider = await asyncio.to_thread(configured_default, authority)
+    if not model or model == GUEST_MODEL:
+        return
+    owner = await store.aio.bindings.receipt(ref.session_id)
+    result = await _commit(authority, ref, {
+        'principal_id': owner.principal_id, 'application_id': 'configured-model:' + uuid4().hex,
+        'payload': {'model': 'reset'}}, 'model')
+    if result is not None and result.get('status') == 'refused':
+        logger.warning('Session %s did not take the configured model: %s', ref.session_id, result['reason'])
 
 
 async def apply_deferred_pick(authority, ref, live):
@@ -102,12 +140,18 @@ async def apply_deferred_pick(authority, ref, live):
     from gateway.session_persistence import authority_persistence
     store = authority_persistence(authority)
     stored = await store.aio.runtime.deferred_pick(ref.session_id)
+    if stored is None or 'application_id' not in stored.pick:  # no explicit pick waits: that one wins
+        await adopt_configured_model(authority, ref, live)
     if stored is None:
         return
     raw = stored.stored
     pick = dict(stored.pick)
-    if 'reasoning' in pick:
-        raw = await _commit_level(authority, ref, raw, pick)
+    # A separately queued Persistent pick is meaningful only on the destination model.
+    # The model writer keeps a separate level in the durable slot until its own commit.
+    target_first = ('application_id' in pick and
+                    pick.get('reasoning', {}).get('payload', {}).get('effort') == 'persistent')
+    if 'reasoning' in pick and not target_first:
+        raw = await _commit_level(authority, ref, raw, pick, live)
         if raw is None:
             return
     if 'awaiting_confirm' in pick:
@@ -131,6 +175,11 @@ async def apply_deferred_pick(authority, ref, live):
         live.event_stream.publish(ref.session_id, {
             **result, 'payload': pick['payload'], 'committed_model': current.model if current else None,
             **({'committed_provider': provider} if provider else {})}, event_type='session.updated')
+        return
+    if target_first and result.get('status') != 'refused':
+        remaining = await store.aio.runtime.deferred_pick(ref.session_id)
+        if remaining and remaining.pick.get('reasoning') == pick['reasoning']:
+            await _commit_level(authority, ref, remaining.stored, dict(remaining.pick), live)
         return
     await store.aio.runtime.forget_deferred_pick(ref.session_id, stored=raw)
     if result.get('status') == 'refused':

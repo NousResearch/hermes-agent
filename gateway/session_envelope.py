@@ -186,6 +186,8 @@ def _validate_native(runner, event, provenance=None, fresh_roles=False):
         _refuse(event, 'invalid_params', clause)
     encoded_source = source.to_dict()
     encoded_source['is_bot'] = source.is_bot
+    if source.shared_session_assumed:  # omitted otherwise: a retry keeps its fingerprint
+        encoded_source['shared_session_assumed'] = True
     restored_source = SessionSource.from_dict(encoded_source)
     restored_source.is_bot = source.is_bot
     if provenance is not None:
@@ -338,6 +340,7 @@ def restore_native_source(payload, runner=None):
     envelope = payload['native_text_v1']
     source = SessionSource.from_dict(envelope['source'])
     source.is_bot = envelope['source']['is_bot']
+    source.shared_session_assumed = envelope['source'].get('shared_session_assumed') is True
     # Private descriptor requests a fresh check, never supplies the verdict.
     source.role_authorized = envelope.get('reauthorize') == 'roles'
     if 'provenance' in envelope:

@@ -24,7 +24,7 @@ import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
 
 # Per-harness manifest directories plugin repos ship for OTHER agent harnesses (e.g. obra/superpowers keeps one
 # plugin.json per harness). Their plugin.json is not an Agent Plugins v1 manifest and can never validate, so
@@ -43,6 +43,19 @@ def is_skipped_plugin_dir(name: str) -> bool:
     (#86996); foreign-harness dirs hold another tool's manifest convention; staging dirs are transient."""
     return ((name.startswith("__") and name.endswith("__")) or name in _FOREIGN_HARNESS_MANIFEST_DIRS
             or name.startswith(_STAGING_PREFIXES))
+
+
+def plugin_staging_dirs(directory: str, names: Iterable[str], home: Path) -> set[str]:
+    """For a copytree ignore walking *home*: the folders in ``<home>/plugins`` where a plugin install, update
+    or removal (``.<name>.remove-*``) is working. It deletes its folder when it ends, which fails a copy that
+    is reading it."""
+    if Path(directory) != Path(home) / "plugins":
+        return set()
+    # Not "is a directory": one deleted since it was listed must be left out too. The install record
+    # (``.install-metadata.json``) shares a prefix and travels.
+    return {name for name in names
+            if (name.startswith(_STAGING_PREFIXES) or (name.startswith(".") and ".remove-" in name))
+            and not os.path.isfile(os.path.join(directory, name))}
 
 
 def tree_key(prefix: str, dir_name: str, manifest_name: str) -> str:

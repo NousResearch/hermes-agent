@@ -75,6 +75,18 @@ def test_lineage_owner_and_conversation_ids_follow_the_receipt(backend, scope_a)
     assert store_a.bindings.conversation_ids(SessionId("copied")) == ["copied"]
 
 
+def test_delete_owner_names_the_owner_and_who_its_receipt_names(backend, scope_a):
+    # CONTRACT: ``delete_owner``: ``lineage_owner`` with the principal and route the owner's stored receipt names; both None without a receipt.
+    store_a = backend.open(scope_a)
+    epoch, sid, binding = _local(store_a)
+    _reset(store_a, epoch, sid, "seg-2", binding)
+    named = store_a.bindings.delete_owner(SessionId("seg-2"))
+    assert (named.owner, named.principal_id, named.route) == (sid, binding.principal_id, binding.route)
+    store_a.sessions.create(NewSession(session_id=SessionId("plain"), source="cli"))
+    plain = store_a.bindings.delete_owner(SessionId("plain"))
+    assert (plain.owner, plain.principal_id, plain.route) == ("plain", None, None)
+
+
 def test_marks_ids_and_lineages(backend, scope_a):
     # CONTRACT: ``binding_marks`` reads both markers and the lineage owner only when asked and marked; ``local_session_ids`` lists receipt ids; ``list_lineages`` skips a receipt without a list lineage.
     store_a = backend.open(scope_a)

@@ -273,7 +273,7 @@ def _compress_session_history(
     FULL compress focused on the literal text. ``--preview`` returns without touching history."""
     from dataclasses import replace
 
-    from agent.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.modes.manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
     from agent.compaction.ui.display import CompressionOutcome

@@ -697,7 +697,7 @@ def _compact_before_cache_expiry(sid: str, session: dict, action: str = "compact
     """Run the claimed cache-edge *action* on *session*: ``offload`` (step 3) or ``compact`` at the end
     of its keep-alive budget (step 2). Nothing is sent afterwards: the next user message starts the
     compacted chat's cache (and its keep-alives)."""
-    from agent.conversation_compression import finalize_context_engine_compression_notification
+    from agent.compaction.conversation_compression import finalize_context_engine_compression_notification
     from agent.compaction.ui.display import summarize_manual_compression
     from agent.prompt_cache_lifecycle import TRIGGER
     agent = session["agent"]

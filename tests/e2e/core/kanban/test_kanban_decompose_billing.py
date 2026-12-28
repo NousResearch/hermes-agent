@@ -40,12 +40,7 @@ pytestmark = [
     pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups for the gateway child"),
 ]
 
-_REBILLED = r"doomed card billed \d+ aux decompose calls over >= \d+ dispatcher ticks \(bound \d+\)"
 KNOWN: dict[str, tuple[str, str]] = {
-    "malformed": (_REBILLED,
-                  "#118872 a triage card whose decompose reply is unusable is re-billed every tick forever"),
-    "http_500": (_REBILLED,
-                 "#118603 a triage card whose decompose call 5xxs is retried every dispatcher tick forever"),
     "test_huge_decompose_reply_is_bounded": (
         r"500-child reply created \d+ child rows \(bound \d+\)",
         "#118607 a 500-child decompose reply creates 500 child rows"),
@@ -66,10 +61,6 @@ PROBE_TICKS = 6          # K: dispatcher ticks proven elapsed while the doomed c
 MAX_FAILED_ATTEMPTS = 3  # generous bound on aux bills for one never-decomposable card over K ticks
 MAX_CHILDREN = 64        # generous bound over the prompt's advisory 2-6 children
 TASK_ID_RE = re.compile(r"Task id: (t_[0-9a-f]+)")
-
-
-class RebilledEveryTick(AssertionError):
-    """The doomed card was billed on (nearly) every tick; the only type ``known_gate`` accepts here."""
 
 
 class UnboundedFanout(AssertionError):
@@ -188,11 +179,8 @@ def test_failing_triage_card_is_not_rebilled_every_tick(tmp_path: Path, failure:
         # Harness invariants (stay red regardless of the known bug): the failure produced no graph.
         assert children_of(b, doomed) == [], b.diag(doomed)
         assert b.events(doomed, "decomposed") == [], b.diag(doomed)
-        with known_gate(KNOWN, failure, raises=RebilledEveryTick):
-            if bills > MAX_FAILED_ATTEMPTS:
-                raise RebilledEveryTick(
-                    f"doomed card billed {bills} aux decompose calls over >= {PROBE_TICKS + 1} dispatcher "
-                    f"ticks (bound {MAX_FAILED_ATTEMPTS}); status={b.task(doomed)['status']}")
+        assert bills <= MAX_FAILED_ATTEMPTS, (
+            f"doomed card billed {bills} aux decompose calls over >= {PROBE_TICKS + 1} dispatcher ticks")
 
 
 def test_valid_three_child_graph_bills_once_and_links_children(tmp_path: Path) -> None:

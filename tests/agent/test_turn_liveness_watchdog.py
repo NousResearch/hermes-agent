@@ -685,7 +685,7 @@ def test_declined_abort_does_not_cancel_pending_compression_commit():
     abort authority. The pre-fix tree cancelled the pending fence BEFORE
     validating the claim, so begin_commit() refused forever.
     """
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression import CompressionCommitFence
 
     agent = AIAgent.__new__(AIAgent)
     agent._turn_liveness_activity_generation = 5

@@ -56,8 +56,14 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
   return connectionCacheKey(connection)
 }
 
-export function isDesktopFsRemoteMode() {
-  return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
+export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope) {
+  const connectionId = scope && fsRoute(scope).owner.connectionId
+
+  return (
+    $connection.get()?.mode === 'remote' ||
+    !hostHas('nativeHostFiles') ||
+    Boolean(connectionId && connectionId !== LOCAL_CONNECTION_ID)
+  )
 }
 
 /** Whether a request for `scope` goes to a gateway rather than this computer's disk: the window
@@ -122,9 +128,7 @@ export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connecti
  *  local AND the owner route is too. A session owned by another registry connection keeps its files
  *  there, so its requests go through that connection even from a local-primary window. */
 function readsThisMachine(route: FsRoute): boolean {
-  const connectionId = route.owner.connectionId
-
-  return !isDesktopFsRemoteMode() && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
+  return !isDesktopFsRemoteMode({ owner: route.owner })
 }
 
 /** Canonical key for the exact filesystem backend + profile that a read, write,
@@ -371,12 +375,17 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   return readDesktopFileDataUrl(path)
 }
 
-export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
+/** Whether git for `scope` runs on this computer rather than through the gateway that owns it. */
+function gitRunsHere(scope?: DesktopFsSessionScope): boolean {
   const explicitConnectionId = scope?.owner?.connectionId?.trim() || ''
-  const explicitLocal = explicitConnectionId === 'local' && hostHas('nativeHostFiles')
-  const explicitRemote = Boolean(explicitConnectionId && explicitConnectionId !== 'local')
 
-  if (explicitLocal || (!isDesktopFsRemoteMode() && !explicitRemote)) {
+  return explicitConnectionId
+    ? explicitConnectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles')
+    : !isDesktopFsRemoteMode()
+}
+
+export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
+  if (gitRunsHere(scope)) {
     const desktop = typeof window === 'undefined' ? undefined : window.hermesDesktop
 
     return desktop?.gitRoot ? desktop.gitRoot(path) : null
@@ -525,10 +534,17 @@ export async function copyTextToClipboard(text: string): Promise<void> {
 
 // Working-tree-vs-HEAD diff for one file. Empty when unchanged / not a repo.
 // Remote gateway → backend git (/api/git/file-diff); local → Electron git.
-export async function desktopFileDiff(repoRoot: string, filePath: string): Promise<string> {
-  if (isDesktopFsRemoteMode()) {
+// `scope.owner` names the machine, as in `desktopGitRoot`.
+export async function desktopFileDiff(
+  repoRoot: string,
+  filePath: string,
+  scope?: DesktopFsSessionScope
+): Promise<string> {
+  if (!gitRunsHere(scope)) {
     const result = await remoteFsApi<{ diff: string }>(
-      `/api/git/file-diff?path=${encodeURIComponent(repoRoot)}&file=${encodeURIComponent(filePath)}`
+      `/api/git/file-diff?path=${encodeURIComponent(repoRoot)}&file=${encodeURIComponent(filePath)}`,
+      undefined,
+      fsRoute(scope).owner
     )
 
     return result.diff || ''

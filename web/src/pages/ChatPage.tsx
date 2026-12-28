@@ -1145,23 +1145,30 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
         ticketTimer = null;
       }
     };
+    // ChatPage remains mounted behind other dashboard routes. Do not churn
+    // through reconnect attempts while it is inactive or the document is
+    // hidden; the page-resume listener starts one when the user returns.
+    const deferReconnectIfNotVisible = () => {
+      if (
+        isActiveRef.current &&
+        (typeof document === "undefined" || document.visibilityState !== "hidden")
+      ) {
+        return false;
+      }
+      // Clear any stale banner (e.g. a failed image upload): the resume
+      // listener refuses to reconnect while a banner sits on a closed PTY.
+      setBanner(null);
+      setBannerAction(null);
+      // The next visible event resumes a new deferred disconnect, not the
+      // previous page-resume attempt that the throttle was deduplicating.
+      lastResumeReconnectAtRef.current = 0;
+      setPtyState("closed");
+      return true;
+    };
     // `code` is null when the attempt died before any socket existed — the
     // banner then omits the "(code N)" suffix rather than inventing one.
     const scheduleReconnect = (code: number | null) => {
-      // ChatPage remains mounted behind other dashboard routes. Do not churn
-      // through reconnect attempts while it is inactive or the document is
-      // hidden; the page-resume listener starts one when the user returns.
-      if (
-        !isActiveRef.current ||
-        (typeof document !== "undefined" && document.visibilityState === "hidden")
-      ) {
-        // Clear any stale banner (e.g. a failed image upload): the resume
-        // listener refuses to reconnect while a banner sits on a closed PTY.
-        setBanner(null);
-        setBannerAction(null);
-        setPtyState("closed");
-        return;
-      }
+      if (deferReconnectIfNotVisible()) return;
       if (reconnectTimerRef.current) {
         return;
       }
@@ -1184,6 +1191,7 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
       setPtyState("reconnecting");
       reconnectTimerRef.current = setTimeout(() => {
         reconnectTimerRef.current = null;
+        if (deferReconnectIfNotVisible()) return;
         setReconnectNonce((n) => n + 1);
       }, delayMs);
     };

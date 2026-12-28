@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
+from agent.compaction.media import _retire_stale_tool_result_images, _strip_historical_media
 from agent.image_replay import retain_tool_image
 from agent.provider_media import MEDIA_CACHE_MAX_AGE_HOURS
 from agent.tool_dispatch_helpers import make_tool_result_message
@@ -74,6 +75,26 @@ def test_next_turn_repeats_every_tool_image_byte_identical(tmp_path, monkeypatch
 
     assert json.dumps(_request(live + follow_up)).count("base64,") == 12
     assert _request(conversation(db, "s") + follow_up) == _request(live + follow_up)
+
+
+def test_compaction_retires_tool_images_of_a_rebuilt_history():
+    """Rebuilt rows are text until the request is built: compaction must still count and drop their images,
+    or every one in the kept tail is re-sent and the compacted request stays over its trigger."""
+    _config()
+    history = [{"role": "user", "content": "Check these labels"}]
+    for i in range(6):
+        _, hint = retain_tool_image("data:image/png;base64," + base64.b64encode(_png(i)).decode())
+        call = {"id": f"c{i}", "type": "function", "function": {"name": "vision_analyze", "arguments": "{}"}}
+        history += [{"role": "assistant", "content": f"label {i}", "tool_calls": [call]},
+                    {"role": "tool", "tool_call_id": f"c{i}", "content": f"{hint}\n[screenshot]"}]
+    history.append({"role": "user", "content": "and now?"})
+    assert json.dumps(_request(history)).count("base64,") == 6
+
+    assert _retire_stale_tool_result_images(history, keep_newest=3) == 3
+    assert json.dumps(_request(history)).count("base64,") == 3
+    kept = _strip_historical_media(history)
+    assert json.dumps(_request(kept)).count("base64,") == 1
+    assert "base64," in json.dumps(_request(kept)[-2])  # the newest one
 
 
 def test_no_tool_image_goes_to_a_route_that_refuses_them():

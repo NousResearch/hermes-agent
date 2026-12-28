@@ -228,6 +228,17 @@ def script_stop_scope() -> Generator[None]:
             _script_stops.pop(tid, None)
 
 
+def outside_script_stop(fn: Callable, *args, **kwargs):
+    """Run Hermes' own plumbing for a stopped script: the stop ends the script's tool calls, not the
+    commands that carry their replies."""
+    latch, owner = _script_stopped.set(None), acting_for_tid.set(None)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        acting_for_tid.reset(owner)
+        _script_stopped.reset(latch)
+
+
 def _hard_stopped_locked() -> bool:
     latch = _script_stopped.get()
     if latch is not None and latch.is_set():

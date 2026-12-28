@@ -9,8 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
+import run_agent
 import tools.browser_use_cli as bu_cli
 from agent.interrupt_control import InterruptControlMixin
+from agent.turn_context import _bind_interrupt_scope
+from agent.turn_facade import _close_turn
 from approval import context as approval_context
 from approval import gate
 from tools import context, terminal_tool as tt
@@ -45,7 +48,7 @@ PATHS = ("terminal", "terminal_background", "code_local", "code_remote", "browse
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """``run(path, interrupt, tracked)`` -> (dispatches, result, approvals asked, interrupt bit afterwards)."""
-    started, asked, routed = [], [], []
+    started, asked, routed, choice = [], [], [], ["once"]
 
     def no_process(*a, **k):
         raise AssertionError(f"a test tried to start a process: {a!r}")
@@ -58,7 +61,7 @@ def world(monkeypatch, tmp_path):
 
     def approve(data):
         asked.append(data["request_id"])
-        gate.resolve_gateway_approval(KEY, "once", request_id=data["request_id"])
+        gate.resolve_gateway_approval(KEY, choice[0], request_id=data["request_id"])
 
     gate.register_gateway_notify(KEY, approve)
 
@@ -80,8 +83,9 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group",
                         lambda cmd, *a, **k: started.append("browser") or subprocess.CompletedProcess(cmd, 0, "", ""))
 
-    def run(path, interrupt, tracked):
+    def run(path, interrupt, tracked, answer="once"):
         agent, out = _Agent(), {}
+        choice[0] = answer
 
         def signal():
             sender = threading.Thread(target=INTERRUPTS[interrupt], args=(agent,))
@@ -140,6 +144,7 @@ def world(monkeypatch, tmp_path):
 
     yield run
     gate.unregister_gateway_notify(KEY)
+    gate.clear_session(KEY)
 
 
 @pytest.mark.parametrize("tracked", [True, False], ids=["worker", "turn_thread"])
@@ -154,3 +159,34 @@ def test_only_an_explicit_stop_outranks_an_earlier_approval(world, path, interru
         assert bit, "the stop must stay visible to the rest of the turn"
     else:
         assert len(started) == 1, result
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_an_explicit_stop_outranks_a_saved_grant(world, path):
+    assert len(world(path, "none", True, answer="session")[0]) == 1
+    started, result, asked, _bit = world(path, "stop", True)
+    assert asked == 0, "the grant covers the second call"
+    assert started == [], result
+    assert "did not run" in json.loads(result)["error"]
+    assert len(world(path, "new_message", True)[0]) == 1, "a new message is not a stop"
+
+
+def test_stopping_an_idle_agent_leaves_the_next_turn_on_its_thread_alone():
+    """Pooled gateway threads run one agent's turn after another's."""
+    idle, busy = _Agent(), _Agent()
+    try:
+        _bind_interrupt_scope(idle, lambda: run_agent)
+        idle.interrupt("late message")  # lands after the turn settled, before it closed
+        _close_turn(idle, None, admitted=False)
+        assert idle._interrupt_requested, "the agent keeps it for its next turn"
+        assert not context.is_interrupted(), "the thread does not"
+
+        _bind_interrupt_scope(busy, lambda: run_agent)
+        idle.hard_interrupt()
+        idle.clear_interrupt()
+        assert not context.is_interrupted()
+        busy.hard_interrupt()
+        idle.clear_interrupt()
+        assert context.hard_stop_pending(), "the busy agent's own stop still lands and stays"
+    finally:
+        context.set_interrupt(False)

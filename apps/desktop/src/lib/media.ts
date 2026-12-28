@@ -13,7 +13,7 @@ import { resolveAgentHostPath } from '@/lib/agent-path'
 import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
-import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
+import { LANGUAGE_BY_EXT, MIDI_EXTENSIONS } from '@/lib/preview-file-target'
 import { profileRunsElsewhere } from '@/lib/profile-override'
 import { capitalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
@@ -98,6 +98,7 @@ const FILE_LINK_EXTENSIONS = new Set([
   ...MARKDOWN_EXTENSIONS,
   ...Object.keys(MEDIA_BY_EXT),
   ...Object.keys(LANGUAGE_BY_EXT).map(ext => ext.slice(1)),
+  ...Array.from(MIDI_EXTENSIONS, ext => ext.slice(1)),
   '7z',
   'bz2',
   'cfg',

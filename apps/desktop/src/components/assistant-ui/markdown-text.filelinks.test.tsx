@@ -1,5 +1,8 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 
 import { MarkdownTextContent, MessageTextContent } from './markdown-text'
 
@@ -78,6 +81,30 @@ describe('MarkdownLink filesystem hrefs', () => {
     expect(screen.getAllByRole('button', { name: 'Open preview' })).toHaveLength(1)
   })
 
+  it.each([
+    ['[score](out/song.mid)', '/project/out/song.mid'],
+    ['[score](./out/song.MIDI#intro)', '/project/out/song.MIDI']
+  ])('plays %s from the owning chat on demand', async (text, path) => {
+    const readFileDataUrl = vi.fn(async () => 'data:audio/midi;base64,SGVsbG8=')
+    vi.stubGlobal('hermesDesktop', { readFileDataUrl })
+    try {
+      const view = { ...PRIMARY_SESSION_VIEW, $cwd: atom('/project') }
+      render(
+        <SessionViewProvider value={view}>
+          <MarkdownTextContent isRunning={false} relativeFileLinks text={text} />
+        </SessionViewProvider>
+      )
+      const play = await screen.findByRole('button', { name: 'Play MIDI' })
+      expect(screen.getByRole('button', { name: 'Open preview' })).toBeTruthy()
+      expect(readFileDataUrl).not.toHaveBeenCalled()
+      fireEvent.click(play)
+      await waitFor(() => expect(readFileDataUrl).toHaveBeenCalledWith(path, { maxBytes: 16 * 1024 * 1024 }))
+      await screen.findByText('Audio playback is unavailable.')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('leaves anchors and web links alone', () => {
     render(<MarkdownTextContent isRunning={false} text="[frag](#section-2) and [site](https://example.com)" />)
 
@@ -95,9 +122,11 @@ describe('MarkdownLink filesystem hrefs', () => {
   })
 
   it('keeps a relative link inert in text not written in this chat, such as a room or report', () => {
-    render(<MessageTextContent text="See [guide](docs/guide.md) and [report](/home/user/report.md)" />)
+    render(<MessageTextContent text="See [guide](docs/guide.md) and [report](/home/user/report.md) [score](out/song.mid)" />)
 
     expect(screen.getAllByRole('button', { name: 'Open preview' })).toHaveLength(1)
     expect(screen.getByText('guide')).toBeTruthy()
+    expect(screen.getByText('score')).toBeTruthy()
+    expect(screen.queryByLabelText('Play MIDI')).toBeNull()
   })
 })

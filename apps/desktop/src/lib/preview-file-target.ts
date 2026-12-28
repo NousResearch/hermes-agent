@@ -2,7 +2,7 @@ import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
 const HTML_EXTENSIONS = new Set(['.htm', '.html'])
 const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.png', '.svg', '.webp'])
-const MIDI_EXTENSIONS = new Set(['.mid', '.midi'])
+export const MIDI_EXTENSIONS = new Set(['.mid', '.midi'])
 const PDF_EXTENSIONS = new Set(['.pdf'])
 
 export const LANGUAGE_BY_EXT: Record<string, string> = {

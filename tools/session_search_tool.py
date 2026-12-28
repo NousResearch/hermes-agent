@@ -20,7 +20,7 @@ from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timezone, UTC
-from typing import Any, Callable, Collection, Dict, List, Optional, Union
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
@@ -29,7 +29,7 @@ from agent.runtime_scope import bind_profile_scope
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow
-from persistence.conversation.search import SearchHit, SearchSort, SenderScope
+from persistence.conversation.search import SearchHit, SearchSort, SenderScope, SessionSpread
 from persistence.conversation.sessions import (
     BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord, continues_by_compression,
 )
@@ -75,6 +75,9 @@ _RESUME_HINT = ("To resume one: `hermes --resume <session_id>`; it opens the lat
 # FTS rows scanned before dedup-by-lineage — well above the distinct sessions a query
 # returns, so interactive matches buried under cron hits survive the demotion pass.
 _DISCOVER_SCAN_LIMIT = 300
+# When a few chats fill that scan, a second one takes this many of each chat's best rows, interactive chats first;
+# more than one, because a chat's best row can be an echo of an earlier search.
+_DISCOVER_SPREAD = SessionSpread(per_session=3, last_sources=_DEMOTED_SESSION_SOURCES)
 # exclude_session_ids: ids already inspected this task; capped so a runaway list can't fan out lineage walks.
 _EXCLUDE_SESSION_IDS_CAP = 20
 # Relative time bounds: "7d" / "24h" / "2w" = now minus N hours/days/weeks.
@@ -704,7 +707,8 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
         else:
             merged = heapq.merge(*legs, key=lambda hit: (hit.timestamp or 0.0, hit.message_id),
                                  reverse=order is SearchSort.NEWEST)
-        return list(islice(merged, scan_limit))
+        # Each spread leg is already a page; cutting the merge could drop interactive rows behind cron ones.
+        return list(merged if "spread" in narrow else islice(merged, scan_limit))
     if isinstance(owners := narrow.get("compacted_in_session"), list):  # one page per session, joined in order
         pages = {sid: [[] for _ in legs] for sid in owners}
         for i, leg in enumerate(legs):
@@ -722,6 +726,18 @@ def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
     return cleaned if cleaned != query else None
 
 
+def _chat_rows(rows: list[SearchHit], more: Callable[[], list[SearchHit]]) -> Iterator[Any]:
+    """The scanned rows interactive chats first, reading ``more`` only when a full scan leaves the caller short of chats."""
+    seen = {row.message_id for row in rows}
+
+    def demoted(row: SearchHit) -> bool:
+        return (row.source or "") in _DEMOTED_SESSION_SOURCES
+    yield from (row for row in rows if not demoted(row))
+    spread = [row for row in more() if row.message_id not in seen] if len(rows) >= _DISCOVER_SCAN_LIMIT else []
+    yield from (row for row in spread if not demoted(row))
+    yield from (row for row in (*rows, *spread) if demoted(row))
+
+
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
@@ -731,15 +747,13 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
     title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
-    raw_results, err = _loud(lambda: _search_rows(
-        persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
-        exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope), "FTS5 search failed: %s", "Search failed")
+
+    def scan(**spread) -> list[SearchHit]:
+        return _search_rows(persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
+                            exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope, **spread)
+    raw_results, err = _loud(scan, "FTS5 search failed: %s", "Search failed")
     if err:
         return err
-    # Demote cron rows below interactive ones BEFORE dedup so a high-volume cron corpus
-    # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
-    # order within each class.
-    raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
     seen_sessions: dict[str, Optional[tuple[str, SearchHit]]] = {}
     results = [title_result] if title_result else []
     if title_result and (title_conversation := title_result.pop("_conversation", None)):
@@ -750,7 +764,9 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     hidden_rows, hidden_sessions = 0, {}
     # Dedupe by conversation (compression root -> lineage root and first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
-    for r in raw_results:
+    # Cron rows come after interactive ones, so a high-volume cron corpus can't starve the user's own sessions out of
+    # the top `limit`; the search's order holds within each class.
+    for r in _chat_rows(raw_results, lambda: _quiet(lambda: scan(spread=_DISCOVER_SPREAD), [], "session-spread scan failed")):
         if len(seen_sessions) >= limit:
             break
         raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)

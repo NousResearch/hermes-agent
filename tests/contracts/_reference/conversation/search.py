@@ -26,6 +26,7 @@ from persistence.conversation.search import (
     SearchIndexRebuildStatus,
     SearchSort,
     SenderScope,
+    SessionSpread,
 )
 
 from ..backend import InMemoryBackend, register_repository
@@ -565,7 +566,10 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
-                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None,
+                        spread: Optional[SessionSpread] = None) -> tuple[SearchHit, ...]:
+        if spread is not None and offset:
+            raise ValueError("a session-spread search takes no offset")
         if compacted_in_session is not None and not isinstance(compacted_in_session, str):
             return tuple(hit for sid in compacted_in_session for hit in self.search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter, limit=limit,
@@ -585,24 +589,27 @@ class InMemorySessionSearch:
             exclude_sources=exclude_sources, role_filter=role_filter, after_ts=after_ts, before_ts=before_ts,
             session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live) and (include_inactive or row.recallable)]
         tool_route = bool(role_filter) and "tool" in (role_filter or ())
+        page = limit if spread is None else -1
         if tool_route:
-            found = _tool_route(pool, text, sort, limit, offset)
+            found = _tool_route(pool, text, sort, page, offset)
         elif any(_is_cjk(char) for char in text):
             unindexed = bool(source_filter) and any(src in _TRIGRAM_EXCLUDED_SOURCES for src in source_filter or ())
-            found = _cjk_route(pool, text, unindexed, sort, limit, offset, retry=left_live is None)
+            found = _cjk_route(pool, text, unindexed, sort, page, offset, retry=left_live is None)
         else:
             try:
-                found = _word_route(pool, parse_query(text), sort, limit, offset)
+                found = _word_route(pool, parse_query(text), sort, page, offset)
             except QuerySyntaxError:
                 return ()
             if not found:
-                found = _substring_retry(pool, text, sort, limit, offset)
+                found = _substring_retry(pool, text, sort, page, offset)
             relaxed = _or_relaxed(text) if not found else None
             if relaxed is not None:
                 try:
-                    found = _word_route(pool, parse_query(relaxed), sort, limit, offset)
+                    found = _word_route(pool, parse_query(relaxed), sort, page, offset)
                 except QuerySyntaxError:
                     found = []
+        if spread is not None:
+            found = spread.page(found, limit, lambda hit: (hit[0].session.session_id, hit[0].session.source))
         return tuple(_hit(row, snippet, transcripts, projection) for row, snippet in found)
 
 

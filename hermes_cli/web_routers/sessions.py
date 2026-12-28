@@ -39,6 +39,7 @@ from hermes_cli.web_routers._common import (
     is_transient_store_error,
 )
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
+from persistence.conversation.search import SessionSpread
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow, continues_by_compression
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
 from session_rules.activity import session_is_active
@@ -623,16 +624,24 @@ async def search_sessions(
                 for tok in re.findall(r'"[^"]*"|\S+', q.replace("`", " ").strip().rstrip(". ")))
             # Over-fetch so lineage dedup can still surface `limit` distinct
             # conversations when several hits collapse onto one root.
-            matches = store.search.search_messages(
-                prefix_query, source_filter=include_sources,
-                exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
-            for m in matches:
-                if len(seen) >= safe_limit:
-                    break
-                add_lineage_result(
-                    m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+            window = max(safe_limit * 5, 50)
+
+            def add_content_matches(**spread) -> bool:
+                """Whether a full window still left result slots empty."""
+                matches = store.search.search_messages(
+                    prefix_query, source_filter=include_sources, exclude_sources=exclude_list or None, limit=window,
+                    fields=("session_id", "role", "snippet", "source", "model", "session_started"), **spread)
+                for m in matches:
+                    if len(seen) >= safe_limit:
+                        break
+                    add_lineage_result(
+                        m.session_id,
+                        hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+                return len(matches) >= window and len(seen) < safe_limit
+
+            # One long conversation can fill that window alone: then read each conversation's best hit.
+            if add_content_matches():
+                add_content_matches(spread=SessionSpread(per_session=1))
 
             # Title matches fill any remaining slots (#66242): the FTS index
             # only covers message content, so a term that lives solely in a

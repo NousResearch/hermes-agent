@@ -57,20 +57,23 @@ describe('Settings records the page it is showing (HADESK-1366)', () => {
     expect(paramsOf(rememberedSettingsPage()).get('page')).toBe('general')
   })
 
-  it('leaves the memory alone on the Settings home', () => {
+  it('clears the memory when the user returns to the Portal Settings home', () => {
     $shellChoice.set(true)
     renderSettings('/settings?tab=about&page=updates')
     cleanup()
     renderSettings('/settings')
 
-    expect(paramsOf(rememberedSettingsPage()).get('tab')).toBe('about')
-    expect(paramsOf(rememberedSettingsPage()).get('page')).toBe('updates')
+    expect(rememberedSettingsPage()).toBeNull()
   })
 
-  it('remembers nothing for classic’s tab-less landing page', () => {
+  it('records Classic default landing page instead of keeping a stale prior tab', () => {
     $shellChoice.set(false)
+    renderSettings('/settings?tab=about&page=updates')
+    expect(paramsOf(rememberedSettingsPage()).get('tab')).toBe('about')
+    cleanup()
     renderSettings('/settings')
 
-    expect(rememberedSettingsPage()).toBeNull()
+    expect(paramsOf(rememberedSettingsPage()).get('tab')).toBe('config:model')
+    expect(paramsOf(rememberedSettingsPage()).get('page')).toBe('main')
   })
 })

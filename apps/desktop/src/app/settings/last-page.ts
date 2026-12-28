@@ -8,13 +8,14 @@ import { $portalShell } from '@/store/shell-variant'
 
 import { SETTINGS_ROUTE } from '../routes'
 
-import { isSettingsView } from './settings-views'
+import { isSettingsView, TAB_SUBVIEWS } from './settings-views'
 import { resolveSettingsSubpage } from './subpages'
+import type { SettingsView } from './types'
 
-/** Where in Settings the user was, not why they got there: search hits and page-owned params
- *  (`field`, `setting`, `key`, `session`, `agent`, `cloudAgent`, `plugin`, …) would replay a jump
- *  on the next visit, so only the destination itself is kept. */
-const REMEMBERED_PARAMS = ['tab', 'page', 'pview', 'kview', 'bview'] as const
+export interface SettingsEntryLocation {
+  pathname: string
+  search?: string
+}
 
 /** The last detail page visited in this window, as a `?tab=…` search. In memory: the point is
  *  moving between a chat and Settings, not surviving an app restart. */
@@ -49,28 +50,19 @@ export function settingsDestination(search: string): string | null {
     return null
   }
 
-  const destination = new URLSearchParams()
-
-  for (const key of REMEMBERED_PARAMS) {
-    const value = params.get(key)
-
-    if (value) {
-      destination.set(key, value)
-    }
-  }
-
   // The Connections alias redirects to Gateways on arrival: remember where it landed.
   const view = tab === 'connections' ? 'gateway' : tab
+  const destination = new URLSearchParams()
 
   destination.set('tab', view)
 
-  // Local models ships behind the --local launch flag; without it the pane refuses to render.
-  if (destination.get('pview') === 'local' && !$localModelsEnabled.get()) {
-    destination.delete('pview')
+  const page = params.get('page')
+
+  if (page) {
+    destination.set('page', page)
   }
 
-  const page = destination.get('page')
-
+  appendValidSubView(view, params, destination)
   if (page && resolveSettingsSubpage(view, destination) !== page) {
     return null
   }
@@ -78,8 +70,42 @@ export function settingsDestination(search: string): string | null {
   return destination.toString() || null
 }
 
-/** Record the Settings page on screen. Home and agent pages leave the memory untouched. */
+function appendValidSubView(view: SettingsView, params: URLSearchParams, destination: URLSearchParams): void {
+  const subview = TAB_SUBVIEWS[view]
+
+  if (!subview) {
+    return
+  }
+
+  const value = params.get(subview.key)
+
+  if (!value || !subview.allowed.includes(value)) {
+    return
+  }
+
+  if (subview.key === 'pview' && value === 'local' && !$localModelsEnabled.get()) {
+    return
+  }
+
+  destination.set(subview.key, value)
+}
+/** Record the Settings page on screen. Agent pages leave the memory untouched; an explicit visit to
+ *  the Portal Settings home clears it so returning from chat respects the user's choice. */
 export function rememberSettingsPage(search: string): void {
+  const params = new URLSearchParams(search)
+
+  if (params.get('agentProfile') || params.get('panel')) {
+    return
+  }
+
+  const tab = params.get('tab')
+
+  if ($portalShell.get() && (!tab || tab === 'home')) {
+    $lastSettingsPage.set(null)
+
+    return
+  }
+
   const destination = settingsDestination(search)
 
   if (destination) {
@@ -98,11 +124,16 @@ export function rememberedSettingsPage(): string | null {
 }
 
 /** The route a plain "open Settings" command goes to (the rail row, ⌘,, the titlebar gear, the
- *  palette's row). From inside Settings it still lands on the home — the Settings row must never
- *  trap a user on the detail page they are already on — and from anywhere else it reopens the last
- *  detail page still valid here, else the home. */
-export function settingsEntryRoute(pathname: string = currentRoutePathname()): string {
-  if (pathname === SETTINGS_ROUTE) {
+ *  palette's row). From inside global Settings it lands on the home — never trapping the user on
+ *  a detail page — while from chats or Portal Agent pages (`/settings?agentProfile=…`) it reopens
+ *  the last detail page still valid here, else the home. */
+export function settingsEntryRoute(location: SettingsEntryLocation | string = currentRouteLocation()): string {
+  const pathname = typeof location === 'string' ? location : location.pathname
+  const search = typeof location === 'string' ? '' : (location.search ?? '')
+  const onGlobalSettings =
+    pathname === SETTINGS_ROUTE && !($portalShell.get() && Boolean(new URLSearchParams(search).get('agentProfile')))
+
+  if (onGlobalSettings) {
     return SETTINGS_ROUTE
   }
 
@@ -112,8 +143,13 @@ export function settingsEntryRoute(pathname: string = currentRoutePathname()): s
 }
 
 /** HashRouter keeps the route in the hash; a load without one is simply not inside Settings. */
-function currentRoutePathname(): string {
-  return parsePath(window.location.hash.slice(1)).pathname || window.location.pathname
+function currentRouteLocation(): SettingsEntryLocation {
+  const parsed = parsePath(window.location.hash.slice(1))
+
+  return {
+    pathname: parsed.pathname || window.location.pathname,
+    search: parsed.search || ''
+  }
 }
 
 /** Forget the page (a window-level reset, and tests). */

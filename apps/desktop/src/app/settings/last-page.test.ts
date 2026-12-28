@@ -56,15 +56,37 @@ describe('remembering the last Settings page (HADESK-1366)', () => {
     expect(remembered.get('pview')).toBe('keys')
   })
 
-  it('never lets the home or an agent page overwrite the remembered destination', () => {
+  it('clears the remembered page on an explicit Portal Settings home visit, while agent pages leave it alone', () => {
     $shellChoice.set(true)
     rememberSettingsPage('?tab=config:workspace&page=projects')
 
-    rememberSettingsPage('')
-    rememberSettingsPage('?tab=home')
     rememberSettingsPage('?agentProfile=default&panel=settings')
-
     expect(paramsOf(rememberedSettingsPage()).get('tab')).toBe('config:workspace')
+    expect(settingsEntryRoute({ pathname: '/settings', search: '?agentProfile=default' })).toBe(
+      '/settings?tab=config%3Aworkspace&page=projects'
+    )
+
+    rememberSettingsPage('')
+    expect(rememberedSettingsPage()).toBeNull()
+
+    rememberSettingsPage('?tab=config:workspace&page=projects')
+    rememberSettingsPage('?tab=home')
+    expect(rememberedSettingsPage()).toBeNull()
+    expect(settingsEntryRoute('/chat/session-1')).toBe('/settings')
+  })
+
+  it('drops cross-tab leaked or invalid sub-view params', () => {
+    $shellChoice.set(false)
+    rememberSettingsPage('?tab=keys&pview=keys&kview=custom&bview=plans')
+
+    const remembered = paramsOf(rememberedSettingsPage())
+    expect(remembered.get('tab')).toBe('keys')
+    expect(remembered.get('kview')).toBe('custom')
+    expect(remembered.get('pview')).toBeNull()
+    expect(remembered.get('bview')).toBeNull()
+
+    rememberSettingsPage('?tab=billing&bview=bogus')
+    expect(paramsOf(rememberedSettingsPage()).get('bview')).toBeNull()
   })
 
   it('falls back to the Settings home for an unknown tab or a deleted subpage', () => {

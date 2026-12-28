@@ -1016,7 +1016,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             icon: Settings,
             id: 'nav-settings',
             label: cc.nav.settings.title,
-            run: go(settingsEntryRoute())
+            run: () => navigateToWorkspacePage(navigate, settingsEntryRoute())
           },
           ...(portal
             ? [

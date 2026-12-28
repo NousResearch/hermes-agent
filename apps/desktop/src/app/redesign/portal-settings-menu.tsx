@@ -41,7 +41,7 @@ export function PortalSettingsMenu({ active }: PortalSettingsMenuProps) {
       data-slot="global-nav-settings"
       onClick={() => {
         if (!onSettingsHome) {
-          void navigate(settingsEntryRoute(pathname))
+          void navigate(settingsEntryRoute({ pathname, search }))
         }
       }}
       type="button"

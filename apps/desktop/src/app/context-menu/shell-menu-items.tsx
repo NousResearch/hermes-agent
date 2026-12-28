@@ -114,7 +114,7 @@ function useTabStripToggleAction(primaryOnly: boolean): (() => void) | null {
 function shellSections(
   kit: MenuKit,
   navigate: ReturnType<typeof useNavigate>,
-  pathname: string,
+  location: { pathname: string; search: string },
   t: Translations,
   primaryOnly: boolean,
   statusbarStrip: boolean,
@@ -132,7 +132,7 @@ function shellSections(
     icon: 'settings-gear',
     key: 'shell-settings',
     label: t.commandCenter.settings,
-    onSelect: () => navigateToWorkspacePage(navigate, settingsEntryRoute(pathname))
+    onSelect: () => navigateToWorkspacePage(navigate, settingsEntryRoute(location))
   })
 
   // Right-click menus hold actions for what was clicked. Updates live where they are
@@ -196,13 +196,13 @@ function shellSections(
 /** Shared by bare app chrome and the pane body's fallback section. */
 export function ShellMenuItems({ kit, primaryOnly = false }: { kit: MenuKit; primaryOnly?: boolean }) {
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const location = useLocation()
   const { t } = useI18n()
   const statusbarStrip = useStore($statusbarStripAvailable)
   const profileRail = useStore($profileRailAvailable)
   const onToggleTabStrip = useTabStripToggleAction(primaryOnly)
 
-  return shellSections(kit, navigate, pathname, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
+  return shellSections(kit, navigate, location, t, primaryOnly, statusbarStrip, profileRail, onToggleTabStrip).map(
     (section, index) => (
       <div className="contents" key={index}>
         {index > 0 && <kit.Separator />}

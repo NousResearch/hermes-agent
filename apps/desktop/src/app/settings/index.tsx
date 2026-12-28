@@ -341,6 +341,20 @@ function useSettingsNavigation(simplified: boolean, search: string) {
   }
 }
 
+function buildSubpageSearch(search: string, activeView: SettingsViewId, subpage: string | null, simplified: boolean) {
+  const next = new URLSearchParams(search)
+
+  if (subpage) {
+    if (!simplified && !next.get('tab')) {
+      next.set('tab', activeView)
+    }
+
+    next.set('page', subpage)
+  }
+
+  return next
+}
+
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
@@ -390,11 +404,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const requestedSubpage = params.get('page')
   const subpage = resolveSettingsSubpage(activeView, params)
   const needsSubpageRedirect = Boolean(subpage && subpage !== requestedSubpage)
-  const subpageSearch = new URLSearchParams(search)
-
-  if (subpage) {
-    subpageSearch.set('page', subpage)
-  }
+  const subpageSearch = buildSubpageSearch(search, activeView, subpage, simplified)
 
   const pageDescription = settingsPageDescription(t, activeView, subpage)
 

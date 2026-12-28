@@ -1302,7 +1302,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
             controls={
               <TitlebarControls
                 leftTools={leftTitlebarTools}
-                onOpenSettings={() => navigate(settingsEntryRoute(location.pathname))}
+                onOpenSettings={() => navigate(settingsEntryRoute(location))}
                 tools={rightTitlebarTools}
               />
             }

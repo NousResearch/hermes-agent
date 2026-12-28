@@ -600,7 +600,7 @@ export function PortalSidePanelToggle() {
 function PortalViewMenu() {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const { pathname } = useLocation()
+  const location = useLocation()
   const { right } = useSidebarEdges()
   const compact = useStore($widthClass) === 'compact'
   const terminalOpen = useStore($paneVisible('terminal'))
@@ -647,7 +647,7 @@ function PortalViewMenu() {
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => navigate(settingsEntryRoute(pathname))}>
+        <DropdownMenuItem onSelect={() => navigate(settingsEntryRoute(location))}>
           <Codicon name="settings-gear" />
           <span>{t.titlebar.openSettings}</span>
         </DropdownMenuItem>

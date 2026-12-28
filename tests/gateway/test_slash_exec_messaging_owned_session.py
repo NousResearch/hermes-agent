@@ -410,3 +410,18 @@ async def test_a_viewer_read_of_a_route_with_no_entry_is_refused_not_created(own
     reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command='status')
     assert reply.get('error', {}).get('message') == 'not_found', reply
     assert store.lookup_by_session_key(route) is None
+
+
+@pytest.mark.asyncio
+async def test_a_messaging_session_skill_lookup_runs_off_the_event_loop(owner, monkeypatch):
+    import threading
+    from gateway import session_commands
+    loop_thread, seen = threading.current_thread(), []
+
+    def lookup(name):
+        seen.append(threading.current_thread())  # an unknown name: the refusal carries no skill
+    monkeypatch.setattr(session_commands, '_interactive_skill', lookup)
+    ref = _telegram(owner, chat_id='offload-chat')
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command='some-skill go')
+    assert (reply.get('error') or {}).get('message') == 'unsupported_command', reply
+    assert seen and all(thread is not loop_thread for thread in seen)

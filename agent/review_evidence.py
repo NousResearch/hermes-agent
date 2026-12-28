@@ -14,6 +14,8 @@ _FILE_WRITERS = frozenset({"write_file", "patch"})
 # What the Codex app-server calls the same things (agent/transports/codex_event_projector.py).
 _CODEX_NAMES = {"exec_command": "terminal", "apply_patch": "patch"}
 _CODEX_HERMES_TOOLS = "mcp.hermes-tools."
+# The patch body OpenAI models send names its files in headers (tools/builtin/files/v4a.py).
+_PATCH_HEADER = re.compile(r"^\*\*\*\s*(?:Update|Add)\s+File:\s*(.+)$", re.MULTILINE)
 _CODE_ARGS = {"terminal": "command", "execute_code": "code"}
 _RECOVERY_FAILURES = 2  # one failed call is routine; two before a success means the way had to be found
 _NOT_WORK = frozenset({"skill_view", "skill_manage", "skills_list", "memory"})
@@ -45,9 +47,9 @@ def _written_files(messages: Iterable[Mapping[str, Any]], *, code: bool) -> set[
         for _, name, args in _calls(message):
             if name in _FILE_WRITERS:
                 changes = args.get("changes")  # Codex: one call, several files
-                for change in changes if isinstance(changes, list) else (args,):
-                    path = change.get("path") if isinstance(change, dict) else None
-                    files.add(str(path or "").replace("\\", "/").rsplit("/", 1)[-1])
+                paths = [change.get("path") for change in (changes if isinstance(changes, list) else (args,)) if isinstance(change, dict)]
+                paths += _PATCH_HEADER.findall(str(args.get("patch") or ""))
+                files.update(str(path or "").strip().replace("\\", "/").rsplit("/", 1)[-1] for path in paths)
             elif code and name in _CODE_ARGS:
                 source = str(args.get(_CODE_ARGS[name]) or "")[:_CODE_CHARS]
                 # Shell names what it writes on the line that writes; a script often sets the path first.

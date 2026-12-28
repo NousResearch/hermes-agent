@@ -33,6 +33,7 @@ CODEX_FAILED = _call("exec_command", '{"exit_code": 1, "output": "E21"}', comman
     ([_user(), *_call("skill_view", '{"success": true}', name="push"), *FAILED], ("skill_trouble",)),
     # The Codex app-server reports the same three under its own names.
     ([_user(), *CODEX_WRITE, _user(), *CODEX_WRITE], ("redo",)),
+    ([_user(), *CODEX_WRITE, _user(), *_call("patch", patch="*** Begin Patch\n*** Update File: /w/notes.md\n@@\n-a\n+b\n*** End Patch")], ("redo",)),
     ([_user(), *CODEX_FAILED, *CODEX_FAILED, *_call("exec_command", command="push b")], ("recovery",)),
     ([_user(), *_call("mcp.hermes-tools.skill_view", '{"success": true}', name="push"), *CODEX_FAILED], ("skill_trouble",)),
     # Ordinary follow-ups: another file, reading the same one, a single slip, a redo in an EARLIER turn.

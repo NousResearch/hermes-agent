@@ -143,6 +143,7 @@ export async function reportFailedMacUpdate(
   log: (message: string) => void
 ): Promise<void> {
   log(`[updates] macOS install did not land: ${current} -> ${target}`)
+
   try {
     const { response } = await dialog.showMessageBox({
       type: 'warning',
@@ -151,6 +152,7 @@ export async function reportFailedMacUpdate(
       buttons: ['Open Updates', 'Not Now'],
       cancelId: 1
     })
+
     if (response === 0) {
       openUpdates()
     }
@@ -192,6 +194,7 @@ export function consumePendingRelaunch(
   try {
     const raw = JSON.parse(readFileSync(file)) as PendingRelaunchMarker
     fromVersion = typeof raw.fromVersion === 'string' ? raw.fromVersion : undefined
+
     if (raw.schemaVersion === 1 && typeof raw.targetVersion === 'string' && raw.targetVersion) {
       targetVersion = raw.targetVersion
     }

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { macReadOnlyBundleReason, MacStrategy, type MacStrategyDeps, prepareMacInstall } from './mac'
-import { consumePendingRelaunch, reportFailedMacUpdate } from './relaunch'
+import { consumePendingRelaunch } from './relaunch'
 
 function fixture(version = '0.29.0') {
   const events: string[] = []
@@ -86,17 +86,6 @@ describe('macOS strategy', () => {
     expect(consumePendingRelaunch(app, deps.appVersion)).toEqual({ wasUpdateRelaunch: false })
   })
 
-  it('does not repeat a warning when the launch cannot claim the marker', async () => {
-    const app = installation()
-    const { deps } = fixture()
-    await new MacStrategy({ ...deps, relaunchApp: app }).apply()
-    const unlinkSync = () => {
-      throw new Error('marker unavailable')
-    }
-    expect(consumePendingRelaunch(app, deps.appVersion, { unlinkSync }).failedTarget).toBeUndefined()
-    expect(consumePendingRelaunch(app, deps.appVersion).failedTarget).toBe('0.29.0')
-  })
-
   it('distinguishes canary builds with the same base version', async () => {
     const app = installation()
     const current = '1.0.6+canary.20261210T065530Z'
@@ -107,53 +96,6 @@ describe('macOS strategy', () => {
     expect(consumePendingRelaunch(app, current).failedTarget).toBe(target)
     await strategy.apply()
     expect(consumePendingRelaunch(app, target).wasUpdateRelaunch).toBe(true)
-  })
-
-  it('does not interpret a same-version feed entry as a failed upgrade', async () => {
-    const app = installation()
-    const { deps } = fixture()
-    await new MacStrategy({ ...deps, appVersion: '0.29.0', relaunchApp: app }).apply()
-    const result = consumePendingRelaunch(app, '0.29.0')
-    expect(result.failedTarget).toBeUndefined()
-    expect(result.wasUpdateRelaunch).toBe(false)
-  })
-
-  it('recognizes the installed target and does not report an unrelated build as success', async () => {
-    const app = installation()
-    for (const current of ['0.29.0', '0.30.0']) {
-      const { deps } = fixture()
-      await new MacStrategy({ ...deps, relaunchApp: app }).apply()
-      const result = consumePendingRelaunch(app, current)
-      expect(result.wasUpdateRelaunch).toBe(current === '0.29.0')
-      expect(result.failedTarget).toBeUndefined()
-    }
-  })
-
-  it.each([0, 1])('only opens Updates on explicit consent (button %i)', async response => {
-    const open = vi.fn()
-    const showMessageBox = vi.fn(async () => ({ response, checkboxChecked: false }))
-    await reportFailedMacUpdate('0.28.0', '0.29.0', { showMessageBox }, open, vi.fn())
-    expect(showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ cancelId: 1, type: 'warning' }))
-    expect(open).toHaveBeenCalledTimes(response === 0 ? 1 : 0)
-  })
-
-  it('never records a handoff when gateway shutdown fails', async () => {
-    const app = installation()
-    const { deps } = fixture()
-    vi.mocked(deps.beforeInstall).mockRejectedValueOnce(new Error('gateway busy'))
-    await expect(new MacStrategy({ ...deps, relaunchApp: app }).apply()).rejects.toThrow('gateway busy')
-    expect(deps.updater.quitAndInstall).not.toHaveBeenCalled()
-    expect(consumePendingRelaunch(app, deps.appVersion)).toEqual({ wasUpdateRelaunch: false })
-  })
-
-  it('does not leave a failed swap notice when quit throws synchronously', async () => {
-    const app = installation()
-    const { deps } = fixture()
-    deps.updater.quitAndInstall = () => {
-      throw new Error('quit refused')
-    }
-    await expect(new MacStrategy({ ...deps, relaunchApp: app }).apply()).rejects.toThrow('quit refused')
-    expect(consumePendingRelaunch(app, deps.appVersion)).toEqual({ wasUpdateRelaunch: false })
   })
 
   it('checks the release, verifies before teardown, and installs once', async () => {

@@ -392,7 +392,15 @@ def _bound_handoff_archive(handoff: str) -> str:
         return handoff
     _, sep, footer = before.partition("\n" + recovery)
     fields = re.fullmatch(r"The ([0-9]{1,12}) .*session_id='([^'\r\n]+)'.*", footer)
-    if not fields or sep + footer != _build_recovery_footer(fields[2], int(fields[1])):
+    if not fields:
+        return handoff
+    current = _build_recovery_footer(fields[2], int(fields[1]))
+    # Pre-role-filter handoffs used different wording too. Accept only the
+    # complete historical form; replay the original footer unchanged.
+    historical = current.replace("earlier visible messages", "earlier reasoning", 1).replace(
+        ", role_filter='user,assistant,tool', detail='full'", ""
+    )
+    if sep + footer not in (current, historical):
         return handoff
     # Every generated entry names one distinct file in the same archive
     # directory. Never consume an annotation or a second path as part of it.

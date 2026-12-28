@@ -197,7 +197,8 @@ class TestPrunePreCheckpointItemsSummaryBudget:
 
     @pytest.mark.parametrize("codex", [False, True])
     @pytest.mark.parametrize("count", [1243, 1380, 1428])
-    def test_only_terminal_archive_list_is_rebounded_on_replay(self, codex, count):
+    @pytest.mark.parametrize("variant", ["current", "historical", "near-miss"])
+    def test_only_terminal_archive_list_is_rebounded_on_replay(self, codex, count, variant):
         from agent.compaction.attempt import SKILL_SAFETY_RULE
         from agent.compaction.skills import _LEAN_USER_MESSAGES_HEADING, _build_recovery_footer
         from agent.transports.codex import ResponsesApiTransport
@@ -206,8 +207,19 @@ class TestPrunePreCheckpointItemsSummaryBudget:
         paths = [f"~/example/cache/pruned/20260101T010101Z_terminal_{i:06d}_abcdefghijklmnopqrstuvwx012.json"
                  for i in range(count)]
         archive = bounded_archive_list(paths, max_chars=999999)
+        footer = _build_recovery_footer("session_example", 35)
+        if variant != "current":
+            footer = (
+                "\n\n## Context Recovery\nThe 35 compacted message(s) remain fully preserved in "
+                "session history. If you need any detail this summary does not carry "
+                "(exact command output, file contents, error text, earlier reasoning), recover it with: "
+                "session_search(query='<keywords>', session_id='session_example') — "
+                "do not guess at lost specifics when you can look them up."
+            )
+            if variant == "near-miss":
+                footer = footer.replace("earlier reasoning", "earlier visible messages")
         front = (f"{SUMMARY_PREFIX}\n{_LEAN_USER_MESSAGES_HEADING}\n> NEVER_PUBLISH; ONLY_INSPECT\n> "
-                 + "abc " * 7500 + _build_recovery_footer("session_example", 35))
+                 + "abc " * 7500 + footer)
         tail = f"\n\n{SKILL_SAFETY_RULE}\n\n{_SUMMARY_END_MARKER}\n\nLIVE ASK  \n"
         original = front + archive + tail
         assert _approx_tokens(original) > RETAINED_SUMMARY_TOKEN_BUDGET
@@ -219,6 +231,9 @@ class TestPrunePreCheckpointItemsSummaryBudget:
             context_management=[{"type": "compaction", "compact_threshold": 100000}],
         )
         wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)["input"]
+        if variant == "near-miss":
+            assert len(wire) == 3 and _extract_item_text(wire[-1]) == "NEW ASK"
+            return
         checkpoint, retained, _, new = wire
         assert checkpoint["type"] == "compaction" and _extract_item_text(new) == "NEW ASK"
         expected = front + bounded_archive_list(paths) + tail

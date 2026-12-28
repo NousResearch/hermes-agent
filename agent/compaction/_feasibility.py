@@ -73,6 +73,7 @@ def _drop_stale_ceiling(agent: Any) -> None:
     clear_cooldown = getattr(compressor, "_clear_compression_failure_cooldown", None)
     if callable(clear_cooldown):
         clear_cooldown()
+    compressor._aux_context_window = None
     if getattr(compressor, "_aux_context_ceiling", None) is not None:
         compressor._aux_context_ceiling = None
         compressor.update_model(compressor.model, compressor.context_length, base_url=compressor.base_url,
@@ -360,7 +361,8 @@ def check_compression_model_feasibility(agent: Any) -> None:
             _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else getattr(agent, "provider", "")
         )
         _aux_cfg_ctx = _configured_compression_context_length(agent)
-        if _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url):
+        inherits_main = _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url)
+        if inherits_main:
             # Same model on the same route: reuse the main model's already-resolved window (which honours
             # model.context_length / provider pins). Re-resolving from scratch lost the pin and auto-lowered
             # the session threshold to a catch-all catalog value (#89500, #45519).
@@ -382,6 +384,8 @@ def check_compression_model_feasibility(agent: Any) -> None:
                 f"auxiliary.compression.context_length to override the "
                 f"detected value if it is wrong."
             )
+        # Sizes the summary request. The main model's window can still be corrected, so it is read live instead.
+        agent.context_compressor._aux_context_window = None if inherits_main else aux_context
         if aux_window_below_trigger(agent, aux_context, plan=plan):
             _lower_threshold_to_aux_context(
                 agent, aux_model=aux_model, aux_context=aux_context, aux_provider=_aux_cfg_provider,

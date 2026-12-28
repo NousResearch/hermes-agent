@@ -62,6 +62,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   pasteAuthCode: 'Вставьте код авторизации или callback URL',
   reopenAuthPage: 'Открыть страницу авторизации снова',
   waitingAuthorize: 'Ждём вашей авторизации...',
+  runOnMachine: machine => `Выполните её на ${machine}, а не на этом компьютере.`,
   externalPending: provider =>
     `${provider} входит через собственный CLI. Выполните эту команду в терминале, затем вернитесь и выберите «Я вошёл»:`,
   qwenOAuthDiscontinued:

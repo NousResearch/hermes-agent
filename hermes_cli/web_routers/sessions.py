@@ -814,6 +814,10 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
         if entry is not None:
             session = entry.as_list_row()
+            # Unprojected, so say here what the listing says: this parent is the segment the chat was
+            # compacted from. Desktop otherwise reads it as a branch.
+            if store.lineage.is_compression_child(entry.session):
+                session["continuation_kind"] = "compression"
             session["is_active"] = _is_active(session, time.time())
             drop_dead_turn_clock(session)
         else:
@@ -960,7 +964,7 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     every retry (``refusing truncation without fallback``). Hide them the same way the
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
-    from agent.compaction.compaction_display import project_compaction_message_for_display
+    from agent.compaction.ui.display import project_compaction_message_for_display
     from session_rules.turns import (
         describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
         steer_display_text, withheld_prompt_text,

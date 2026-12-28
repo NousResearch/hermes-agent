@@ -244,10 +244,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if _intentional_silence:
                 self._hmwa_pause_typing_after_silence(event, source)
             response = self._usage_window_chat_wording(agent_result, self._hmwa_prepend_reasoning(agent_result, response, source, _intentional_silence))
-            _footer_line = self._hmwa_runtime_footer_line(agent_result, source, _turn_seconds)
-            from gateway.runtime_footer import FooteredReply  # streamed: the footer goes out as a trailing send instead
-            if _footer_line and response and not agent_result.get("already_sent") and not _intentional_silence:
-                response = FooteredReply(response, _footer_line)  # its send may put it on a photo caption (#74547)
+            _footer_line, response = await self._hmwa_footered_reply(
+                agent_result, source, session_entry.session_id, response, _turn_seconds, _intentional_silence)
             await self._hmwa_post_turn_hooks(hook_ctx, agent_result, response)
 
             agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure = (
@@ -1133,7 +1131,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _adapter = self._delivery_adapter_for(source)
                 if not _adapter:
                     continue
-                if hasattr(_adapter, 'has_pending_interrupt') and _adapter.has_pending_interrupt(session_key):
+                if hasattr(_adapter, 'has_pending_interrupt') and _adapter.has_pending_interrupt(session_key, current_run=turn_ctx._run_still_current()):
                     agent = agent_holder[0]
                     if agent:
                         await self._run_agent_fire_pending_interrupt(
@@ -1158,7 +1156,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _backup_agent = turn_ctx.agent_holder[0]
         if (_backup_adapter and _backup_agent
                 and hasattr(_backup_adapter, 'has_pending_interrupt')
-                and _backup_adapter.has_pending_interrupt(session_key)):
+                and _backup_adapter.has_pending_interrupt(session_key, current_run=turn_ctx._run_still_current())):
             await self._run_agent_fire_pending_interrupt(
                 _backup_adapter, _backup_agent, source, session_key, _interrupt_detected,
                 turn_ctx.streaming_tts_consumer_holder,
@@ -2018,7 +2016,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         turn_context, turn_owner = copy_context(), asyncio.current_task()
         try:
-            # run_sync is TurnRunner.run_sync (bound method; executor call unchanged).
             worker = self._run_agent_start_turn_worker(turn_ctx, turn_runner.run_sync)
             _executor_task_holder[0] = worker.executor_task  # read late by _notify_long_running
             response = await self._run_agent_await_turn_worker(worker, turn_ctx, _interrupt_detected, interrupt_monitor)
@@ -2046,4 +2043,5 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         await self._run_agent_mark_streamed_delivery(response, turn_ctx)
         register_bubble_cleanup(response, turn_ctx)
+        await self._hmwa_persist_unrun_turn(turn_ctx, response)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return response

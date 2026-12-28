@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
+from .transport import post_frame
 
 if TYPE_CHECKING:
     _served_profile_homes: set[Path]
@@ -265,7 +266,7 @@ def _write_skin_frame(peers: list, payload: dict) -> None:
         frame = _event_frame("skin.changed", "", payload)
         for peer in peers:
             with contextlib.suppress(Exception):
-                peer.write(frame)
+                post_frame(peer, frame)
 
 
 def _deliver_skin(home: Path, payload: dict, transports: tuple[dict[str, list], list], launch: Path) -> None:
@@ -496,7 +497,8 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
     read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
     fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
     identity = _db_identity(db_path)
-    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    real = Path(os.path.realpath(db_path)) if os.path.islink(db_path) else db_path  # SQLite keeps the WAL beside it
+    mtime = _newest_mtime_ns((db_path, real.with_name(f"{real.name}-wal")))
     cache_key = str(db_path)
     cached = cache.get(cache_key)
     if cached is not None and cached[0] == (identity, mtime):
@@ -800,28 +802,30 @@ def _pairing_roots(home: Path) -> list:
     return roots
 
 
-# Newest outbox-envelope mtime EVER seen (monotone): a drain empties the outbox,
+# Newest outbox-envelope mtime EVER seen per served home (monotone): a drain empties the outbox,
 # and falling back to None would fire a spurious pending event after every drain.
-_bot_relay_outbox_seen = 0
+_bot_relay_outbox_seen: dict[Path, int] = {}
 
 
 def _bot_relay_outbox_sig():
-    """Newest mtime across pending bot-relay outbox envelopes (monotone). Written by the AGENT
-    process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
+    """Newest mtime across pending bot-relay outbox envelopes (monotone), per served home. Written by the
+    AGENT process, so the files are the only shared signal; the Desktop reacts with a debounced drain.
+    Every served home counts: a Desktop reaches all of a machine's profiles over one connection.
 
     Envelopes are written by the AGENT process (``message_agent`` → ``bots.relay.enqueue_envelope``) —
     a different process that never touches this gateway's transports — so the files are the only shared
     signal, exactly like the pairing store. See #92760, #93091.
     """
-    global _bot_relay_outbox_seen
     # Local on purpose: bots.relay pulls ~55 modules (~24 ms) that importing change_watcher does not
     # load today; after the first poll this is a sys.modules lookup.
     from bots.relay import OUTBOX_DIR, relay_root
-    with contextlib.suppress(OSError):
-        for entry in (relay_root(_watcher_home()) / OUTBOX_DIR).iterdir():
-            if entry.name.endswith(".json"):
-                _bot_relay_outbox_seen = max(_bot_relay_outbox_seen, _watcher_mtime_ns(entry) or 0)
-    return _bot_relay_outbox_seen or None
+    homes = {_resolve_path_cached(home): home for home in (*_served_skin_roots(), _watcher_home())}
+    for resolved, home in homes.items():
+        with contextlib.suppress(OSError):
+            for entry in (relay_root(home) / OUTBOX_DIR).iterdir():
+                if entry.name.endswith(".json") and (mtime := _watcher_mtime_ns(entry)):
+                    _bot_relay_outbox_seen[resolved] = max(_bot_relay_outbox_seen.get(resolved, 0), mtime)
+    return dict(_bot_relay_outbox_seen) or None
 
 
 def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:

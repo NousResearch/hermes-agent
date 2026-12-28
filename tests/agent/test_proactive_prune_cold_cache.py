@@ -9,7 +9,7 @@ import pytest
 
 from agent.context_compressor import ContextCompressor
 from agent.compaction.stubs import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.compaction.turn.context_compaction import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.turn.preflight_flow import CompactionOutcome, run_turn_start_compaction
 from agent.compaction.stubs import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
@@ -219,7 +219,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
         return [dict(m, content="x") if m.get("role") == "tool" else m for m in messages], 2
     out = _outcome(msgs, idx)
     with patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
-         patch("agent.compaction.compaction_events.publish_prune"):
+         patch("agent.compaction.ui.display.publish_prune"):
         turn_start_cold_prune(_site_agent(prune, cold=True), out, "t")
     assert out.messages is not msgs and len(out.messages) == len(msgs)
     assert out.messages[idx] is msgs[idx] and out.messages[idx]["role"] == "user"

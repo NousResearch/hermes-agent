@@ -34,10 +34,10 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.compaction.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
+from agent.compaction.modes.native import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
-from agent.compaction.agent_init_compression_notice import _emit_compression_summary
+from agent.compaction.ui.display import _emit_compression_summary
 from agent.primary_runtime_snapshot import _snapshot_primary_runtime
 from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
@@ -1340,7 +1340,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
     # legitimate "system prompt + summary + tail".
     protect_first = max(0, int(cfg.get("protect_first_n", 3)))
     checkpoint_required = is_truthy_value(cfg.get("checkpoint_required"), default=False)
-    from agent.compaction.conversation_compression_checkpoint import _refuse_checkpoint_required_on_codex_app_server
+    from agent.compaction.persistence.store import _refuse_checkpoint_required_on_codex_app_server
     _refuse_checkpoint_required_on_codex_app_server(checkpoint_required, getattr(agent, "api_mode", None))
     responses_native, compact_threshold = native_compaction_settings(cfg)
     _warn_retired_micro_compact(cfg)
@@ -1380,7 +1380,6 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_responses_compact_threshold=compact_threshold,
         idle_compact_after_seconds=max(0, int(cfg.get("idle_compact_after_seconds", 0))),  # 0 disables idle compaction
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
-        post_tool_latency_first=cfg.get("post_tool_compaction") == "latency-first",
     )
 
 
@@ -1797,13 +1796,12 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
                                 **context_engine_persistence(_bind_session_state, persistence))
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
-    agent.post_tool_latency_first = cs.post_tool_latency_first
     _cc = agent.context_compressor
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
-        from agent.compaction.prepared_compaction import PreparedCompaction
+        from agent.compaction.modes.prepared import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()
     agent.compression_checkpoint_required = cs.checkpoint_required
-    from agent.compaction.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
+    from agent.compaction.persistence.store import _warn_checkpoint_required_without_capable_provider
     _warn_checkpoint_required_without_capable_provider(agent)
     agent.codex_app_server_auto_compaction = cs.codex_app_server_auto
     agent.codex_responses_native_compaction = cs.codex_responses_native

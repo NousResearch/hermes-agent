@@ -662,7 +662,10 @@ async def test_dispatcher_yields_within_eight_queued_frames(monkeypatch):
     rival = asyncio.create_task(competitor())
     try:
         await asyncio.wait_for(rival, 2.0)
-        assert observed == [8], (observed, len(dispatched))
+        # The first ordered frame takes its head start before the dispatcher continues, so the
+        # rival runs then; the invariants are that it ran before the burst could monopolise the
+        # loop (at most 8 frames, as the reader does) and that the FIFO order is unchanged.
+        assert observed and observed[0] <= 8, (observed, len(dispatched))
         await asyncio.wait_for(done.wait(), 5.0)
         assert dispatched == list(range(total))
     finally:
@@ -751,7 +754,7 @@ async def test_full_dispatch_fifo_is_the_remaining_reader_limit(rig, monkeypatch
     try:
         sock.inbound.put_nowait(rpc("head", "session.resume"))
         await asyncio.wait_for(head_started.wait(), 2.0)
-        assert await _settle(lambda: bool(lanes) and lanes[0].active_serial_req == ("head", "session.resume"))
+        assert await _settle(lambda: bool(lanes) and [req.get("id") for req in lanes[0].frames.values()][:1] == ["head"])
         for index in range(capacity):
             sock.inbound.put_nowait(rpc(f"w{index}", "session.info"))
         assert await _settle(lambda: lanes[0].pending.full())

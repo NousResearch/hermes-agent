@@ -279,6 +279,8 @@ declare global {
       // together (local + any number of remote/cloud/ssh instances).
       connections?: {
         list: () => Promise<DesktopConnectionsRegistry>
+        /** SSH machines Desktop would refuse to update right now, by connection id. */
+        updateBlockers?: () => Promise<Record<string, DesktopMachineUpdateBlocker>>
         save: (
           payload: DesktopRegistryConnectionInput
         ) => Promise<{ ok: boolean; connection: DesktopRegistryConnection; registry: DesktopConnectionsRegistry }>
@@ -1333,6 +1335,8 @@ export interface HermesActiveWork {
   titles: string[]
   /** Speech output still consumes the frame-published transcript while streaming. */
   voiceActive?: boolean
+  /** File names with unsaved Files-pane edits; the main process asks before discarding them. */
+  unsavedFiles?: string[]
 }
 
 export interface HermesWindowState {
@@ -1493,6 +1497,9 @@ export interface DesktopRegistryConnection {
   remoteProfile?: string
   agentExec?: boolean
   description?: string
+  /** An SSH machine saved for agent tools that has no Hermes: never an agent machine. Derived by the
+   *  registry's owner from its last probe; never sent back in a save. */
+  agentToolsOnly?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1605,6 +1612,13 @@ export interface DesktopConnectionUpdateResult {
   error?: string
 }
 
+/** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS
+ *  drain it cannot prove), reported before any update click. */
+export interface DesktopMachineUpdateBlocker {
+  reason: string
+  message: string
+}
+
 export type DesktopManagedConnectionUpdateOutcome =
   | 'updated'
   | 'update-failed'
@@ -1669,6 +1683,8 @@ export interface DesktopConnectionProbeResult {
   baseUrl: string
   reachable: boolean
   authMode: 'oauth' | 'token' | 'unknown'
+  /** The gateway takes a session token, even when `authMode` is `oauth`. */
+  acceptsSessionToken: boolean
   providers: DesktopAuthProvider[]
   version: string | null
   error: string | null
@@ -1700,6 +1716,8 @@ export interface DesktopOauthLoginOptions {
   kind?: DesktopConnectionKind
   /** Draft auth mode ('oauth' | 'token') the save will persist. */
   authMode?: 'oauth' | 'token'
+  /** The gateway refused the saved session: only a new one counts as signed in, and it stays until then. */
+  renew?: boolean
 }
 
 export interface DesktopOauthLoginResult {

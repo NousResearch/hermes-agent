@@ -304,7 +304,7 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
                   }))
     if not force:
         # Hermes-forced compactions are recorded by their compress_context attempt; this one Codex ran alone.
-        from agent.compaction.compaction_events import publish_provider_native
+        from agent.compaction.ui.display import publish_provider_native
         publish_provider_native(agent)
     return True
 
@@ -446,11 +446,33 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     without display hooks. Every callback is guarded so a buggy display hook cannot tear down the turn loop."""
     # item_id -> (tool_name, args, started_monotonic); duration even when codex omits durationMs.
     started: dict[str, tuple[str, dict, float]] = {}
+    # The last agentMessage of the turn ``followup`` belongs to, and whether a tool ran before it. Its phase says
+    # whether it is an update or the answer; without one, a tool coming next proves it was an update. Only
+    # updates are offered to the chat's title.
+    update: dict[str, Any] = {"followup": None, "text": "", "after_tool": False, "tool_seen": False}
+
+    def _this_turns_update() -> dict[str, Any]:
+        followup = getattr(agent, "_title_followup", None)
+        if update["followup"] is not followup:  # the bridge outlives the turn
+            update.update(followup=followup, text="", after_tool=False, tool_seen=False)
+        return update
+
+    def _offer_title_update() -> None:
+        from agent.title_generator import offer_title_progress
+        last = _this_turns_update()
+        text, last["text"] = last["text"], ""
+        if text:
+            offer_title_progress(agent, text, after_tool=last["after_tool"])
+
+    def _note_tool_for_title() -> None:
+        _offer_title_update()
+        _this_turns_update()["tool_seen"] = True
 
     def agent_cb(attr: str, fail_msg: str, *fail_args: Any, args: tuple = (), kwargs: dict | None = None) -> None:
         _call_guarded(getattr(agent, attr, None), fail_msg, *fail_args, args=args, kwargs=kwargs)
 
     def _fire_tool_started(item: dict) -> None:
+        _note_tool_for_title()
         item_id, name = item.get("id") or "", _codex_item_to_tool_name(item)
         args = _codex_item_to_args(item)
         if item_id:
@@ -463,6 +485,7 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
                  args=(_stable_call_id(item, name), name, shown))
 
     def _fire_tool_completed(item: dict) -> None:
+        _note_tool_for_title()  # some codex versions only emit completed for fast items
         name = _codex_item_to_tool_name(item)
         prior = started.pop(item_id, None) if (item_id := item.get("id") or "") else None
         # Prefer codex's durationMs; else our started timestamp; else None (some codex
@@ -492,6 +515,11 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
         if isinstance(text, str) and text.strip() and getattr(agent, "show_commentary", True):
             agent_cb("_emit_interim_assistant_message", "_emit_interim_assistant_message raised",
                      args=({"role": "assistant", "content": text},))
+            last = _this_turns_update()
+            phase = _message_phase(item)
+            last.update(text="" if phase == "final_answer" else text, after_tool=last["tool_seen"])
+            if phase == "commentary":
+                _offer_title_update()
         # Each agentMessage item is its own delivered message: the completed item was just compared
         # against ITS deltas, so drop them before the next item's deltas arrive. Otherwise the buffer
         # holds "commentary + final", the final agentMessage no longer prefix-matches, and it is
@@ -640,7 +668,11 @@ def _codex_turn_effort(agent, model: str | None) -> str | None:
     to the route's vocabulary like the Responses path (a level the model lacks fails the turn with 400
     "Unsupported value"). ``ultra`` stays ``ultra`` where the model reaches ``max``: codex runs it as its
     harness mode. Disabled reasoning goes out as ``none`` where the route accepts it."""
-    reasoning_config = getattr(agent, "reasoning_config", None)
+    from agent.codex_persistent_turn import request_reasoning
+    reasoning_config, set_aside = request_reasoning(agent, model)
+    if set_aside:
+        # App-server bypasses the chat request builder that records this for delegation reports.
+        agent._wire_reasoning_config = reasoning_config
     # Guard first: _resolve_reasoning fills an unset config with "medium", which would override codex's default.
     if not isinstance(reasoning_config, dict) or not (
             reasoning_config.get("enabled") is False or reasoning_config.get("effort")):
@@ -817,6 +849,10 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
             original_user_message=original_user_message, final_response=final_response, interrupted=False, messages=messages,
         ))
+    from agent.title_generator import settle_title_from_answer
+    from agent.turn_context import start_deferred_title_upgrade
+    start_deferred_title_upgrade(agent)  # as finalize_turn does: the model has answered
+    settle_title_from_answer(agent, final_response, stopped=turn.interrupted or turn.error is not None)
     # Background review fork: only when a trigger tripped AND a real final response exists.
     if turn.final_text and not turn.interrupted and (should_review_memory or should_review_skills):
         _call_guarded(getattr(agent, "_spawn_background_review", None), "background review spawn raised", kwargs=dict(
@@ -855,7 +891,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     # Defense in depth for compression.checkpoint_required: agent init refuses the combination, but
     # api_mode is mutable. Explicit-True check matches compress_context().
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked
+        from agent.compaction.persistence.store import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)

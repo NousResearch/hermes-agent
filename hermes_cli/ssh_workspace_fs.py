@@ -337,7 +337,8 @@ tmp={q_temp}
 if [ ! -d "$parent" ]; then printf '__HERMES_FS_ERROR__:ENOENT\\n'; exit 44; fi
 if [ -e "$target" ] && [ ! -f "$target" ]; then printf '__HERMES_FS_ERROR__:ENOTREG\\n'; exit 45; fi
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
-cat > "$tmp" && mv -f "$tmp" "$target"
+# A dropped connection looks like the end of the content to cat: swap only the whole of it.
+cat > "$tmp" && [ "$(wc -c < "$tmp")" -eq {encoded_size} ] && mv -f "$tmp" "$target"
 """
         result = self._execute(command, stdin_data=content)
         if result.get("returncode") != 0 or result.get("stdin_error"):

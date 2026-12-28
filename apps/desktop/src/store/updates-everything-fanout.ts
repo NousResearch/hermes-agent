@@ -4,7 +4,8 @@
  * It follows Settings' Update all rule (`updateAllPlan`): each machine is asked for its version
  * right now, only the ones behind are updated (an up-to-date one is skipped), and one that could
  * not be checked is left as is, said with the confirm's own words. Each machine is dispatched as
- * soon as its own answer lands and its outcome is its own toast, so one dead box neither holds up
+ * soon as its own answer lands; a URL machine's row then follows it and any other outcome is its own
+ * toast, so one dead box neither holds up
  * nor hides the others.
  */
 
@@ -16,18 +17,9 @@ import { translateNow } from '@/i18n'
 import { currentShellWording, resolveTranslations } from '@/i18n/registry'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { $connectionsRegistry, refreshConnectionsRegistry } from '@/store/connections'
-import {
-  blockedMachines,
-  recheckAfterUpdate,
-  refreshMachineVersion,
-  uncheckedMachines,
-  updateAllPlan
-} from '@/store/machine-versions'
+import { startMachineUpdates, type UpdateAllBridge } from '@/store/machine-update-start'
+import { blockedMachines, refreshMachineVersion, uncheckedMachines, updateAllPlan } from '@/store/machine-versions'
 import { notify } from '@/store/notifications'
-
-import { connectionTargetKey } from '../../electron/connection-target'
-
-type UpdateAllBridge = NonNullable<NonNullable<Window['hermesDesktop']>['connections']>['updateAll']
 
 function notifyFanOutResult(row: DesktopConnectionUpdateResult): void {
   if (row.ok) {
@@ -56,7 +48,7 @@ function notifyFanOutFailure(error: unknown): void {
 async function fanOutOne(
   connection: DesktopRegistryConnection,
   excludeIds: string[],
-  updateAll: NonNullable<UpdateAllBridge>
+  updateAll: UpdateAllBridge
 ): Promise<void> {
   const version = await refreshMachineVersion(connection, { interactive: true })
   const plan = updateAllPlan([connection], { [connection.id]: version })
@@ -86,13 +78,9 @@ async function fanOutOne(
   }
 
   try {
-    const { results } = await updateAll({
-      excludeIds,
-      onlyTargets: [{ id: connection.id, target: connectionTargetKey(connection) }]
-    })
+    const announced = await startMachineUpdates([connection], updateAll, { excludeIds })
 
-    results.forEach(notifyFanOutResult)
-    recheckAfterUpdate([connection])
+    announced.forEach(notifyFanOutResult)
   } catch (error) {
     notifyFanOutFailure(error)
   }

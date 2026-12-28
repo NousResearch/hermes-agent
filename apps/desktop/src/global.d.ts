@@ -1729,6 +1729,8 @@ export interface DesktopConnectionUpdateResult {
   /** With reason `active-work`: what this device is running. */
   activeWork?: UpdateActiveWorkUnit[]
   canStopActiveWork?: boolean
+  // The run a URL machine started (or was already on), to follow it by. Absent on an older Hermes.
+  actionId?: string
 }
 
 /** Why Desktop will not update a machine itself (an SSH host gateway it attached to, or a macOS

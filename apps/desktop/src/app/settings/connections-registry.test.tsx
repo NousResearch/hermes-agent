@@ -760,6 +760,10 @@ describe.each([
       ]
     })
     const apply = vi.fn()
+    // This device is the one behind: each machine is asked on its own, so only its own answer counts.
+    checkHermesUpdate.mockImplementation((force, owner) =>
+      fleetCheck(force, { connectionId: owner?.connectionId === 'homelab' ? null : 'homelab' })
+    )
     Object.assign(window.hermesDesktop, { updates: { apply, check: vi.fn() } })
     Object.assign(window.hermesDesktop.connections!, { updateAll })
     render(
@@ -780,6 +784,7 @@ describe.each([
     )
     // Asking again could answer differently, and install.
     expect(apply).not.toHaveBeenCalled()
+    expect(updateAll).toHaveBeenLastCalledWith({ onlyTargets: [expect.objectContaining({ id: 'local' })] })
     $updateOverlayOpen.set(false)
     $updateRunningWork.set([])
   })

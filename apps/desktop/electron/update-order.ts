@@ -90,3 +90,22 @@ export async function updateAllConnections<T extends ConnectionTargetFields & { 
 
   return [...changed.map(targetChangedResult), ...(await updateConnectionsBeforeLocal(run, update))]
 }
+
+/** The update-all row for a URL machine's answer to `POST /api/hermes/update`. */
+export function urlUpdateRow<T extends object>(base: T, body: unknown) {
+  const answer = (body ?? {}) as { action_id?: unknown; error?: string; message?: string; ok?: boolean }
+
+  if (answer.ok === false) {
+    // The backend refused (docker/nix/externally-managed installs): surface ITS message, per row,
+    // instead of failing the batch.
+    return { ...base, detail: answer.message, ok: false, reason: answer.error || 'backend-refused', skipped: true }
+  }
+
+  return {
+    ...base,
+    // The run this started, or the one already under way: Desktop follows it by this id.
+    ...(typeof answer.action_id === 'string' && answer.action_id ? { actionId: answer.action_id } : {}),
+    detail: answer.message || 'update started',
+    ok: true
+  }
+}

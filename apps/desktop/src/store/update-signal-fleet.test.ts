@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { machineUpdatePlanLine } from '@/app/settings/machine-version'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
 import type { DesktopRegistryConnection } from '@/global'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import {
+  beginMachineUpdate,
+  failMachineUpdate,
+  stopMachineUpdateFollowing
+} from '@/store/machine-update-progress'
 import { $machineVersions, type MachineVersion, updateAllPlan } from '@/store/machine-versions'
 import { $connection } from '@/store/session'
 import { $updateSignal } from '@/store/update-signal'
@@ -41,10 +46,13 @@ const current: MachineVersion = {
 const fleet = [row('local', { kind: 'local', url: undefined }), row('cloudy'), row('studio')]
 
 beforeEach(() => {
+  localStorage.clear()
   $connectionsRegistry.set({ connections: fleet, launchMode: 'primary', primary: 'local', version: 2 } as never)
   $connection.set(null)
   $machineVersions.set({ cloudy: behind, local: current, studio: current })
 })
+
+afterEach(stopMachineUpdateFollowing)
 
 describe('the update indicator speaks for the whole fleet', () => {
   it('names another machine an update waits on while the window is on This device', () => {
@@ -59,6 +67,16 @@ describe('the update indicator speaks for the whole fleet', () => {
     $connection.set({ baseUrl: 'http://127.0.0.1/cloudy', connectionId: 'cloudy', mode: 'remote' } as never)
 
     expect($updateSignal.get()).toBeNull()
+  })
+})
+
+describe('a machine already being updated', () => {
+  it('is not offered again until it fails', () => {
+    const runId = beginMachineUpdate(fleet[1]!)
+    expect($updateSignal.get()).toBeNull()
+
+    failMachineUpdate(runId, 'refused', 'busy')
+    expect($updateSignal.get()).toMatchObject({ phase: 'available', target: 'machines' })
   })
 })
 

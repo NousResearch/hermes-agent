@@ -707,7 +707,7 @@ import {
   writeUpdateMarker
 } from './update-marker'
 import { heldWaitMessage, holdTicker } from './update-marker-gate'
-import { updateAllConnections } from './update-order'
+import { updateAllConnections, urlUpdateRow } from './update-order'
 import {
   resolveUpdaterMechanism,
   type UpdaterApplyOptions,
@@ -13591,19 +13591,7 @@ ipcMain.handle('hermes:connections:update-all', async (_event, payload) => {
 
         const body: any = await postJsonForBackend(descriptor, '/api/hermes/update', {}, { timeoutMs: 15_000 })
 
-        if (body?.ok === false) {
-          // The backend refused (docker/nix/externally-managed installs) —
-          // surface ITS message, per-row, instead of failing the batch.
-          return {
-            ...base,
-            ok: false,
-            skipped: true,
-            reason: body?.error || 'backend-refused',
-            detail: body?.message
-          }
-        }
-
-        return { ...base, ok: true, detail: body?.message || 'update started' }
+        return urlUpdateRow(base, body)
       } catch (error: any) {
         return { ...base, ok: false, error: String(error?.message || error) }
       }

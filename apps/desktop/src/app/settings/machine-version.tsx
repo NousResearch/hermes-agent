@@ -11,11 +11,11 @@ import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { startMachineUpdates } from '@/store/machine-update-start'
 import {
   $machineVersions,
   blockedMachines,
   type MachineVersion,
-  recheckAfterUpdate,
   refreshMachineVersion,
   refreshMachineVersions,
   uncheckedMachines,
@@ -26,8 +26,6 @@ import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import { $updateStatus, confirmRunningWork, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
-
-import { connectionTargetKey } from '../../../electron/connection-target'
 
 import {
   blockedMachineNotice,
@@ -222,14 +220,10 @@ export async function updateMachine(
   }
 
   try {
-    const { results } = await bridge.updateAll({ onlyTargets: [{ id: row.id, target: connectionTargetKey(row) }] })
-
-    notifyMachineUpdateResults(results, s)
+    notifyMachineUpdateResults(await startMachineUpdates([row], bridge.updateAll), s)
   } catch (error) {
     notifyError(error, copy.failed)
   }
-
-  recheckAfterUpdate([row])
 }
 
 /**
@@ -285,12 +279,7 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
     setBusy(true)
 
     try {
-      const { results } = await updateAll({
-        onlyTargets: plan.run.map(connection => ({ id: connection.id, target: connectionTargetKey(connection) }))
-      })
-
-      notifyMachineUpdateResults(results, s)
-      recheckAfterUpdate(plan.run)
+      notifyMachineUpdateResults(await startMachineUpdates(plan.run, updateAll), s)
     } catch (error) {
       notifyError(error, s.updateAllFailed)
     } finally {

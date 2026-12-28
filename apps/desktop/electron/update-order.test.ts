@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 
 import { connectionTargetKey } from './connection-target'
-import { updateAllConnections, updateAllSelection, updateConnectionsBeforeLocal } from './update-order'
+import { updateAllConnections, updateAllSelection, updateConnectionsBeforeLocal, urlUpdateRow } from './update-order'
 
 test('a local handoff waits for remote updates that outlive its exit deadline', async () => {
   let finishRemote: () => void = () => {}
@@ -97,4 +97,27 @@ test('a listed id pointed at another endpoint while the dialog was open is refus
       ['local', true]
     ]
   )
+})
+
+const base = { connectionId: 'homelab', kind: 'remote', label: 'Homelab' }
+
+test('a URL row carries the id of the run it started, so that run can be followed', () => {
+  assert.deepEqual(urlUpdateRow(base, { action_id: 'a1', ok: true }), {
+    ...base,
+    actionId: 'a1',
+    detail: 'update started',
+    ok: true
+  })
+  // An older Hermes names no run.
+  assert.deepEqual(urlUpdateRow(base, { message: 'on it', ok: true }), { ...base, detail: 'on it', ok: true })
+})
+
+test('a refusal keeps the machine’s own message', () => {
+  assert.deepEqual(urlUpdateRow(base, { error: 'docker', message: 'Managed by Docker', ok: false }), {
+    ...base,
+    detail: 'Managed by Docker',
+    ok: false,
+    reason: 'docker',
+    skipped: true
+  })
 })

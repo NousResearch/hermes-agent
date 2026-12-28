@@ -1716,6 +1716,8 @@ export interface DesktopOauthLoginOptions {
   kind?: DesktopConnectionKind
   /** Draft auth mode ('oauth' | 'token') the save will persist. */
   authMode?: 'oauth' | 'token'
+  /** The gateway refused the saved session: only a new one counts as signed in, and it stays until then. */
+  renew?: boolean
 }
 
 export interface DesktopOauthLoginResult {

@@ -18,7 +18,6 @@ const refusal = new Error(
   '401: {"error":"session_expired","reason":"invalid_or_expired_session","login_url":"https://untrusted.example/login"}'
 )
 const login = vi.fn()
-const logout = vi.fn()
 
 function registry(url = origin, authMode: 'oauth' | 'token' = 'oauth') {
   $connectionsRegistry.set({
@@ -46,8 +45,7 @@ function offer(error = refusal, isCurrent = () => true) {
 
 beforeEach(() => {
   login.mockReset().mockResolvedValue({ ok: true, connected: true })
-  logout.mockReset().mockResolvedValue({ ok: true, connected: false })
-  vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig: login, oauthLogoutConnectionConfig: logout })
+  vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig: login })
   registry()
   setConnection({ mode: 'remote', connectionId: 'other', authMode: 'oauth', baseUrl: 'https://other.example' } as never)
   $sessionResumeRequest.set(null)
@@ -91,8 +89,7 @@ it('uses the pinned saved gateway, ignores the supplied login URL, and never res
 
   const done = action()
   await Promise.resolve()
-  expect(login).toHaveBeenCalledExactlyOnceWith(origin, { connectionId, kind: 'remote', authMode: 'oauth' })
-  expect(logout).toHaveBeenCalledExactlyOnceWith(origin)
+  expect(login).toHaveBeenCalledExactlyOnceWith(origin, { connectionId, kind: 'remote', authMode: 'oauth', renew: true })
   expect($historySignIn.get()?.pending).toBe(true)
   action()
   expect(login).toHaveBeenCalledTimes(1)
@@ -107,6 +104,5 @@ it('does not use a connection that was edited after the history refusal', () => 
   expect(offer()).toBe(true)
   registry('https://replacement.example')
   $historySignIn.get()?.signIn()
-  expect(logout).not.toHaveBeenCalled()
   expect(login).not.toHaveBeenCalled()
 })

@@ -13,12 +13,15 @@ vi.mock('@/hermes', () => ({
       sockets.push(this)
     }
 
+    signedOut = false
     connectionState = 'closed'
     connect = vi.fn(async () => {
       this.connectionState = 'open'
     })
     request = vi.fn(async () => ({}))
-    close = vi.fn()
+    close = vi.fn(() => {
+      this.connectionState = 'closed'
+    })
     onEvent = vi.fn(() => () => {})
     onState = vi.fn(() => () => {})
   },
@@ -28,6 +31,7 @@ vi.mock('@/store/session', () => ({
   setConnection: vi.fn(),
   setGatewayState: vi.fn()
 }))
+vi.mock('@/store/sidebar-snapshot', () => ({ clearAllSidebarSnapshots: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({
   markNativeNotifyBaseline: vi.fn()
 }))
@@ -39,6 +43,8 @@ const {
   reconnectSecondaryGateways,
   setPrimaryGateway
 } = await import('./gateway')
+const { $connectionsRegistry } = await import('./connection-registry-state')
+const { $signedOutMachines } = await import('./machine-sign-in')
 
 let mints: number
 let expired = true
@@ -107,4 +113,48 @@ it('parks a secondary whose gateway session expired instead of redialing the tic
   reconnectSecondaryGateways({ forceOpenSockets: true })
   await vi.advanceTimersByTimeAsync(60_000)
   expect(mints).toBe(dialed)
+})
+
+it('signing in again keeps an agent on the same login mid-reply, and only success redials the refused one', async () => {
+  vi.useRealTimers()
+  const login = vi.fn()
+
+  Object.assign(window.hermesDesktop!, {
+    oauthLoginConnectionConfig: login,
+    // What an explicit sign-out does: main closes every chat on that login.
+    oauthLogoutConnectionConfig: vi.fn(async () => sockets.forEach(socket => (socket.connectionState = 'closed')))
+  })
+  $connectionsRegistry.set({
+    connections: [{ authMode: 'oauth', id: 'team', kind: 'remote', label: 'Team box', url: 'https://team.example' }],
+    primary: 'local',
+    version: 2
+  } as never)
+
+  try {
+    await openGatewayForAgent('team', 'default')
+    const streaming = sockets.at(-1)!
+    expired = true
+    await expect(openGatewayForAgent('team', 'coder')).rejects.toMatchObject({ needsOauthLogin: true })
+    const refused = sockets.at(-1)!
+    expect(refused).not.toBe(streaming)
+
+    login.mockResolvedValueOnce({ cancelled: true, connected: false, ok: false })
+    $signedOutMachines.get().team()
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1), { timeout: 10_000 })
+    // Let the cancelled attempt settle, so the next click is not taken for a repeat of it.
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect([streaming.connectionState, refused.connectionState]).toEqual(['open', 'closed'])
+
+    login.mockImplementationOnce(async () => {
+      expired = false
+
+      return { connected: true, ok: true }
+    })
+    $signedOutMachines.get().team()
+    await vi.waitFor(() => expect(refused.connectionState).toBe('open'), { timeout: 10_000 })
+    expect(streaming.connectionState).toBe('open')
+  } finally {
+    $connectionsRegistry.set(null)
+    $signedOutMachines.set({})
+  }
 })

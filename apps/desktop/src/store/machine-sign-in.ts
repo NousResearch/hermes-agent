@@ -14,7 +14,7 @@ export const $signedOutMachines = atom<Readonly<Record<string, () => void>>>({})
 const noticeId = (connectionId: string) => `machine-signed-out:${connectionId}`
 
 /** Open *target*'s own sign-in window. True once signed in; a failure is reported, a closed window is not.
- *  *stillWanted* is asked again after each step, since the person can move on while the window is open. */
+ *  *stillWanted* is asked again afterwards, since the person can move on while the window is open. */
 export async function signInToGateway(
   target: { connectionId?: string; url: string },
   stillWanted: () => boolean = () => true
@@ -22,17 +22,11 @@ export async function signInToGateway(
   const desktop = window.hermesDesktop
 
   try {
-    // The visible login must not settle immediately on the refused cookie.
-    await desktop.oauthLogoutConnectionConfig(target.url)
-
-    if (!stillWanted()) {
-      return false
-    }
-
-    const result = await desktop.oauthLoginConnectionConfig(
-      target.url,
-      target.connectionId ? { authMode: 'oauth', connectionId: target.connectionId, kind: 'remote' } : undefined
-    )
+    // Never by signing out first: that closes every chat on the machine, and one may be mid-reply.
+    const result = await desktop.oauthLoginConnectionConfig(target.url, {
+      ...(target.connectionId ? { authMode: 'oauth', connectionId: target.connectionId, kind: 'remote' } : {}),
+      renew: true
+    })
 
     if (!stillWanted() || result.cancelled) {
       return false

@@ -191,6 +191,34 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertFalse(r["success"])
         self.assertIn("capped", r["error"])
 
+    @pytest.mark.platforms("posix")
+    @unittest.skipUnless(
+        hasattr(os, "geteuid") and os.geteuid() != 0,
+        "root deletes through a read-only dir",
+    )
+    def test_successful_batch_removes_readonly_snapshot(self):
+        # A read-only subdir (0555/0444, as Nix installs keep) survives copytree
+        # into the batch snapshot with its modes; post-batch cleanup must still
+        # remove the snapshot tree instead of silently leaving skill_batch_*
+        # tempdirs behind (#177824).
+        folder = self._seed("probe", "probe")
+        ro_dir = folder / "references"
+        ro_dir.mkdir()
+        note = ro_dir / "note.md"
+        note.write_text("before", encoding="utf-8")
+        ro_dir.chmod(0o555)
+        note.chmod(0o444)
+        try:
+            with tempfile.TemporaryDirectory(prefix="skmbatch_tmp_") as tmp, \
+                    patch.dict(os.environ, {"TMPDIR": tmp}), patch.object(tempfile, "tempdir", None):
+                r = self._call("probe", [{"action": "patch", "old_string": "Step 1.",
+                                          "new_string": "Step 2."}])
+                self.assertTrue(r["success"], r)
+                self.assertEqual(os.listdir(tmp), [])
+        finally:
+            ro_dir.chmod(0o755)
+            note.chmod(0o644)
+
     def test_intra_batch_conflict_guard(self):
         """Same-file double writes and post-edit full rewrites are always
         a confused plan under last-wins sequencing — rejected BEFORE any

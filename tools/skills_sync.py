@@ -579,10 +579,11 @@ def sync_skills(quiet: bool = False) -> dict:
         "skipped_opt_out": essential_only}  # lets callers report "opted out", not a normal sync
 
 
-def _rmtree_writable(path: Path) -> None:
+def _rmtree_writable(path: Path, *, allowed_root: Path | None = None) -> None:
     """rmtree that first makes read-only entries writable (Nix/deb/rpm keep r-x dirs; unlinking
     a child needs a writable parent, so chmod both). Scope guard: refuses anything not a STRICT
-    child of the active skills root (bad join / missing HERMES_HOME / malicious manifest entry).
+    child of the allowed root (the active skills root by default; batch snapshot cleanup passes
+    its own scratch parent) — bad joins / missing HERMES_HOME / malicious manifest entries refuse.
 
     Handles immutable package sources (Nix store, deb/rpm installs) that preserve read-only permissions on
     copied files *and* directories (``r-xr-xr-x``). Removing a child requires write permission on its parent
@@ -590,9 +591,9 @@ def _rmtree_writable(path: Path) -> None:
     See #34860, #34972.
     """
     target = Path(path).resolve()
-    skills_root = _skills_dir().resolve()
-    if skills_root not in target.parents:
-        raise ValueError(f"refusing to rmtree {target!r}: not strictly under {skills_root!r} (scope guard — see #48200)")
+    allowed = (Path(allowed_root) if allowed_root is not None else _skills_dir()).resolve()
+    if allowed not in target.parents:
+        raise ValueError(f"refusing to rmtree {target!r}: not strictly under {allowed!r} (scope guard — see #48200)")
 
     def _on_error(func, fpath, _exc):
         for p in (os.path.dirname(fpath), fpath):

@@ -168,6 +168,106 @@ def test_pre_update_callers_keep_their_module_after_new_code_loads() -> None:
     """)
 
 
+# A process started before v1.1.2 had no agent.compaction package and holds its own orchestrator; v1.0.7's
+# agent.context_engine is a flat module, so the moved module cannot load beside it. The stand-ins model that
+# process: the held orchestrator records the context-engine notifications it finalizes.
+_PRE_PACKAGE_PROCESS = f"""
+    import importlib, sys, types
+    import agent
+    assert "agent.compaction" not in sys.modules
+    flat = types.ModuleType("agent.context_engine")
+    flat.CompactionProgressText = flat.automatic_compaction_status_message = flat.sanitize_memory_context = object
+    assert not hasattr(flat, "__path__")
+    sys.modules["agent.context_engine"] = flat
+    finalized = []
+    held = types.ModuleType({OLD!r})
+    held.compress_context = lambda *a, **k: None
+    held.finalize_context_engine_compression_notification = lambda agent, *, committed: finalized.append(committed)
+    sys.modules[{OLD!r}] = held
+    compressor = types.ModuleType("agent.context_compressor")
+    compressor._DB_PERSISTED_MARKER = "_db_persisted"
+    compressor._fresh_compaction_message_copy = dict
+    sys.modules["agent.context_compressor"] = compressor
+"""
+
+
+def test_the_flat_context_engine_stand_in_breaks_a_fresh_load() -> None:
+    """Control: without a held orchestrator the moved module loads fresh and fails on the flat module."""
+    _run(f"""
+    import importlib, sys, types
+    import agent
+    flat = types.ModuleType("agent.context_engine")
+    flat.CompactionProgressText = flat.automatic_compaction_status_message = flat.sanitize_memory_context = object
+    sys.modules["agent.context_engine"] = flat
+    try:
+        importlib.import_module({NEW!r})
+    except ModuleNotFoundError as exc:
+        assert "'agent.context_engine' is not a package" in str(exc), exc
+    else:
+        raise AssertionError("the moved module loaded beside a flat agent.context_engine")
+    """)
+
+
+def test_a_pre_package_process_gets_its_held_orchestrator_under_the_new_name() -> None:
+    _run(_PRE_PACKAGE_PROCESS + f"""
+    from {NEW} import finalize_context_engine_compression_notification as finalize
+    assert finalize is held.finalize_context_engine_compression_notification
+    assert sys.modules[{NEW!r}] is held
+    from agent.compaction import conversation_compression
+    assert conversation_compression is held
+    """)
+
+
+def test_manual_compress_runs_in_a_pre_package_process() -> None:
+    """``/compress --preview`` and a lock-skipped ``/compress`` go through modes.manual, which imports the
+    orchestrator by its new name; both finish and the skip is finalized on the held orchestrator."""
+    _run(_PRE_PACKAGE_PROCESS + """
+    from agent.compaction.modes.manual import compress_now, parse_compress_args
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"} for i in range(8)]
+    stub = types.SimpleNamespace(_cached_system_prompt="", tools=None)
+    preview = compress_now(stub, history, parse_compress_args("--preview"))
+    assert preview.status == "preview" and preview.lines and finalized == []
+
+    def skipped(*args, **kwargs):
+        stub._compression_skipped_due_to_lock = "other-holder"
+        return list(history), None
+
+    stub._compress_context = skipped
+    result = compress_now(stub, history, parse_compress_args("here 1"))
+    assert result.status == "lock_skipped" and result.lock_holder == "other-holder"
+    assert finalized == [False]
+    """)
+
+
+@pytest.mark.parametrize("held_kind", ["unfinished_shim", "owns_nothing"])
+def test_a_held_module_that_owns_no_orchestrator_is_not_bound(held_kind: str) -> None:
+    """A shim still forwarding (``__spec__._initializing``) or a module without ``compress_context`` is not
+    an orchestrator the process held: the new name loads the moved module itself."""
+    _run(f"""
+    import importlib, importlib.machinery, sys, types
+    import agent
+    held = types.ModuleType({OLD!r})
+    if {held_kind!r} == "unfinished_shim":
+        held.compress_context = lambda *a, **k: None
+        held.__spec__ = importlib.machinery.ModuleSpec({OLD!r}, None)
+        held.__spec__._initializing = True
+    sys.modules[{OLD!r}] = held
+    new = importlib.import_module({NEW!r})
+    assert new is not held and new.__name__ == {NEW!r}
+    assert callable(new.compress_context)
+    """)
+
+
+def test_a_process_that_already_loaded_agent_compaction_is_not_rebound() -> None:
+    """v1.1.2 and later had the package, so their cached ``agent.compaction`` runs no binding: the moved module
+    loads fresh there and shares the held copy's admission slots instead."""
+    _run(_SEED + f"""
+    prior = seed()
+    new = importlib.import_module({NEW!r})
+    assert new is not prior and new._PRIOR_ADMISSION_OWNER is prior
+    """)
+
+
 def test_compat_tables_name_the_move() -> None:
     from hermes_agent.compat.moves import MOVES
     from hermes_agent.compat.required_names import REQUIRED_NAMES

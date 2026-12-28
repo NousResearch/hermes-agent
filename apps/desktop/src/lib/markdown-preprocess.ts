@@ -1,4 +1,5 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
+import { bareUrlChar } from '@hermes/shared/url-boundary'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
@@ -8,7 +9,6 @@ import { stripPreviewTargets } from '@/lib/preview-targets'
 import { REASONING_TAGS } from '@/lib/reasoning-blocks'
 import { linkifySessionRefs } from '@/lib/session-refs'
 import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
-import { URL_EM_DASH_STOP, URL_PROSE_BOUNDARY } from '@/lib/url-boundary'
 
 // A run of adjacent closed blocks is one match, so the seam check below sees the
 // prose on either side of the whole run rather than the previous block's `>`.
@@ -74,11 +74,11 @@ const HUGGING_DISPLAY_MATH_CLOSE_RE = /^([ \t]*(?:>[ \t]*)*[ \t]*)(\S[^\n]*?)\$\
 // likewise strips trailing emphasis/punctuation — so dropping it here is safe
 // and keeps the emphasis run intact. Other trailing punctuation is still peeled
 // off by the final `[^\s<>"'`*.,;:!?]` class.
-// CJK and typographic punctuation (URL_PROSE_BOUNDARY) ends a bare URL even
-// without a space, as does an em dash leading into CJK text (URL_EM_DASH_STOP).
+// CJK and typographic punctuation ends a bare URL even without a space, as
+// does an em dash leading into CJK text (bareUrlChar).
 // CJK letters and fullwidth alphanumerics stay in the link.
 const RAW_URL_RE = new RegExp(
-  `https?:\\/\\/(?:${URL_EM_DASH_STOP}[^\\s<>"'\`*${URL_PROSE_BOUNDARY}])+${URL_EM_DASH_STOP}[^\\s<>"'\`*.,;:!?${URL_PROSE_BOUNDARY}]`,
+  `https?://${bareUrlChar('\\s<>"\'`*')}+${bareUrlChar('\\s<>"\'`*.,;:!?')}`,
   'g'
 )
 

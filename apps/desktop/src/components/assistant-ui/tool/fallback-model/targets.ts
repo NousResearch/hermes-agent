@@ -1,3 +1,5 @@
+import { bareUrlChar } from '@hermes/shared/url-boundary'
+
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 
 import type { ToolPart } from './types'
@@ -67,7 +69,7 @@ export function toolDiffDisclosureId(
   return `tool-diff:${messageId}:${toolPartDisclosureId(part)}`
 }
 
-export const URL_PATTERN = /https?:\/\/[^\s'"<>)\]]+/i
+const URL_PATTERN = new RegExp(`https?://${bareUrlChar('\\s\'"<>)\\]')}+`, 'i')
 
 export function findFirstUrl(...sources: unknown[]): string {
   for (const src of sources) {

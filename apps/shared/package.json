@@ -40,6 +40,7 @@
     "./slash-input": "./src/slash-input.ts",
     "./slash-score": "./src/slash-score.ts",
     "./theme-presets": "./src/theme-presets.ts",
+    "./url-boundary": "./src/url-boundary.ts",
     "./usage-tick": "./src/usage-tick.ts"
   },
   "types": "./src/index.ts",

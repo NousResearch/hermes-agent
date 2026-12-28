@@ -1,4 +1,5 @@
 import { Box, Link, stringWidth, Text } from '@hermes/ink'
+import { bareUrlChar } from '@hermes/shared/url-boundary'
 import { Fragment, memo, type ReactNode, useMemo } from 'react'
 
 import { ensureEmojiPresentation } from '../lib/emoji.js'
@@ -120,7 +121,7 @@ export const INLINE_RE = new RegExp(
     `\\[\\^([^\\]]+)\\]`, // 13   footnote ref
     `\\^([^^\\s][^^]*?)\\^`, // 14   superscript
     `~([A-Za-z0-9]{1,8})~`, // 15   subscript
-    `(https?:\\/\\/[^\\s<]+)`, // 16   bare URL — wrapped so it owns its own
+    `(https?:\\/\\/${bareUrlChar('\\s<')}+)`, // 16   bare URL — wrapped so it owns its own
     //                                capture group; without this, the math
     //                                spans below would land in m[16] and the
     //                                MdInline dispatcher would treat them as

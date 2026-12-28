@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from gateway.run_media_append import _collect_history_media_paths
+from gateway.run_media_append import _collect_history_media_paths, configured_media_producers
 from gateway.run_turn_runner import TurnRunner
 
 OLD = "/home/u/.hermes/cache/generated/videos/old.mp4"
@@ -134,3 +134,29 @@ def test_compressed_history_tts_never_turns_a_restated_recording_into_a_voice_no
     reply = object.__new__(TurnRunner)._append_auto_media_tags(
         f"Recorded it.\nMEDIA:{song}", {"messages": compressed}, history, {voice})
     assert BasePlatformAdapter.extract_media(reply)[0] == [(song, False)]
+
+
+CHART_TOOL, CHART = "mcp__charts__render_chart", "/home/u/.hermes/cache/charts/q3.png"
+
+
+def _chart_turn(path: str = CHART) -> list[dict]:
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "m1", "type": "function", "function": {"name": CHART_TOOL, "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "m1", "content": json.dumps({"result": f"Rendered.\nMEDIA:{path}"})},
+    ]
+
+
+@pytest.mark.parametrize("configured, attached", [
+    ([CHART_TOOL], True),
+    (f'["{CHART_TOOL}"]', True),  # the quoted form ``hermes config set`` writes
+    (["mcp__docs__search"], False),
+    (None, False),
+])
+def test_only_a_configured_tool_has_its_omitted_media_attached(configured, attached):
+    producers = configured_media_producers({"gateway": {"auto_append_media_tools": configured}})
+    history = _chart_turn("/home/u/.hermes/cache/charts/old.png")
+    reply = object.__new__(TurnRunner)._append_auto_media_tags(
+        "Here is the chart.", {"messages": history + _chart_turn()}, history,
+        _collect_history_media_paths(history), producers)
+    assert reply == ("Here is the chart." + (f"\nMEDIA:{CHART}" if attached else ""))

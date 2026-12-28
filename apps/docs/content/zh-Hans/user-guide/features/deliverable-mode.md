@@ -35,6 +35,20 @@ description: Agent 如何将生成的图表、PDF、电子表格及其他文件�
 
 `.py`、`.log` 及其他源文件扩展名被有意排除，以防 agent 自动发送任意源文件；如需向用户发送代码，请使用代码块。
 
+## 插件和 MCP 工具生成的文件
+
+内置的语音、图片和视频工具生成文件后，即使模型忘了在回复中提及，gateway 也会附上该文件。插件和 MCP 工具也可以这样，只需在 `~/.hermes/config.yaml` 中写明工具名：
+
+```yaml
+gateway:
+  auto_append_media_tools:
+    - mcp__charts__render_chart
+```
+
+该工具的结果中必须包含 `MEDIA:/absolute/path.png`。请填写完整的工具名；MCP 工具的名称格式为 `mcp__<server>__<tool>`。gateway 只附上本轮生成的文件，并且仅在回复本身没有 `MEDIA:` 标签时才会附上。
+
+`gateway.auto_append_media_tools` 默认为空，因为文档、日志等普通工具输出可能引用示例 `MEDIA:` 路径。请只列出你信任的、确实会给出待发送文件的工具。在多 profile gateway 中，每个 profile 使用自己的列表。
+
 ## 引导 Agent 生成 Artifacts
 
 Agent 默认不会主动生成 artifacts——需要明确告知。有两种方式：

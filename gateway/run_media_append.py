@@ -13,8 +13,10 @@ import json
 import re
 from typing import Any, Optional
 
+from agent.skill_utils import parse_config_string_list
 from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
 from gateway.platforms.base import BasePlatformAdapter
+from hermes_cli.config import cfg_get
 
 # JSON-payload producers: tool name -> path fields in priority order (``{"success": true, "image": "/abs.png"}``).
 # A remote URL in a field fails ``_TOOL_MEDIA_RE`` and still needs the model to restate it.
@@ -37,6 +39,12 @@ _TOOL_MEDIA_RE = re.compile(r'MEDIA:(' + _ABS_PATH_PREFIX + r'\S+' + _MEDIA_EXTE
 _JSON_MEDIA_PATH_RE = re.compile(_ABS_PATH_PREFIX + r'.+' + _MEDIA_EXTENSION, re.IGNORECASE)
 
 
+def configured_media_producers(user_config: Optional[dict[str, Any]]) -> frozenset[str]:
+    """Plugin/MCP tools this profile trusts to emit deliverable MEDIA: tags (``gateway.auto_append_media_tools``)."""
+    names = parse_config_string_list(cfg_get(user_config, "gateway", "auto_append_media_tools"))
+    return frozenset(name.strip() for name in names if name.strip())
+
+
 def _json_payload_media_paths(tool_name: Optional[str], content: str) -> list[str]:
     """Non-empty path fields, in priority order, of a successful JSON-payload producer result."""
     fields = _JSON_MEDIA_TOOL_PATH_FIELDS.get(tool_name or "")
@@ -53,14 +61,16 @@ def _json_payload_media_paths(tool_name: Optional[str], content: str) -> list[st
 
 def _collect_auto_append_media_tags(
     messages: list[dict[str, Any]], history_offset: int = 0,
-    history_media_paths: Optional[set] = None) -> tuple[list[str], bool]:
+    history_media_paths: Optional[set] = None,
+    extra_producers: frozenset[str] = frozenset()) -> tuple[list[str], bool]:
     """Collect real media tags from current-turn producer-tool results only.
 
     Producer allowlist: docs/logs/search results contain example MEDIA: strings that must never become
     attachments. If mid-run compression shrank the list below the history length the slice is
     untrustworthy, so scan every message (dedup via history_media_paths).
 
-    1. Producer-tool allowlist: only tools that intentionally emit deliverable artifacts (TTS) are eligible.
+    1. Producer-tool allowlist: only tools that intentionally emit deliverable artifacts (TTS, plus the
+    operator's ``extra_producers``) are eligible.
     (Fixes the original report behind #16721.) 2. Current-turn isolation: only messages produced this turn
     are scanned, so a tool result from an earlier turn (still present in the full message list) cannot leak
     onto a later text-only reply (#34608).
@@ -81,7 +91,7 @@ def _collect_auto_append_media_tags(
             continue
         call_id = str(msg.get("tool_call_id") or msg.get("call_id") or "")
         tool_name = tool_name_by_call_id.get(call_id)
-        if tool_name not in _AUTO_APPEND_MEDIA_TOOL_NAMES:
+        if tool_name not in _AUTO_APPEND_MEDIA_TOOL_NAMES and tool_name not in extra_producers:
             continue
         content = str(msg.get("content") or "")
         # JSON-payload producers deliver only a successful result's path field. Their text also echoes the

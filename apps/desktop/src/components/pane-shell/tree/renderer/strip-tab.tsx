@@ -6,7 +6,7 @@
  * same object every render). A switch then draws the tab that was left and the one entered.
  */
 
-import { type FocusEvent, type KeyboardEvent, memo, type PointerEvent, type ReactNode } from 'react'
+import { type FocusEvent, type KeyboardEvent, memo, type PointerEvent, type ReactNode, useRef } from 'react'
 
 import { PaneTab, PaneTabLabel } from '@/components/ui/pane-tab'
 import type { Contribution } from '@/contrib/types'
@@ -15,6 +15,7 @@ import { sameNode, samePropsBy } from '@/lib/same-props'
 import { TabKeyHint } from '../tab-key-hints'
 
 import { paneChrome } from './track-model'
+import { useTabClipped } from './use-tab-clipped'
 
 export interface StripTabHandlers {
   onActivate: (paneId: string) => void
@@ -40,6 +41,8 @@ interface StripTabProps {
   pane: Contribution | undefined
   paneId: string
   pinned: boolean
+  /** The redesigned shell: a tab the strip cuts off offers no close button (portal-shell.css). */
+  portal: boolean
   selected: boolean
   slot: number
   /** The strip's one Tab-key stop. */
@@ -59,12 +62,15 @@ export const StripTab = memo(
     pane,
     paneId,
     pinned,
+    portal,
     selected,
     slot,
     tabStop,
     title
   }: StripTabProps) {
     const chrome = paneChrome(pane)
+    const tabRef = useRef<HTMLDivElement>(null)
+    const clipped = useTabClipped(tabRef, portal)
 
     const tab = (
       <PaneTab
@@ -72,6 +78,7 @@ export const StripTab = memo(
         aria-describedby={chrome.tabDescription ? `${paneId}-tab-description` : undefined}
         aria-label={title}
         aria-selected={chosen}
+        data-clipped={clipped || undefined}
         data-pane-tab-id={paneId}
         data-pinned-tab={pinned || undefined}
         data-tree-tab={paneId}
@@ -81,6 +88,7 @@ export const StripTab = memo(
         onFocus={event => handlers.onFocus(paneId, event)}
         onKeyDown={event => handlers.onKeyDown(paneId, event)}
         onPointerDown={event => handlers.onPress(paneId, event)}
+        ref={tabRef}
         role="tab"
         selected={selected}
         style={{ cursor: pinned ? 'pointer' : 'grab' }}

@@ -442,7 +442,8 @@ def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkey
     assert calls == [{}]
 
 
-@pytest.mark.skipif(not Path("/usr/bin/head").is_file() or not os.sys.platform.startswith("linux"), reason="Linux head")
+@pytest.mark.platforms("linux")
+@pytest.mark.skipif(not Path("/usr/bin/head").is_file(), reason="needs /usr/bin/head")
 def test_capped_document_read_skips_shell_and_keeps_aliased_locks(tmp_path, monkeypatch):
     import base64
     import subprocess

@@ -14,7 +14,17 @@ import { expandRemotePath } from './remote-lifecycle'
 interface SshUpdateProgress {
   actionId: null | string
   lines: string[]
+  /** Seconds since the log last grew, on that machine's clock; null when it has no log to go by. */
+  quietS: null | number
+  stalled?: boolean
 }
+
+// A live updater can still hang. Its longest silent steps (dependency install, builds) stay well under
+// the first bound; the second ends the wait where no log can be read (Windows) or one never ends.
+const UPDATE_QUIET_MAX_S = 15 * 60
+const UPDATE_WAIT_MAX_MS = 60 * 60_000
+// Refusals further apart than this belong to separate waits.
+const UPDATE_WAIT_GAP_MS = 10 * 60_000
 
 const PROGRESS_TIMEOUT_MS = 8_000
 const UPDATE_STATUS_PATH = /^\/api\/actions\/hermes-update\/status(?:\?|$)/
@@ -26,7 +36,7 @@ const UPDATE_STATUS_PATH = /^\/api\/actions\/hermes-update\/status(?:\?|$)/
  * run in a terminal writes only the root `update.log`, which names no action.
  */
 const SSH_UPDATE_PROGRESS_PY = String.raw`
-import glob,json,os,re,sys
+import glob,json,os,re,sys,time
 home=sys.argv[1];parent=os.path.dirname(home)
 root=os.path.dirname(parent) if os.path.basename(parent)=='profiles' else home
 def tail(path,limit):
@@ -49,8 +59,9 @@ if written(log)>=since:
     sidecar=tail(log[:-len('.log')]+'.action_id',4096)
     action=sidecar[0].strip() if sidecar and re.fullmatch('[0-9a-f]{32}',sidecar[0].strip()) else None
 else:log=os.path.join(root,'logs','update.log')
+current=since>0 and written(log)>=since
 lines=tail(log,65536) if written(log)>=since else []
-print(json.dumps({'actionId':action,'lines':lines[-300:]}))
+print(json.dumps({'actionId':action,'lines':lines[-300:],'quietS':time.time()-written(log) if current else None}))
 `
 
 async function readSshUpdateProgress(ssh: any, hermesHome?: string): Promise<SshUpdateProgress> {
@@ -61,32 +72,52 @@ async function readSshUpdateProgress(ssh: any, hermesHome?: string): Promise<Ssh
         timeoutMs: PROGRESS_TIMEOUT_MS
       })
 
-      const { actionId, lines } = JSON.parse(String(out).trim().split('\n').pop() || '')
+      const { actionId, lines, quietS } = JSON.parse(String(out).trim().split('\n').pop() || '')
 
-      return { actionId: actionId || null, lines: lines.map(String) }
+      return { actionId: actionId || null, lines: lines.map(String), quietS }
     }
   } catch {
     // The gate proved the update is running either way; only its log is missing.
   }
 
-  return { actionId: null, lines: [] }
+  return { actionId: null, lines: [], quietS: null }
+}
+
+const waits = new Map<string, { last: number; since: number }>()
+
+/** Whether the update refusing *machine*'s dials stopped getting anywhere, so nothing should wait for it any longer. */
+function updateStalled(machine: string, quietS: null | number): boolean {
+  const now = Date.now()
+  const wait = waits.get(machine)
+  const since = wait && now - wait.last < UPDATE_WAIT_GAP_MS ? wait.since : now
+
+  waits.set(machine, { last: now, since })
+
+  return (quietS ?? 0) >= UPDATE_QUIET_MAX_S || now - since >= UPDATE_WAIT_MAX_MS
 }
 
 /**
  * The error to fail a refused dial with. A gate that proved an update is running
  * (`updateRunning`) becomes the sentence naming *machine*, with the update's progress read over
- * *ssh*; anything else (an unreadable marker, a transport failure) stays as it is.
+ * *ssh*; anything else (an unreadable marker, a transport failure) stays as it is. A stalled update
+ * gets a sentence `updatingMachine` does not match: an ordinary failure, with its bounded retries.
  */
 export async function describeUpdatingMachine(error: any, ssh: any, machine: string): Promise<any> {
   // The Windows platform probe wraps its gate's refusal.
   const gate = [error, error?.cause].find(candidate => candidate?.updateRunning)
 
-  return gate
-    ? Object.assign(new Error(machineUpdatingMessage(machine)), {
-        kind: 'update-in-progress',
-        sshUpdateProgress: await readSshUpdateProgress(ssh, gate.hermesHome)
-      })
-    : error
+  if (!gate) {
+    return error
+  }
+
+  const progress = await readSshUpdateProgress(ssh, gate.hermesHome)
+  const stalled = updateStalled(machine, progress.quietS)
+
+  const message = stalled
+    ? `The Hermes update on “${machine}” seems to be stuck. Check it on that machine, then try again.`
+    : machineUpdatingMessage(machine)
+
+  return Object.assign(new Error(message), { kind: 'update-in-progress', sshUpdateProgress: { ...progress, stalled } })
 }
 
 /** The error a failed SSH bootstrap rejects with, worded by `describeUpdatingMachine`. */
@@ -129,12 +160,13 @@ export function updatingMachineStatus(request: { method?: string; path?: string 
     can_cancel: false,
     cancelled: false,
     cancelling: false,
-    exit_code: null,
+    // A stalled update ends the wait as a failed one; its log stays on screen.
+    exit_code: progress.stalled ? 1 : null,
     lines: progress.lines,
     name: 'hermes-update',
     pid: null,
-    running: true,
-    update_marker_held: true,
+    running: !progress.stalled,
+    update_marker_held: !progress.stalled,
     wait_remaining_s: null,
     waiting_for_idle: false
   }

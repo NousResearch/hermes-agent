@@ -418,7 +418,10 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
             with _owner_secret_scope():
                 wake = not srv._header_auth_inputs_unchanged()
         else:
-            wake = not (getattr(srv, "_park_quiet", False) or getattr(srv, "_parked_probe_failures", 0))
+            # A session's own (editor) server is not in mcp_servers, so its parked self-probe never runs:
+            # every turn may wake it, not only the first after the park.
+            wake = not getattr(srv, "_park_quiet", False) and (
+                _models._is_session_tool_scope(current_scope) or not getattr(srv, "_parked_probe_failures", 0))
         if wake:
             _loop._signal_reconnect(srv)
     return new_servers

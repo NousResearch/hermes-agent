@@ -102,3 +102,18 @@ def test_a_changed_schema_still_refuses_the_turn(tmp_path, mcp_loop):
     with pytest.raises(AuthorityRefusal, match='acp_mcp_schema_changed'):
         with session_local_mcp.editor_mcp_scope(authority, policy):
             pass
+
+
+def test_every_turn_may_wake_a_sessions_own_parked_server(monkeypatch):
+    """Its self-probe reads mcp_servers, where an editor server never is: only a turn revives it."""
+    from tools.mcp import manager
+    from tools.registry import session_tool_scope
+    woken = []
+    monkeypatch.setattr(manager._loop, '_signal_reconnect', woken.append)
+    parked = SimpleNamespace(session=None, _parked_probe_failures=3)
+    scope = 'editor-session:parked'
+    with session_tool_scope(scope):
+        key = manager._server_key('editor_x', scope, current=False)
+        monkeypatch.setitem(manager._store.servers, key, parked)
+        manager._select_new_servers({'editor_x': {'command': 'x'}})
+    assert woken == [parked]

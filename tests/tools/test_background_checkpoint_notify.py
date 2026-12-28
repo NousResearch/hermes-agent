@@ -7,7 +7,7 @@ and the chat routing; recovery in a new host reads only that file.
 import json
 
 from gateway.session_context import clear_session_vars, set_session_vars
-from tools.process_registry import ProcessRegistry, _checkpoint_path, process_registry
+from terminal_backends.process_registry import ProcessRegistry, _checkpoint_path, process_registry
 from tools.terminal_tool import terminal_tool
 
 

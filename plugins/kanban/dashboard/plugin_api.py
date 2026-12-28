@@ -1190,17 +1190,19 @@ def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) ->
         resp = call_llm(
             task="kanban_estimator",
             messages=[{"role": "system", "content": _ESTIMATE_SYSTEM_PROMPT}, {"role": "user", "content": user_msg}],
-            temperature=0.0, max_tokens=300, timeout=60)
+            # Reasoning tokens count against the same limit as the short JSON answer.
+            temperature=0.0, max_tokens=2048, timeout=60)
     except Exception as exc:
         return {"ok": False, "reason": f"LLM error: {type(exc).__name__}"}
     finally:
         if affinity_token is not None:
             reset_affinity_scope(affinity_token)
     try:
-        raw = (resp.choices[0].message.content or "").strip()
+        choice = resp.choices[0]
+        raw = (choice.message.content or "").strip()
         model = getattr(resp, "model", None)
     except Exception:
-        raw, model = "", None
+        return {"ok": False, "reason": "could not parse an estimate from the model"}
 
     # Same tolerant JSON-blob extraction the specifier uses.
     try:
@@ -1210,6 +1212,12 @@ def _run_estimate(title: str, body: Optional[str], *, task_id: Optional[str]) ->
     except Exception:
         parsed = None
     if not parsed:
+        finish = getattr(choice, "finish_reason", None)
+        if finish == "length" or not raw:
+            log.warning("Kanban estimate unavailable (model=%s, finish_reason=%s, empty=%s)", model, finish, not raw)
+            reason = ("the model reached its output limit before completing the estimate"
+                      if finish == "length" else "the model returned an empty estimate")
+            return {"ok": False, "reason": reason}
         return {"ok": False, "reason": "could not parse an estimate from the model"}
     try:
         est_tokens = int(parsed.get("est_tokens") or 0)

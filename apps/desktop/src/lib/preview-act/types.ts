@@ -59,7 +59,7 @@ export interface PreviewActDelta {
   /** Handles that are gone from the page. */
   removed?: string[]
   /** Handles whose element was destroyed and recreated by a re-render. The
-   *  handle still works; nothing about them needs re-reading. */
+   *  handle still works, and anything that reads differently is in `changed`. */
   rebound?: string[]
   /** How many handles were on the page and untouched. */
   same?: number

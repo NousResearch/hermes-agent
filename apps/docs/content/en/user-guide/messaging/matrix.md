@@ -135,6 +135,48 @@ If you are upgrading from a version that did not have `MATRIX_REQUIRE_MENTION`, 
 Once the bot has replied in a thread it keeps following that thread without a fresh mention. Set `MATRIX_THREAD_REQUIRE_MENTION=true` (or `thread_require_mention: true` under `platforms.matrix.extra`) to require an `@mention` for every message in those threads too — useful when several bots share a thread. Free-response rooms are exempt.
 :::
 
+### Observe room chatter without auto-replying
+
+In a multi-user room you usually want the bot to answer only when someone `@mentions` it, but to still know what the room has been talking about. Observe mode does that:
+
+```yaml
+matrix:
+  require_mention: true
+  allowed_users:
+    - "@alice:matrix.org"
+    - "@bob:matrix.org"
+  observe_unmentioned_group_messages: true
+  observe_allowed_rooms:
+    - "!abc123:matrix.org"
+```
+
+With this mode enabled, an unmentioned text message in a room listed in `observe_allowed_rooms` is appended to that room's shared session transcript as observed context, and no agent turn starts. A later `@mention` (or a command) in the same room runs on that same shared session: the model receives the observed lines in a separate context-only block before the current message, tagged `[display name|@user:server]`, plus a per-turn prompt telling it to answer only the current message and to use the observed context only when that message asks for it. Slash commands in the room (`/new`, `/model`, `/undo`, skill commands) act on the same shared session, while access checks still use the real sender.
+
+- **Explicit allowlist required.** `observe_allowed_rooms` is required: with it empty, nothing is observed, even when `observe_unmentioned_group_messages` is on. The entry `"*"` means every group room the bot is in (`MATRIX_OBSERVE_ALLOWED_ROOMS=*`). When `allowed_rooms` is set, an observed room must be on it too, wildcard included. The rules below still apply to `"*"`: DMs, free-response rooms and `require_mention: false` are never observed.
+- **Mention-gated rooms only.** Rooms where every message is already answered (`require_mention: false`, `free_response_rooms`) are never observed and keep their normal sessions. DMs (rooms with 2 or fewer joined members) are never observed.
+- **Only authorized senders.** A message is observed only when its sender could also trigger the bot (`allowed_users`, `MATRIX_ALLOW_ALL_USERS`, or pairing). Messages from other members, the bot itself, bridge/system users and `ignore_user_patterns` matches are never stored.
+- **One room session.** In an observed room, the room's members share one session (as with `group_sessions_per_user: false`), and unthreaded messages stay in the room session: the bot does not open a new thread per mention (as with `session_scope: room`), since a fresh thread would not see the room's observed context. Messages in a real Matrix thread are observed into, and answered from, that thread's shared session.
+- **Text only.** Unmentioned images, files, audio and voice messages are not downloaded or recorded. Each observed line is capped at 4096 characters. With E2EE, only messages the bot could decrypt are observed.
+
+Equivalent environment variables:
+
+```bash
+MATRIX_OBSERVE_UNMENTIONED_GROUP_MESSAGES=true
+MATRIX_OBSERVE_ALLOWED_ROOMS=!abc123:matrix.org,!def456:matrix.org   # or * for every group room
+```
+
+#### Addressing the bot by name
+
+In a mention-gated room (observed or not), a message addresses the bot when it carries a Matrix mention of the bot (`m.mentions`, or a pill that links to the bot's user ID), contains the bot's full user ID, or contains the user ID's localpart as a whole word (case-insensitive). For `@ada:example.org`, `Ada, what's due this week?` is addressed. The bot's **display name** is not matched on its own: if the bot is `@helper-bot:example.org` with the display name `Ada`, a plain `Ada, ...` is treated as room chatter (observed, not answered). To make names like that count, add regex wake words with `mention_patterns`:
+
+```yaml
+matrix:
+  mention_patterns:
+    - '\bada\b'
+```
+
+Patterns are case-insensitive regexes matched against the plain-text body. The equivalent `MATRIX_MENTION_PATTERNS` takes a JSON list, or newline- or comma-separated patterns (use the JSON form for patterns that contain commas). The option is off by default and applies to every mention-gated room, not only observed ones.
+
 ### Project Room Isolation
 
 If you use the same Matrix bot in multiple project rooms, configure stable

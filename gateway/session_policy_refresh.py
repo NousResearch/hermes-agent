@@ -148,8 +148,7 @@ def _server_toolsets(names, kept):
     ``mcp_servers.memory`` entry therefore leaves the built-in ``memory``
     toolset on a refreshed local session.
     """
-    from hermes_cli.tools_config import _get_plugin_toolset_keys
-    from toolsets import TOOLSETS
+    from tools.toolsets import TOOLSETS, _get_plugin_toolset_keys
 
     protected = set(TOOLSETS) | _get_plugin_toolset_keys()
     known = set(names)

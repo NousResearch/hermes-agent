@@ -4,6 +4,9 @@ Set via `hermes model` (picker) or `hermes setup`. 35+ provider profiles ship as
 plugins under `plugins/model-providers/`; user plugins of the same name override.
 Full docs: https://hermesagent.com/docs/integrations/providers
 
+In Desktop and the Webapp, answer "where does my key go" or "where do I pick a model" with the page itself:
+`::setting{key="providers"}` or `::setting{key="model.default"}` alone on its own line, not a terminal command.
+
 ### Providers
 
 | Provider | Auth | Key env var(s) |

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import { chatMayChangeSetting, fitsChat, settingHref, settingPlace } from './chat-setting-policy'
@@ -57,5 +60,22 @@ describe('chat setting policy', () => {
     expect([mine.get('connection'), mine.get('agentProfile')]).toEqual(['local', 'work'])
     expect(settingHref(place)).not.toContain('agentProfile')
     expect(settingPlace('model.api_key')).toBeNull()
+  })
+
+  it('has somewhere to go for every key the bundled skill tells the agent to show', () => {
+    const skill = readFileSync(
+      resolve(__dirname, '../../../../../skills/autonomous-ai-agents/hermes-agent/SKILL.md'),
+      'utf8'
+    )
+
+    const table = skill.split('| They mean | Key |')[1]!.split('\n\n')[0]!
+    const rows = table.split('\n').filter(row => row.includes('`'))
+    const keysOf = (row: string) => [...row.split('|')[2]!.matchAll(/`([a-z_.]+)`/g)].map(match => match[1]!)
+
+    expect(rows.length).toBeGreaterThan(12)
+    expect(rows.flatMap(keysOf).filter(key => !settingPlace(key))).toEqual([])
+    // A row marked as a link is one: asking for it never puts a live control in the reply.
+    expect(rows.filter(row => row.includes('**Link:**')).flatMap(keysOf).filter(chatMayChangeSetting)).toEqual([])
+    expect(settingHref(settingPlace('providers')!)).toContain('pview=keys')
   })
 })

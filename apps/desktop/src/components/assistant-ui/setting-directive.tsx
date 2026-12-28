@@ -74,7 +74,9 @@ function SettingLink({ owner, place, bare = false }: SettingLinkProps) {
     ? (fieldCopyForSchemaKey(t.settings.fieldLabels, place.field) ??
       fieldCopyForSchemaKey(FIELD_LABELS, place.field) ??
       prettyName(place.field.split('.').pop() ?? place.field))
-    : (t.settings.sections[place.section] ?? place.section)
+    : place.section === 'providers'
+      ? t.settings.nav.providerApiKeys
+      : (t.settings.sections[place.section] ?? place.section)
 
   // Classic edits one agent of the active machine at a time: pick the chat's own there. It has no page
   // for another machine's agent, and a link would open the wrong one.

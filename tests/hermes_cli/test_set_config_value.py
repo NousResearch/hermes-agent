@@ -1062,6 +1062,18 @@ class TestContainerTypeRefusal:
         saved = _yaml.safe_load(_read_config(_isolated_hermes_home))
         assert saved["skills"]["disabled"] == ["web"]
 
+    def test_bare_name_for_platform_disabled_skill_slot_is_stored_as_one_item_list(
+            self, _isolated_hermes_home):
+        # #177952 sibling: the per-platform slot's readers accept a bare name the same way, so a
+        # fresh profile must store skills.platform_disabled.<platform> as a one-item list.
+        self._write_config(_isolated_hermes_home, {"model": {"default": "m"}})
+
+        set_config_value("skills.platform_disabled.telegram", "web")
+
+        import hermes_yaml as _yaml
+        saved = _yaml.safe_load(_read_config(_isolated_hermes_home))
+        assert saved["skills"]["platform_disabled"]["telegram"] == ["web"]
+
 
 class TestProviderSwitchClearsBaseUrl:
     """``config set model.provider X`` must not carry the previous provider's route (#113719,

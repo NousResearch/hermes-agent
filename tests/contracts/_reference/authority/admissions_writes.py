@@ -224,6 +224,11 @@ class AdmissionWritesMixin:
             if row["status"] != "queued":
                 raise AuthorityRefusal("admission_started")
             row["intent"] = "redirect"
+            redirects = [other for other in rows.session_rows(authority, row["target_session_id"])
+                         if other["status"] == "queued" and other["intent"] == "redirect"]
+            places = [other["seq"] for other in redirects]
+            for seq, other in zip(places, [row, *(other for other in redirects if other is not row)]):
+                other["seq"] = seq
             return rows.record(row), self._resume_hold(authority, row["target_session_id"])
 
     def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> str:

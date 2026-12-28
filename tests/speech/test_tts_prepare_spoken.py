@@ -16,6 +16,13 @@ from speech.synthesis.text_normalize import (
 )
 
 
+def test_directive_line_is_silent_but_code_and_running_text_are_not():
+    text = 'It is off now:\n\n::setting{key="voice.auto_tts"}\n::preview{file="chart.html"}\n\nAnything else?'
+    assert prepare_spoken_text(text) == "It is off now. Anything else?"
+    assert "setting{key" in prepare_spoken_text('~~~\n::setting{key="x"}\n~~~')
+    assert "setting{key" in prepare_spoken_text('Write ::setting{key="x"} on a line.')
+
+
 class TestThinkBlockStrip:
     def test_think_block_removed(self):
         raw = "<think>\nsecret reasoning here\n</think>\nThe answer is 42."

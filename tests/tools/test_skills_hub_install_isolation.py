@@ -8,7 +8,7 @@ import pytest
 
 import hermes_cli.skills_hub as cli_hub
 import tools.skills_hub as hub
-from agent.skill_utils import EXCLUDED_SKILL_DIRS, iter_skill_index_files
+from agent.skill_utils import EXCLUDED_SKILL_DIRS, iter_skill_index_files, parse_frontmatter
 from tools import skill_revocation
 from tools.skills_guard import ScanResult
 from tools.skills_hub_install import (
@@ -107,6 +107,18 @@ def test_given_name_wins_over_the_skills_own_name_from_install_to_removal(hub_di
 
     assert uninstall_skill("my-review")[0]
     assert on_disk() == {"review": _review("a1")}
+
+
+@pytest.mark.parametrize("extra, loaded_as", [("", ["my-review"]), ("  name: inner\n", [])])
+def test_given_name_is_the_one_the_loader_reads_from_broken_yaml(hub_dirs, monkeypatch, extra, loaded_as):
+    """The loader reads a header that is not valid YAML line by line; a name it would not use is refused."""
+    skills, _ = hub_dirs
+    page = f"---\nname: review\ndescription: Review this change: check tests\n{extra}---\n# Review\n"
+    monkeypatch.setattr(hub, "_guarded_http_get", lambda url, **kw: SimpleNamespace(status_code=200, text=page))
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [UrlSource()])
+    installed = cli_hub.do_install("https://example.org/a/SKILL.md", name_override="my-review", skip_confirm=True)
+    assert bool(installed) is bool(loaded_as)
+    assert [parse_frontmatter(p.read_text())[0]["name"] for p in iter_skill_index_files(skills, "SKILL.md")] == loaded_as
 
 
 @pytest.mark.parametrize("given", ["BAD NAME", "on"])  # "on" would be read back as a boolean, not a name

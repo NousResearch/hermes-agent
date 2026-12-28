@@ -12,6 +12,7 @@ from acp.schema import AgentMessageChunk, TextContentBlock, UserMessageChunk
 from acp_adapter.events import _build_plan_update_from_todo_result
 from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
 from agent.compaction.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.compaction.stubs import _unwrapped
 from agent.turn_failure_copy import (
     CONTENT_REFUSED_DISPLAY_KIND, CONTENT_REFUSED_METADATA_KEY, CONTENT_REFUSED_NOTICE)
 from session_rules.turns import _may_carry_paraphrased_handoff
@@ -174,7 +175,8 @@ def _history_replay_updates(history: list[dict[str, Any]]):
             if not tool_call_id or not tool_name:
                 continue
             result = message.get("content")
-            result_text = result if isinstance(result, str) else None
+            # The editor saw the tool's own output live, without the block that marks external text for the model.
+            result_text = _unwrapped(result) if isinstance(result, str) else None
             yield build_tool_complete(tool_call_id, tool_name, result=result_text, function_args=function_args)
             if tool_name == "todo":
                 plan_update = _build_plan_update_from_todo_result(result_text)

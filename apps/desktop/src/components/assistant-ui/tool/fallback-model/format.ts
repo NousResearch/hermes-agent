@@ -144,24 +144,42 @@ export function isLeftOut(result: unknown): boolean {
  *  ordinary failure: a browser URL-policy "Blocked: …" is still a failed call. */
 const REFUSABLE_COMMAND_TOOLS: ReadonlySet<string> = new Set(['execute_code', 'terminal'])
 
+/** A command's result fields. From the second identical failure on, the agent
+ *  appends advice in a paragraph after the JSON line
+ *  (agent/tool_guardrails.py::append_tool_result_note). */
+function refusedCommandResult(result: unknown): Record<string, unknown> {
+  const whole = parseMaybeObject(result)
+
+  return typeof result === 'string' && !Object.keys(whole).length
+    ? parseMaybeObject(result.split('\n', 1)[0])
+    : whole
+}
+
 /** A command an approval gate or command guard refused, so it never ran: a
  *  denied, timed-out or undeliverable approval, a hardline/deny-rule block, a
  *  supervised gateway's lifecycle guard. terminal marks approval refusals
- *  `status: "blocked"`; both tools open the error with `BLOCKED` (approval)
- *  or `Blocked:` (lifecycle and workdir guards); a human decision also carries
- *  `user_summary` (tools/approval.py::_denied). */
+ *  `status: "blocked"` and a missing workdir `executed: false`; both tools open
+ *  the error with `BLOCKED` (approval) or `Blocked:` (lifecycle and workdir
+ *  guards); a human decision also carries `user_summary`
+ *  (tools/approval.py::_denied). */
 export function toolCallBlocked(part: { result?: unknown; toolName?: string }): boolean {
   if (!REFUSABLE_COMMAND_TOOLS.has(part.toolName ?? '')) {
     return false
   }
 
-  const result = parseMaybeObject(part.result)
+  const result = refusedCommandResult(part.result)
 
   return (
     result.status === 'blocked' ||
+    result.executed === false ||
     (typeof result.user_summary === 'string' && Boolean(result.user_summary.trim())) ||
     (typeof result.error === 'string' && /^(?:BLOCKED\b|Blocked:)/.test(result.error.trim()))
   )
+}
+
+/** A refused call with its result as fields, without any advice that follows them. */
+export function withRefusalFields<T extends { result?: unknown; toolName?: string }>(part: T): T {
+  return toolCallBlocked(part) ? { ...part, result: refusedCommandResult(part.result) } : part
 }
 
 /** A call that reported failure, from the part's flag or its result body.

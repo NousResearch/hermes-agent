@@ -84,4 +84,30 @@ describe('a refused command never reads as run', () => {
 
     expect(summarizeToolRun([page], false)).toContain('1 tool call failed')
   })
+
+  it('reads a retried refusal and a missing workdir as Blocked, and a retried failure as Ran', () => {
+    // tool_guardrails.append_tool_result_note adds advice after the JSON from the second identical failure.
+    const advice = '\n\n[Tool loop warning: terminal has failed 2 times with identical arguments.]'
+    const again = call('terminal', { command: 'rm -rf /srv/data' }, TIMED_OUT_TERMINAL + advice)
+    const view = buildToolView(again, '')
+
+    expect(view.title).toBe('Blocked rm -rf /srv/data')
+    expect(view.detail.split('\n')[0]).toBe('No answer within 20 seconds — the command did not run.')
+    expect(summarizeToolRun([again], false)).toBe('Blocked rm -rf /srv/data')
+
+    // terminal_tool._refuse_missing_local_workdir
+    const refused = {
+      output: '',
+      exit_code: 126,
+      error: 'workdir /gone does not exist or is not accessible; the command did not run.',
+      status: 'error',
+      executed: false
+    }
+
+    expect(buildToolView(call('terminal', { command: 'pwd' }, JSON.stringify(refused)), '').title).toBe('Blocked pwd')
+
+    const ran = JSON.stringify({ output: '', exit_code: 126, error: null })
+
+    expect(buildToolView(call('terminal', { command: './deploy' }, ran + advice), '').title).toBe('Ran ./deploy')
+  })
 })

@@ -686,7 +686,8 @@ def inject_new_comments_from_env(agent: Any) -> bool:
         return False
     lines = [f"- {c.author or 'operator'}: {c.body.strip()}" for c in fresh]
     note = ("New note" + ("s" if len(fresh) > 1 else "")
-            + " on your kanban task (delivered mid-run). "
+            + " on your kanban task (delivered mid-run; each note starts with its author's name, "
+            + "which may be another agent rather than the user). "
             + "Take it into account for the work you're doing right now:\n" + "\n".join(lines))
     try:
         return bool(agent.steer(note))

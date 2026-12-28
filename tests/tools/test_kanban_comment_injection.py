@@ -128,6 +128,8 @@ def test_other_profile_comment_not_framed_as_operator(worker_home, monkeypatch):
     note = agent.steers[0]
     assert "orchestrator-profile" in note
     assert "from the operator" not in note
+    # The steer channel presents its text as the user's, so the note itself must say who may have written it.
+    assert "may be another agent rather than the user" in note
 
 
 def test_skips_own_authored_comments(worker_home, monkeypatch):

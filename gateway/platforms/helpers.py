@@ -1,5 +1,5 @@
 """Shared helpers for gateway platform adapters: message dedup, markdown
-stripping, thread participation tracking, GFM table → bullets, mention-pattern
+stripping, thread participation tracking, GFM table → bullets or monospace, mention-pattern
 compilation, and fence-aware markdown chunking."""
 
 import asyncio
@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, MutableMapping, Optional
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
+from agent.markdown_tables import cell_rows, is_table_divider, realign_markdown_tables, split_cell_lines
 from gateway.platforms.event import MessageEvent
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
@@ -633,7 +634,6 @@ def split_markdown_table_row(line: str) -> list[str]:
 def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
     """Table *rows* (header first, raw cells, equal lengths) with each ``<br>`` in a body cell turned
     into a further row under it. The header stays one row, since a divider must follow it."""
-    from agent.markdown_tables import cell_rows, split_cell_lines
     header, *body = [[split_cell_lines(cell) for cell in row] for row in rows]
     return [[" ".join(lines) for lines in header], *(row for cells in body for row in cell_rows(cells))]
 
@@ -641,25 +641,24 @@ def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
 def _render_table_block(table_block: list[str]) -> str:
     """Render a GFM table as bold-heading + bullet groups (same alignment logic as Telegram's
     renderer: without a row-label column the full row is data and the heading bullet is skipped)."""
-    from agent.markdown_tables import split_cell_lines
     headers = ([" ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(table_block[0])]
                if len(table_block) >= 3 else [])
     if len(headers) < 2:
         return "\n".join(table_block)
-    has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1
+    # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
+    rows = [["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)] for row in table_block[2:]]
+    wider = [len(cells) == len(headers) + 1 for cells in rows]
+    has_row_label_col = wider[0] and 2 * sum(wider) >= len(rows)  # else one row merely has a cell too many
+    # Cells past the last header keep their value without a label.
+    labels = [f"{header}: " for header in headers] + [""] * max(map(len, rows))
     rendered_groups: list[str] = []
-    for index, row in enumerate(table_block[2:], start=1):
-        # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
-        cells = ["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)]
-        if has_row_label_col:
-            heading = cells[0] if cells and cells[0] else f"Row {index}"
-            data_cells = cells[1:]
-        else:
-            heading = next((cell for cell in cells if cell), f"Row {index}")
-            data_cells = cells
-        data_cells = (data_cells + [""] * len(headers))[: len(headers)]
-        bullets = [f"• {header}: {value}" for header, value in zip(headers, data_cells)
-                   if has_row_label_col or value != heading]
+    for index, cells in enumerate(rows, start=1):
+        # The heading cell gets no bullet of its own, unless that would drop a link in its header.
+        at = 0 if has_row_label_col else next((i for i, cell in enumerate(cells) if cell), None)
+        heading = (cells[at] if at is not None else "") or f"Row {index}"
+        data_cells = cells[1:] if has_row_label_col else cells + [""] * (len(headers) - len(cells))
+        bullets = [f"• {label}{value}" for i, (label, value) in enumerate(zip(labels, data_cells))
+                   if has_row_label_col or i != at or "://" in label]
         title = " ".join(heading.split("\n  "))
         rendered_groups.append("\n".join([f"**{title}**", *bullets]))
     return "\n\n".join(rendered_groups)
@@ -687,6 +686,58 @@ def convert_table_to_bullets(text: str) -> str:
             out.append(line)
             i += 1
     return '\n'.join(out)
+
+
+# Any fence length (CommonMark): code_fence() wraps a command that contains ``` in a longer run,
+# and a ``` inside it must not close the block.
+_FENCE_SPLIT_RE = re.compile(r"((`{3,}).*?\2(?!`))", re.DOTALL)
+# Markup a monospace block would show literally: **bold** and ~~strike~~, never inside `code`.
+# The delimiters must hug a phrase from outside: ``2**10 + 3**4`` and ``src/**/a/**/b`` are values.
+_CELL_MARKUP_RE = re.compile(
+    r"(`[^`\n]*`)|(?<![\w*/])\*\*(?![\s*/])([^|\n]+?)(?<![\s*/])\*\*(?![\w*/])"
+    r"|(?<![\w~])~~(?![\s~])([^|\n]+?)(?<![\s~])~~(?![\w~])")
+
+
+def split_fenced(source: str) -> list[str]:
+    """``[prose, fenced, prose, ...]``: the fence pattern has a nested backreference group."""
+    parts, last = [], 0
+    for match in _FENCE_SPLIT_RE.finditer(source):
+        parts += [source[last:match.start()], match.group(1)]
+        last = match.end()
+    return parts + [source[last:]]
+
+
+def fence_markdown_tables(source: str, available_width: int) -> str:
+    """Re-align every GFM table outside a code fence and wrap it in a fence, for apps that show code in
+    monospace but have no tables. A table wider than *available_width* becomes ``Header: value`` lines.
+    Fenced regions are left alone: a pipe table inside a code block is code."""
+    return "".join(part if idx % 2 else _fence_tables_in_prose(part, available_width)
+                   for idx, part in enumerate(split_fenced(source)))
+
+
+def _fence_tables_in_prose(text: str, available_width: int) -> str:
+    if "|" not in text:
+        return text
+    lines, out = text.split("\n"), []
+    i, n = 0, len(lines)
+    while i < n:
+        # Same block rule as realign_markdown_tables(): header row, divider, contiguous pipe rows.
+        if "|" in lines[i] and i + 1 < n and is_table_divider(lines[i + 1]):
+            j = i + 2
+            while j < n and "|" in lines[j] and lines[j].strip():
+                j += 1
+            block = _CELL_MARKUP_RE.sub(lambda m: m[1] or m[2] or m[3], "\n".join(lines[i:j])).split("\n")
+            if any("://" in row or "](" in row for row in block):
+                # Links need prose: a code block would cut them at its width and make them untappable.
+                out.append(_render_table_block(block))
+            else:
+                aligned = realign_markdown_tables("\n".join(block), available_width, line_breaks=True)
+                out += ["```", aligned, "```"] if aligned else block  # a wide header alone has no lines to show
+            i = j
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
 
 
 def voice_mention_gate_enabled(extra: Optional[dict]) -> bool:

@@ -2,7 +2,7 @@
   "$comment": "GENERATED — do not hand-edit. Regenerate with hermes-agent scripts/generate_conformance_vectors.py; the native renderers are the oracle (executable spec).",
   "oracle": {
     "repo": "NousResearch/hermes-agent",
-    "commit": "40eebc7d70f3d8e95c429c8aa482f31ba6c867f6",
+    "commit": "c585ec53f35df84de17d9e65f9bfe81c07e6f4f2",
     "generator": "scripts/generate_conformance_vectors.py",
     "generator_version": 1
   },
@@ -139,7 +139,7 @@
       "category": "grid",
       "expect": "parity",
       "input": "| name | value |\n|------|-------|\n| a    | 1     |\n| b    | 2     |",
-      "native_output": "| name | value |\n|------|-------|\n| a    | 1     |\n| b    | 2     |"
+      "native_output": "```\n| name | value |\n|------|-------|\n| a    | 1     |\n| b    | 2     |\n```"
     },
     {
       "id": "emoji",
@@ -244,7 +244,7 @@
       "category": "scar",
       "expect": "parity",
       "input": "| 名前 | 値 |\n|------|----|\n| 中文 | 42 |\n| b    | 2  |",
-      "native_output": "| 名前 | 値 |\n|------|----|\n| 中文 | 42 |\n| b    | 2  |"
+      "native_output": "```\n| 名前 | 値  |\n|------|-----|\n| 中文 | 42  |\n| b    | 2   |\n```"
     },
     {
       "id": "link-display-escapes",

@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} completato — {title}{handoff}"
       review_requested: "👀 {head} pronto per la revisione — {title}{handoff}"
+      missing_files: "⚠️ Non allegato, nessun file di questo tipo nell'area di lavoro dell'attività: {files}"
       changes_default_reason: "il feedback del revisore richiede modifiche"
       reviewer_suffix: " — revisore @{reviewer}"
       implementer_suffix: " → implementatore @{implementer}"

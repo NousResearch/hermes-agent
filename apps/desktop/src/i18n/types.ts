@@ -45,6 +45,7 @@ import type {
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
 import type { PromptCacheCopy } from './types_prompt_cache'
+import type { ReviewContextCopy } from './types_review_context'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -3554,7 +3555,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       sessionBranchesTitle: string
       mainLane: string
       worktrees: string
-    }
+    } & ReviewContextCopy
   }
 
   updates: {

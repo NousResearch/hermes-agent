@@ -1,3 +1,4 @@
+import { arReviewContext } from './ar_review_context'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
@@ -391,6 +392,7 @@ export const arChat = {
       pinnedTo: title => `مثبّت على ${title}`,
       pinnedToOtherChat: 'مثبّت على محادثة أخرى',
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
+      ...arReviewContext,
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',
       commitPlaceholder: shortcut => `رسالة (${shortcut} للإيداع)`,

@@ -46,13 +46,32 @@ def test_warmup_honors_requested_load_options(cache, first, second, reload):
     assert len(cache) == (3 if reload else 2)
 
 
-def test_cpu_fallback_keeps_the_requested_auto_identity(cache):
-    automatic = tr._get_or_load_local_model("base", {})
-    fallback = tr._replace_cached_model_on_cpu("base")
-    assert fallback is not automatic
+def test_decode_fallback_keeps_nondefault_requested_identity(cache, monkeypatch, tmp_path):
+    requested = {"device": "auto", "compute_type": "float16", "vad": False}
+    monkeypatch.setattr(tr, "_load_stt_config", lambda: {"local": requested})
+
+    def load(name, device="auto", compute_type="auto"):
+        cache.append((name, device, compute_type))
+
+        def transcribe(path, **kwargs):
+            def segments():
+                if device != "cpu":
+                    raise RuntimeError("libcublas.so.12 cannot open shared object file")
+                yield SimpleNamespace(text="cpu transcript", no_speech_prob=0.0, avg_logprob=-0.1)
+            return segments(), SimpleNamespace(language="en", duration=1.0)
+
+        return SimpleNamespace(device=device, compute_type=compute_type, transcribe=transcribe)
+
+    monkeypatch.setattr(tr, "_load_local_whisper_model", load)
+    first = tr._transcribe_local(str(tmp_path / "clip.wav"), "base")
+    fallback = tr._local_model
+    second = tr._transcribe_local(str(tmp_path / "clip.wav"), "base")
+    assert first["success"] and second["success"], (first, second)
+    assert first["transcript"] == second["transcript"] == "cpu transcript"
+    assert tr._local_model is fallback
     assert fallback.device == "cpu"
-    assert tr._get_or_load_local_model("base", {}) is fallback
-    assert len(cache) == 2
+    assert fallback.compute_type == "int8"
+    assert cache == [("base", "auto", "float16"), ("base", "cpu", "int8")]
     explicit = tr._get_or_load_local_model("base", {"device": "cpu", "compute_type": "float32"})
     assert explicit is not fallback
     assert cache[-1] == ("base", "cpu", "float32")

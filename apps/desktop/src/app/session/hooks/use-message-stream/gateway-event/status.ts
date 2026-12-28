@@ -159,6 +159,26 @@ function taggedNotice(tag: string, taskId: string, text: string): string {
   return taskId ? `[${tag} ${taskId}]\n${text}` : text
 }
 
+/** /bg forwards the task's final text verbatim. As in gateway.response_filters, a bracketed
+ *  silence tag can introduce a note, or a marker can occupy its own first or last line.
+ *  Check before adding the task header and leave the task's own history intact. */
+function backgroundNoticeText(value: unknown): string {
+  const text = coerceGatewayText(value).trim()
+
+  // The gateway reports a failed side agent as "error: <exception>", which may span lines.
+  if (!text || text.startsWith('error: ')) {
+    return text
+  }
+
+  const marker = /^(?:\[\s*silent\s*\]|silent|no[_ ]reply)$/i
+  const first = text.split('\n', 1)[0].trim()
+  const last = text.slice(text.lastIndexOf('\n') + 1).trim()
+
+  const silent = /^\[\s*silent\s*\]\s/i.test(text) || marker.test(first) || marker.test(last)
+
+  return silent ? '' : text
+}
+
 /** A copy of a notice already drawn: same id and same text. A reused id with other text is a new event
  *  (a session's seq restarts once it leaves the backend's replay ring) and gets its own row. */
 function drawnNotice(messages: ChatMessage[], id: string, text: string): 'copy' | 'new' | 'taken' {
@@ -422,7 +442,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // transcript line (not a toast), mirroring the TUI's `[bg <task_id>]`
     // system line — without it the completion was indistinguishable from a
     // lost task (#97635).
-    const text = coerceGatewayText(payload?.text).trim()
+    const text = backgroundNoticeText(payload?.text)
 
     if (text && sessionId) {
       const taskId = String(payload?.task_id ?? '').trim()

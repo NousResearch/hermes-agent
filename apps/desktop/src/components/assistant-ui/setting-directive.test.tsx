@@ -6,13 +6,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
 import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
+import { registry } from '@/contrib/registry'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { queryClient } from '@/lib/query-client'
+import { TRANSCRIPT_DIRECTIVE_AREA } from '@/lib/transcript-directives'
+import { groupMessageOwner } from '@/plugins/hermes-bots/routing'
 import { $activeGatewayProfile } from '@/store/profile'
-import { setSessions } from '@/store/session'
-import { clearAllSessionStates } from '@/store/session-states'
+import { $activeSessionId, setSessions } from '@/store/session'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
+import { MessageTextContent } from './markdown-text'
 import { SettingDirective } from './setting-directive'
 
 type Scope = { connectionId: string; profile: string }
@@ -120,6 +125,57 @@ describe('::setting', () => {
 
     await waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('false'))
+  })
+
+  it('acts on the machine and agent that own the text, never on another chat or a shared id', async () => {
+    disk.research = { display: { show_reasoning: false } }
+    setSessions([row('shared', 'home'), { ...row('shared', 'research'), connection_id: 'mini' }])
+    publishSessionState('rt-mini', {
+      ...createClientSessionState('shared'),
+      owner: { connectionId: 'mini', profile: 'research' }
+    })
+
+    draw('shared', { key: 'display.show_reasoning' }, 'rt-mini')
+    fireEvent.click(await screen.findByRole('switch'))
+    await waitFor(() => expect(saves.map(save => save.scope)).toEqual([{ connectionId: 'mini', profile: 'research' }]))
+    cleanup()
+
+    // No running session says which of the two machines it is.
+    draw('shared', { key: 'display.show_reasoning' })
+    expect(screen.queryByRole('switch')).toBeNull()
+    cleanup()
+
+    // Text outside a chat, with that chat still open in the main pane.
+    $activeSessionId.set('rt-mini')
+    const dispose = registry.register({
+      area: TRANSCRIPT_DIRECTIVE_AREA,
+      data: { name: 'setting', render: ({ attrs }: { attrs: Record<string, string> }) => <SettingDirective attrs={attrs} /> },
+      id: 'test.setting'
+    })
+    const outside = (owner?: ReturnType<typeof groupMessageOwner>) =>
+      render(
+        <QueryClientProvider client={queryClient}>
+          <MessageTextContent media={false} owner={owner} text={'::setting{key="display.show_reasoning"}'} />
+        </QueryClientProvider>
+      )
+
+    // Kanban text has no writer to name.
+    outside()
+    expect(await screen.findByText(/Open in Settings/)).toBeTruthy()
+    expect(screen.queryByRole('switch')).toBeNull()
+    cleanup()
+
+    // A room message is its writer's, and only when the writer's machine is certain.
+    const member = { installId: 'box-1', name: 'work', route: { connectionId: 'local', mode: 'local' as const, profile: 'work', targetProfile: 'work' }, sourceScoped: true }
+    const line = (gateway?: string) => ({ from: { gateway, kind: 'member' as const, name: 'work', source: 'This device' } })
+    expect(groupMessageOwner(line(), [member])).toBeNull()
+    expect(groupMessageOwner(line('box-2'), [member])).toBeNull()
+
+    outside(groupMessageOwner(line('box-1'), [member]))
+    fireEvent.click(await screen.findByRole('switch'))
+    await waitFor(() => expect(saves.at(-1)?.scope).toEqual({ connectionId: 'local', profile: 'work' }))
+    dispose()
+    $activeSessionId.set(null)
   })
 
   it('ends on the last choice when rows change while an earlier save is still running', async () => {

@@ -941,8 +941,8 @@ class GatewayInboundMixin(
             command = new_command
             _cmd_def, canonical = self._hm_canonical_command(command)
             # The rewritten command is the one that runs: it meets the gate its typed form would.
-            # Plugin and quick targets meet theirs at their own dispatch.
-            if _cmd_def is not None:
+            # Plugin and quick targets (one may share a CLI-only command's name) meet theirs at their own dispatch.
+            if _cmd_def is not None and is_gateway_known_command(canonical):
                 _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 if _denied is not None:
                     return True, _denied, command, canonical

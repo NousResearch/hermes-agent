@@ -50,6 +50,17 @@ async def test_a_quick_command_is_judged_by_its_own_name_beside_a_plugin_command
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allowed, reply", [(["compose"], "QUICK-RAN"), ([], "/compose is admin-only here")])
+async def test_a_hook_rewrite_to_a_quick_command_is_judged_by_its_own_name(allowed, reply):
+    """``compose`` is also an alias of the CLI-only ``/prompt``, which the gateway never runs."""
+    runner = _make_runner(platform_extra={"allow_admin_from": ["111"], "user_allowed_commands": allowed})
+    runner.config.quick_commands = {"compose": {"type": "exec", "command": "printf QUICK-RAN"}}
+    _hook(runner, "help", {"decision": "rewrite", "command_name": "compose"})
+
+    assert reply in await runner._handle_message(_make_event("/help", _make_source(user_id="999")))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("extra, runs", [
     ({"allow_admin_from": ["111"]}, False),
     ({"allow_admin_from": ["111"], "user_allowed_commands": ["restart"]}, True),

@@ -84,15 +84,22 @@ def _sweep_lines(plan) -> list[str]:
     return lines
 
 
-def _sweep(repo_root: str, dry_run: bool, older_than: Optional[float] = None) -> tuple[list, list[str]]:
+def _sweep(repo_root: str, dry_run: bool, older_than: Optional[float] = None, *,
+           keep_branches: bool = False) -> tuple[list, list[str]]:
     """The automatic sweep's plan for this repo (applied unless *dry_run*) -> (plan, actions).
     *older_than* (days) bounds what the plan may archive or remove before anything runs."""
     from hermes_cli import worktree_sweep
     settings = worktree_sweep.sweep_settings()
     plan = worktree_sweep.plan_sweep(repo_root, settings=settings, older_than_days=older_than)
+    if keep_branches:
+        for decision in plan:
+            if decision.action == "remove":
+                decision.action = "remove-keep-branch"
+            elif decision.action == "archive-remove":
+                decision.reason += "; keeping branch (--trees-only)"
     if dry_run or worktree_sweep.classic_mode(settings):
         return plan, []
-    _, _, archived = worktree_sweep.execute_plan(repo_root, plan, settings)
+    _, _, archived = worktree_sweep.execute_plan(repo_root, plan, settings, keep_branches=keep_branches)
     from hermes_cli.worktree_archive import prune_expired_archives
     expired = prune_expired_archives(repo_root, settings["archive_retention_days"])
     from agent.i18n import t
@@ -120,22 +127,24 @@ def _prune(worktree_gc, repo_root: str, args) -> int:
     older_than = getattr(args, "older_than", None)
     actions: list = []
     kept: list = []
+    trees_only = getattr(args, "trees_only", False)
     plan: list = []
     if not getattr(args, "branches_only", False):
-        plan, actions = _sweep(repo_root, dry_run, older_than)
+        plan, actions = _sweep(repo_root, dry_run, older_than, keep_branches=trees_only)
         if not as_json:
             print("\n".join(_sweep_lines(plan)) + "\n")
         actions += worktree_gc.prune_missing_registrations(repo_root, dry_run=dry_run)
         tree_records = _attended_records(
             worktree_gc.audit_worktrees(repo_root, with_sizes=False, older_than_days=older_than), plan)
-        actions += worktree_gc.reclaim_worktrees(repo_root, dry_run=dry_run, records=tree_records)
+        actions += worktree_gc.reclaim_worktrees(
+            repo_root, dry_run=dry_run, records=tree_records, keep_branches=trees_only)
         kept = [r for r in tree_records if r.verdict == "keep"
                 and "kanban" not in r.reason and "in use" not in r.reason]
         if kept and not as_json:
             print(f"Preserved {len(kept)} tree(s) with real work:")
             for r in kept:
                 print(f"  {r.name}: {r.reason}")
-    if not getattr(args, "trees_only", False):
+    if not trees_only:
         actions += worktree_gc.reclaim_branches(repo_root, dry_run=dry_run)
 
     if as_json:

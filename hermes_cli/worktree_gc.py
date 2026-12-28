@@ -332,7 +332,8 @@ _REAP_VERDICTS = {"reap", "reap-archive", "reap-keep-branch"}
 
 
 def reclaim_worktrees(
-    repo_root: str, *, dry_run: bool = False, records: Optional[list[TreeRecord]] = None
+    repo_root: str, *, dry_run: bool = False, records: Optional[list[TreeRecord]] = None,
+    keep_branches: bool = False,
 ) -> list[str]:
     """Remove every reap-verdict tree from a frozen audit list — never re-globs inside the
     destructive loop, so trees created by concurrent sessions after the audit are out of scope."""
@@ -365,7 +366,7 @@ def reclaim_worktrees(
             if record.verdict == "reap-keep-branch":
                 actions.append(f"removed {record.name} (branch {record.branch} kept — pushed open-PR lane)")
                 continue
-            if record.branch and record.branch not in _PROTECTED_BRANCHES:
+            if not keep_branches and record.branch and record.branch not in _PROTECTED_BRANCHES:
                 _git(["branch", "-D", record.branch], cwd=repo_root, timeout=10)
             actions.append(f"removed {record.name}")
         except Exception as exc:

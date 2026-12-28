@@ -1,6 +1,6 @@
 name: git-tasks
 repo: https://github.com/meviusisback/git-tasks
-sha: ec2348314f1c880bfd5ac731b8a883cde9515fc0
+sha: 858d68415d06af923d1dd4ea83cb68c3201a8862
 description: "Multi-repo GitHub issues & PRs in an Orca-style Tasks view for Hermes Desktop. Disclosure — uses your logged-in `gh` CLI and `git` through Hermes Desktop's shell bridge, or a GitHub token you paste in the panel (stored unencrypted in Desktop plugin storage, sent only to api.github.com); scans your configured clone folders for GitHub repos and reads skill names under ~/.hermes; polls the active-session list of every Hermes profile every 10 seconds for status chips; approve, close, reopen, comment and merge act on GitHub from the panel; creates git worktrees and opens Hermes sessions seeded with the issue/PR title and body as fenced untrusted text, and without a shell bridge asks the agent to run the worktree git commands."
 maintainer: meviusisback
 tier: community

@@ -38,9 +38,10 @@ from gateway.relay.egress import (
     is_egress_decline,
     log_decline,
 )
+from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
 from gateway.relay.media import RelayMediaClient
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
-from datetime import UTC
+from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 # Native admission refusals a redelivery cannot change (sender, route or payload).
@@ -882,6 +883,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             self._seen_inbound[dedupe_key] = None
             self._evict_oldest(self._seen_inbound, self._SEEN_INBOUND_MAX)
         try:
+            mark_configured_bot(self, event.source)
             self._capture_ingress_scope(event)
             note_delivered(event.source)  # a delivered Discord message: its author is admitted here
             await self._remember_discord_labels(event.source)
@@ -898,8 +900,6 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
                 self._seen_inbound.pop(dedupe_key, None)
             raise
         if native:
-            from datetime import datetime
-            from gateway.relay.inbound_admission import admit_relay_delivery
             # The connector does not transmit a provider timestamp. Local arrival
             # time must not change the fingerprint of a retried provider identity.
             event.timestamp = datetime.fromtimestamp(0, UTC)

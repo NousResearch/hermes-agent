@@ -1402,7 +1402,7 @@ gateway:
 - A user in `allow_from` but **not** in `allow_admin_from` can only run commands listed in `user_allowed_commands`, plus the always-allowed floor: `/help` and `/whoami`.
 - Forms folded into another command keep their own key, so allowing the parent alone does not allow them: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both.
 - Plain chat (non-slash messages) is unaffected. Non-admin users can still talk to the agent normally, they just can't trigger arbitrary commands.
-- **Backward compat:** if `allow_admin_from` is not set for a scope, slash command gating is disabled for that scope. Existing installs keep working with no changes.
+- **Backward compat:** if `allow_admin_from` is not set for a scope, slash command gating is disabled for that scope. Existing installs without that key keep working with no changes. An empty list (`allow_admin_from: []`) is set: it restricts the scope with nobody as admin, so everyone gets only `/help`, `/whoami` and the commands in `user_allowed_commands`. A key with no value counts as not set.
 - DM admin status does not imply group admin status. Each scope has its own admin list.
 - If only `group_allow_admin_from` is set, DM scope stays in unrestricted (backward-compat) mode.
 

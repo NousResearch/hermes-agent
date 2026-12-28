@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -464,6 +465,64 @@ def test_six_file_working_set_finishes_and_next_turn_starts_unpaused(tmp_path, v
     assert first["paused_warnings"] == 1
     # Fresh guard: turn 2 still compacts electively when its new reads cross the threshold.
     assert second["answer"] == "RESULT 2" and second["elective"] >= 1 and second["paused_warnings"] == 0, second
+
+
+def _finish_third_background_summary_late(monkeypatch) -> None:
+    """Fix the order that only a slow machine hit: each background summary finishes before the loop goes on,
+    except the third, which lands two tool rounds later (or once a compaction waits for it)."""
+    from agent import turn_tool_round
+    from agent.compaction.modes.prepared import PreparedCompaction as Prepared
+
+    run_pass, prepare, wait = Prepared._run_pass, Prepared.maybe_prepare, Prepared._await
+    after_tools = turn_tool_round.compress_after_tool_results
+    entered, passes = threading.Event(), []
+
+    def _run_pass(self, worker, turns, focus, token, origin):
+        late = len(passes) == 2
+        entry = SimpleNamespace(gate=threading.Event(), token=token, rounds=2 if late else 0)
+        if not late:
+            entry.gate.set()
+        passes.append(entry)
+        entered.set()
+        while not entry.gate.wait(0.01) and not token.cancelled.is_set():
+            pass
+        return run_pass(self, worker, turns, focus, token, origin)
+
+    def _prepare(self, *args, **kwargs):
+        entered.clear()
+        thread = prepare(self, *args, **kwargs)
+        if thread is not None:
+            assert entered.wait(20)
+            if passes[-1].gate.is_set():
+                thread.join(20)
+        return thread
+
+    def _wait(self, pending):
+        for entry in passes:
+            entry.gate.set()
+        return wait(self, pending)
+
+    def _after_tools(agent, **kwargs):
+        out = after_tools(agent, **kwargs)
+        for entry in passes:
+            entry.rounds -= 1
+            if entry.rounds == 0:
+                entry.gate.set()
+                assert entry.token.done.wait(20)
+        return out
+
+    monkeypatch.setattr(Prepared, "_run_pass", _run_pass)
+    monkeypatch.setattr(Prepared, "maybe_prepare", _prepare)
+    monkeypatch.setattr(Prepared, "_await", _wait)
+    monkeypatch.setattr(turn_tool_round, "compress_after_tool_results", _after_tools)
+
+
+def test_a_file_read_again_after_compaction_is_served_in_the_losing_summary_order(tmp_path, monkeypatch):
+    """#146217: compaction dropped the file five times in one turn; the sixth read was then refused as
+    "already above" although the text was gone, and the model asked for it until its budget ran out."""
+    _finish_third_background_summary_late(monkeypatch)
+    first, _second = _run_two_turns(tmp_path, _Run(tmp_path, [f"f{i}" for i in range(6)]))
+    assert first["answer"] == "RESULT 1" and first["calls"] <= 40, first
 
 
 def test_long_turn_reading_new_files_is_never_paused(tmp_path):

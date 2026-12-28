@@ -71,7 +71,7 @@ def test_import_agent_compaction_stays_lazy() -> None:
         import sys
         import agent.compaction
         assert {OLD!r} not in sys.modules and {NEW!r} not in sys.modules
-        assert "agent.context_compressor" not in sys.modules
+        assert "agent.context_compressor" not in sys.modules and "agent.compaction.context_compressor" not in sys.modules
     """)
 
 
@@ -185,6 +185,7 @@ _PRE_PACKAGE_PROCESS = f"""
     held.finalize_context_engine_compression_notification = lambda agent, *, committed: finalized.append(committed)
     sys.modules[{OLD!r}] = held
     compressor = types.ModuleType("agent.context_compressor")
+    compressor.ContextCompressor = type("ContextCompressor", (), {{}})
     compressor._DB_PERSISTED_MARKER = "_db_persisted"
     compressor._fresh_compaction_message_copy = dict
     sys.modules["agent.context_compressor"] = compressor

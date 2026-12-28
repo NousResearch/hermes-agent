@@ -12,7 +12,10 @@ from __future__ import annotations
 import math
 from collections import Counter
 
-import httpx
+try:
+    from httpx import RemoteProtocolError as _StreamTransportError
+except ImportError:  # minimal/bootstrap installs without httpx: no httpx stream exists to retry
+    _StreamTransportError = ConnectionError
 
 # Below this length the check doesn't run: short truncations trivially
 # contain repeated tokens and are legitimately continued.
@@ -29,6 +32,11 @@ _DOMINANCE_RATIO = 0.5
 # loop on the next request and the corruption survives restarts (#112764); the model only needs
 # to know the reply degenerated and was cut off.
 REPETITION_LOOP_INTERRUPTED = "[the reply degenerated into a repetition loop and was interrupted]"
+
+# Server-side loop detectors end the request with their own finish_reason: vLLM's
+# ``repetition_detection`` and tabbyAPI send ``repetition``, Kimi-family chat endpoints ``repeat``.
+# The reply is the loop, so it gets the same verdict as a client-side stream cut.
+PROVIDER_REPETITION_FINISH_REASONS = frozenset({"repetition", "repeat"})
 
 # Sampling bounds keep the general path linear in output size with a small,
 # fixed multiplier. A dominant contiguous run necessarily crosses many of
@@ -202,7 +210,7 @@ class RunawayStreamWatch:
 TOOL_ARGS_WHITESPACE_LIMIT = 4096
 
 
-class DegenerateToolArgumentsError(httpx.RemoteProtocolError):
+class DegenerateToolArgumentsError(_StreamTransportError):
     """The stream is unusable: a tool call's arguments turned into an endless whitespace run.
     A transport error, so each wire's stream retry reopens the request; the partial call never runs."""
 

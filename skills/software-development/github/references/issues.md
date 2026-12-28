@@ -10,7 +10,7 @@ Create, search, triage, and manage GitHub issues. Each section shows `gh` first,
 ### Setup
 
 ```bash
-if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+if command -v gh &>/dev/null && { gh auth status || gh api user --silent; } &>/dev/null; then
   AUTH="gh"
 else
   AUTH="git"

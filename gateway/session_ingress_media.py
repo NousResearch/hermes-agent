@@ -275,10 +275,14 @@ def ingress_fingerprint(payload, raw=None):
 # Native event fields an adapter fills in on arrival, not from the provider: the history a thread's
 # first reply re-fetches in a fresh process. A redelivery of the same message may differ in these alone.
 _ARRIVAL_EVENT_FIELDS = ('channel_context',)
+# The same for the source of a "dm", where they are not part of the session key: Matrix looks the
+# member count up on arrival, and the lookup can fail or change between two deliveries. Not for Matrix
+# alone: an upgrade that makes an adapter set the flag can restart into a replay of a stored message.
+_ARRIVAL_DM_SOURCE_FIELDS = ('shared_session', 'shared_session_assumed')
 
 
 def _committed_arrival_context(payload, retained):
-    """Keep committed arrival context and native Slack's re-fetched sender display name."""
+    """Keep committed arrival context, a "dm"'s shared flag and native Slack's re-fetched sender name."""
     envelope = payload['native_text_v1']
     event = {key: value for key, value in envelope.get('event', {}).items()
              if key not in _ARRIVAL_EVENT_FIELDS}
@@ -287,6 +291,11 @@ def _committed_arrival_context(payload, retained):
     envelope = {**envelope, 'event': event}
     source = envelope.get('source', {})
     prior = retained['native_text_v1'].get('source', {})
+    if (source.get('chat_type') == prior.get('chat_type') == 'dm'
+            and 'relay' not in envelope.get('provenance', {})):
+        source = {key: value for key, value in source.items() if key not in _ARRIVAL_DM_SOURCE_FIELDS}
+        source.update({key: prior[key] for key in _ARRIVAL_DM_SOURCE_FIELDS if key in prior})
+        envelope['source'] = source
     # Slack resolves this label from users.info on each fresh process. It is not sender
     # identity. Never replace IDs or other source fields, nor a relay's sealed source.
     if (source.get('platform') == prior.get('platform') == 'slack'
@@ -316,7 +325,9 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
     process (Slack's ``channel_context``, after a restart): the committed row's stands in (or its
     absence does), so a provider's redelivery of the message is the admission it already is.
     Native Slack also re-fetches the sender's display name: with the same user id, the committed
-    source's ``user_name`` stands in. Sender IDs and relay-sealed sources are never substituted."""
+    source's ``user_name`` stands in. So does the committed ``shared_session`` of a "dm" (with its
+    marker for a guess), which Matrix derives from a member lookup. Sender IDs and relay-sealed
+    sources are never substituted."""
     fresh = payload.get('native_text_v1', {}).get('media') or []
     row = store.admissions.find(principal_id=principal_id, session_id=session_id, request_id=request_id)
     retained = row.payload if row is not None else {}

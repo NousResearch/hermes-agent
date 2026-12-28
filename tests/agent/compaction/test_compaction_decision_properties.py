@@ -385,12 +385,16 @@ def test_refill_strikes_survive_immediately_refilling_passes(threshold: int, pas
 
 
 def _overflow_agent(window: int, compressor: Any = None) -> Any:
-    """A host whose pass no-ops on the signal named in ``agent.next_signal`` (or commits when it is ``"commit"``)."""
+    """A host whose pass no-ops on the signal named in ``agent.next_signal`` (or commits when it is ``"commit"``,
+    with the bookkeeping the real ``_compress_context`` does at a commit)."""
 
     def _pass(messages: Any, _system: Any, **_kw: Any) -> tuple[Any, str]:
         agent.passes += 1
         signal = agent.next_signal
         if signal == "commit":
+            from agent.compaction.turn.preflight_flow import note_overflow_progress
+
+            note_overflow_progress(agent)
             return [messages[-1]], "sys"
         if signal == "lock":
             agent._compression_skipped_due_to_lock = "pid=1:tid=1:agent=1:nonce=holder"
@@ -516,7 +520,7 @@ def test_lock_waits_before_an_unread_rows_turn_do_not_exhaust_it() -> None:
 
 
 def _real_compressor(window: int) -> Any:
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
 
     compressor = ContextCompressor(
         model="test-model", threshold_percent=0.5, protect_first_n=1, protect_last_n=1, quiet_mode=True,

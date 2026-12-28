@@ -853,10 +853,10 @@ export const ChatBar = memo(function ChatBar({
     ascendTriggerPath,
     closeTrigger,
     commitTypedSlashDirective,
+    hoverTriggerActive,
     moveTriggerActive,
     refreshTrigger,
     replaceTriggerWithChip,
-    setTriggerActive,
     slashFreeTextArgStage,
     trigger,
     triggerActive,
@@ -1804,7 +1804,7 @@ export const ChatBar = memo(function ChatBar({
                 items={triggerItems}
                 kind={trigger.kind}
                 loading={triggerLoading}
-                onHover={setTriggerActive}
+                onHover={hoverTriggerActive}
                 onPick={replaceTriggerWithChip}
                 scope={trigger.scope}
               />

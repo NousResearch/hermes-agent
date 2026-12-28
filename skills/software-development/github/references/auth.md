@@ -20,7 +20,8 @@ git config --global credential.helper 2>/dev/null || echo "no git credential hel
 ```
 
 **Decision tree:**
-1. If `gh auth status` shows authenticated → you're good, use `gh` for everything
+1. If `gh auth status` shows authenticated → you're good, use `gh` for everything.
+   It exits 1 when ANY stored account is stale; if `gh api user --silent` succeeds, the active login works, so use `gh`
 2. If `gh` is installed but not authenticated → use "gh auth" method below
 3. If `gh` is not installed → use "git-only" method below (no sudo needed)
 
@@ -269,7 +270,7 @@ Use this pattern at the start of any GitHub workflow:
 
 ```bash
 # Try gh first, fall back to git + curl
-if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+if command -v gh &>/dev/null && { gh auth status || gh api user --silent; } &>/dev/null; then
   echo "AUTH_METHOD=gh"
 elif [ -n "$GITHUB_TOKEN" ]; then
   echo "AUTH_METHOD=curl"

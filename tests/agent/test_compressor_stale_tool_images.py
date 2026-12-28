@@ -8,7 +8,7 @@ compaction. Pass 2 of ``_prune_old_tool_results`` only strips images
 
 from __future__ import annotations
 
-from agent.context_compressor import (
+from agent.compaction.context_compressor import (
     ContextCompressor,
     _MAX_KEEP_TOOL_IMAGES,
     _content_has_images,

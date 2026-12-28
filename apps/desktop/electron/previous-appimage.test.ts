@@ -64,6 +64,20 @@ function updateInApp(build: string, current: string, running = current, beforeRe
   })
 }
 
+/** Nothing more fits: writing the record leaves an empty file. */
+function diskFillsUp() {
+  const write = fs.writeFileSync
+
+  return vi.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+    if (String(file).includes('previous-appimage.json')) {
+      write(file, '')
+      throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+    }
+
+    write(file, data, options)
+  })
+}
+
 /** The file `running` starts and passes its checks; what it returns is a window connecting. */
 const starts = (running: string) => startAppImage({ userDataDir: dir, build: read(at(running)), running: at(running) }, () => undefined)
 const connects = (running: string) => starts(running)()
@@ -168,6 +182,41 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     upgradeFromDownload('new', at('H-0.26.0.AppImage'), at('Hermes.AppImage'))
 
     expect(images()).toEqual({ 'Hermes-previous.AppImage': 'works', 'Hermes.AppImage': 'new' })
+  })
+
+  it('is the installed one also when a copy that never connected updates itself while an even older one is still kept', () => {
+    connects(path.basename(put('Hermes.AppImage', 'older')))
+    connects(path.basename(put('H-0.25.0.AppImage', 'works')))
+    upgradeFromDownload('works', at('H-0.25.0.AppImage'), at('Hermes.AppImage'))
+    starts(path.basename(put('H-0.26.0.AppImage', 'never connected')))
+    updateInApp('new', at('H-0.26.0.AppImage'), at('H-0.27.0.AppImage'))
+    upgradeFromDownload('new', at('H-0.27.0.AppImage'), at('Hermes.AppImage'))
+
+    starts('Hermes.AppImage')
+    expect(read(previousAppImage()!)).toBe('works')
+    connects('Hermes.AppImage')
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new' })
+  })
+
+  it('is not dropped for an older one that the same build set aside before another update came between', () => {
+    connects(path.basename(put('Side.AppImage', 'older')))
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    updateInApp('third', at('Side.AppImage'))
+    updateInApp('fourth', at('Side.AppImage'))
+    upgradeFromDownload('third', put('H-0.27.0.AppImage', 'third'), at('Hermes.AppImage'))
+
+    expect(Object.values(images())).toContain('works')
+  })
+
+  it('is not dropped for one set aside earlier when neither build could be identified', () => {
+    const replace = (running: string, old: string) =>
+      replaceAppImage({ userDataDir: dir, build: null, running }, old, keep => defaultReplaceAppImageFile(running, old, keep))
+
+    connects(path.basename(put('Hermes.AppImage', 'works')))
+    replace(put('H-0.25.0.AppImage', 'broken'), at('Hermes.AppImage'))
+    replace(put('H-0.26.0.AppImage', 'next'), put('Side.AppImage', 'unknown'))
+
+    expect(Object.values(images())).toContain('unknown')
   })
 
   it('is not a copy that never connected, even when nothing else was known to work', () => {
@@ -479,6 +528,63 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     expect(previousAppImage()).toBeNull()
     connects('Hermes.AppImage')
     expect(images()).toEqual({ 'Hermes-previous.AppImage': 'mine', 'Hermes.AppImage': 'new' })
+  })
+
+  it('is still named when the disk fills up while the record is written', () => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    diskFillsUp()
+
+    starts('Hermes.AppImage')
+    starts('Hermes.AppImage')
+    expect(previousAppImage()).toBe(at('Hermes-previous.AppImage'))
+  })
+
+  it('is kept by the next update although the disk was full when it connected', () => {
+    connects(path.basename(put('Hermes.AppImage', 'installed')))
+    put('Side.AppImage', 'works too')
+    const windowConnects = starts('Side.AppImage')
+    const full = diskFillsUp()
+    windowConnects()
+    full.mockRestore()
+
+    updateInApp('broken', at('Side.AppImage'))
+    expect(images()).toMatchObject({ 'Hermes.AppImage': 'installed', 'Side-previous.AppImage': 'works too' })
+  })
+
+  it('is kept by the next update although the disk was full when it was opened again and connected', () => {
+    starts(path.basename(put('Side.AppImage', 'first')))
+    updateInApp('second', at('Side.AppImage'))
+    const windowConnects = starts('Side-previous.AppImage')
+    const full = diskFillsUp()
+    windowConnects()
+    full.mockRestore()
+
+    upgradeFromDownload('third', put('H-0.27.0.AppImage', 'third'), put('Hermes.AppImage', 'installed'))
+    upgradeFromDownload('fourth', put('H-0.28.0.AppImage', 'fourth'), at('Side-previous.AppImage'))
+    expect(Object.values(images())).toContain('first')
+  })
+
+  it('is still named when the disk was already full before another version started and connected', () => {
+    upgradeFromDownload('broken', put('H-0.25.0.AppImage', 'broken'), put('Hermes.AppImage', 'works'))
+    put('Side.AppImage', 'started on a full disk')
+    const full = diskFillsUp()
+    connects('Side.AppImage')
+    full.mockRestore()
+
+    starts('Hermes.AppImage')
+    expect(previousAppImage()).toBe(at('Hermes-previous.AppImage'))
+  })
+
+  it('does not stop a window from connecting when the record can be neither written nor removed', () => {
+    put('Side.AppImage', 'works')
+    const windowConnects = starts('Side.AppImage')
+    diskFillsUp()
+    vi.spyOn(fs, 'rmSync').mockImplementation(() => {
+      throw Object.assign(new Error('EROFS'), { code: 'EROFS' })
+    })
+
+    expect(windowConnects).not.toThrow()
+    vi.restoreAllMocks()
   })
 
   it('stays when a version not known to work is installed again', () => {

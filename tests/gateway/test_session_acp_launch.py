@@ -214,8 +214,9 @@ def test_a_long_harness_setting_never_stops_the_editor_from_starting(monkeypatch
     monkeypatch.setattr('hermes_cli.env_loader.environ_before_dotenv_all', lambda: environ)
     expected = {True: environ, False: credentials, None: None}[kept]
     assert collect_launch_env('buzz-acp') == (expected and {'client': 'buzz-acp', 'env': expected})
-    with pytest.raises(ValueError):  # the gateway checks what it is sent for itself
-        validate_launch_env({**_launch('key-a'), 'env': {**_launch('key-a')['env'], 'BUZZ_BIG': 'x' * 17_000}})
+    for refused in ('x' * 17_000, '\udc80'):  # the gateway checks what it is sent for itself
+        with pytest.raises(ValueError):
+            validate_launch_env({**_launch('key-a'), 'env': {**_launch('key-a')['env'], 'BUZZ_EXTRA': refused}})
     with pytest.raises(ValueError):
         validate_launch_env({'client': 'buzz-acp', 'env': {'BUZZ_PRIVATE_KEY': 'key-a'}})
 

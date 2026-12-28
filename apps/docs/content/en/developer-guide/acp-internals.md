@@ -44,7 +44,9 @@ connection ticket. The client name selects a policy in `acp_adapter/launch_env.p
 the owner independently validates the producer and its environment names.
 `buzz-acp` is the first producer: its policy requires `BUZZ_PRIVATE_KEY` and
 `BUZZ_RELAY_URL`, permits every other `BUZZ_*` name, and excludes Desktop ownership
-stamps and any value over 4,096 characters. Over 16 KB in total, nothing is handed over.
+stamps and any value that is over 4,096 characters or not UTF-8. Over 16 KB in total,
+nothing is handed over. A gateway that a registered client starts never inherits these
+names, even then.
 Unregistered clients cannot use the handoff to supply arbitrary variables.
 
 The owner binds the values in memory to the ACP session and makes them available

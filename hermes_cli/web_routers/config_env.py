@@ -1122,31 +1122,27 @@ def _saved_custom_endpoint_entry(cfg: dict[str, Any], endpoint_id: str) -> tuple
 def _resolve_saved_custom_endpoint_key(endpoint_id: str, base_url: str) -> tuple[str, str]:
     """``(key, source)`` for a Test on a saved endpoint whose key field is blank.
 
-    The key is the one the runtime would send (``key_env``, then inline ``api_key``, then the
-    endpoint's credential pool), but only to the origin it was saved for: the boundary
+    The key is the one the runtime would send, picked by the runtime's own probe helpers (the pool
+    owning the endpoint first), but only to the origin it was saved for: the boundary
     ``_drop_credentials_on_origin_move`` enforces on Save. ``source`` names why no key went out
     (``"moved"`` / ``"none"``) so a 401 is reported as what it is.
     """
-    from agent.secret_scope import get_secret_str
     from hermes_cli import runtime_provider as rp
-    from hermes_cli.runtime_provider_custom import _pool_probe_key
+    from hermes_cli.runtime_provider_custom import _named_entry_probe_key, main_endpoint_key_for
     from utils import same_base_url_origin
 
-    stored_key, entry = _saved_custom_endpoint_entry(load_config(), endpoint_id)
+    cfg = load_config()
+    stored_key, entry = _saved_custom_endpoint_entry(cfg, endpoint_id)
     if not isinstance(entry, dict):
         return "", "none"
     saved_url = next((url for url in (str(entry.get(f) or "").strip() for f in ENDPOINT_ADDRESS_FIELDS) if url), "")
     if not saved_url:
         return "", "none"
-    key_env = str(entry.get("key_env") or entry.get("api_key_env") or "").strip()
-    plaintext = str(entry.get("api_key") or "").strip()
-    candidates = (
-        lambda: get_secret_str(key_env, "").strip() if key_env else "",
-        lambda: plaintext,
-        lambda: (_pool_probe_key(rp, saved_url, stored_key or entry.get("name")) or "").strip(),
-    )
-    key = next((k for k in (c() for c in candidates) if k and not _ENV_REF_RE.fullmatch(k)), "")
-    if not key:
+    if entry is cfg.get("model"):
+        key = main_endpoint_key_for(entry, saved_url)
+    else:
+        key = _named_entry_probe_key(rp, {**entry, "provider_key": stored_key or entry.get("provider_key")}, saved_url)
+    if not key or _ENV_REF_RE.fullmatch(key):
         return "", "none"
     if not same_base_url_origin(saved_url, base_url):
         return "", "moved"

@@ -245,3 +245,23 @@ def test_custom_endpoint_validate_names_a_rejected_saved_key(_web_client, monkey
     assert res["ok"] is False
     assert res["message"] == "The endpoint rejected the API key saved for this endpoint."
     assert captured_calls[0][2]["Authorization"] == "Bearer old-saved-secret"
+
+
+def test_custom_endpoint_validate_sends_the_key_a_chat_would(_web_client, monkeypatch, _isolate_hermes_home):
+    """An endpoint with its own key and a pooled one: chats use the pool first, so Test must too."""
+    import json
+
+    from hermes_constants import get_hermes_home
+
+    payload = {"id": "duo", "name": "Duo", "base_url": "http://127.0.0.1:12168/v1", "model": "gemini-3.8-flash"}
+    _web_client.post("/api/providers/custom-endpoints", json={**payload, "api_key": "endpoint-own-secret"})
+    row = {"id": "p1", "label": "manual", "auth_type": "api_key", "priority": 0, "source": "manual",
+           "access_token": "pooled-secret-key", "base_url": payload["base_url"]}
+    (get_hermes_home() / "auth.json").write_text(
+        json.dumps({"version": 1, "providers": {}, "credential_pool": {"custom:duo": [row]}}), encoding="utf-8")
+
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    chat_key = resolve_runtime_provider(requested="duo")["api_key"]
+    captured_calls = _install_fake_httpx(monkeypatch, expected_token=chat_key)
+    assert _web_client.post("/api/providers/custom-endpoints/validate", json=payload).json()["ok"] is True
+    assert chat_key == "pooled-secret-key" and captured_calls[0][2]["Authorization"] == f"Bearer {chat_key}"

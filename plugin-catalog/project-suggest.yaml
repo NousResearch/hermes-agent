@@ -2,7 +2,7 @@ name: project-suggest
 repo: https://github.com/tony-simons-aiowa/hermes-project-suggest
 sha: 0014f6aac8d1a851538de458a59ddeafe6feb75c
 title: Project Suggest
-description: 'Offers to save a repeatedly used local chat folder as a Hermes Project: when a later chat reuses a folder you already chatted in, a banner above the Desktop composer offers Save as Project or Not now. Desktop-only, opt-in; user-home folders on macOS, Linux/WSL and Windows; desktop/plugin.js inside the plugin SDK surface; no agent tools, hooks, middleware or env vars.'
+description: "Offers to save a repeatedly used local chat folder as a Hermes Project: when a later chat reuses a folder you already chatted in, a banner above the Desktop composer offers Save as Project or Not now. Desktop-only, opt-in; user-home folders on macOS, Linux/WSL and Windows; desktop/plugin.js inside the plugin SDK surface; no agent tools, hooks, middleware or env vars. Disclosure — reads recent chat records for the current local profile (up to 50) to compare chat IDs and folder paths; titles and previews arrive with them but are not used, stored or sent. Clicking Save as Project creates one Hermes Project for that folder. Clicking Not now stores a flag on your computer containing the profile, chat ID and folder path. No network or model calls. Off until you enable it in Desktop's plugin settings."
 maintainer: tony-simons-aiowa
 tier: community
 category: desktop

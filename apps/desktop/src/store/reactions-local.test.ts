@@ -115,7 +115,7 @@ describe('live reaction overlay scope', () => {
 
   it('a real message.reaction event records into the overlay scoped to its source, and merge prefers it over persisted', () => {
     // An optimistic bubble awaiting its durable row id is the stamping target.
-    $messages.set([{ id: 'm1', role: 'assistant' }] as never)
+    $messages.set([{ id: 'm1', role: 'assistant', parts: [] }] as never)
 
     expect(handleDesktopBridgeEvent(reactionEvent())).toBe(true)
 
@@ -123,7 +123,7 @@ describe('live reaction overlay scope', () => {
 
     expect(overlay?.scope).toBe(SOURCE_A)
     expect(overlay?.reactions).toEqual(AGENT_THUMBS_UP)
-    expect($messages.get()).toEqual([{ id: 'm1', reactions: AGENT_THUMBS_UP, role: 'assistant', rowId: 4242 }])
+    expect($messages.get()).toEqual([{ id: 'm1', reactions: AGENT_THUMBS_UP, role: 'assistant', rowId: 4242, parts: [] }])
     expect(
       mergeReactions(
         [{ at: 0, author: 'agent', emoji: '😴' }],

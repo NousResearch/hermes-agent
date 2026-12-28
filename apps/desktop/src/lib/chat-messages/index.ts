@@ -18,6 +18,7 @@ export {
   messageRowIds,
   normalizeWs,
   partsText,
+  reactionRowId,
   reasoningPart,
   reasoningTextFromDetails,
   renderMediaTags,

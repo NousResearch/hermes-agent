@@ -37,7 +37,9 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
   // Keyed by the renderer id, not rowId: a live message has no rowId yet.
   setMessages(messages =>
     messages.map(message =>
-      message.id === messageId ? { ...message, reactions, ...(rowId === undefined ? {} : { rowId }) } : message
+      message.id === messageId
+        ? { ...message, reactions, ...(rowId === undefined ? {} : { rowId: message.rowId ?? rowId, reactionRowId: rowId }) }
+        : message
     )
   )
 }
@@ -47,14 +49,14 @@ function writeReactions(messageId: string, reactions: MessageReaction[], rowId?:
  *
  * Optimistic: paints immediately, then lets the backend's returned list win.
  * A failed write rolls back to the snapshot (desktop AGENTS.md — "be optimistic,
- * then honest").
+ * then honest") and resolves to false.
  */
 export async function toggleMessageReaction(
   message: ChatMessage,
   emoji: null | string,
   author: MessageReaction['author'] = 'user',
   sessionIdOverride?: null | string
-): Promise<void> {
+): Promise<boolean> {
   // A live message hasn't round-tripped through a resume yet, so it carries no
   // rowId. Rather than disable the affordance (which made reactions invisible
   // in any active conversation), let the backend resolve the newest row of
@@ -74,7 +76,7 @@ export async function toggleMessageReaction(
   if (!sessionId || !gateway) {
     notifyError(new Error(!sessionId ? 'No active session' : 'Gateway not connected'), 'Could not react')
 
-    return
+    return false
   }
 
   // Bound (not wrapped) so the ambient fallback keeps the exact call shape
@@ -105,11 +107,22 @@ export async function toggleMessageReaction(
     })
 
     // Learn the row id from the response so later toggles address it directly.
-    writeReactions(message.id, result?.reactions ?? [], result?.row_id)
+    // It lists this one row. A reply folded from several rows keeps what another of them holds.
+    const stored = result?.reactions ?? []
+
+    const elsewhere = applyReaction(snapshot, null, author).filter(
+      shown => !stored.some(reaction => reaction.author === shown.author)
+    )
+
+    writeReactions(message.id, [...stored, ...elsewhere], result?.row_id)
+
+    return true
   } catch (err) {
     // Be optimistic, THEN honest: a rejected write rolls back visibly and says
     // why, instead of the reaction quietly vanishing (desktop AGENTS.md).
     writeReactions(message.id, snapshot ?? [])
     notifyError(err, 'Could not react')
+
+    return false
   }
 }

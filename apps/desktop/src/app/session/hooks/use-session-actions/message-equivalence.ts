@@ -67,6 +67,7 @@ const COMPARED_FIELDS = [
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',
   'reactions',
+  'reactionRowId',
   'timestamp',
   'completedAt',
   // Turn wall-clock duration — stamps the visible "⏱ 38s" badge, so a change
@@ -221,6 +222,7 @@ export function chatMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean 
   if (
     a.id !== b.id ||
     a.rowId !== b.rowId ||
+    a.reactionRowId !== b.reactionRowId ||
     a.submissionId !== b.submissionId ||
     a.messageUid !== b.messageUid ||
     !persistedTurnsEquivalent(a.persistedTurn, b.persistedTurn) ||

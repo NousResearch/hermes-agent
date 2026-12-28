@@ -350,6 +350,18 @@ export function messageRowIds(message: ChatMessage): number[] {
 }
 
 /**
+ * The stored row a reaction on this bubble belongs to: the one already holding the user's reaction,
+ * else the bubble's answer (its newest text row), which is also what the backend picks for a live
+ * bubble with no row id. Never the first folded row by default: the same tapback would then land
+ * on two rows, and count as a second reaction.
+ */
+export function reactionRowId(message: ChatMessage): number | undefined {
+  const answer = message.parts.findLast(part => part.type === 'text' && part.sourceRowId !== undefined)
+
+  return message.reactionRowId ?? answer?.sourceRowId ?? message.rowId
+}
+
+/**
  * The sessions of the ACTIVE stored rows a bubble shows text from (`''` when a row names none),
  * or null for a bubble with no stored text row (live, optimistic). Compaction-archived rows are
  * left out, so a pre-compression turn read with `include_compacted` yields `[]`.

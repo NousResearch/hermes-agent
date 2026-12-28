@@ -540,6 +540,7 @@ function foldIntoToolBubble(
   bubble.parts = [...bubble.parts, ...parts]
   bubble.durableComplete = durableComplete
   Object.assign(bubble, runtimeFooterField(message))
+  foldReactions(bubble, message)
 
   if (messageInterrupted(message.display_metadata)) {
     bubble.interrupted = true
@@ -556,6 +557,29 @@ function messageReactions(metadata: SessionMessage['display_metadata']): Message
   return reactions.filter(
     (r): r is MessageReaction => Boolean(r) && typeof r === 'object' && typeof (r as MessageReaction).emoji === 'string'
   )
+}
+
+/** The reactions of a row read into a bubble: one per author, the newest, and the row holding the user's. */
+function foldReactions(bubble: ChatMessage, message: SessionMessage): void {
+  const isMine = (reaction: MessageReaction) => reaction.author === 'user'
+
+  if (bubble.reactionRowId === undefined && bubble.reactions?.some(isMine)) {
+    bubble.reactionRowId = bubble.rowId
+  }
+
+  for (const reaction of messageReactions(message.display_metadata)) {
+    const shown = bubble.reactions?.find(other => other.author === reaction.author)
+
+    if (shown && shown.at > reaction.at) {
+      continue
+    }
+
+    bubble.reactions = [...(bubble.reactions ?? []).filter(other => other !== shown), reaction]
+
+    if (isMine(reaction)) {
+      bubble.reactionRowId = storedRowId(message)
+    }
+  }
 }
 
 function timelineDisplayContent(message: SessionMessage, content: string): string {

@@ -132,11 +132,29 @@ export function mergeReactions(
   return [...userSide, ...agentSide]
 }
 
-/** Toggle the user's reaction on a message — instant, local, no round-trip. */
-export function setLocalReaction(messageId: string, emoji: null | string): MessageReaction[] {
-  const next = applyReaction($localReactions.get()[messageId], emoji, 'user')
+/** Toggle the user's reaction on a message — instant, local, no round-trip. `stored` is what the
+ *  transcript carried: after a reload the same emoji again takes that one off, as the backend does. */
+export function setLocalReaction(
+  messageId: string,
+  emoji: null | string,
+  stored?: MessageReaction[]
+): MessageReaction[] {
+  const next = applyReaction($localReactions.get()[messageId] ?? stored, emoji, 'user')
 
   $localReactions.set({ ...$localReactions.get(), [messageId]: next })
 
   return next
+}
+
+/** Take back a tapback the backend refused, unless the user has tapped again since. */
+export function undoLocalReaction(
+  messageId: string,
+  painted: MessageReaction[],
+  before: MessageReaction[] | undefined
+): void {
+  const { [messageId]: current, ...others } = $localReactions.get()
+
+  if (current === painted) {
+    $localReactions.set(before ? { ...others, [messageId]: before } : others)
+  }
 }

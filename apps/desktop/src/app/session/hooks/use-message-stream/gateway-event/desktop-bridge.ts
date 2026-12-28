@@ -1,10 +1,12 @@
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
 import { closeAgentTerminalByProc } from '@/app/right-sidebar/terminal/terminals'
+import { messageRowIds, reactionRowId } from '@/lib/chat-messages'
 import { ensureBackgroundProcessListed } from '@/store/composer-status'
 import { revealDesktopPaneForSession } from '@/store/pane-focus'
 import { reactionOverlayScope, recordAgentReaction } from '@/store/reactions-local'
 import { setMessages } from '@/store/session'
 import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
+import type { MessageReaction } from '@/types/hermes'
 
 import type { GatewayEventContext } from './types'
 
@@ -90,16 +92,25 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
 
       setMessages(messages => {
         // Preferred leg: the message already knows its durable row id
-        // (rehydrated transcript, or a live row that has round-tripped).
-        const byRowId = messages.find(message => message.rowId === reactedRowId)
+        // (rehydrated transcript, or a live row that has round-tripped). A folded
+        // bubble shows several rows and is found by any of them: missed here, the
+        // event would stamp its row id and reactions onto the next live reply.
+        const byRowId = messages.find(message => messageRowIds(message).includes(reactedRowId))
 
         if (byRowId) {
           // Overlay survives the end-of-turn resume, which rebuilds from
           // in-memory history that doesn't carry this mid-turn DB write.
-          recordAgentReaction(reactedRowId, nextReactions, overlayScope)
+          const isMine = (reaction: MessageReaction) => reaction.author === 'user'
+          const shownRowId = reactionRowId(byRowId)
+          // The event lists one row's reactions: the user's, held by another folded row, stays.
+          const kept = shownRowId === reactedRowId ? [] : (byRowId.reactions ?? []).filter(isMine)
+          const reactions = [...kept, ...nextReactions.filter(reaction => !kept.length || !isMine(reaction))]
+          // Made in another window on a row this bubble did not address yet: from now on it does.
+          const adopts = shownRowId !== reactedRowId && !kept.length && nextReactions.some(isMine)
+          recordAgentReaction(adopts ? reactedRowId : (shownRowId ?? reactedRowId), nextReactions, overlayScope)
 
           return messages.map(message =>
-            message.rowId === reactedRowId ? { ...message, reactions: nextReactions } : message
+            message === byRowId ? { ...message, reactions, ...(adopts ? { reactionRowId: reactedRowId } : {}) } : message
           )
         }
 

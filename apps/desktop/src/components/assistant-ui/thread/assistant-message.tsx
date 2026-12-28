@@ -390,17 +390,19 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
               without the bar that turn has no copy/branch affordance at all
               (#118864). */}
           {hasVisibleText &&
-            responseTail &&
-            (!isInterim || (responseIds.length > 0 && responseIds.at(-1) === messageId)) && (
-              <AssistantFooter
-                durationS={turnDurationS}
-                fullResponseAvailable={fullResponseAvailable}
-                getFullResponseText={getFullResponseText}
-                getMessageText={getMessageText}
-                messageId={messageId}
-                onBranchInNewChat={branchable ? onBranchInNewChat : undefined}
-              />
-            )}
+          responseTail &&
+          (!isInterim || (responseIds.length > 0 && responseIds.at(-1) === messageId)) ? (
+            <AssistantFooter
+              durationS={turnDurationS}
+              fullResponseAvailable={fullResponseAvailable}
+              getFullResponseText={getFullResponseText}
+              getMessageText={getMessageText}
+              messageId={messageId}
+              onBranchInNewChat={branchable ? onBranchInNewChat : undefined}
+            />
+          ) : (
+            <LandedReactions messageId={messageId} />
+          )}
           {/* Last thing in the turn — under the action bar, the way Cursor ends a
           turn on its summary rather than burying it above the controls. */}
           <SettledChangedFiles />
@@ -1587,9 +1589,6 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     })
   }
 
-  const [pickerOpen, setPickerOpen] = useState(false)
-  const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
-
   const readAloud = useReadAloudAction({
     fullResponseAvailable,
     getFullText: getFullResponseText,
@@ -1606,14 +1605,6 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     recordAction(DESKTOP_BUTTON_ACTIONS.messageRetry, 'click')
     reloadMessage()
   }, [reloadDisabled, reloadMessage])
-
-  const pickEmoji = useCallback(
-    (emoji: null | string) => {
-      setPickerOpen(false)
-      react(emoji)
-    },
-    [react]
-  )
 
   const branchInNewChat = onBranchInNewChat
     ? () => {
@@ -1727,44 +1718,81 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
           </div>
         )}
       </ActionBarPrimitive.Root>
-      {/* ONE slot, Slack-style: the picker trigger and the landed reaction are
-          the same element, so reacting never shifts layout. Empty → ☺, hidden
-          until hover like its action-bar neighbors (state lives in styles.css
-          — the aui_msg-reactions rules outweigh Tailwind utilities here).
-          Reacted → the emoji itself, always visible at full strength, and
-          clicking it reopens the picker to switch or retract. Outside
-          ActionBarPrimitive.Root so a landed reaction doesn't ride the bar's
-          hover opacity. */}
-      {(reactionsEnabled || shownReactions.length > 0) && (
-        <ReactionPicker
-          onOpenChange={setPickerOpen}
-          onSelect={pickEmoji}
-          open={pickerOpen}
-          selected={shownReactions.find(reaction => reaction.author === 'user')?.emoji}
-        >
-          <TooltipIconButton
-            data-reacted={shownReactions.length > 0 || undefined}
-            data-slot="aui_msg-reactions"
-            data-state={pickerOpen ? 'open' : undefined}
-            onClick={reactionsEnabled ? () => setPickerOpen(open => !open) : undefined}
-            tooltip={copy.react}
-          >
-            {shownReactions.length > 0 ? (
-              <span className="flex items-center gap-0.5 text-[0.8125rem] leading-none">
-                {shownReactions.map(reaction => (
-                  <span className="reaction-pop" key={`${reaction.author}-${reaction.emoji}`}>
-                    {reaction.emoji}
-                  </span>
-                ))}
-              </span>
-            ) : (
-              <SmilePlusIcon className="size-3.5" />
-            )}
-          </TooltipIconButton>
-        </ReactionPicker>
-      )}
+      <ReactionSlot messageId={messageId} />
     </div>
   )
+}
+
+/**
+ * ONE slot, Slack-style: the picker trigger and the landed reaction are
+ * the same element, so reacting never shifts layout. Empty → ☺, hidden
+ * until hover like its action-bar neighbors (state lives in styles.css
+ * — the aui_msg-reactions rules outweigh Tailwind utilities here).
+ * Reacted → the emoji itself, always visible at full strength, and
+ * clicking it reopens the picker to switch or retract. Outside
+ * ActionBarPrimitive.Root so a landed reaction doesn't ride the bar's
+ * hover opacity.
+ */
+const ReactionSlot: FC<{ messageId: string }> = ({ messageId }) => {
+  const { t } = useI18n()
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
+
+  const pickEmoji = useCallback(
+    (emoji: null | string) => {
+      setPickerOpen(false)
+      react(emoji)
+    },
+    [react]
+  )
+
+  if (!reactionsEnabled && !shownReactions.length) {
+    return null
+  }
+
+  return (
+    <ReactionPicker
+      onOpenChange={setPickerOpen}
+      onSelect={pickEmoji}
+      open={pickerOpen}
+      selected={shownReactions.find(reaction => reaction.author === 'user')?.emoji}
+    >
+      <TooltipIconButton
+        data-reacted={shownReactions.length > 0 || undefined}
+        data-slot="aui_msg-reactions"
+        data-state={pickerOpen ? 'open' : undefined}
+        onClick={reactionsEnabled ? () => setPickerOpen(open => !open) : undefined}
+        tooltip={t.assistant.thread.react}
+      >
+        {shownReactions.length > 0 ? (
+          <span className="flex items-center gap-0.5 text-[0.8125rem] leading-none">
+            {shownReactions.map(reaction => (
+              <span className="reaction-pop" key={`${reaction.author}-${reaction.emoji}`}>
+                {reaction.emoji}
+              </span>
+            ))}
+          </span>
+        ) : (
+          <SmilePlusIcon className="size-3.5" />
+        )}
+      </TooltipIconButton>
+    </ReactionPicker>
+  )
+}
+
+/**
+ * The landed reaction of a reply that has no footer of its own. Only the last reply of a response
+ * keeps the footer, and a tapback the agent answers adds a reply below: without this the reaction
+ * would vanish from the message at the moment it is acted on.
+ */
+const LandedReactions: FC<{ messageId: string }> = ({ messageId }) => {
+  const { reactions } = useMessageReactions(messageId, 'assistant')
+
+  return reactions.length > 0 ? (
+    <div className="flex min-h-6 items-center justify-end px-(--message-text-indent)">
+      <ReactionSlot messageId={messageId} />
+    </div>
+  ) : null
 }
 
 const ReadAloudButton: FC<{ action: ReadAloudActionState }> = ({ action }) => {

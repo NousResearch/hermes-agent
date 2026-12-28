@@ -152,6 +152,9 @@ export type ChatMessage = {
   serverRowSpan?: number
   /** Emoji reactions on this message — one per author (see MessageReaction). */
   reactions?: MessageReaction[]
+  /** The folded row that holds the user's shown reaction, so changing it reaches that row
+   *  (see `reactionRowId`). Absent when the answer row is the one to address. */
+  reactionRowId?: number
   /** A safety-refused turn kept for display only. The backend dropped the whole
    *  refused turn from the model's context but retained the user's own message
    *  (projected as a `content_refused` user row). It renders as a greyed,

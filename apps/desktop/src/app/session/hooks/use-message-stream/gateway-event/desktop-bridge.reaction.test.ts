@@ -77,7 +77,7 @@ describe('message.reaction bridge session scope', () => {
       throw new Error('expected an updater function')
     }
 
-    const optimistic = { id: 'm1', role: 'assistant', rowId: undefined }
+    const optimistic = { id: 'm1', role: 'assistant', rowId: undefined, parts: [] }
     const next = updater([optimistic] as never)
 
     expect(next).toEqual([{ ...optimistic, rowId: 4242, reactions: AGENT_THUMBS_UP }])
@@ -93,12 +93,48 @@ describe('message.reaction bridge session scope', () => {
       throw new Error('expected an updater function')
     }
 
-    const durable = { id: 'm1', role: 'assistant', rowId: 4242 }
-    const optimistic = { id: 'm2', role: 'assistant', rowId: undefined }
+    const durable = { id: 'm1', role: 'assistant', rowId: 4242, parts: [] }
+    const optimistic = { id: 'm2', role: 'assistant', rowId: undefined, parts: [] }
     const next = updater([durable, optimistic] as never)
 
     expect(next[0]).toEqual({ ...durable, reactions: AGENT_THUMBS_UP })
     expect(next[1]).toBe(optimistic)
     expect(recordAgentReaction).toHaveBeenCalledWith(4242, AGENT_THUMBS_UP, 'conn:conn-a::default')
+  })
+
+  it('finds a folded reply by its answer row instead of stamping the next live reply', () => {
+    expect(handleDesktopBridgeEvent(reactionEvent())).toBe(true)
+
+    const updater = vi.mocked(setMessages).mock.calls[0][0]
+
+    if (typeof updater !== 'function') {
+      throw new Error('expected an updater function')
+    }
+
+    const folded = { id: 'm1', role: 'assistant', rowId: 4240, parts: [{ type: 'text', text: 'Done?', sourceRowId: 4242 }] }
+    const streaming = { id: 'm2', role: 'assistant', rowId: undefined, parts: [] }
+    const next = updater([folded, streaming] as never)
+
+    expect(next[0]).toEqual({ ...folded, reactions: AGENT_THUMBS_UP })
+    expect(next[1]).toBe(streaming)
+    expect(recordAgentReaction).toHaveBeenCalledWith(4242, AGENT_THUMBS_UP, 'conn:conn-a::default')
+  })
+
+  it('addresses the row the user reacted on in another window', () => {
+    const mine = [{ emoji: '👍', author: 'user', at: 1 }]
+
+    expect(
+      handleDesktopBridgeEvent(reactionEvent({ payload: { row_id: 4240, role: 'assistant', reactions: mine } as never }))
+    ).toBe(true)
+
+    const updater = vi.mocked(setMessages).mock.calls[0][0]
+
+    if (typeof updater !== 'function') {
+      throw new Error('expected an updater function')
+    }
+
+    const folded = { id: 'm1', role: 'assistant', rowId: 4240, parts: [{ type: 'text', text: 'Done?', sourceRowId: 4242 }] }
+
+    expect(updater([folded] as never)).toEqual([{ ...folded, reactions: mine, reactionRowId: 4240 }])
   })
 })

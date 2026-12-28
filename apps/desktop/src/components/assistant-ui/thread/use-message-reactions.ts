@@ -16,7 +16,8 @@ import {
   $localReactions,
   agentLiveReactions,
   mergeReactions,
-  setLocalReaction
+  setLocalReaction,
+  undoLocalReaction
 } from '@/store/reactions-local'
 import { sessionEventScopeFor } from '@/store/session-states'
 import type { MessageReaction } from '@/types/hermes'
@@ -58,8 +59,13 @@ function commitReaction(
 ): void {
   // Flip the UI immediately — a tapback is direct manipulation and must never
   // wait on a round-trip. Persistence follows in the background.
-  setLocalReaction(messageId, emoji)
-  void toggleMessageReaction({ id: messageId, role, rowId, reactions } as ChatMessage, emoji, 'user', sessionId)
+  const before = $localReactions.get()[messageId]
+  const painted = setLocalReaction(messageId, emoji, reactions)
+
+  void toggleMessageReaction({ id: messageId, role, rowId, reactions } as ChatMessage, emoji, 'user', sessionId).then(
+    // Refused: a reaction the agent will never see must not stay on screen as if it had landed.
+    landed => landed || undoLocalReaction(messageId, painted, before)
+  )
 }
 
 /**
@@ -86,9 +92,9 @@ export function useMessageReactions(
   })
 
   const rowId = useAuiState(s => {
-    const custom = (s.message.metadata?.custom ?? {}) as { rowId?: number }
+    const custom = (s.message.metadata?.custom ?? {}) as { reactionRowId?: number; rowId?: number }
 
-    return custom.rowId
+    return custom.reactionRowId ?? custom.rowId
   })
 
   const enabled = useStore($reactionsEnabled)
@@ -155,6 +161,7 @@ export function useTapbackDoubleClick(
       triggerHaptic('selection')
 
       const custom = (messageRuntime.getState().metadata?.custom ?? {}) as {
+        reactionRowId?: number
         reactions?: MessageReaction[]
         rowId?: number
       }
@@ -169,7 +176,7 @@ export function useTapbackDoubleClick(
       commitReaction(
         messageId,
         role,
-        custom.rowId,
+        custom.reactionRowId ?? custom.rowId,
         reactions,
         mine?.emoji === DOUBLE_CLICK_REACTION ? null : DOUBLE_CLICK_REACTION,
         sessionId

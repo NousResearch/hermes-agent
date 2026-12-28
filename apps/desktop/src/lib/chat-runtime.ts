@@ -10,6 +10,7 @@ import {
   type ChatMessage,
   type ChatMessagePart,
   partsText,
+  reactionRowId,
   textPart,
   withStringText
 } from '@/lib/chat-messages'
@@ -593,8 +594,12 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
 
   // Reactions and the durable row id ride metadata.custom for every role — the
   // established channel for per-message extras (attachmentRefs below).
+  // A folded bubble's reactions live on another of its rows than the first (`reactionRowId`).
+  const reactedRowId = reactionRowId(message)
+
   const reactionMeta = {
     ...(message.rowId !== undefined ? { rowId: message.rowId } : {}),
+    ...(reactedRowId !== message.rowId ? { reactionRowId: reactedRowId } : {}),
     ...(message.reactions?.length ? { reactions: message.reactions } : {})
   }
 

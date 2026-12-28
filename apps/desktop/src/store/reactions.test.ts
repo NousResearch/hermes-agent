@@ -122,4 +122,20 @@ describe('toggleMessageReaction session binding', () => {
     expect(reactionTestState.requestForOwnedSession).not.toHaveBeenCalled()
     expect(reactionTestState.gateway.request).not.toHaveBeenCalled()
   })
+
+  it('keeps the reaction another row of a folded reply holds, and says whether the write landed', async () => {
+    const message = { id: 'm1', role: 'assistant' as const, parts: [], rowId: 2 }
+
+    reactionTestState.activeSessionId.set('runtime')
+    reactionTestState.messages.set([{ ...message, reactions: [reaction('👍', 'user'), reaction('👀', 'agent')] }])
+    reactionTestState.gateway.request.mockResolvedValueOnce({ row_id: 2, reactions: [] })
+
+    expect(await toggleMessageReaction(message, '👍')).toBe(true)
+    expect(reactionTestState.messages.get()[0].reactions).toEqual([reaction('👀', 'agent')])
+
+    reactionTestState.gateway.request.mockRejectedValueOnce(new Error('refused'))
+
+    expect(await toggleMessageReaction(message, '👍')).toBe(false)
+    expect(reactionTestState.messages.get()[0].reactions).toEqual([reaction('👀', 'agent')])
+  })
 })

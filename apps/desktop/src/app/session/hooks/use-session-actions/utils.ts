@@ -149,7 +149,7 @@ function carryRowIdentity(next: ChatMessage, previous: ChatMessage): ChatMessage
   return {
     ...next,
     ...(rowId !== undefined ? { rowId } : {}),
-    ...(reactions ? { reactions: [...reactions] } : {})
+    ...(reactions ? { reactions: [...reactions], reactionRowId: previous.reactionRowId } : {})
   }
 }
 

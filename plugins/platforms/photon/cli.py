@@ -365,7 +365,9 @@ def _install_sidecar() -> int:
         print(sealed_bundle_deps_missing(_sidecar_dir()), file=sys.stderr)
         return 1
     try:
-        npm, env = pm.npm_command(explicit=True)
+        from terminal_backends.local import hermes_subprocess_env
+        # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
+        npm, env = pm.npm_command(hermes_subprocess_env(), explicit=True)
     except (pm.InstallError, OSError) as exc:
         print(f"Could not prepare Photon dependencies: {exc}", file=sys.stderr)
         return 1

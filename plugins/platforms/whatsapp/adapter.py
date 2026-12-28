@@ -759,8 +759,10 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             detail = ""
             try:  # Default 300s accommodates slow systems like an Unraid NAS.
                 import pm
+                from terminal_backends.local import hermes_subprocess_env
 
-                _npm_bin, env = pm.npm_command()
+                # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
+                _npm_bin, env = pm.npm_command(hermes_subprocess_env())
                 install_result = subprocess.run([_npm_bin, "install", "--silent"], cwd=str(bridge_dir), timeout=env_int("WHATSAPP_NPM_INSTALL_TIMEOUT", 300),
                                                 env=env, **_RUN_TEXT, check=False)
                 if install_result.returncode == 0:

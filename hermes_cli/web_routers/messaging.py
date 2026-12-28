@@ -422,9 +422,11 @@ def _ensure_whatsapp_bridge_dependencies(bridge_dir: Path) -> None:
 
     from utils import env_int
     import pm
+    from terminal_backends.local import hermes_subprocess_env
 
     try:
-        npm, env = pm.npm_command(explicit=True)
+        # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
+        npm, env = pm.npm_command(hermes_subprocess_env(), explicit=True)
         # npm output is UTF-8; encoding= guards the Windows ANSI-code-page
         # default against undefined bytes crashing the reader thread.
         result = subprocess.run(

@@ -389,9 +389,11 @@ def _reinstall_sidecar_deps() -> None:
     normal ``_start_sidecar`` readiness check reports the real error.
     """
     import pm
+    from terminal_backends.local import hermes_subprocess_env
 
     try:
-        npm, env = pm.npm_command()
+        # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
+        npm, env = pm.npm_command(hermes_subprocess_env())
     except (pm.InstallError, OSError) as exc:
         logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
         return

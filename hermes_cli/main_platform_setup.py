@@ -144,9 +144,11 @@ def _whatsapp_install_bridge(bridge_dir) -> bool:
         return True
     print("\n→ Installing WhatsApp bridge dependencies (this can take a few minutes)...")
     import pm
+    from terminal_backends.local import hermes_subprocess_env
 
     try:
-        npm, env = pm.npm_command(explicit=True)
+        # Package install scripts are third-party code: scrubbed env, never Hermes' credentials.
+        npm, env = pm.npm_command(hermes_subprocess_env(), explicit=True)
         result = subprocess.run(
             [npm, "install", "--no-fund", "--no-audit", "--progress=false"],
             cwd=str(bridge_dir), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,

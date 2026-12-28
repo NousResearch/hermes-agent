@@ -57,7 +57,7 @@ Under the gate, a classic group chat's earlier messages stay readable, read only
 
 ## The group chat workspace
 
-For a gateway group whose members run on the same machine, use the folder menu in the status bar
+Use the folder menu in the status bar
 to choose a working directory or pick a project. Local terminals and Docker terminals mounting the
 host folder follow the selected path. Isolated terminals such as SSH keep their own working directory.
 **Reset to defaults** restores each member's default host directory. The setting follows the room ID
@@ -67,7 +67,8 @@ Bot Chats, other rooms and the desktop's default folder keep their own settings.
 The owner gateway advertises `groups.workspace.set` and reports the folder in `groups.state.workspace`.
 A discussion uses the folder saved when its opening message arrived, including on a retry. Wait for
 pending work to finish before changing it. A missing directory stops the next turn from running in
-the wrong project. The menu stays hidden on older gateways and for rooms with peers on other machines.
+the wrong project. A member on another machine keeps its own folder. The menu is locked on gateways
+that do not list the method.
 
 The gateway owns the log and the work. Desktop polls `groups.state` and `groups.log` every two seconds while the group chat is visible. It reads the log after the last event it showed, and from the start again when the group chat's `authority_epoch` changes.
 

@@ -254,7 +254,8 @@ class HostedRoomAuthorityRPC:
             raise AuthorityRefusal('unknown_execution')
         # Commit the room member's frozen policy before admission. A failed
         # move must never let the turn run against the previous project.
-        if self.workspace_for_task and not any(row['request_id'] == request_id for row, _, _ in rows):
+        if self.workspace_for_task and not authority_persistence(self.authority).admissions.match(
+                session_id=self.ref.session_id, request_id=request_id):
             await self._prepare_workspace(task)
         from gateway.session_hosted_attachments import prepare_before_submit, submission_payload
         from gateway.session_ingress_media import capture_lease

@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
                             'suggestions', 'bundles', 'skills'})
+# Reads that need the session's own workspace, which only a local session binds.
+_NONLOCAL_UNREADABLE = frozenset({'diff'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its
@@ -533,7 +535,9 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
             raise AuthorityRefusal('unsupported_command')
         refuse_unless_local_command(connection.authority.runner, live.source, command=skill)
         return
-    if local is None and verdict != 'read' and (
+    # /diff reads the session's checkout, and a nonlocal session binds none: the gateway's own
+    # TERMINAL_CWD would answer with another repository's diff.
+    if local is None and (verdict != 'read' or canonical in _NONLOCAL_UNREADABLE) and (
             write_form or verdict == 'control' or definition is not None or runner_command is not None):
         refuse_unless_local_command(
             connection.authority.runner, live.source,

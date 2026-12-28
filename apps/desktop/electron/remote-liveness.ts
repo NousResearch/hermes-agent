@@ -424,6 +424,15 @@ export interface PooledRemoteEntry<TConnection extends RemoteConnectionDescripto
   connectionPromise?: null | Promise<TConnection>
   process?: unknown
   remoteBaseUrl?: null | string
+  /** Set by the producer only for multiple profiles sharing one authenticated host. */
+  sharedProbeKey?: null | string
+}
+
+function pooledRemoteFailureKey(poolKey: string, entry: PooledRemoteEntry, share = true): string {
+  const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
+  const explicit = share && entry.sharedProbeKey
+
+  return JSON.stringify(explicit ? ['shared', explicit, baseUrl] : ['pool', poolKey, baseUrl])
 }
 
 export interface RevalidatePooledRemoteBackendsOptions<TConnection extends RemoteConnectionDescriptor> {
@@ -445,8 +454,9 @@ export interface RevalidatePooledRemoteBackendsOptions<TConnection extends Remot
  * signals its host's death. Without this the pool serves a descriptor for an
  * unreachable host indefinitely.
  *
- * Entries share the primary's failure policy, keyed per base URL, so a profile
- * pointing at the same host as another does not burn the streak twice as fast.
+ * One authenticated producer-owned host gets one observation per sweep.
+ * Independent descriptors must not consume or clear each other's streaks
+ * just because their base URLs happen to match.
  */
 export async function revalidatePooledRemoteBackends<TConnection extends RemoteConnectionDescriptor>({
   entries,
@@ -462,41 +472,78 @@ export async function revalidatePooledRemoteBackends<TConnection extends RemoteC
   )
   const dropped: string[] = []
 
+  // Forced recovery is always per matching descriptor; never let a healthy
+  // public status response or a grouped sibling override that selection.
+  if (force) {
+    await Promise.all(remotes.map(async ([poolKey, entry]) => {
+      log(`Forced revalidation for pooled remote backend "${poolKey}"; dropping cached descriptor.`)
+      tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry))
+      tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
+      await stopBackend(poolKey)
+      dropped.push(poolKey)
+    }))
+
+    return { dropped }
+  }
+
+  const failed = async (failureKey: string, poolKeys: string[]) => {
+    const failure = tracker.recordFailure(failureKey)
+    const representative = poolKeys[0]
+
+    if (!failure.shouldReset) {
+      log(`Pooled remote backend for profile "${representative}" failed liveness probe (${failure.failures}/${REMOTE_LIVENESS_FAILURE_LIMIT}); keeping descriptor for retry.`)
+      return
+    }
+
+    log(`Pooled remote backend for profile "${representative}" failed liveness probe; dropping stale descriptor.`)
+    await Promise.all(poolKeys.map(poolKey => stopBackend(poolKey)))
+    dropped.push(...poolKeys)
+  }
+
+  const groups = new Map<string, typeof remotes>()
+  for (const [poolKey, entry] of remotes) {
+    const key = pooledRemoteFailureKey(poolKey, entry)
+    const group = groups.get(key) ?? []
+    group.push([poolKey, entry])
+    groups.set(key, group)
+  }
+
   await Promise.all(
-    remotes.map(async ([profile, entry]) => {
-      const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
+    [...groups].map(async ([failureKey, members]) => {
+      // A missing/rejected promise is its own failure, not a representative
+      // of other profiles. Independent hosts do not wait for this group.
+      const resolved = await Promise.all(
+        members.map(async ([poolKey, entry]) => {
+          try {
+            if (!entry.connectionPromise) {
+              throw new Error('Remote backend descriptor is unavailable.')
+            }
 
-      if (force) {
-        log(`Forced revalidation for pooled remote backend "${profile}"; dropping cached descriptor.`)
-        tracker.recordSuccess(baseUrl)
-        await stopBackend(profile)
-        dropped.push(profile)
+            const connection = await entry.connectionPromise
 
+            if (entry.sharedProbeKey) {
+              tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
+            }
+
+            return { poolKey, connection }
+          } catch {
+            await failed(pooledRemoteFailureKey(poolKey, entry, false), [poolKey])
+            return null
+          }
+        })
+      )
+      const available = resolved.filter(member => member !== null)
+      const representative = available[0]
+
+      if (!representative) {
         return
       }
 
       try {
-        if (!entry.connectionPromise) {
-          throw new Error('Remote backend descriptor is unavailable.')
-        }
-
-        const connection = await entry.connectionPromise
-        await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })
-        tracker.recordSuccess(baseUrl)
+        await probe(representative.connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })
+        tracker.recordSuccess(failureKey)
       } catch {
-        const failure = tracker.recordFailure(baseUrl)
-
-        if (!failure.shouldReset) {
-          log(
-            `Pooled remote backend for profile "${profile}" failed liveness probe (${failure.failures}/${REMOTE_LIVENESS_FAILURE_LIMIT}); keeping descriptor for retry.`
-          )
-
-          return
-        }
-
-        log(`Pooled remote backend for profile "${profile}" failed liveness probe; dropping stale descriptor.`)
-        await stopBackend(profile)
-        dropped.push(profile)
+        await failed(failureKey, available.map(member => member.poolKey))
       }
     })
   )
@@ -548,7 +595,7 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
 
   await Promise.all(
     remotes.map(async ([poolKey, entry]) => {
-      const baseUrl = String(entry.remoteBaseUrl).replace(/\/+$/, '')
+      const failureKey = pooledRemoteFailureKey(poolKey, entry)
 
       try {
         if (!entry.connectionPromise) {
@@ -557,7 +604,8 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
 
         const connection = await entry.connectionPromise
         await probe(connection, '/api/status', { timeoutMs: REMOTE_LIVENESS_TIMEOUT_MS })
-        tracker.recordSuccess(baseUrl)
+        tracker.recordSuccess(failureKey)
+        tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
 
         return
       } catch (probeError) {
@@ -582,7 +630,8 @@ export async function revalidateSuspectPooledRemoteBackends<TConnection extends 
       retired.push(poolKey)
       // The rebuilt tunnel must start from a clean failure state; stale
       // pre-sleep failures should not count against the fresh descriptor.
-      tracker.recordSuccess(baseUrl)
+      tracker.recordSuccess(failureKey)
+      tracker.recordSuccess(pooledRemoteFailureKey(poolKey, entry, false))
 
       try {
         await rebuild(poolKey)

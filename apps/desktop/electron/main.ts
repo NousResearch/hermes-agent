@@ -9686,6 +9686,12 @@ async function connectRegistryBackend(
 
   await waitForRemoteHermes(connection)
   poolEntry.remoteBaseUrl = connection.baseUrl
+  // URL/cloud profiles from the same registry source use the same host-level
+  // status endpoint and auth context. Distinguish stale auth configurations
+  // without retaining their secret envelope as a tracker key.
+  poolEntry.sharedProbeKey = crypto.createHash('sha256').update(
+    JSON.stringify([source.id, source.authMode, source.token, source.headers])
+  ).digest('hex')
 
   // Remote/cloud backends live on another host too — disable the WSL path
   // bridge for their profiles for the same reason as the SSH branch above.
@@ -10182,7 +10188,7 @@ async function stopRegistryConnectionBackends(connectionId) {
   )
 }
 
-interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null }
+interface PoolEntry { connectionPromise: Promise<any> | null; remoteBaseUrl: string | null; sharedProbeKey?: string }
 function newPoolEntry(): PoolEntry {
   return { connectionPromise: null, remoteBaseUrl: null }
 }
@@ -12924,7 +12930,7 @@ function revalidateSuspectPoolAfterResume() {
         // teardown calls no-op when the scope holds no SSH state.
         await sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey))
       },
-      tracker: remoteLiveness
+      tracker: pooledRemoteLiveness
     })
   )
 }

@@ -190,7 +190,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     cc = getattr(agent, "context_compressor", None)
     if cc is None:
         return
-    from agent.context_compressor import ContextCompressor
+    from agent.compaction.context_compressor import ContextCompressor
     thresholds = _live_model_thresholds(compression)
     if not isinstance(cc, ContextCompressor):
         # A plugin context engine implements none of the built-in compressor's internals (#103410).

@@ -20,8 +20,8 @@ import {
   storedStringRecord
 } from '@/lib/storage'
 import { withTimeout } from '@/lib/with-timeout'
-import { registryConnectionKind } from '@/store/connection-registry-state'
-import { beginProfilePick } from '@/store/default-profile'
+import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
+import { $defaultProfileRoute, beginProfilePick } from '@/store/default-profile'
 import {
   $freshSessionServed,
   beginPendingDraftPick,
@@ -35,6 +35,7 @@ import {
   activeGatewayProfileKey,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
+  isActivePrimary,
   openGatewayForAgent,
   openGatewayForProfile
 } from '@/store/gateway'
@@ -54,6 +55,12 @@ import {
 } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
+import {
+  isProfilePinnedWindow,
+  relayedWindowOwnerRoute,
+  secondaryWindowOwnerRoute,
+  windowConnectionOverride
+} from '@/store/windows'
 import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { $sessionListSpansProfiles } from './shell-policy'
@@ -539,7 +546,10 @@ export function isLegacyNewChatProfile(profile: string): boolean {
  * Keep Default on `local` so This-device home stays on This device.
  */
 function profilePickConnectionId(profile?: string): null | string {
-  const connectionId = activeGatewayConnectionId()
+  // An unsettled window is attached to the registry primary before its active
+  // route publishes. Falling through to the legacy profile door there creates
+  // the chat on THIS machine's pool (see unsettledPrimaryConnectionId).
+  const connectionId = activeGatewayConnectionId() ?? unsettledPrimaryConnectionId()
 
   if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
     return connectionId
@@ -565,6 +575,86 @@ export function ambientNewChatProfile(): string {
 }
 
 /**
+ * The registry source the window is attached to while its ACTIVE route has not
+ * settled yet (boot, an apply/primary swap, an SSH reconnect that reseeded the
+ * primary route). `activeGatewayConnectionId()` answers null in that window, and
+ * a null owner is the LEGACY profile door: the chat — and every prompt typed in
+ * it — is then created on this machine's own pool even though the window belongs
+ * to another machine (HADESK-1362). The registry primary is exactly the source
+ * the window is dialing, so pin that instead. Null keeps the legacy door for a
+ * This-device primary (nothing to pin) and while the registry is still loading
+ * (the boot restore publishes the route itself).
+ */
+function unsettledPrimaryRoute(): AgentProfileRoute | null {
+  // Only the window's OWN primary route may be pinned. A legacy local socket
+  // for another profile (e.g. 'work') is not the route to the registry's
+  // remote primary 'homelab'; pinning it there would move that profile's chat.
+  if (!isActivePrimary()) {
+    return null
+  }
+
+  // Node-side callers have no `window.location`; treat them as an ordinary
+  // native window rather than dereferencing it.
+  const search = typeof window === 'undefined' ? '' : (window.location?.search ?? '')
+
+  // The Webapp's serving origin is the tab's backend; only a relayed window
+  // names another machine. An un-relayed tab must keep its own source.
+  if (hostHas('servingOriginConnection') && !relayedWindowOwnerRoute(search)) {
+    return null
+  }
+
+  // Explicit launch overrides own the route: a secondary pop-out, a peer's
+  // connectionId, or a profile-pinned window must not inherit the primary.
+  if (secondaryWindowOwnerRoute(search) || windowConnectionOverride() || isProfilePinnedWindow(search)) {
+    return null
+  }
+
+  // restartOnConnection reloaded onto a target the window itself resolves; the
+  // saved startup preference has no say (and the registry primary is not the
+  // best guess either).
+  if (new URLSearchParams(search).get('restarted') === '1') {
+    return null
+  }
+
+  // An established backend with no registry id is a RESOLVED legacy route, not
+  // an unsettled startup: startup restore deliberately keeps it when an
+  // explicit default has no connectionId, or an existing remote backend has no
+  // registry match. A transient socket drop does not turn it into the registry
+  // primary; reconnecting returns to the same backend and must not strand a
+  // pending rail pick or draft on another machine.
+  const active = $connection.get()
+
+  if (active && !active.connectionId) {
+    return null
+  }
+
+  // The saved default is the window's own launch target until its first
+  // connection publishes. Use BOTH halves of that pair, and never reinterpret a
+  // legacy/local default as the registry's remote primary.
+  if (!active) {
+    const saved = $defaultProfileRoute.get()
+
+    if (saved) {
+      const connectionId = String(saved.connectionId ?? '').trim()
+
+      return connectionId && connectionId !== LOCAL_CONNECTION_ID
+        ? { connectionId, profile: normalizeProfileKey(saved.profile) }
+        : null
+    }
+  }
+
+  const primary = String($connectionsRegistry.get()?.primary ?? '').trim()
+
+  return primary && primary !== LOCAL_CONNECTION_ID
+    ? { connectionId: primary, profile: ambientNewChatProfile() }
+    : null
+}
+
+function unsettledPrimaryConnectionId(): null | string {
+  return unsettledPrimaryRoute()?.connectionId ?? null
+}
+
+/**
  * The EXACT owner route the next new chat is created on, or null for the
  * legacy ambient path. An explicit agent route ($newChatRoute) wins; else,
  * whenever a registry source is live, the (connection, profile) pair is
@@ -587,12 +677,18 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
     return null
   }
 
+  const ambientConnectionId = activeGatewayConnectionId()
+  // The unsettled window's saved default names BOTH halves of its startup
+  // route; pairing its connection with the ambient profile would create the
+  // chat on office::default instead of office::work.
+  const unsettled =
+    !intentProfile && !switchingTo && ambientConnectionId === null ? unsettledPrimaryRoute() : null
   const connectionId = (
     (intentProfile
       ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
       : switchingTo
         ? switchingTo.connectionId
-        : activeGatewayConnectionId()) ?? ''
+        : (ambientConnectionId ?? unsettled?.connectionId)) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -601,7 +697,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || ambientNewChatProfile())
+    profile: normalizeProfileKey(intentProfile || unsettled?.profile || ambientNewChatProfile())
   }
 }
 
@@ -1450,7 +1546,16 @@ function remembersProfilePick(target: string): Promise<boolean> {
     return Promise.resolve(true)
   }
 
-  return activeGatewayConnectionId() == null ? isLocalDesktopProfile(target) : Promise.resolve(false)
+  // Decide on the source the pick actually dials, not on the window's current
+  // activation: during startup an un-settled remote registry primary (or the
+  // saved default's source) makes a rail pick a REMOTE pick even though no
+  // active connection exists yet. Remembering it would overwrite this Desktop's
+  // local startup profile with another machine's.
+  const connectionId = profilePickConnectionId(target)
+
+  return connectionId == null || connectionId === LOCAL_CONNECTION_ID
+    ? isLocalDesktopProfile(target)
+    : Promise.resolve(false)
 }
 
 // Resolve persistence from the saved per-profile Desktop route, rather than the

@@ -124,8 +124,8 @@ async def adopt_configured_model(authority, ref, live):
     # The trial answering in the meantime is not a choice: that chat still takes the first configured model.
     if bot_chat_row(row) or (row.model != GUEST_MODEL and (row.model or row.system_prompt_hash or row.api_call_count)):
         return
-    model, _provider = await asyncio.to_thread(configured_default, authority)
-    if not model or model == GUEST_MODEL:
+    model, provider = await asyncio.to_thread(configured_default, authority)
+    if not model or (model == GUEST_MODEL and provider in {'', 'nous'}):  # another endpoint may serve that name
         return
     owner = await store.aio.bindings.receipt(ref.session_id)
     result = await _commit(authority, ref, {

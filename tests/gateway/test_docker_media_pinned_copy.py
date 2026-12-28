@@ -423,6 +423,76 @@ def test_cron_live_adapter_tells_the_chat_once_about_skipped_attachments(workspa
         [] if suppressed else [("c", {"thread_id": "7"})])
 
 
+_GONE = "Bad Request: message thread not found"
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads mode-0 files")
+@pytest.mark.parametrize("names, refused, expected", [
+    # A skipped file says nothing about the topic: what was sent decides, and only that is sent again.
+    (["skipped.txt", "kept.txt"], {"kept.txt": _GONE, "notice": _GONE},
+     [("kept.txt", "7"), "recreate", ("kept.txt", "8"), ("notice", "8")]),
+    # Nothing was sent, so the notice is what finds the topic gone.
+    (["skipped.txt"], {"notice": _GONE}, [("notice", "7"), "recreate", ("notice", "8")]),
+    # A file that was sent keeps its topic, whatever becomes of the notice.
+    (["skipped.txt", "kept.txt"], {"notice": _GONE}, [("kept.txt", "7"), ("notice", "7")]),
+    # A file's own name is not the platform's answer.
+    (["thread not found.txt"], {"notice": "Forbidden"}, [("notice", "7")]),
+    (["thread not found.txt", "kept, thread not found.txt"],
+     {"kept, thread not found.txt": "Forbidden", "notice": "Forbidden"},
+     [("kept, thread not found.txt", "7"), ("notice", "7")]),
+])
+def test_cron_recreates_a_deleted_topic_although_an_attachment_was_skipped(
+        workspace, monkeypatch, names, refused, expected):
+    """A media-only job aimed at a named Telegram DM topic that was deleted: the files that can be
+    sent and one notice reach the recreated topic, once each."""
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+    from cron.scheduler import _deliver_result
+    report = Path(_approved())
+    for name in names:
+        report.with_name(name).write_text(name)
+        report.with_name(name).chmod(0o600 if name.startswith("kept") else 0)
+    monkeypatch.setattr("gateway.warning_notifications.warning_notifications_enabled", lambda *_a, **_kw: True)
+    calls = []
+
+    class Topics(_Adapter):
+        async def ensure_dm_topic(self, chat_id, name, force_create=False):
+            if force_create:
+                calls.append("recreate")
+            return "8" if force_create else "7"
+
+        def _answer(self, what, metadata):
+            calls.append((what, metadata["thread_id"]))
+            error = refused.get(what) if metadata["thread_id"] == "7" else None
+            return SendResult(success=error is None, message_id="m", error=error)
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None):
+            return self._answer("notice", metadata)
+
+        async def send_document(self, chat_id, file_path, metadata=None, **_kw):
+            return self._answer(Path(file_path).read_text(), metadata)
+
+    config = SimpleNamespace(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True)},
+                             get_home_channel=lambda _p: None)
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda *_a, **_kw: config)
+    monkeypatch.setattr(BasePlatformAdapter, "extract_media", staticmethod(
+        lambda _content: ([(str(report.with_name(name)), False) for name in names], "")))
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    try:
+        error = _deliver_result({"id": "job", "name": "job", "deliver": "telegram:722341991:Reports"},
+                                "MEDIA:x", adapters={Platform.TELEGRAM: Topics()}, loop=loop)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=5)
+        loop.close()
+    assert calls == expected
+    assert error.count("changed after validation") == 1
+    assert ("kept" in error) == ("Forbidden" in error)
+
+
 def test_cron_live_adapter_uploads_the_approved_file(workspace):
     assert _cron_live_send(workspace) == ([], ["workspace-copy"])
 

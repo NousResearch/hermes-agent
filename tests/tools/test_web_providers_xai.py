@@ -15,6 +15,8 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 
 def _creds(api_key: str = "xai-test-key", base_url: str = "https://api.x.ai/v1") -> dict:
     return {"provider": "xai", "api_key": api_key, "base_url": base_url}
@@ -186,10 +188,12 @@ class TestXAIProviderSearchFallbacks:
         assert result["data"]["web"][1]["position"] == 2
 
 
-    def test_empty_response_returns_empty_success(self):
+    @pytest.mark.parametrize("error", [None, "", False])
+    def test_empty_response_returns_empty_success(self, error):
         from plugins.web.xai import provider as xai_provider
 
         payload = _responses_payload("", citations=[])
+        payload.update(status="completed", error=error)
         with patch.object(xai_provider, "resolve_xai_http_credentials", return_value=_creds()), \
              patch.object(xai_provider, "_load_xai_web_config", return_value={}), \
              patch("httpx.post", return_value=_mock_resp(payload)):
@@ -362,6 +366,20 @@ class TestXAIProviderSearchErrors:
         assert calls["posts"] == 1
         assert calls["refreshed"] is False
 
+
+    @pytest.mark.parametrize("payload", [
+        {"error": "private-detail"},
+        None, [],
+        {"status": "failed", "error": None, "citations": ["https://example.org"]},
+    ])
+    def test_http_200_failure_without_error_object(self, payload):
+        from plugins.web.xai import provider as xai_provider
+
+        with patch.object(xai_provider, "resolve_xai_http_credentials", return_value=_creds()), \
+             patch("httpx.post", return_value=_mock_resp(payload)):
+            result = xai_provider.XAIWebSearchProvider().search("q")
+
+        assert result == {"success": False, "error": "xAI reported a failed web search response"}
 
     def test_http_200_with_error_envelope_surfaces_failure(self):
         """xAI sometimes returns 200 with ``{"error": {...}}`` (model

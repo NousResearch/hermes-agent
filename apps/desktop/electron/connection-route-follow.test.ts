@@ -113,20 +113,41 @@ it('a secret Desktop may not store fails the save before either file changes', a
   expect(io.log).toHaveBeenCalledWith(expect.stringContaining('no keyring'))
 })
 
-it('removing a header leaves the token alone, even when Desktop may not store one', () => {
-  const headers = { 'CF-Access': { encoding: 'plain', value: 'access' } }
-  const newer = { encoding: 'safeStorage', value: 'newer' }
-  const config = { mode: 'remote', remote: { url: URL, authMode: 'token', token: newer, headers } }
+it('removing one header stores no other secret again', () => {
+  const plain = (value: string) => ({ encoding: 'plain', value })
+  const sealed = (value: string) => ({ encoding: 'safeStorage', value })
+  const before = row(list({ headers: { 'CF-Id': plain('id'), 'CF-Secret': plain('secret') } }))
+  const after = row(list({ headers: { 'CF-Id': plain('id') } }))
+  const headers = { 'CF-Id': sealed('id'), 'CF-Secret': sealed('secret') }
+  const config = { mode: 'remote', remote: { url: URL, authMode: 'token', token: sealed('token'), headers } }
 
   const encode = () => {
     throw new Error('no keyring')
   }
 
-  expect(routeAfterEdit(config, row(list({ headers })), row(list()), encode)?.remote).toEqual({
+  expect(routeAfterEdit(config, before, after, encode)?.remote).toEqual({
     url: URL,
     authMode: 'token',
-    token: newer
+    token: sealed('token'),
+    headers: { 'CF-Id': sealed('id') }
   })
+})
+
+it('a route that starts using the token takes the headers saved with it', () => {
+  const access = (value: string) => ({ 'CF-Access': { encoding: 'plain', value } })
+  const config = { mode: 'remote', remote: { url: URL, authMode: 'oauth', headers: access('old') } }
+  const before = row(list({ headers: access('rotated'), token: { encoding: 'plain', value: 'previous' } }))
+  const next = routeAfterEdit(config, before, row(list({ headers: access('rotated') })), same)
+  expect(next?.remote).toEqual({ url: URL, authMode: 'token', token, headers: access('rotated') })
+})
+
+it('a secret that cannot be read never replaces the one the route has', () => {
+  const headers = { 'CF-Access': { encoding: 'safeStorage', value: 'locked' } }
+  const working = { 'CF-Access': { encoding: 'plain', value: 'works' } }
+  const config = { mode: 'remote', remote: { url: URL, authMode: 'oauth', headers: working } }
+  const encode = (secret: any) => (secret.encoding === 'plain' ? secret : null)
+  const next = routeAfterEdit(config, row(list({ ...signIn, headers })), row(list({ headers })), encode)
+  expect(next?.remote).toEqual({ url: URL, authMode: 'token', token, headers: working })
 })
 
 it('a rename or a switch to sign-in keeps the working route', async () => {

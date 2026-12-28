@@ -178,6 +178,33 @@ def test_plugin_assets_pass_gate_while_api_stays_gated(gated_app):
     )
 
 
+@pytest.mark.parametrize("gated", [True, False], ids=["sign-in-gate", "session-token"])
+def test_config_schema_names_the_owners_providers_to_verified_callers_only(gated_app, monkeypatch, gated):
+    """``/api/config/schema`` stays public, but provider names from config.yaml are the owner's data:
+    a signed-out caller reads the built-in options, and its ``?profile=`` cannot probe which exist."""
+    from hermes_constants import get_hermes_home
+    (get_hermes_home() / "config.yaml").write_text(
+        "tts:\n  providers:\n    mycompany-voice: {type: command, command: 'true'}\n", encoding="utf-8")
+    monkeypatch.setattr(web_server.app.state, "auth_required", gated)
+
+    def voices(url="/api/config/schema"):
+        response = gated_app.get(url)
+        assert response.status_code == 200, response.text
+        return response.json()["fields"]["tts.provider"]["options"]
+
+    anonymous = voices()
+    assert "edge" in anonymous and "mycompany-voice" not in anonymous
+    assert voices("/api/config/schema?profile=no-such-profile") == anonymous
+    if gated:
+        gated_app.cookies.set(SESSION_AT_COOKIE, "not-a-real-session")
+        assert voices() == anonymous
+        gated_app.cookies.clear()
+        _complete_stub_login(gated_app)
+    else:
+        gated_app.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
+    assert "mycompany-voice" in voices()
+
+
 # ---------------------------------------------------------------------------
 # OAuth round trip
 # ---------------------------------------------------------------------------

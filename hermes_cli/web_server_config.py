@@ -669,13 +669,15 @@ def _endpoint_known_to_config(cfg: dict, base_url: str) -> bool:
     model_cfg = cfg.get("model")
     if isinstance(model_cfg, dict) and _matches(model_cfg.get("base_url")):
         return True
-    for section_key in ("providers", "custom_providers"):
-        section = cfg.get(section_key)
-        entries: Any = section if isinstance(section, list) else (
-            list(section.values()) if isinstance(section, dict) else [])
-        for entry in entries:
-            if isinstance(entry, dict) and _matches(entry.get("base_url") or entry.get("url") or entry.get("api")):
-                return True
+    from hermes_cli.shared_providers import effective_providers_map, shared_root_legacy_custom_providers
+    entries: list[Any] = list(effective_providers_map(cfg).values())
+    legacy = cfg.get("custom_providers")
+    if isinstance(legacy, list):
+        entries.extend(legacy)
+    entries.extend(shared_root_legacy_custom_providers())
+    for entry in entries:
+        if isinstance(entry, dict) and _matches(entry.get("base_url") or entry.get("url") or entry.get("api")):
+            return True
     return False
 
 
@@ -733,8 +735,11 @@ def _stale_aux_pins(cfg: dict, new_provider: str) -> list:
 
 
 def _provider_entry(cfg: dict, provider: str) -> Any:
-    providers_cfg = cfg.get("providers")
-    return providers_cfg.get(provider) if isinstance(providers_cfg, dict) else None
+    from hermes_cli.config_providers import find_provider_entry
+    from hermes_cli.shared_providers import effective_providers_map
+    providers_cfg = effective_providers_map(cfg)
+    _key, entry = find_provider_entry(providers_cfg, provider)
+    return entry
 
 
 def _prepare_main_assignment(cfg: dict, provider: str, model: str, base_url: str, api_key: str) -> "tuple[str, ModelSwitchResult]":

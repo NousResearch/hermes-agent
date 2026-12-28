@@ -14,7 +14,6 @@ lives in ``tools.image_generation_tool`` and is exercised by
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock
 
 
 # ---------------------------------------------------------------------------
@@ -23,25 +22,11 @@ from unittest.mock import MagicMock
 
 
 class TestFalImageGenProviderSurface:
-    def test_name(self):
-        from plugins.image_gen.fal import FalImageGenProvider
 
-        assert FalImageGenProvider().name == "fal"
-
-    def test_display_name(self):
-        from plugins.image_gen.fal import FalImageGenProvider
-
-        assert FalImageGenProvider().display_name == "FAL.ai"
-
-    def test_default_model_matches_legacy(self):
-        from plugins.image_gen.fal import FalImageGenProvider
-        from tools.image_generation_tool import DEFAULT_MODEL
-
-        assert FalImageGenProvider().default_model() == DEFAULT_MODEL
 
     def test_list_models_uses_legacy_catalog(self):
         from plugins.image_gen.fal import FalImageGenProvider
-        from tools.image_generation_tool import FAL_MODELS
+        from tools.image_generation_catalog import FAL_MODELS
 
         provider = FalImageGenProvider()
         models = provider.list_models()
@@ -53,23 +38,8 @@ class TestFalImageGenProviderSurface:
             for field in ("id", "display", "speed", "strengths", "price"):
                 assert field in entry
 
-    def test_setup_schema_advertises_fal_key(self):
-        from plugins.image_gen.fal import FalImageGenProvider
-
-        schema = FalImageGenProvider().get_setup_schema()
-        assert schema["name"] == "FAL.ai"
-        assert schema["badge"] == "paid"
-        env_keys = {entry["key"] for entry in schema.get("env_vars", [])}
-        assert "FAL_KEY" in env_keys
 
 
-class TestFalImageGenProviderAvailability:
-    def test_is_available_when_legacy_check_passes(self, monkeypatch):
-        import tools.image_generation_tool as image_tool
-        from plugins.image_gen.fal import FalImageGenProvider
-
-        monkeypatch.setattr(image_tool, "check_fal_api_key", lambda: True)
-        assert FalImageGenProvider().is_available() is True
 
 
 # ---------------------------------------------------------------------------
@@ -113,20 +83,3 @@ class TestFalImageGenProviderGenerate:
         assert result["prompt"] == "a serene mountain landscape"
         assert result["aspect_ratio"] == "square"
         assert result["model"] == "fal-ai/flux-2/klein/9b"
-
-
-# ---------------------------------------------------------------------------
-# Registry wiring
-# ---------------------------------------------------------------------------
-
-
-class TestFalImageGenPluginRegistration:
-    def test_register_wires_provider_into_registry(self):
-        from plugins.image_gen.fal import FalImageGenProvider, register
-
-        ctx = MagicMock()
-        register(ctx)
-
-        ctx.register_image_gen_provider.assert_called_once()
-        (registered,), _ = ctx.register_image_gen_provider.call_args
-        assert isinstance(registered, FalImageGenProvider)

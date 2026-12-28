@@ -1,0 +1,20 @@
+name: openviking
+title: OpenViking
+repo: https://github.com/volcengine/OpenViking
+sha: 69cfdc1d3f2d37791df9051e500a64a8beae72ee
+subdir: examples/hermes-plugin
+version: "3.0.2"
+image: https://raw.githubusercontent.com/volcengine/OpenViking/69cfdc1d3f2d37791df9051e500a64a8beae72ee/docs/images/openviking-social.jpg
+description: "Long-term memory for Hermes. Capture conversations, recall useful facts across sessions and search your knowledge. Automatic capture and recall require Node.js >=22.19.0 and the pinned @openviking/hermes-plugin 3.0.2 package; tools connect through server HTTP MCP. Choose Quick Local, OpenViking Service (managed cloud) or your own server. Disclosure — conversation turns, tool results and MEMORY.md / USER.md edits are sent to the configured OpenViking server (the managed service runs on Volcengine or BytePlus cloud). Automatic capture and recall run the @openviking/hermes-plugin Node package, installed from npm at setup, on every turn. Setup adds an `openviking` MCP server to config.yaml whose server-supplied tools include forget, write and access-control changes; remote servers are set to `trust: untrusted` so those tools need approval, while localhost servers, including Quick Local, run them without approval, also in cron jobs and delegated agents. Quick Local setup installs the newest OpenViking 0.5.x server release from PyPI at setup time (checked against PyPI's hash, not the version reviewed here; re-running setup upgrades it) plus a hash-pinned llama-cpp-python wheel and a local embedding model. It copies the active Hermes static LLM API key into a private file under the profile for extraction, and its localhost server keeps running after Hermes exits and after plugin removal (stop it with `hermes openviking local stop`). Extraction can use a remote LLM. Custom localhost connections can start openviking-server from PATH with the profile environment minus Hermes bot, gateway, GitHub and dashboard secrets; model and tool API keys still pass."
+maintainer: volcengine
+tier: community
+category: memory
+docs_url: https://github.com/volcengine/OpenViking/tree/69cfdc1d3f2d37791df9051e500a64a8beae72ee/examples/hermes-plugin#readme
+known_issues:
+  - "After upgrading to 3.0.2, rerun `hermes memory setup` to install the Node bridge and configure MCP, then restart Hermes or run `/reload-mcp`. Update tool filters from `viking_*` to `mcp__openviking__*`."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.21.6"

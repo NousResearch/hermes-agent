@@ -28,10 +28,87 @@ from unittest.mock import patch, MagicMock, AsyncMock
 import pytest
 
 from agent.auxiliary_client import (
+    OMIT_TEMPERATURE,
+    _TEMPERATURE_REJECTED_ROUTES,
+    _build_call_kwargs,
+    _fixed_temperature_for_model,
     call_llm,
     async_call_llm,
-    _is_unsupported_temperature_error,
+    _is_unsupported_parameter_error,
 )
+
+
+@pytest.fixture(autouse=True)
+def _forget_rejected_routes():
+    _TEMPERATURE_REJECTED_ROUTES.clear()
+    yield
+    _TEMPERATURE_REJECTED_ROUTES.clear()
+
+
+@pytest.mark.parametrize("model", ["gpt-5.5", "openai/gpt-5.5-pro", "o3-mini", "o4-mini"])
+def test_openai_default_only_families_omit_temperature_up_front(model):
+    """#51083: OpenAI reasoning families 400 on temperature != 1, so the first request already omits
+    it instead of paying a rejected round-trip; gpt-5-chat and gpt-4.1 still get the caller's value."""
+    assert _fixed_temperature_for_model(model) is OMIT_TEMPERATURE
+    kwargs = _build_call_kwargs("openai-api", model, [{"role": "user", "content": "hi"}], temperature=0.1)
+    assert "temperature" not in kwargs
+    for accepts in ("gpt-5-chat-latest", "gpt-4.1"):
+        assert _build_call_kwargs("openai-api", accepts, [], temperature=0.1)["temperature"] == 0.1
+
+
+@pytest.mark.parametrize("model", ["gemini-3.6-flash", "google/gemini-3.7-flash", "gemini-4-argon"])
+def test_gemini_36_plus_omits_temperature_up_front(model):
+    """Gemini 3.6+ deprecated the sampling controls (temperature/top_p/top_k); omit temperature up
+    front instead of sending a dead (or, on some surfaces, rejected) parameter. Older Gemini
+    families (2.x, 3.0-3.5) keep the caller's value."""
+    assert _fixed_temperature_for_model(model) is OMIT_TEMPERATURE
+    kwargs = _build_call_kwargs("gemini", model, [{"role": "user", "content": "hi"}], temperature=0.3)
+    assert "temperature" not in kwargs
+    for keeps in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3-pro", "gemini-3.1-pro"):
+        assert _fixed_temperature_for_model(keeps) is None
+        assert _build_call_kwargs("gemini", keeps, [], temperature=0.3)["temperature"] == 0.3
+
+
+def test_route_that_rejected_temperature_omits_it_next_call():
+    """#51083: after one ``unsupported_value`` on temperature the route+model is remembered and the
+    next call sends a single request without it; a different model on the route is unaffected."""
+    client = MagicMock()
+    client.base_url = "https://relay.example/v1"
+    client.chat.completions.create.side_effect = [
+        RuntimeError("Error code: 400 - {'error': {'message': \"Unsupported value: 'temperature' does not support 0.1 with this model. Only the default (1) value is supported.\", 'param': 'temperature', 'code': 'unsupported_value'}}"),
+        _dummy_response(), _dummy_response(), _dummy_response()]
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model",
+              return_value=("custom", "relay-model-x", None, None, None)),
+        patch("agent.auxiliary_client._get_cached_client", return_value=(client, "relay-model-x")),
+        patch("agent.auxiliary_client._validate_llm_response", side_effect=lambda resp, _task, **_kw: resp),
+    ):
+        call_llm(task="vision", messages=[{"role": "user", "content": "a"}], temperature=0.1)
+        call_llm(task="vision", messages=[{"role": "user", "content": "b"}], temperature=0.1)
+    calls = client.chat.completions.create.call_args_list
+    assert [c.kwargs.get("temperature") for c in calls] == [0.1, None, None]
+    assert _fixed_temperature_for_model("relay-model-y", "https://relay.example/v1", "custom") is None
+
+
+def test_route_memory_keyed_on_effective_base_url_when_client_has_none():
+    """The rejection is recorded under the same key the kwargs builder looks up: when the client
+    exposes no ``base_url`` but the task resolved one, the resolved URL is the effective key, so the
+    second call still omits temperature instead of paying the 400 again."""
+    client = MagicMock()
+    client.base_url = None
+    client.chat.completions.create.side_effect = [
+        RuntimeError("Error code: 400 - {'error': {'message': \"Unsupported value: 'temperature' does not support 0.1 with this model. Only the default (1) value is supported.\", 'param': 'temperature', 'code': 'unsupported_value'}}"),
+        _dummy_response(), _dummy_response(), _dummy_response()]
+    with (
+        patch("agent.auxiliary_client._resolve_task_provider_model",
+              return_value=("custom", "relay-model-x", "https://relay.example/v1", "k", None)),
+        patch("agent.auxiliary_client._get_cached_client", return_value=(client, "relay-model-x")),
+        patch("agent.auxiliary_client._validate_llm_response", side_effect=lambda resp, _task, **_kw: resp),
+    ):
+        call_llm(task="compression", messages=[{"role": "user", "content": "a"}], temperature=0.1)
+        call_llm(task="compression", messages=[{"role": "user", "content": "b"}], temperature=0.1)
+    calls = client.chat.completions.create.call_args_list
+    assert [c.kwargs.get("temperature") for c in calls] == [0.1, None, None]
 
 
 class TestIsUnsupportedTemperatureError:
@@ -52,7 +129,7 @@ class TestIsUnsupportedTemperatureError:
         "unrecognized request argument supplied: temperature",
     ])
     def test_matches_real_provider_messages(self, message):
-        assert _is_unsupported_temperature_error(RuntimeError(message)) is True
+        assert _is_unsupported_parameter_error(RuntimeError(message), "temperature") is True
 
     @pytest.mark.parametrize("message", [
         # Unrelated 400s must NOT trigger a silent-retry
@@ -64,7 +141,7 @@ class TestIsUnsupportedTemperatureError:
         "temperature must be between 0 and 2",
     ])
     def test_does_not_match_unrelated_errors(self, message):
-        assert _is_unsupported_temperature_error(RuntimeError(message)) is False
+        assert _is_unsupported_parameter_error(RuntimeError(message), "temperature") is False
 
 
 def _dummy_response():
@@ -83,19 +160,14 @@ class TestCallLlmUnsupportedTemperatureRetry:
         client.chat.completions.create.side_effect = [first_exc, _dummy_response()]
         return client
 
-    @pytest.mark.parametrize("error_message", [
-        "HTTP 400: Unsupported parameter: temperature",
-        "Error code: 400 - {'error': {'code': 'unsupported_parameter', 'param': 'temperature'}}",
-        "Provider error: this model does not support temperature",
-    ])
-    def test_retries_once_without_temperature(self, error_message):
-        client = self._setup(RuntimeError(error_message))
+    def test_retries_once_without_temperature(self):
+        client = self._setup(RuntimeError("HTTP 400: Unsupported parameter: temperature"))
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "gpt-5.5", None, None, None)),
+                  return_value=("openai-codex", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
-                  return_value=(client, "gpt-5.5")),
+                  return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
                   side_effect=lambda resp, _task, **_kw: resp),
         ):
@@ -131,9 +203,9 @@ class TestCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "gpt-5.5", None, None, None)),
+                  return_value=("openai-codex", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
-                  return_value=(client, "gpt-5.5")),
+                  return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
                   side_effect=lambda resp, _task, **_kw: resp),
             patch("agent.auxiliary_client._try_payment_fallback",
@@ -161,9 +233,9 @@ class TestCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "gpt-5.5", None, None, None)),
+                  return_value=("openai-codex", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
-                  return_value=(client, "gpt-5.5")),
+                  return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
                   side_effect=lambda resp, _task, **_kw: resp),
             patch("agent.auxiliary_client._try_payment_fallback",
@@ -193,9 +265,9 @@ class TestAsyncCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "gpt-5.5", None, None, None)),
+                  return_value=("openai-codex", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
-                  return_value=(client, "gpt-5.5")),
+                  return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
                   side_effect=lambda resp, _task, **_kw: resp),
         ):
@@ -228,9 +300,9 @@ class TestAsyncCallLlmUnsupportedTemperatureRetry:
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",
-                  return_value=("openai-codex", "gpt-5.5", None, None, None)),
+                  return_value=("openai-codex", "relay-model-x", None, None, None)),
             patch("agent.auxiliary_client._get_cached_client",
-                  return_value=(client, "gpt-5.5")),
+                  return_value=(client, "relay-model-x")),
             patch("agent.auxiliary_client._validate_llm_response",
                   side_effect=lambda resp, _task, **_kw: resp),
             patch("agent.auxiliary_client._try_payment_fallback",

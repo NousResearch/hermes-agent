@@ -118,6 +118,20 @@ def test_free_response_chats_bypass_mention_gating():
     assert adapter._should_process_message(_group_message("hello everyone")) is True
 
 
+def test_blank_free_response_chats_falls_through_to_env(monkeypatch):
+    """A present-but-blank ``free_response_chats: ''`` in config.yaml means unset: the env CSV applies."""
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    monkeypatch.setenv("WHATSAPP_FREE_RESPONSE_CHATS", "123@g.us")
+    adapter = object.__new__(WhatsAppAdapter)
+    adapter.config = PlatformConfig(enabled=True, extra={"free_response_chats": ""})
+    assert adapter._whatsapp_free_response_chats() == {"123@g.us"}
+    # An explicit empty list is a real "no chats" value once no explicit env is set.
+    monkeypatch.setenv("WHATSAPP_FREE_RESPONSE_CHATS", "  ")
+    adapter.config = PlatformConfig(enabled=True, extra={"free_response_chats": []})
+    assert adapter._whatsapp_free_response_chats() == set()
+
+
 def test_free_response_chats_does_not_bypass_other_groups():
     adapter = _make_adapter(
         require_mention=True,
@@ -186,14 +200,15 @@ def test_config_bridges_whatsapp_dm_and_group_policy(monkeypatch, tmp_path):
 # --- Broadcast / status / newsletter pseudo-chats are always dropped ---
 
 
-def test_status_broadcast_chats_are_always_dropped():
+def test_status_broadcast_chats_are_always_dropped(monkeypatch):
     """Felipe's gateway.log showed the agent replying to status@broadcast
     (a contact's WhatsApp Story update). These pseudo-chats aren't real
     conversations and the adapter must drop them regardless of dm_policy.
     """
 
     # Even on the most permissive config — open DMs, no allowlist — Stories
-    # and Channel posts must not reach the agent.
+    # and Channel posts must not reach the agent. Without the opt-in, "open" denies every DM anyway.
+    monkeypatch.setenv("WHATSAPP_ALLOW_ALL_USERS", "true")
     adapter = _make_adapter(dm_policy="open")
 
     # Classic Story update — what Felipe was seeing in production.
@@ -230,3 +245,18 @@ def test_broadcast_filter_runs_before_allowlist():
     assert adapter._should_process_message(msg) is False
 
 
+
+
+def test_device_qualified_bot_ids_match_bare_mention_and_quote_ids():
+    """Baileys reports the bot's own ids as ``<user>:<device>@lid`` while inbound
+    mentionedJid / quoted participant ids are bare — both must normalize equal."""
+    adapter = _make_adapter(require_mention=True, group_policy="open")
+    device_qualified = ["447999674698:14@s.whatsapp.net", "116342762025117:14@lid"]
+
+    assert adapter._should_process_message(
+        _group_message("hi there", botIds=device_qualified, mentionedIds=["116342762025117@lid"])
+    ) is True
+    assert adapter._should_process_message(
+        _group_message("and this?", botIds=device_qualified, quotedParticipant="447999674698@s.whatsapp.net")
+    ) is True
+    assert adapter._should_process_message(_group_message("hello everyone", botIds=device_qualified)) is False

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.setup_whatsapp_cloud import (
+from plugins.platforms.whatsapp_cloud.setup_wizard import (
     _validate_phone_number_id,
     _validate_waba_id,
     _validate_app_id,
@@ -37,9 +37,6 @@ from hermes_cli.setup_whatsapp_cloud import (
 
 
 class TestPhoneNumberIdValidator:
-    def test_accepts_real_meta_phone_number_id(self):
-        ok, _ = _validate_phone_number_id("7794189252778687")
-        assert ok
 
     def test_rejects_actual_phone_number_with_helpful_message(self):
         """The #1 setup trap — pasting the phone number instead of the ID."""

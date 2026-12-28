@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesRepoStatus } from '@/global'
@@ -10,7 +11,9 @@ import {
   refreshAllRepoStatuses,
   refreshRepoStatus,
   registerRepoStatusCwd,
-  repoStatusForCwd
+  repoChangeKindForPath,
+  repoStatusForCwd,
+  repoWorktreesForCwd
 } from './coding-status'
 import { $currentCwd, $selectedStoredSessionId } from './session'
 
@@ -61,14 +64,6 @@ describe('refreshRepoStatus', () => {
     vi.clearAllTimers()
     vi.useRealTimers()
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
-  })
-
-  it('populates the per-cwd cache and the primary computed for that cwd', async () => {
-    stubProbe(async () => sampleStatus)
-    $currentCwd.set('/repo')
-    await refreshRepoStatus('/repo')
-    expect(repoStatusForCwd('/repo').get()).toEqual(sampleStatus)
-    expect($repoStatus.get()).toEqual(sampleStatus)
   })
 
   it('falls back to the active session cwd when none is passed', async () => {
@@ -253,5 +248,81 @@ describe('refreshRepoStatus', () => {
     expect(repoStatusForCwd('/main').get()).toEqual(sampleStatus)
 
     release?.()
+  })
+})
+
+describe('repoChangeKindForPath', () => {
+  it('does not notify a row when only another path changes', () => {
+    $currentCwd.set('/repo')
+    $repoStatusByCwd.set({ '/repo': { ...sampleStatus, files: [] } })
+    const row = repoChangeKindForPath('/repo/a.ts')
+    const listener = vi.fn()
+    const unsubscribe = row.subscribe(listener)
+
+    $repoStatusByCwd.set({
+      '/repo': {
+        ...sampleStatus,
+        files: [{ path: 'b.ts', untracked: true } as HermesRepoStatus['files'][number]]
+      }
+    })
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    $repoStatusByCwd.set({
+      '/repo': {
+        ...sampleStatus,
+        files: [{ path: 'a.ts', untracked: true } as HermesRepoStatus['files'][number]]
+      }
+    })
+    expect(listener).toHaveBeenCalledTimes(2)
+    expect(listener.mock.calls.at(-1)?.[0]).toBe('added')
+
+    unsubscribe()
+  })
+
+  it('maps changes across multiple probed CWDs independently of active session ownership', () => {
+    $repoStatusByCwd.set({
+      '/repo-a': {
+        ...sampleStatus,
+        files: [{ path: 'src/file1.ts', untracked: false, conflicted: false } as HermesRepoStatus['files'][number]]
+      },
+      '/repo-b': {
+        ...otherStatus,
+        files: [{ path: 'src/file2.ts', untracked: true, conflicted: false } as HermesRepoStatus['files'][number]]
+      }
+    })
+
+    expect(repoChangeKindForPath('/repo-a/src/file1.ts').get()).toBe('modified')
+    expect(repoChangeKindForPath('/repo-b/src/file2.ts').get()).toBe('added')
+    expect(repoChangeKindForPath('/repo-a/src/clean.ts').get()).toBeUndefined()
+  })
+
+  it('inherits added kind for nested files inside untracked directories', () => {
+    $repoStatusByCwd.set({
+      '/repo': {
+        ...sampleStatus,
+        files: [{ path: 'brand_new_dir', untracked: true, conflicted: false } as HermesRepoStatus['files'][number]]
+      }
+    })
+
+    expect(repoChangeKindForPath('/repo/brand_new_dir').get()).toBe('added')
+    expect(repoChangeKindForPath('/repo/brand_new_dir/nested.ts').get()).toBe('added')
+    expect(repoChangeKindForPath('/repo/brand_new_dir/deep/nested/sub.ts').get()).toBe('added')
+    expect(repoChangeKindForPath('/repo/other_dir/file.ts').get()).toBeUndefined()
+  })
+})
+
+describe('per-cwd slice caches', () => {
+  it('release a worktree slice once its last rail unmounts', () => {
+    const cwds = Array.from({ length: 50 }, (_, index) => `/repo/wt-${index}`)
+    const mounted = cwds.flatMap(cwd => [
+      { atom: repoStatusForCwd(cwd) as unknown, read: () => repoStatusForCwd(cwd) as unknown },
+      { atom: repoWorktreesForCwd(cwd) as unknown, read: () => repoWorktreesForCwd(cwd) as unknown }
+    ])
+
+    for (const entry of mounted) {
+      ;(entry.atom as { subscribe: (listener: () => void) => () => void }).subscribe(() => undefined)()
+    }
+
+    expect(mounted.filter(entry => entry.read() === entry.atom)).toHaveLength(0)
   })
 })

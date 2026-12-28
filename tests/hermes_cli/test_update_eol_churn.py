@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -59,6 +58,19 @@ def _managed_repo(tmp_path: Path, files: dict[str, bytes]) -> Path:
     for name in files:
         (repo / name).unlink()
     _git(repo, "checkout", "--", ".")
+    # Deterministic dirtiness: whether `git diff` content-checks an entry (and
+    # so sees the CRLF churn) or trusts the stat cache depends on racy-git
+    # detection — entries whose mtime equals the index timestamp get content-
+    # compared, later ones read clean. On a fast runner a large checkout
+    # straddles that boundary nondeterministically (CI flake: 92/661 of 1200
+    # dirty). Bump every worktree mtime past the index write so ALL entries
+    # are stat-stale and git must content-compare each one.
+    import os as _os
+    import time as _time
+
+    bumped = _time.time() + 5
+    for name in files:
+        _os.utime(repo / name, (bumped, bumped))
     return repo
 
 
@@ -79,6 +91,7 @@ def _autocrlf(repo: Path) -> str:
         cwd=repo,
         capture_output=True,
         text=True,
+        check=False,
     )
     return out.stdout.strip()
 
@@ -97,16 +110,6 @@ def test_churn_invisible_under_autocrlf_true_is_still_found(tmp_path: Path) -> N
     )
     assert as_git_sees_it.stdout.strip() == ""
     assert b"\r\n" in (repo / "a.py").read_bytes()
-
-    _normalize_managed_eol(GIT_CMD, repo)
-
-    assert _dirty(repo) == set()
-    assert b"\r\n" not in (repo / "a.py").read_bytes()
-    assert _autocrlf(repo) == "false"
-
-
-def test_churn_is_cleared_and_the_pin_is_persisted(tmp_path: Path) -> None:
-    repo = _managed_repo(tmp_path, {"a.py": b"x = 1\n", "b.md": b"# Title\n\nbody\n"})
 
     _normalize_managed_eol(GIT_CMD, repo)
 
@@ -137,7 +140,7 @@ def test_pin_alone_is_written_when_there_is_no_churn(tmp_path: Path) -> None:
     assert _autocrlf(repo) == "false"
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="shim needs a POSIX shell")
+@pytest.mark.platforms("posix")  # shim needs a POSIX shell
 def test_pin_is_withheld_when_the_churn_cannot_be_cleared(tmp_path: Path) -> None:
     """If normalization can't finish, the checkout is left as found — pinning
     anyway would surface churn we failed to clear."""

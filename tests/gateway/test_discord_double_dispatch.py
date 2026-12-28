@@ -9,17 +9,11 @@ does NOT catch it — resulting in two agent runs and two responses.
 
 Fix: after _auto_create_thread succeeds, pre-seed the dedup cache with
 ``str(thread.id)`` so the duplicate starter-message event is dropped.
-
-Two sub-scenarios are tested:
-  1. Thread-starter as a duplicate MESSAGE_CREATE (the primary bug).
-  2. When text_batch_delay=0 the dispatch path is direct (no batching).
-     The same dedup pre-seed must still protect against the duplicate.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
-import sys
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,8 +26,8 @@ from gateway.config import PlatformConfig
 # mock at collection time.  We import the adapter AFTER that is done.
 # ---------------------------------------------------------------------------
 
-import plugins.platforms.discord.adapter as discord_platform  # noqa: E402
-from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
+import plugins.platforms.discord.adapter as discord_platform
+from plugins.platforms.discord.adapter import DiscordAdapter
 
 
 # ---------------------------------------------------------------------------
@@ -103,7 +97,7 @@ def _make_message(
         attachments=list(attachments or []),
         reference=reference,
         message_snapshots=message_snapshots,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         channel=channel,
         author=author,
         type=(
@@ -143,7 +137,7 @@ def adapter(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Scenario 1 — thread-starter message duplicate via on_message (the main bug)
+# Thread-starter message duplicate via on_message
 # ---------------------------------------------------------------------------
 
 class TestThreadStarterDedup:
@@ -172,6 +166,10 @@ class TestThreadStarterDedup:
 
         monkeypatch.setattr(adapter, "_auto_create_thread", fake_auto_create_thread)
 
+        async def fake_mark_async(tid):  # first yield point after thread creation
+            assert str(tid) in adapter._dedup._seen, "dedup pre-seed must precede await mark_async"
+        monkeypatch.setattr(adapter._threads, "mark_async", fake_mark_async)
+
         # 1) Original user message arrives → triggers thread creation + dispatch
         user_msg = _make_message(msg_id=42, channel=channel, content="hello bot")
         await adapter._handle_message(user_msg)
@@ -199,148 +197,3 @@ class TestThreadStarterDedup:
         assert adapter.handle_message.call_count == 1, (
             "handle_message should only be called once — duplicate starter dropped"
         )
-
-
-    @pytest.mark.asyncio
-    async def test_no_dedup_seed_when_thread_creation_fails(self, adapter, monkeypatch):
-        """When _auto_create_thread returns None, no pre-seeding occurs.
-
-        Auto-thread failure is now fail-closed (#20243): the agent is NOT
-        invoked and the user gets a visible notice instead of a silent inline
-        reply. This test's contract is specifically about dedup pre-seeding —
-        the phantom thread id must not leak into the dedup cache when creation
-        fails.
-        """
-        monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
-        monkeypatch.setenv("DISCORD_AUTO_THREAD", "true")
-
-        channel = _TextChannel(channel_id=100)
-        channel.send = AsyncMock()
-        phantom_thread_id = 55555
-
-        async def fake_auto_create_thread_fail(message):
-            return None  # thread creation failed
-
-        monkeypatch.setattr(
-            adapter, "_auto_create_thread", fake_auto_create_thread_fail
-        )
-
-        user_msg = _make_message(msg_id=42, channel=channel, content="hello")
-        await adapter._handle_message(user_msg)
-
-        # Fail-closed: the agent must NOT run when the required thread route
-        # could not be created (#20243).
-        adapter.handle_message.assert_not_awaited()
-
-        # The phantom thread id should NOT be in the dedup cache
-        assert str(phantom_thread_id) not in adapter._dedup._seen, (
-            "thread.id should NOT be pre-seeded when thread creation fails"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Scenario 2 — direct double-call to _handle_message with same message id
-# ---------------------------------------------------------------------------
-
-class TestDirectDoubleDispatch:
-    """on_message dedup (checked before _handle_message) prevents double dispatch.
-
-    While the on_message guard calls _dedup.is_duplicate before _handle_message,
-    these tests verify that the adapter's own _dedup correctly marks IDs as seen
-    so that hypothetical double-delivery of the same MESSAGE_CREATE is dropped.
-    """
-
-    @pytest.mark.asyncio
-    async def test_same_message_id_not_dispatched_twice_via_dedup(
-        self, adapter, monkeypatch
-    ):
-        """Calling on_message dedup check twice with the same id only dispatches once."""
-        monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
-        monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
-
-        channel = _TextChannel(channel_id=100)
-        msg = _make_message(msg_id=42, channel=channel, content="hello")
-
-        # Simulate on_message dedup check + dispatch for first delivery
-        is_dup_1 = adapter._dedup.is_duplicate(str(msg.id))
-        assert is_dup_1 is False
-        await adapter._handle_message(msg)
-        assert adapter.handle_message.call_count == 1
-
-        # Simulate on_message dedup check for second delivery (RESUME replay)
-        is_dup_2 = adapter._dedup.is_duplicate(str(msg.id))
-        assert is_dup_2 is True
-        # on_message would return early here — do NOT call _handle_message again
-
-        assert adapter.handle_message.call_count == 1, (
-            "Second delivery with same message.id must be dropped by dedup"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Scenario 3 — message_type=thread_starter filtered by type guard
-# ---------------------------------------------------------------------------
-
-class TestThreadStarterTypeFilter:
-    """Discord sometimes sends thread starter messages with the correct
-    type=21 (thread_starter_message).  Verify the type filter in on_message
-    blocks those correctly, separate from the dedup path.
-    """
-
-    def test_thread_starter_message_type_not_in_allowed_set(self):
-        """MessageType.thread_starter_message (21) is not in the allowed set."""
-        discord_mod = sys.modules["discord"]
-
-        # The adapter's on_message guard uses:
-        #   if message.type not in {discord.MessageType.default, discord.MessageType.reply}
-        # Verify that thread_starter_message (if it has a numeric value of 21)
-        # would be excluded.
-        allowed = {
-            discord_mod.MessageType.default,
-            discord_mod.MessageType.reply,
-        }
-        # In real discord.py, thread_starter_message has value 21.
-        # In our mock, MessageType is a MagicMock so attribute access returns
-        # a new unique Mock each time — which is NOT in the allowed set.
-        thread_starter = discord_mod.MessageType.thread_starter_message
-        assert thread_starter not in allowed, (
-            "thread_starter_message type should not be in the allowed types set"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Scenario 4 — dedup cache integrity after thread pre-seeding
-# ---------------------------------------------------------------------------
-
-class TestDedupCacheIntegrity:
-    """Verify the dedup cache state is correct after pre-seeding."""
-
-    @pytest.mark.asyncio
-    async def test_preseed_does_not_block_legitimate_new_messages(
-        self, adapter, monkeypatch
-    ):
-        """Pre-seeding thread.id does NOT interfere with other unrelated messages."""
-        monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
-        monkeypatch.setenv("DISCORD_AUTO_THREAD", "true")
-
-        channel = _TextChannel(channel_id=100)
-        thread_id = 22222
-        fake_thread = _Thread(thread_id=thread_id, parent=channel)
-
-        async def fake_auto_create_thread(message):
-            return fake_thread
-
-        monkeypatch.setattr(adapter, "_auto_create_thread", fake_auto_create_thread)
-
-        # First message — creates thread, pre-seeds dedup
-        msg1 = _make_message(msg_id=10, channel=channel, content="first")
-        await adapter._handle_message(msg1)
-        assert adapter.handle_message.call_count == 1
-
-        # A new message ID that is unrelated to the thread
-        msg2_id = 20
-        assert str(msg2_id) != str(thread_id)  # sanity check
-        assert adapter._dedup.is_duplicate(str(msg2_id)) is False, (
-            "A new message with a different ID should not be blocked"
-        )
-

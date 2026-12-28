@@ -1,0 +1,28 @@
+name: hermes-kame-api-rotation
+repo: https://github.com/Kame696/kame-api-rotation-for-hermes
+sha: f41445ee37e0739e2ac14aa0d40956641a0c1f86
+subdir: hermes-kame-api-rotation
+description: "Rotates many API keys per provider so rate limits and quota errors never stop your agent: the healthiest key for every call, the next model when one is busy, and a live line in the chat showing what it did. Disclosure — Uses all API keys you have configured for a provider, and can send extra billed requests to other keys or fallback models when a reply is late or a model is busy. On keys whose provider reported a free daily limit, one silent reply can trigger 16 extra requests, and more if some are refused for quota or the reply has to restart; setting hedge_mode to off stops extra requests beside a reply. Free keys reported as used up for the day are tried again from time to time. Your conversation may be sent to any provider in your fallback lists. Extra copies of a request to the same model get blank lines added to a tool description, which can reduce prompt caching. If a key setting holds several comma-separated keys, it splits them into separate entries in Hermes' auth.json at startup, first saving a plaintext backup readable only by you (last 5 kept). Settings changed in its panel are written to Hermes' .env, and its Fallback tab can change your main model and fallback list in config.yaml. It keeps local logs of errors, timings and token counts with keys redacted, and shares key status between Hermes profiles on the same machine unless you turn share_pool_health off. If one gateway serves several profiles, a fallback provider or the voice feature may use a key from the gateway's own environment instead of the active profile's. While every key is resting, a chat waits until one is available. The optional kame-gemini voice features send audio or text to Google. If Gemini is itself an installed plugin in your Hermes home, its keys are not rotated unless you separately install the companion plugin hermes-kame-provider, which is not part of this listing. No telemetry."
+title: "Key-Aware Management Engine - API Rotation"
+maintainer: Kame696
+tier: community
+category: models
+requires_hermes: ">=0.21.6,<2.0.0"
+version: "1.9.1.5"
+docs_url: "https://github.com/Kame696/kame-api-rotation-for-hermes/blob/f41445ee37e0739e2ac14aa0d40956641a0c1f86/hermes-kame-api-rotation/README.md"
+image: https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/f41445ee37e0739e2ac14aa0d40956641a0c1f86/assets/kame-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/f41445ee37e0739e2ac14aa0d40956641a0c1f86/assets/panel-overview.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/f41445ee37e0739e2ac14aa0d40956641a0c1f86/assets/panel-events.png
+  - https://raw.githubusercontent.com/Kame696/kame-api-rotation-for-hermes/f41445ee37e0739e2ac14aa0d40956641a0c1f86/assets/panel-settings.png
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - transform_api_error_classification
+    - post_api_request
+    - on_session_reset
+    - pre_llm_call
+    - pre_transcription
+  provides_middleware: []
+  requires_env: []

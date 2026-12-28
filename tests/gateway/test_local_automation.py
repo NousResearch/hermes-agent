@@ -1,0 +1,24 @@
+"""Local automation belongs to the owner, never an attached client."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from tests.fixtures.child_env import hermes_child_env
+
+
+def _probe(tmp_path, source):
+    root = Path(__file__).resolve().parents[2]
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
+    env['PYTHONPATH'] = str(root)
+    result = subprocess.run([sys.executable, str(root / 'tests/gateway/fixtures/local_automation_peer.py'),
+        str(tmp_path), source], cwd=root, env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, timeout=150, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    print(result.stdout)
+
+
+@pytest.mark.parametrize('source', ['cli', 'tui'])
+def test_local_completion_without_an_observer_resumes_the_parent(tmp_path, source):
+    _probe(tmp_path, source)  # a process exit runs one turn with no viewer; the next turn sees it

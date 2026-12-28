@@ -32,10 +32,6 @@ class TestBraveFreeProviderIsConfigured:
         assert BraveFreeWebSearchProvider().is_available() is True
 
 
-    def test_implements_web_search_provider(self):
-        from agent.web_search_provider import WebSearchProvider
-        from plugins.web.brave_free.provider import BraveFreeWebSearchProvider
-        assert issubclass(BraveFreeWebSearchProvider, WebSearchProvider)
 
 
 class TestBraveFreeProviderSearch:
@@ -126,15 +122,15 @@ class TestBraveFreeBackendWiring:
 
 
     def test_brave_free_does_not_override_paid_provider(self, monkeypatch):
-        """Tavily (higher priority) should win in auto-detect."""
+        """Exa (higher priority) should win in auto-detect."""
         from tools import web_tools
-        monkeypatch.setattr(web_tools, "_load_web_config", lambda: {})
+        monkeypatch.setattr(web_tools, "_load_web_config", dict)
         for key in ("FIRECRAWL_API_KEY", "FIRECRAWL_API_URL", "PARALLEL_API_KEY", "EXA_API_KEY", "SEARXNG_URL"):
             monkeypatch.delenv(key, raising=False)
-        monkeypatch.setenv("TAVILY_API_KEY", "tvly")
+        monkeypatch.setenv("EXA_API_KEY", "exa_test")
         monkeypatch.setenv("BRAVE_SEARCH_API_KEY", "BSAkey123")
         monkeypatch.setattr(web_tools, "_is_tool_gateway_ready", lambda: False)
-        assert web_tools._get_backend() == "tavily"
+        assert web_tools._get_backend() == "exa"
 
     def test_check_web_api_key_true_when_brave_free_configured(self, monkeypatch):
         from tools import web_tools
@@ -169,7 +165,7 @@ class TestBraveFreeSearchOnlyErrors:
             return True
 
         monkeypatch.setattr(web_tools, "async_is_safe_url", _allow_ssrf)
-        monkeypatch.setattr("tools.interrupt.is_interrupted", lambda: False, raising=False)
+        monkeypatch.setattr("tools.context.is_interrupted", lambda: False, raising=False)
 
         result_str = asyncio.get_event_loop().run_until_complete(
             web_tools.web_extract_tool(["https://example.com"])

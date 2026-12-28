@@ -1,0 +1,21 @@
+name: hermes-silverbullet
+title: SilverBullet
+repo: https://github.com/pjrobot/hermes-silverbullet
+sha: 46f5f8c0446f0407f9ffbe03129e8e92d23f0337
+subdir: plugin
+version: "0.1.2"
+description: "Use a self-hosted SilverBullet space as a knowledge base you and the agent share: plain Markdown files the agent edits with its ordinary file tools while you watch them update live in SilverBullet's editor. An always-on system prompt section has the agent capture durable knowledge (decisions, diagnosed gotchas, measurements) into the vault unprompted and always say what it wrote and where. Two skills cover writing notes and, optionally, searching through a qmd MCP server. Complements a memory provider rather than replacing one. Registers no tools, hooks or middleware. Disclosure — the plugin's code makes no network calls, runs no commands, starts no processes and reads no credentials or environment variables; it reads only its own prompt.md, skills/ and plugin.yaml. The agent it instructs writes to the vault without being asked and can edit any page there, not only its own folder (a convention, not a boundary); note contents it reads enter the session context and go to the user's model provider. If the whole SilverBullet space is mounted, the agent can read SilverBullet's .silverbullet.auth.json signing key. Search is off by default; with search_enabled the agent calls a qmd MCP server the user runs and configures. The repo's host/ setup (mounting the space, ownership, git snapshots) uses sudo, systemd and Docker; it sits outside subdir, is not installed, and is run by hand."
+maintainer: pjrobot
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/pjrobot/hermes-silverbullet/blob/46f5f8c0446f0407f9ffbe03129e8e92d23f0337/README.md
+readme: true
+platforms: []
+known_issues:
+  - "Needs a SilverBullet space mounted where the agent's file tools can write, as the same uid as SilverBullet; the repo README covers the host setup and its gotchas."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

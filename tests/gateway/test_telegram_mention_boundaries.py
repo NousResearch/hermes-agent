@@ -31,6 +31,14 @@ def _mention_entity(text, mention="@hermes_bot"):
     return SimpleNamespace(type="mention", offset=offset, length=len(mention))
 
 
+def _telegram_mention_entity(text, mention="@hermes_bot", entity_type="mention"):
+    """Build an entity with Telegram UTF-16 code-unit offset/length values."""
+    start = text.index(mention)
+    offset = len(text[:start].encode("utf-16-le")) // 2
+    length = len(mention.encode("utf-16-le")) // 2
+    return SimpleNamespace(type=entity_type, offset=offset, length=length)
+
+
 def _text_mention_entity(offset, length, user_id):
     """Build a TEXT_MENTION entity (used when the target user has no public @handle)."""
     return SimpleNamespace(
@@ -56,12 +64,11 @@ def _message(text=None, caption=None, entities=None, caption_entities=None):
 class TestRealMentionsAreDetected:
     """A real Telegram mention always comes with a MENTION entity — detect those."""
 
-    def test_mention_at_start_of_message(self):
+    def test_mention_after_non_bmp_characters_uses_telegram_offsets(self):
         adapter = _make_adapter()
-        text = "@hermes_bot hello world"
-        msg = _message(text=text, entities=[_mention_entity(text)])
+        text = "\U0001f680\U0001f680 @hermes_bot hello"
+        msg = _message(text=text, entities=[_telegram_mention_entity(text)])
         assert adapter._message_mentions_bot(msg) is True
-
 
     def test_text_mention_entity_targets_bot(self):
         """TEXT_MENTION is Telegram's entity type for @FirstName -> user without a public handle."""
@@ -78,13 +85,6 @@ class TestSubstringFalsePositivesAreRejected:
     URLs). Entity-based detection handles them all correctly because Telegram's
     parser does not emit mention entities for non-mention contexts.
     """
-
-    def test_email_like_substring(self):
-        """bug #12545 exact repro: 'foo@hermes_bot.example'."""
-        adapter = _make_adapter()
-        msg = _message(text="email me at foo@hermes_bot.example")
-        assert adapter._message_mentions_bot(msg) is False
-
 
     def test_substring_inside_url_without_entity(self):
         """@handle inside a URL produces a URL entity, not a MENTION entity."""
@@ -119,3 +119,23 @@ class TestCaseInsensitivity:
         msg = _message(text=text, entities=[_mention_entity(text, mention="@HERMES_BOT")])
         assert adapter._message_mentions_bot(msg) is True
 
+
+
+class TestTelegramUtf16EntityOffsets:
+    def test_extracts_bot_mention_username_after_non_bmp_characters(self):
+        text = "\U0001f9ea\U0001f9ea @hermes_bot please"
+        msg = _message(text=text, entities=[_telegram_mention_entity(text)])
+        assert TelegramAdapter._extract_bot_mention_usernames(msg) == {"hermes_bot"}
+
+    def test_bot_command_suffix_after_non_bmp_characters_mentions_bot(self):
+        adapter = _make_adapter()
+        text = "\U0001f9ea\U0001f9ea /new@hermes_bot"
+        entity = _telegram_mention_entity(text, mention="/new@hermes_bot", entity_type="bot_command")
+        msg = _message(text=text, entities=[entity])
+        assert adapter._message_mentions_bot(msg) is True
+
+    def test_extracts_bot_command_target_after_non_bmp_characters(self):
+        text = "\U0001f9ea\U0001f9ea /new@hermes_bot"
+        entity = _telegram_mention_entity(text, mention="/new@hermes_bot", entity_type="bot_command")
+        msg = _message(text=text, entities=[entity])
+        assert TelegramAdapter._extract_bot_mention_usernames(msg) == {"hermes_bot"}

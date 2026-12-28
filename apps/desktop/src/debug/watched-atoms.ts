@@ -6,6 +6,8 @@
 // question directly: while an agent is typing, what is being published, and
 // who re-renders because of it?
 
+import { $cronJobs } from '@/store/cron'
+import { $profiles, $profilesByConnection } from '@/store/profile'
 import { $projects, $projectTree } from '@/store/projects'
 import {
   $activeSessionId,
@@ -21,11 +23,11 @@ import {
   $sessions,
   $sessionsLoading
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $attentionSessionIds,
   $focusedRuntimeId,
   $focusedSessionState,
-  $focusedStoredSessionId,
   $sessionStates,
   $sessionTiles,
   $stalledSessionIds,
@@ -60,9 +62,12 @@ const DERIVED = {
  *  while an agent is typing, that is the bug. */
 const SIDEBAR = {
   $activeSessionId,
+  $cronJobs,
   $cronSessions,
   $currentCwd,
   $gatewayState,
+  $profiles,
+  $profilesByConnection,
   $messagingSessions,
   $projects,
   $projectTree,

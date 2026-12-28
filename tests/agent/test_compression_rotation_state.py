@@ -1,34 +1,39 @@
-"""Compression rotation hardening — state-loss fixes at the compaction boundary.
+"""Compaction-boundary state hardening (compaction runs in place, same session id).
 
-When auto-compression rotates ``agent.session_id`` to a continuation child,
-three pieces of state used to be lost or corrupted:
-
-  * #33618 — a persistent ``/goal`` did not follow the rotation (``load_goal``
-    is a flat per-session lookup with no lineage walk), so it silently died.
-  * #33906/#33907 — if the child ``create_session`` raised, the outer handler
-    only warned and let the agent continue on the NEW (un-indexed) id,
-    producing an orphan session missing from state.db.
-  * #27633 — the compaction-boundary ``on_session_start`` notification omitted
-    the ``platform`` kwarg, so context-engine plugins saw ``source=unknown``
+  * A failed atomic commit leaves the live session and the caller's list
+    untouched, even when a plugin compressor mutated the list in place.
+  * #27633 — the compaction-boundary ``on_session_start`` notification forwards
+    the ``platform`` kwarg, so context-engine plugins don't see ``source=unknown``
     for every message after the boundary.
+  * Flushes after a compaction don't duplicate rows; fallback streaks, cooldowns
+    and todo snapshots survive the boundary.
 
-These tests drive the real ``compress_context`` path against a real SessionDB.
+These tests drive the real ``compress_context`` path against a real store.
 """
 
 from __future__ import annotations
 
+import copy
 import os
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.context_compressor import ContextCompressor
-from hermes_state import SessionDB
+from agent.context_compressor import ContextCompressor, _DB_PERSISTED_MARKER
+from agent.conversation_compression import CompressionCommitFence
+from agent.message_metadata import DB_ROW_SNAPSHOT
+from persistence.conversation.messages import ConversationRequest, TranscriptView
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_read import conversation, session_row, transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+import itertools
 
 
-def _build_agent_with_db(db: SessionDB, session_id: str, platform: str = "telegram"):
+def _build_agent_with_db(db, session_id: str, platform: str = "telegram"):
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
         from run_agent import AIAgent
 
@@ -38,7 +43,7 @@ def _build_agent_with_db(db: SessionDB, session_id: str, platform: str = "telegr
             model="test/model",
             platform=platform,
             quiet_mode=True,
-            session_db=db,
+            persistence=db,
             session_id=session_id,
             skip_context_files=True,
             skip_memory=True,
@@ -58,9 +63,6 @@ def _build_agent_with_db(db: SessionDB, session_id: str, platform: str = "telegr
     compressor._last_aux_model_failure_model = None
     compressor._last_aux_model_failure_error = None
     agent.context_compressor = compressor
-    # ROTATION fallback path — pin in_place=False so these keep covering fork
-    # rotation regardless of the global default (flipped to True in #38763).
-    agent.compression_in_place = False
     return agent
 
 
@@ -68,7 +70,16 @@ def _msgs(n=20):
     return [{"role": "user", "content": f"m{i}"} for i in range(n)]
 
 
-def _bound_context_compressor(db: SessionDB, session_id: str) -> ContextCompressor:
+def _count_rows(rows, *, content: Any = None, role: str | None = None):
+    return sum(
+        1
+        for row in rows
+        if (content is None or row.get("content") == content)
+        and (role is None or row.get("role") == role)
+    )
+
+
+def _bound_context_compressor(db, session_id: str) -> ContextCompressor:
     with patch(
         "agent.context_compressor.get_model_context_length",
         return_value=100_000,
@@ -80,53 +91,27 @@ def _bound_context_compressor(db: SessionDB, session_id: str) -> ContextCompress
             protect_last_n=2,
             quiet_mode=True,
         )
-    compressor.bind_session_state(db, session_id)
+    compressor.bind_session_state(db, session_id, persistence=db)
     return compressor
 
 
 @pytest.fixture
 def refresh_state_db(tmp_path: Path):
-    db = SessionDB(db_path=tmp_path / "state.db")
+    db = open_persistence(profile_scope(home=tmp_path))
     try:
         yield db
     finally:
         db.close()
 
 
-class TestGoalMigratesOnRotation:
-    def test_goal_follows_compression_rotation(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
-        parent = "PARENT_GOAL_ROT"
-        db.create_session(parent, source="cli")
+class TestCommitFailureRollsBack:
+    def test_failed_in_place_commit_restores_the_callers_list(self, tmp_path: Path):
+        db = storage_handle(tmp_path)
+        parent = "PARENT_COMMIT_FAILURE"
+        seed_session(db, parent, "cli")
         agent = _build_agent_with_db(db, parent)
 
-        # Set a persistent goal on the parent via the real persistence path.
-        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path / ".hermes")}):
-            (tmp_path / ".hermes").mkdir(exist_ok=True)
-            import hermes_cli.goals as goals
-            goals._DB_CACHE.clear()
-            # Point the goal DB at the same state.db the agent uses.
-            with patch.object(goals, "_get_session_db", return_value=db):
-                goals.save_goal(parent, goals.GoalState(goal="finish the migration"))
-
-                agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
-                child = agent.session_id
-                assert child != parent  # rotation happened
-
-                migrated = goals.load_goal(child)
-                assert migrated is not None
-                assert migrated.goal == "finish the migration"
-            goals._DB_CACHE.clear()
-
-
-class TestOrphanRollbackOnCreateFailure:
-    def test_rolls_back_to_parent_when_child_create_fails(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
-        parent = "PARENT_ORPHAN_ROT"
-        db.create_session(parent, source="cli")
-        agent = _build_agent_with_db(db, parent)
-
-        # Atomic publication failure must leave the live parent and caller's
+        # An atomic commit failure must leave the live session and caller's
         # original list untouched even when a plugin compressor mutates in place.
         original = _msgs()
 
@@ -139,9 +124,9 @@ class TestOrphanRollbackOnCreateFailure:
         agent.context_compressor.compress.side_effect = _mutating_compress
 
         def _boom(*a, **k):
-            raise RuntimeError("simulated atomic publication failure")
+            raise RuntimeError("simulated atomic compaction failure")
 
-        with patch.object(db, "publish_compression_child", side_effect=_boom):
+        with patch.object(db.messages, "compact", side_effect=_boom) as compact:
             returned, _system_prompt = agent._compress_context(
                 original, "sys", approx_tokens=120_000
             )
@@ -151,57 +136,177 @@ class TestOrphanRollbackOnCreateFailure:
             (m["role"], m["content"]) for m in _msgs()
         ]
         assert returned is original
-        parent_row = db.get_session(parent)
+        compact.assert_called_once()
+        parent_row = session_row(db, parent)
         assert parent_row is not None
         assert parent_row["ended_at"] is None
-        assert db.find_live_compression_child(parent) is None
 
 
-class TestWorkspaceMetadataFollowsRotation:
-    def test_child_row_inherits_cwd_repo_and_origin_on_rotation(self, tmp_path: Path):
-        """Behavioral #64709/#59527: drive the REAL compression rotation path
-        and assert the child session row carries the parent's workspace and
-        gateway-origin metadata, so the project sidebar entry and the peer
-        routing mapping both survive the compaction boundary."""
-        db = SessionDB(db_path=tmp_path / "state.db")
-        parent = "PARENT_CWD_ROT"
-        db.create_session(
-            parent,
-            source="telegram",
-            user_id="u1",
-            session_key="telegram:u1:c1",
-            chat_id="c1",
-            chat_type="private",
+class TestFlushDedupAfterCompaction:
+    def test_mid_tool_loop_rows_do_not_duplicate_after_failed_parent_flush(
+        self, tmp_path: Path
+    ):
+        db = storage_handle(tmp_path)
+        parent = "PARENT_ROT_TOOL_LOOP"
+        seed_session(db, parent, "cli")
+        seed_messages(db, parent, {"role": "user", "content": "persisted question"},
+                      {"role": "assistant", "content": "persisted answer"})
+
+        loaded = conversation(db, parent)
+        assistant_turn = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"},
+                }
+            ],
+        }
+        tool_turn = {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": "tool result",
+        }
+        messages = [
+            *loaded,
+            {"role": "user", "content": "live tool question"},
+            assistant_turn,
+            tool_turn,
+        ]
+
+        agent = _build_agent_with_db(db, parent)
+        agent._persist_user_message_idx = len(loaded)
+        agent.context_compressor.compress.return_value = [
+            copy.deepcopy(assistant_turn),
+            copy.deepcopy(tool_turn),
+        ]
+
+        with patch.object(
+            agent,
+            "_flush_messages_to_session_db",
+            side_effect=RuntimeError("simulated parent flush failure"),
+        ):
+            _returned, _ = agent._compress_context(
+                messages, "sys", approx_tokens=120_000
+            )
+
+        agent._flush_messages_to_session_db(messages, conversation_history=loaded)
+
+        rows_after = conversation(
+            db, agent.session_id, ConversationRequest(view=TranscriptView.ALL)
         )
-        db.update_session_cwd(
-            parent, "/work/repo", git_branch="main", git_repo_root="/work/repo"
+        assert _count_rows(
+            rows_after, content="live tool question", role="user"
+        ) == 1
+        assert _count_rows(rows_after, content="tool result", role="tool") == 1
+
+
+    def test_timestampless_duplicate_content_rows_are_all_stamped(
+        self, tmp_path: Path
+    ):
+        db = storage_handle(tmp_path)
+        parent = "PARENT_ROT_DUPLICATE_CONTENT"
+        seed_session(db, parent, "cli")
+        seed_messages(db, parent, {"role": "user", "content": "persisted question"},
+                      {"role": "assistant", "content": "persisted answer"})
+
+        loaded = conversation(db, parent)
+        assistant_turn = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{}"},
+                }
+            ],
+        }
+        tool_turn = {
+            "role": "tool",
+            "tool_call_id": "call-1",
+            "content": "tool result",
+        }
+        messages = [
+            *loaded,
+            {"role": "user", "content": "live tool question"},
+            assistant_turn,
+            copy.deepcopy(assistant_turn),
+            tool_turn,
+            copy.deepcopy(tool_turn),
+        ]
+
+        agent = _build_agent_with_db(db, parent)
+        agent._persist_user_message_idx = len(loaded)
+        agent.context_compressor.compress.return_value = [
+            copy.deepcopy(assistant_turn),
+            copy.deepcopy(tool_turn),
+        ]
+
+        real_flush = agent._flush_messages_to_session_db
+        with patch.object(
+            agent,
+            "_flush_messages_to_session_db",
+            side_effect=RuntimeError("simulated parent flush failure"),
+        ):
+            _returned, _ = agent._compress_context(
+                messages,
+                "sys",
+                approx_tokens=120_000,
+                commit_fence=CompressionCommitFence(),
+            )
+
+        real_flush(messages, conversation_history=loaded)
+
+        rows_after = conversation(
+            db, agent.session_id, ConversationRequest(view=TranscriptView.ALL)
         )
-        agent = _build_agent_with_db(db, parent, platform="telegram")
+        assert _count_rows(
+            rows_after, content="live tool question", role="user"
+        ) == 1
+        assert _count_rows(rows_after, content="", role="assistant") == 1
+        assert _count_rows(rows_after, content="tool result", role="tool") == 1
 
-        agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
-        child = agent.session_id
-        assert child != parent  # rotation happened
+    def test_compaction_stamps_diverged_session_messages_entry_only_when_it_matches(
+        self, tmp_path: Path
+    ):
+        db = storage_handle(tmp_path)
+        parent = "PARENT_ROT_SESSION_MESSAGES_DIVERGE"
+        seed_session(db, parent, "cli")
+        seed_messages(db, parent, {"role": "user", "content": "persisted question"},
+                      {"role": "assistant", "content": "persisted answer"})
 
-        row = db.get_session(child)
-        assert row is not None
-        assert row["parent_session_id"] == parent
-        # Workspace metadata (#64709): sidebar grouping keys must survive.
-        assert row["cwd"] == "/work/repo"
-        assert row["git_repo_root"] == "/work/repo"
-        assert row["git_branch"] == "main"
-        # Gateway origin metadata (#59527): routing keys must survive even if
-        # the gateway never gets to re-record the peer (crash window).
-        assert row["session_key"] == "telegram:u1:c1"
-        assert row["chat_id"] == "c1"
-        assert row["chat_type"] == "private"
-        assert row["user_id"] == "u1"
+        loaded = conversation(db, parent)
+        messages = [*loaded, {"role": "user", "content": "live question"}]
+
+        agent = _build_agent_with_db(db, parent)
+        agent._persist_user_message_idx = len(messages) - 1
+        agent._session_messages = [
+            *loaded,
+            {"role": "user", "content": "different live question"},
+        ]
+        agent.context_compressor.compress.return_value = [
+            {"role": "assistant", "content": "[CONTEXT COMPACTION] summary"},
+        ]
+
+        _returned, _ = agent._compress_context(messages, "sys", approx_tokens=120_000)
+        agent._flush_messages_to_session_db(messages, conversation_history=loaded)
+
+        rows_after = conversation(
+            db, agent.session_id, ConversationRequest(view=TranscriptView.ALL)
+        )
+        assert _count_rows(rows_after, content="live question", role="user") == 1
+        assert _DB_PERSISTED_MARKER in messages[-1]
+        assert _DB_PERSISTED_MARKER not in agent._session_messages[-1]
 
 
 class TestPlatformForwardedAtBoundary:
     def test_on_session_start_receives_platform(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         parent = "PARENT_PLATFORM_ROT"
-        db.create_session(parent, source="telegram")
+        seed_session(db, parent, "telegram")
         agent = _build_agent_with_db(db, parent, platform="telegram")
 
         agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
@@ -215,11 +320,11 @@ class TestPlatformForwardedAtBoundary:
         assert kwargs.get("boundary_reason") == "compression"
 
 
-class TestFallbackStreakFollowsRotation:
+class TestFallbackStreakFollowsCompactionBoundary:
     def test_fallback_boundary_persists_on_child_session(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         parent = "PARENT_FALLBACK_ROT"
-        db.create_session(parent, source="telegram")
+        seed_session(db, parent, "telegram")
         with patch(
             "agent.context_compressor.get_model_context_length",
             return_value=100_000,
@@ -231,20 +336,22 @@ class TestFallbackStreakFollowsRotation:
                 protect_last_n=2,
                 quiet_mode=True,
             )
-        compressor.bind_session_state(db, parent)
+        compressor.bind_session_state(db, parent, persistence=db)
 
         # A fallback streak must survive the session-id rotation itself. The
         # boundary then records the just-completed fallback on the child row.
         compressor.record_completed_compaction(used_fallback=True)
-        assert db.get_compression_fallback_streak(parent) == 1
-        db.create_session(
+        assert db.lineage.compression_fallback_streak(parent) == 1
+        seed_session(
+            db,
             "CHILD_FALLBACK_ROT",
-            source="telegram",
+            "telegram",
             parent_session_id=parent,
         )
         compressor.on_session_start(
             "CHILD_FALLBACK_ROT",
             session_db=db,
+            persistence=db,
             boundary_reason="compression",
             old_session_id=parent,
         )
@@ -252,7 +359,7 @@ class TestFallbackStreakFollowsRotation:
 
         compressor.record_completed_compaction(used_fallback=True)
         assert compressor._fallback_compression_streak == 2
-        assert db.get_compression_fallback_streak("CHILD_FALLBACK_ROT") == 2
+        assert db.lineage.compression_fallback_streak("CHILD_FALLBACK_ROT") == 2
 
         resumed = ContextCompressor(
             model="test/model",
@@ -261,13 +368,13 @@ class TestFallbackStreakFollowsRotation:
             protect_last_n=2,
             quiet_mode=True,
         )
-        resumed.bind_session_state(db, "CHILD_FALLBACK_ROT")
+        resumed.bind_session_state(db, "CHILD_FALLBACK_ROT", persistence=db)
         assert resumed._fallback_compression_streak == 2
 
-    def test_real_rotation_records_fallback_after_lifecycle_rebind(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
+    def test_real_compaction_records_fallback_after_lifecycle_rebind(self, tmp_path: Path):
+        db = storage_handle(tmp_path)
         parent = "PARENT_REAL_FALLBACK_ROT"
-        db.create_session(parent, source="telegram")
+        seed_session(db, parent, "telegram")
         agent = _build_agent_with_db(db, parent, platform="telegram")
 
         with patch(
@@ -281,7 +388,7 @@ class TestFallbackStreakFollowsRotation:
                 protect_last_n=2,
                 quiet_mode=True,
             )
-        compressor.bind_session_state(db, parent)
+        compressor.bind_session_state(db, parent, persistence=db)
         compressed = [
             {"role": "user", "content": "[CONTEXT COMPACTION] fallback"},
             {"role": "assistant", "content": "tail"},
@@ -299,79 +406,24 @@ class TestFallbackStreakFollowsRotation:
             side_effect=_fallback_compress,
         ):
             compressor.compression_count = 1
-            setattr(agent, "context_compressor", compressor)
+            agent.context_compressor = compressor
             agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
-        child = getattr(agent, "session_id")
 
-        assert child != parent
+        # In place: the boundary rebinds the compressor to the same session id.
+        assert agent.session_id == parent
         assert compressor._fallback_compression_streak == 1
-        assert db.get_compression_fallback_streak(child) == 1
+        assert db.lineage.compression_fallback_streak(parent) == 1
 
 
 class TestAutomaticCompressionStateRefreshAfterLock:
-    def test_prebound_agent_rejects_parent_rotated_before_lock_acquisition(
-        self,
-        refresh_state_db: SessionDB,
-    ):
-        db = refresh_state_db
-        parent_id = "STALE_ROTATED_PARENT"
-        child_id = "CANONICAL_COMPRESSION_CHILD"
-        db.create_session(parent_id, source="telegram")
-        agent = _build_agent_with_db(db, parent_id, platform="telegram")
-        compressor = _bound_context_compressor(db, parent_id)
-
-        # A competing path completes rotation after this call's initial checks
-        # but before it acquires the parent lock.
-        real_acquire = db.try_acquire_compression_lock
-
-        def _acquire_after_rotation(*args, **kwargs):
-            db.end_session(parent_id, "compression")
-            db.create_session(
-                child_id,
-                source="telegram",
-                parent_session_id=parent_id,
-            )
-            return real_acquire(*args, **kwargs)
-
-        db.try_acquire_compression_lock = _acquire_after_rotation
-        agent.context_compressor = compressor
-        agent.compression_in_place = False
-        agent._compression_feasibility_checked = True
-        messages = _msgs()
-
-        with patch.object(
-            compressor,
-            "compress",
-            side_effect=AssertionError("stale parent was compressed again"),
-        ) as compress:
-            returned, _ = agent._compress_context(
-                messages,
-                "sys",
-                approx_tokens=120_000,
-                force=True,
-            )
-
-        children = db._conn.execute(
-            "SELECT id FROM sessions WHERE parent_session_id = ?",
-            (parent_id,),
-        ).fetchall()
-        assert returned is messages
-        assert agent.session_id == parent_id
-        assert [row["id"] for row in children] == [child_id]
-        compress.assert_not_called()
-        assert db.get_compression_lock_holder(parent_id) is None
-
-
-
-
     def test_prebound_agent_drops_stale_cooldown_before_initial_gate(
         self,
-        refresh_state_db: SessionDB,
+        refresh_state_db,
     ):
         db = refresh_state_db
         session_id = "CLEARED_COMPRESSION_COOLDOWN"
-        db.create_session(session_id, source="telegram")
-        db.record_compression_failure_cooldown(
+        seed_session(db, session_id, "telegram")
+        db.messages.record_compression_cooldown(
             session_id,
             time.time() + 60,
             "rate limited",
@@ -382,9 +434,8 @@ class TestAutomaticCompressionStateRefreshAfterLock:
 
         # A successful forced retry on another agent clears the durable row.
         # This prebound compressor must not keep honoring its stale local timer.
-        db.clear_compression_failure_cooldown(session_id)
+        db.messages.clear_compression_cooldown(session_id)
         agent.context_compressor = compressor
-        agent.compression_in_place = True
         agent._compression_feasibility_checked = True
         messages = _msgs()
 
@@ -398,58 +449,33 @@ class TestAutomaticCompressionStateRefreshAfterLock:
         assert returned is messages
         assert compressor.get_active_compression_failure_cooldown() is None
         compress.assert_called_once()
-        assert db.get_compression_lock_holder(session_id) is None
+        assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 
 
 
 class TestGateLevelGuardRefresh:
-    """The unblock direction must work from the should_compress() pre-gates.
+    """The pre-gate uses the measured ineffective count, not summary type."""
 
-    compress_context refreshes durable guards internally, but the automatic
-    paths (preflight/turn gates) consult should_compress() first — if a stale
-    in-memory fallback streak (which has no expiry timer) blocks there, the
-    refresh inside compress_context is never reached and the agent stays
-    blocked forever.
-    """
-
-    def test_should_compress_unblocks_after_another_agent_clears_streak(
+    def test_durable_fallback_streak_does_not_block_should_compress(
         self,
-        refresh_state_db: SessionDB,
+        refresh_state_db,
     ):
         db = refresh_state_db
         session_id = "GATE_LEVEL_STREAK_CLEAR"
-        db.create_session(session_id, source="telegram")
-        db.set_compression_fallback_streak(session_id, 2)
+        seed_session(db, session_id, "telegram")
+        db.lineage.set_compression_fallback_streak(session_id, 2)
         compressor = _bound_context_compressor(db, session_id)
         assert compressor._fallback_compression_streak == 2
 
-        # Another agent's healthy boundary clears the durable breaker.
-        db.set_compression_fallback_streak(session_id, 0)
-
+        # A previous run's fallback streak is diagnostic, so it never blocks.
         assert compressor.should_compress(10**9) is True
-        assert compressor._fallback_compression_streak == 0
 
-    def test_unblocked_gate_does_not_touch_the_db(
-        self,
-        refresh_state_db: SessionDB,
-    ):
-        db = refresh_state_db
-        session_id = "GATE_LEVEL_HOT_PATH"
-        db.create_session(session_id, source="telegram")
-        compressor = _bound_context_compressor(db, session_id)
-
-        with patch.object(
-            compressor,
-            "_refresh_durable_guards",
-            side_effect=AssertionError("hot path must not refresh"),
-        ):
-            assert compressor._automatic_compression_blocked() is False
 
 
 class TestCooldownPersistFailureIsNotAClearedRow:
     def test_refresh_keeps_local_cooldown_when_persist_failed(
         self,
-        refresh_state_db: SessionDB,
+        refresh_state_db,
     ):
         """An empty durable row is not evidence of a clear when OUR write failed.
 
@@ -461,12 +487,12 @@ class TestCooldownPersistFailureIsNotAClearedRow:
         """
         db = refresh_state_db
         session_id = "PERSIST_FAILED_COOLDOWN"
-        db.create_session(session_id, source="telegram")
+        seed_session(db, session_id, "telegram")
         compressor = _bound_context_compressor(db, session_id)
 
         with patch.object(
-            db,
-            "record_compression_failure_cooldown",
+            db.messages,
+            "record_compression_cooldown",
             side_effect=Exception("disk full"),
         ):
             compressor._record_compression_failure_cooldown(60, "rate limited")
@@ -480,21 +506,21 @@ class TestCooldownPersistFailureIsNotAClearedRow:
         # Once a durable round-trip succeeds, the DB is authoritative again.
         compressor._record_compression_failure_cooldown(30, "retry later")
         assert compressor._cooldown_persist_failed is False
-        db.clear_compression_failure_cooldown(session_id)
+        db.messages.clear_compression_cooldown(session_id)
         assert compressor.get_active_compression_failure_cooldown(refresh=True) is None
         assert compressor._summary_failure_cooldown_until == 0.0
 
     def test_ineffective_count_block_honors_durable_clear_by_another_agent(
         self,
-        refresh_state_db: SessionDB,
+        refresh_state_db,
     ):
         """The ineffective-strike counter is durable (#54923): a block owed to
         it must re-read the DB so another agent's clear (a real usage reading
         that dipped below the threshold) unblocks this compressor too."""
         db = refresh_state_db
         session_id = "INEFFECTIVE_DURABLE_BLOCK"
-        db.create_session(session_id, source="telegram")
-        db.set_compression_ineffective_count(session_id, 2)
+        seed_session(db, session_id, "telegram")
+        db.lineage.set_compression_ineffective_count(session_id, 2)
         compressor = _bound_context_compressor(db, session_id)
         assert compressor._ineffective_compression_count == 2
 
@@ -502,7 +528,7 @@ class TestCooldownPersistFailureIsNotAClearedRow:
 
         # Another agent's real prompt reading dipped below the threshold and
         # zeroed the durable counter.
-        db.set_compression_ineffective_count(session_id, 0)
+        db.lineage.set_compression_ineffective_count(session_id, 0)
 
         assert compressor._automatic_compression_blocked() is False
         assert compressor._ineffective_compression_count == 0
@@ -512,9 +538,9 @@ class TestTodoSnapshotMergedNotDuplicated:
     """Todo snapshots preserve tail content without duplicate user turns."""
 
     def test_snapshot_merges_into_trailing_user(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         parent = "PARENT_TODO_MERGE"
-        db.create_session(parent, source="cli")
+        seed_session(db, parent, "cli")
         agent = _build_agent_with_db(db, parent, platform="cli")
 
         agent.context_compressor.compress.return_value = [
@@ -540,18 +566,17 @@ class TestTodoSnapshotMergedNotDuplicated:
         assert "task A" in tail["content"]
         assert not any(
             previous.get("role") == current.get("role") == "user"
-            for previous, current in zip(compressed, compressed[1:])
+            for previous, current in itertools.pairwise(compressed)
         )
 
 
 
 
     def test_multimodal_snapshot_merge_is_persisted_in_place(self, tmp_path: Path):
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         parent = "PARENT_TODO_MULTIMODAL_INPLACE"
-        db.create_session(parent, source="cli")
+        seed_session(db, parent, "cli")
         agent = _build_agent_with_db(db, parent, platform="cli")
-        agent.compression_in_place = True
 
         original_parts = [
             {"type": "text", "text": "last user msg"},
@@ -560,11 +585,21 @@ class TestTodoSnapshotMergedNotDuplicated:
                 "image_url": {"url": "https://example.com/context.png"},
             },
         ]
-        agent.context_compressor.compress.return_value = [
-            {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
-            {"role": "assistant", "content": "ok"},
-            {"role": "user", "content": list(original_parts)},
-        ]
+        agent.context_compressor.compress.return_value = None
+
+        def _keep_last_reply(messages, **_kwargs):
+            # Conforming-engine shape (#118900): the retained tail assistant
+            # row is the transcript's own last reply, kept verbatim — the
+            # commit guard reinserts a dropped last reply, so a stub that
+            # invents a new tail row would (correctly) come back with the
+            # original alongside it.
+            return [
+                {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+                {"role": "assistant", "content": messages[-1]["content"]},
+                {"role": "user", "content": list(original_parts)},
+            ]
+
+        agent.context_compressor.compress.side_effect = _keep_last_reply
         agent._todo_store._todos = [
             {"id": "t1", "content": "inspect image", "status": "in_progress"}
         ]
@@ -572,8 +607,18 @@ class TestTodoSnapshotMergedNotDuplicated:
             lambda: "## Current Tasks\n- [ ] inspect image"
         )
 
+        # Input transcript must be large enough that the fake compressor's
+        # output is a genuine shrink — the no-growth commit guard refuses
+        # to persist a compression that grows the transcript.
+        input_msgs = [
+            {
+                "role": "user" if i % 2 == 0 else "assistant",
+                "content": f"m{i} " + "x" * 400,
+            }
+            for i in range(20)
+        ]
         compressed, _ = agent._compress_context(
-            _msgs(), "sys", approx_tokens=120_000
+            input_msgs, "sys", approx_tokens=120_000
         )
 
         assert len(compressed) == 3
@@ -587,10 +632,10 @@ class TestTodoSnapshotMergedNotDuplicated:
         )
         assert not any(
             previous.get("role") == current.get("role") == "user"
-            for previous, current in zip(compressed, compressed[1:])
+            for previous, current in itertools.pairwise(compressed)
         )
 
-        db_msgs = db.get_messages(agent.session_id)
+        db_msgs = transcript_rows(db, agent.session_id)
         persisted_tail = db_msgs[-1]
         assert persisted_tail["role"] == "user"
         assert persisted_tail["content"][: len(original_parts)] == original_parts
@@ -600,7 +645,7 @@ class TestTodoSnapshotMergedNotDuplicated:
         )
         assert not any(
             previous.get("role") == current.get("role") == "user"
-            for previous, current in zip(db_msgs, db_msgs[1:])
+            for previous, current in itertools.pairwise(db_msgs)
         )
 
 
@@ -608,8 +653,8 @@ class TestTodoSnapshotScaffoldingTails:
     """Scaffolding tails must never absorb the todo snapshot (#69292)."""
 
     @staticmethod
-    def _agent_with_todo(db: SessionDB, session_id: str, tail: dict):
-        db.create_session(session_id, source="cli")
+    def _agent_with_todo(db, session_id: str, tail: dict):
+        seed_session(db, session_id, "cli")
         agent = _build_agent_with_db(db, session_id, platform="cli")
         agent.context_compressor.compress.return_value = [
             {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
@@ -633,11 +678,15 @@ class TestTodoSnapshotScaffoldingTails:
             "please fix the login bug\n\n"
             f"{TODO_INJECTION_HEADER}\n- [ ] t0. old finished task (pending)"
         )
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         agent = self._agent_with_todo(
             db,
             "PARENT_TODO_RESTRIP",
-            {"role": "user", "content": previously_merged},
+            {
+                "role": "user",
+                "content": previously_merged,
+                "api_content": "stale wire copy containing the old task",
+            },
         )
 
         compressed, _ = agent._compress_context(
@@ -650,17 +699,18 @@ class TestTodoSnapshotScaffoldingTails:
         assert "task A" in tail["content"]
         assert "old finished task" not in tail["content"]
         assert tail["content"].count(TODO_INJECTION_HEADER) == 1
+        assert "api_content" not in tail
         assert not any(
             previous.get("role") == current.get("role") == "user"
-            for previous, current in zip(compressed, compressed[1:])
+            for previous, current in itertools.pairwise(compressed)
         )
 
     def test_empty_todo_store_injects_nothing(self, tmp_path: Path):
         from tools.todo_tool import TODO_INJECTION_HEADER
 
-        db = SessionDB(db_path=tmp_path / "state.db")
+        db = storage_handle(tmp_path)
         session_id = "PARENT_TODO_EMPTY"
-        db.create_session(session_id, source="cli")
+        seed_session(db, session_id, "cli")
         agent = _build_agent_with_db(db, session_id, platform="cli")
         expected = [
             {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
@@ -678,8 +728,260 @@ class TestTodoSnapshotScaffoldingTails:
             _msgs(), "sys", approx_tokens=120_000
         )
 
-        assert compressed == expected
+        assert [
+            {
+                k: v
+                for k, v in m.items()
+                if k not in {"_row_id", "timestamp", "message_uid", _DB_PERSISTED_MARKER, DB_ROW_SNAPSHOT}
+            }
+            for m in compressed
+        ] == expected
+        # The compaction commit stamps each stored row's digest, so a re-flush takes the versioned path.
+        assert all(isinstance(m.get(DB_ROW_SNAPSHOT), str) for m in compressed)
         assert not any(
             TODO_INJECTION_HEADER in str(message.get("content") or "")
             for message in compressed
         )
+
+    def test_empty_todo_store_removes_previous_compaction_snapshot(
+        self, tmp_path: Path
+    ):
+        """Completed items make the store authoritative and clear old work."""
+        from tools.todo_tool import TODO_INJECTION_HEADER
+
+        db = storage_handle(tmp_path)
+        session_id = "PARENT_TODO_CLEARED"
+        seed_session(db, session_id, "cli")
+        agent = _build_agent_with_db(db, session_id, platform="cli")
+        stale_task = "- [ ] stale-task. This task was already cleared"
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+            {"role": "assistant", "content": "acknowledged"},
+            {
+                "role": "user",
+                "content": (
+                    "Keep this user context.\n\n"
+                    f"{TODO_INJECTION_HEADER}\n{stale_task}"
+                ),
+                "api_content": "stale wire copy containing the old snapshot",
+            },
+        ]
+        agent._todo_store.write(
+            [{"id": "done", "content": "done thing", "status": "completed"}]
+        )
+
+        compressed, _ = agent._compress_context(
+            _msgs(), "sys", approx_tokens=120_000
+        )
+
+        combined = "\n".join(str(m.get("content") or "") for m in compressed)
+        assert "Keep this user context." in combined
+        assert TODO_INJECTION_HEADER not in combined
+        assert stale_task not in combined
+        retained = next(
+            message
+            for message in compressed
+            if "Keep this user context." in str(message.get("content") or "")
+        )
+        assert "api_content" not in retained
+
+    def test_cancelled_only_store_is_authoritative(self, tmp_path: Path):
+        """Cancelled work retires the old snapshot just like completed work."""
+        from tools.todo_tool import TODO_INJECTION_HEADER
+
+        db = storage_handle(tmp_path)
+        session_id = "PARENT_TODO_CANCELLED"
+        seed_session(db, session_id, "cli")
+        agent = _build_agent_with_db(db, session_id, platform="cli")
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": "Keep the request"},
+            {"role": "assistant", "content": "acknowledged"},
+            {
+                "role": "user",
+                "content": f"{TODO_INJECTION_HEADER}\n- [ ] obsolete task",
+                "_todo_snapshot_synthetic": True,
+            },
+        ]
+        agent._todo_store.write(
+            [{"id": "nope", "content": "obsolete task", "status": "cancelled"}]
+        )
+
+        compressed, _ = agent._compress_context(
+            _msgs(), "sys", approx_tokens=120_000
+        )
+
+        assert [message.get("role") for message in compressed] == [
+            "user",
+            "assistant",
+        ]
+        assert all(
+            TODO_INJECTION_HEADER not in str(message.get("content") or "")
+            for message in compressed
+        )
+
+    def test_structured_snapshot_only_tail_is_removed(self, tmp_path: Path):
+        """A flagged list row is removable only when no other part remains."""
+        from tools.todo_tool import TODO_INJECTION_HEADER
+
+        db = storage_handle(tmp_path)
+        session_id = "PARENT_TODO_STRUCTURED_ONLY"
+        seed_session(db, session_id, "cli")
+        agent = _build_agent_with_db(db, session_id, platform="cli")
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": "Keep the request"},
+            {"role": "assistant", "content": "acknowledged"},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"{TODO_INJECTION_HEADER}\n- [ ] stale task",
+                    }
+                ],
+                "_todo_snapshot_synthetic": True,
+            },
+        ]
+        agent._todo_store.write(
+            [{"id": "done", "content": "stale task", "status": "completed"}]
+        )
+
+        compressed, _ = agent._compress_context(
+            _msgs(), "sys", approx_tokens=120_000
+        )
+
+        assert [message.get("role") for message in compressed] == [
+            "user",
+            "assistant",
+        ]
+
+    def test_non_tail_snapshot_deletion_repairs_assistant_alternation(
+        self, tmp_path: Path
+    ):
+        from tools.todo_tool import TODO_INJECTION_HEADER
+
+        db = storage_handle(tmp_path)
+        session_id = "PARENT_TODO_MIDDLE"
+        seed_session(db, session_id, "cli")
+        agent = _build_agent_with_db(db, session_id, platform="cli")
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": "Keep the request"},
+            {
+                "role": "assistant",
+                "content": "before snapshot",
+                "api_content": "stale assistant wire copy",
+            },
+            {
+                "role": "user",
+                "content": f"{TODO_INJECTION_HEADER}\n- [ ] stale task",
+                "_todo_snapshot_synthetic": True,
+            },
+            {"role": "assistant", "content": "after snapshot"},
+            {"role": "user", "content": "new request"},
+        ]
+        agent._todo_store.write(
+            [{"id": "done", "content": "stale task", "status": "completed"}]
+        )
+
+        compressed, _ = agent._compress_context(
+            _msgs(), "sys", approx_tokens=120_000
+        )
+
+        assert [message.get("role") for message in compressed] == [
+            "user",
+            "assistant",
+            "user",
+        ]
+        repaired = compressed[1]
+        assert "before snapshot" in repaired["content"]
+        assert "after snapshot" in repaired["content"]
+        assert "api_content" not in repaired
+        assert not any(
+            previous.get("role") == current.get("role")
+            for previous, current in itertools.pairwise(compressed)
+        )
+
+    def test_multimodal_content_survives_and_synthetic_provenance_clears(
+        self, tmp_path: Path
+    ):
+        from tools.todo_tool import TODO_INJECTION_HEADER
+
+        db = storage_handle(tmp_path)
+        session_id = "PARENT_TODO_MULTIMODAL_RETIRE"
+        seed_session(db, session_id, "cli")
+        agent = _build_agent_with_db(db, session_id, platform="cli")
+        surviving_parts = [
+            {"type": "text", "text": "Keep this caption"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "https://example.com/context.png"},
+            },
+            {"type": "input_audio", "input_audio": {"data": "audio-data"}},
+        ]
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": "summary"},
+            {"role": "assistant", "content": "acknowledged"},
+            {
+                "role": "user",
+                "content": surviving_parts
+                + [
+                    {
+                        "type": "text",
+                        "text": f"{TODO_INJECTION_HEADER}\n- [ ] stale task",
+                    }
+                ],
+                "api_content": "stale wire copy containing the snapshot",
+                "_todo_snapshot_synthetic": True,
+                "unrelated_metadata": "keep-me",
+            },
+        ]
+        agent._todo_store.write(
+            [{"id": "done", "content": "stale task", "status": "completed"}]
+        )
+
+        input_msgs = [
+            {
+                "role": "user" if index % 2 == 0 else "assistant",
+                "content": f"message {index} " + "x" * 1000,
+            }
+            for index in range(40)
+        ]
+        compressed, _ = agent._compress_context(
+            input_msgs, "sys", approx_tokens=120_000
+        )
+
+        retained = next(
+            message for message in compressed if isinstance(message.get("content"), list)
+        )
+        assert retained["content"] == surviving_parts
+        assert retained["unrelated_metadata"] == "keep-me"
+        assert "api_content" not in retained
+        assert "_todo_snapshot_synthetic" not in retained
+
+    def test_unhydrated_empty_todo_store_preserves_pending_snapshot(
+        self, tmp_path: Path
+    ):
+        """A fresh empty store must not erase pending work retained by compression."""
+        from tools.todo_tool import TODO_INJECTION_HEADER
+
+        db = storage_handle(tmp_path)
+        session_id = "PARENT_TODO_UNHYDRATED"
+        seed_session(db, session_id, "telegram")
+        agent = _build_agent_with_db(db, session_id, platform="telegram")
+        pending_task = "- [ ] pending-task. Continue after the next compaction"
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+            {"role": "assistant", "content": "acknowledged"},
+            {
+                "role": "user",
+                "content": f"{TODO_INJECTION_HEADER}\n{pending_task}",
+                "_todo_snapshot_synthetic": True,
+            },
+        ]
+
+        compressed, _ = agent._compress_context(
+            _msgs(), "sys", approx_tokens=120_000
+        )
+
+        combined = "\n".join(str(m.get("content") or "") for m in compressed)
+        assert TODO_INJECTION_HEADER in combined
+        assert pending_task in combined

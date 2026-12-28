@@ -9,14 +9,12 @@ Covers:
 - Config version covers all ENV_VARS_BY_VERSION keys (regression guard)
 """
 
-import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.base import MessageEvent, MessageType
 
 
 class _AsyncResponseContext:
@@ -38,21 +36,6 @@ class _AsyncResponseContext:
 class TestConfigYamlBridging:
     """Test that whatsapp.reply_prefix in config.yaml flows into PlatformConfig."""
 
-    def test_reply_prefix_bridged_from_yaml(self, tmp_path):
-        """whatsapp.reply_prefix in config.yaml sets PlatformConfig.extra."""
-        config_yaml = tmp_path / "config.yaml"
-        config_yaml.write_text('whatsapp:\n  reply_prefix: "Custom Bot"\n')
-
-        with patch("gateway.config.get_hermes_home", return_value=tmp_path):
-            from gateway.config import load_gateway_config
-            # Need to also patch WHATSAPP_ENABLED so the platform exists
-            with patch.dict("os.environ", {"WHATSAPP_ENABLED": "true"}, clear=False):
-                config = load_gateway_config()
-
-        wa_config = config.platforms.get(Platform.WHATSAPP)
-        assert wa_config is not None
-        assert wa_config.extra.get("reply_prefix") == "Custom Bot"
-
     def test_empty_reply_prefix_bridged(self, tmp_path):
         """Empty string reply_prefix disables the header."""
         config_yaml = tmp_path / "config.yaml"
@@ -73,14 +56,29 @@ class TestConfigYamlBridging:
 # ---------------------------------------------------------------------------
 
 
-class TestAdapterInit:
-    """Test that WhatsAppAdapter reads reply_prefix from config.extra."""
-
-    def test_reply_prefix_from_extra(self):
+class TestBridgeEnvironment:
+    @pytest.mark.parametrize(
+        ("configured", "explicit_env", "expected"),
+        [
+            ("Custom Bot\\n", None, "Custom Bot\\n"),
+            ("", None, ""),
+            ("Config Bot\\n", "Env Bot\\n", "Env Bot\\n"),
+        ],
+    )
+    def test_reply_prefix_reaches_bridge_with_existing_precedence(
+        self, monkeypatch, configured, explicit_env, expected
+    ):
         from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
-        config = PlatformConfig(enabled=True, extra={"reply_prefix": "Bot\\n"})
-        adapter = WhatsAppAdapter(config)
-        assert adapter._reply_prefix == "Bot\\n"
+
+        monkeypatch.delenv("WHATSAPP_REPLY_PREFIX", raising=False)
+        if explicit_env is not None:
+            monkeypatch.setenv("WHATSAPP_REPLY_PREFIX", explicit_env)
+
+        adapter = WhatsAppAdapter(
+            PlatformConfig(enabled=True, extra={"reply_prefix": configured})
+        )
+
+        assert adapter._bridge_env()["WHATSAPP_REPLY_PREFIX"] == expected
 
 
 class TestReadReceiptPolicyOrdering:

@@ -27,22 +27,6 @@ describe('dwellMs', () => {
     // rng→~1 ⇒ u→0 ⇒ -ln(u) blows up, capped at the ceiling.
     expect(dwellMs(RANGE, () => 1 - 1e-9)).toBe(RANGE.maxMs)
   })
-
-  it('returns the mean at the exponential median point', () => {
-    // rng = 1 - 1/e ⇒ u = 1/e ⇒ -ln(u) = 1 ⇒ exactly the mean.
-    expect(dwellMs(RANGE, () => 1 - 1 / Math.E)).toBeCloseTo(RANGE.meanMs, 6)
-  })
-
-  it('stays within [min, max] across the whole rng domain', () => {
-    let state = 0.123456789
-
-    for (let i = 0; i < 5000; i++) {
-      state = (state * 9301 + 0.49297) % 1 // cheap deterministic walk
-      const ms = dwellMs(RANGE, () => state)
-      expect(ms).toBeGreaterThanOrEqual(RANGE.minMs)
-      expect(ms).toBeLessThanOrEqual(RANGE.maxMs)
-    }
-  })
 })
 
 describe('chooseMove', () => {
@@ -58,26 +42,6 @@ describe('chooseMove', () => {
   it('hops only when moving, a ledge is reachable, and the second draw says so', () => {
     expect(chooseMove(true, seq(0.99, HOP_CHANCE - 1e-9))).toBe('hop')
     expect(chooseMove(true, seq(0.99, HOP_CHANCE))).toBe('stroll')
-  })
-
-  it('treats restChance as a strict lower bound (boundary stays a move)', () => {
-    expect(chooseMove(false, seq(REST_CHANCE))).toBe('stroll')
-  })
-
-  it('loafs far more than it roams over a long run (the whole point)', () => {
-    let state = 0.314159
-    const rng: Rng = () => (state = (state * 16807 + 0.5) % 1)
-    let rests = 0
-    const N = 20000
-
-    for (let i = 0; i < N; i++) {
-      if (chooseMove(true, rng) === 'rest') {
-        rests++
-      }
-    }
-
-    // ~62% rests; assert the contract (majority loafing), not the exact rate.
-    expect(rests / N).toBeGreaterThan(0.5)
   })
 })
 

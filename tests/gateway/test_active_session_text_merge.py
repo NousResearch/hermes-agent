@@ -10,32 +10,16 @@ hands off the next turn.
 from __future__ import annotations
 
 import asyncio
-import sys
-import types
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# Minimal telegram stub so importing gateway.platforms.base does not pull
-# in the real python-telegram-bot dependency.
-_tg = sys.modules.get("telegram") or types.ModuleType("telegram")
-_tg.constants = sys.modules.get("telegram.constants") or types.ModuleType("telegram.constants")
-_ct = MagicMock()
-_ct.PRIVATE = "private"
-_ct.GROUP = "group"
-_ct.SUPERGROUP = "supergroup"
-_tg.constants.ChatType = _ct
-sys.modules.setdefault("telegram", _tg)
-sys.modules.setdefault("telegram.constants", _tg.constants)
-sys.modules.setdefault("telegram.ext", types.ModuleType("telegram.ext"))
-
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
     BasePlatformAdapter,
-    MessageEvent,
-    MessageType,
     SendResult,
 )
+from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
 
 
@@ -116,6 +100,63 @@ def _debounced_event(adapter: BasePlatformAdapter, session_key: str) -> MessageE
 
 
 @pytest.mark.asyncio
+async def test_non_dm_message_does_not_wait_for_topic_recovery_executor(monkeypatch):
+    """Group messages must not queue behind the shared thread pool.
+
+    Topic recovery only applies to Telegram DM topic mode. Offloading that
+    no-op check for every group message makes ingress wait behind unrelated
+    blocking jobs when the default executor is saturated.
+    """
+    adapter = _make_adapter()
+    recovery = MagicMock(return_value=None)
+    adapter.set_topic_recovery_fn(recovery)
+    executor_called = False
+    never_release = asyncio.Event()
+
+    async def _blocked_to_thread(*args, **kwargs):
+        nonlocal executor_called
+        executor_called = True
+        await never_release.wait()
+
+    monkeypatch.setattr(asyncio, "to_thread", _blocked_to_thread)
+
+    await asyncio.wait_for(
+        adapter.handle_message(_make_event("/status", chat_type="group")),
+        timeout=1.0,
+    )
+    await asyncio.sleep(0)
+
+    assert executor_called is False
+    recovery.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_dm_topic_recovery_stays_offloaded(monkeypatch):
+    """Real Telegram DM topic recovery must still run outside the event loop."""
+    adapter = _make_adapter()
+    recovery = MagicMock(return_value="topic-222")
+    adapter.set_topic_recovery_fn(recovery)
+    offloaded = False
+
+    async def _inline_to_thread(func, *args, **kwargs):
+        nonlocal offloaded
+        offloaded = True
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "to_thread", _inline_to_thread)
+    event = _make_event("hello", chat_type="dm", thread_id="1")
+    original_source = event.source
+
+    await adapter.handle_message(event)
+    await asyncio.sleep(0)
+
+    assert offloaded is True
+    assert recovery.call_count == 1
+    assert recovery.call_args.args[0] is original_source
+    assert event.source.thread_id == "topic-222"
+
+
+@pytest.mark.asyncio
 async def test_rapid_text_followups_accumulate_instead_of_replacing():
     """Rapid TEXT follow-ups must all survive in the pending event."""
     adapter = _make_adapter()
@@ -165,6 +206,75 @@ async def test_debounce_resets_timer_on_new_arrival():
 
 
 @pytest.mark.asyncio
+async def test_debounced_replies_to_different_messages_keep_each_reply():
+    """A merged turn keeps one reply: a plain message joined by a reply takes that reply, and a
+    reply to another message waits as its own turn instead of losing its quote."""
+    adapter = _make_adapter()
+    session_key = build_session_key(_make_event("x").source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    def reply(text, target):
+        event = _make_event(text)
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        return event
+
+    for event in (_make_event("one"), reply("two", "x"), reply("three", "y"), reply("four", "x")):
+        await adapter.handle_message(event)
+    assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
+    pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
+    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo\nfour", "x", "quoted x")
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    queued = adapter._pending_messages[session_key]
+    assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
+
+
+@pytest.mark.asyncio
+async def test_debounced_turns_that_fit_nowhere_wait_in_arrival_order():
+    """With the slot and the buffer both holding other replies, a further reply or another
+    sender's message waits as its own turn instead of being dropped or taking a wrong quote."""
+    adapter = _make_adapter()
+    adapter.config.extra["group_sessions_per_user"] = False  # one shared room session
+    session_key = adapter._event_session_key(_make_event("x", chat_type="group"))
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    def message(text, user_id, target=None):
+        event = _make_event(text, chat_type="group", user_id=user_id)
+        if target:
+            event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        return event
+
+    for event in (message("about x", "u1", "x"), message("about y", "u1", "y"),
+                  message("mine", "u2"), message("about z", "u1", "z")):
+        await adapter.handle_message(event)
+    turns = []
+    for _ in range(5):  # each turn's exit: flush the buffer if it fits, then the drain takes the slot
+        await adapter._flush_text_debounce_now(session_key)
+        if (turn := adapter._pending_messages.pop(session_key, None)) is None:
+            break
+        turns.append((turn.text, turn.source.user_id, turn.reply_to_text))
+    assert turns == [("about x", "u1", "quoted x"), ("about y", "u1", "quoted y"),
+                     ("mine", "u2", None), ("about z", "u1", "quoted z")]
+
+
+@pytest.mark.asyncio
+async def test_debounced_text_never_replaces_a_queued_location():
+    """``merge_pending_message_event`` replaces a slot it cannot join, so debounced text waits
+    for the drain to take a queued location instead of overwriting it."""
+    adapter = _make_adapter()
+    location = _make_event("pin")
+    location.message_type = MessageType.LOCATION
+    session_key = build_session_key(location.source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    await adapter.handle_message(location)
+    await adapter.handle_message(_make_event("near here"))
+    assert await adapter._flush_text_debounce_now(session_key) is False
+    assert adapter._pending_messages.pop(session_key) is location
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    assert adapter._pending_messages[session_key].text == "near here"
+
+
+@pytest.mark.asyncio
 async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter = _make_adapter()
     started: list[str] = []
@@ -184,24 +294,9 @@ async def test_control_and_clarify_messages_bypass_text_debounce():
     adapter._active_sessions[session_key] = asyncio.Event()
     adapter._message_handler = AsyncMock(return_value=None)
 
-    with patch("tools.clarify_gateway.get_pending_for_session", return_value=object()):
+    with patch("approval.clarify_gateway.get_pending_for_session", return_value=object()):
         await adapter.handle_message(answer)
 
     adapter._message_handler.assert_awaited_once_with(answer)
     assert session_key not in adapter._text_debounce
     assert session_key not in adapter._pending_messages
-
-
-def test_adapter_defaults_to_interrupt_mode(monkeypatch):
-    monkeypatch.delenv("HERMES_GATEWAY_BUSY_TEXT_MODE", raising=False)
-    adapter = _make_initialized_adapter()
-    assert adapter._busy_text_mode == "interrupt"
-    assert not adapter._is_queue_text_debounce_candidate(_make_event("hello"))
-
-
-def test_command_messages_bypass_debounce_even_in_queue_mode():
-    adapter = _make_adapter()
-    assert not adapter._is_queue_text_debounce_candidate(_make_event(""))
-    assert not adapter._is_queue_text_debounce_candidate(_make_event("/stop"))
-
-

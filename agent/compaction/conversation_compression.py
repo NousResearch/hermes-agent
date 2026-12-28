@@ -1552,6 +1552,8 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(
         agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
+        if _adopted[0] is not messages:  # the adopted chat was compacted elsewhere: earlier reads may be gone
+            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=_adopted[0])
         return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(

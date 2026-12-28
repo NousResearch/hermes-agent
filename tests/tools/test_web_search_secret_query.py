@@ -138,6 +138,15 @@ def test_a_plugin_registered_key_format_is_refused(provider, query):
         redact._reset_plugin_redaction_patterns()
 
 
+def test_a_format_registered_during_plugin_discovery_covers_the_first_search(provider, monkeypatch):
+    monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: redact.register_redaction_patterns(
+        ["acme_[0-9]{20}"], source="secret-query-test"))
+    try:
+        _assert_refused(provider, "acme_" + "12345678901234567890")
+    finally:
+        redact._reset_plugin_redaction_patterns()
+
+
 @pytest.mark.parametrize("query", [
     "sk_" + "setSocketDescription",
     "sk_" + "xCoordinateTransform",

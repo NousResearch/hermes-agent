@@ -331,13 +331,14 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
+        # Before the key check: plugins register key formats during discovery.
+        _ensure_web_plugins_loaded()
         # The query goes to a third-party backend, like the URLs web_extract refuses for the same reason.
         if query_carries_secret(query):
             return tool_error(
                 "Blocked: query contains what appears to be an API key or token. "
                 "Secrets must not be sent to a search backend; search again without it.", success=False)
         # Sync only — every provider's search() is sync.
-        _ensure_web_plugins_loaded()
         from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
         backend = _get_search_backend()
         provider = _wsp_get_provider(backend) if backend else None

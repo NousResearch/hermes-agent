@@ -491,20 +491,31 @@ def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
 
 
 def _anthropic_token_or_raise(*, model: str | None = None) -> str:
-    from agent.anthropic_credentials import capture_claude_code_refusal, resolve_anthropic_token
+    from agent.anthropic_credentials import (
+        _available_anthropic_token, capture_claude_code_refusal, resolve_anthropic_token, take_refresh_failure,
+    )
     from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE
+    take_refresh_failure()  # drop a record left by an earlier, unrelated resolve on this thread
     with capture_claude_code_refusal() as refused:
         token = resolve_anthropic_token(model=model)
         blocked = refused()
     if not token:
+        refresh_failure = take_refresh_failure()
         # A benched key is not a missing credential; telling the user to re-authenticate
         # would send them chasing a cooldown that lifts on its own.
         from agent.auxiliary_unavailable import pool_cooldown_message
         if cooldown := pool_cooldown_message("anthropic", rate_limited_only=True):
             raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
-        if model and not blocked and (unscoped := resolve_anthropic_token()):
-            raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
-                            code=MODEL_RATE_LIMITED_CODE)
+        if model and not blocked:
+            unscoped = resolve_anthropic_token()
+            # This probe retries a refresh that just failed. If it recovered, use the login: only a
+            # token that is really benched for the model is a cooldown.
+            if refresh_failure is not None and (usable := _available_anthropic_token(unscoped, model)):
+                return usable
+            refresh_failure = take_refresh_failure()  # the latest attempt decides the verdict below
+            if unscoped:
+                raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
+                                code=MODEL_RATE_LIMITED_CODE)
         # Every stored login cooling for this model: the model-less lookup above is refused by the same
         # windows, so it cannot tell a cooldown from an empty store (#128510).
         if model and (reset := _anthropic_model_reset(model)):
@@ -515,6 +526,12 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
         if blocked:
             raise AuthError(CLAUDE_CODE_RENEWAL_MESSAGE, provider="anthropic", code=CLAUDE_CODE_REFRESH_BLOCKED,
                             retryable=False)
+        if refresh_failure is not None:
+            # An expired login whose refresh failed without a dead grant (endpoint unreachable,
+            # timeout, 5xx) is not a missing login. Chain the cause so callers can classify it
+            # (cron's unreachable-model re-run ladder walks __cause__).
+            raise AuthError(f"Anthropic login is expired and could not be refreshed: {refresh_failure}",
+                            provider="anthropic", code="refresh_failed", retryable=True) from refresh_failure
         raise AuthError(_NO_ANTHROPIC_CREDENTIALS_MSG, provider="anthropic")
     return token
 

@@ -19,7 +19,7 @@ import threading
 import uuid
 
 from hermes_cli.commands import registered_command_key, resolve_command
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import GatewayClientError, command_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +158,7 @@ def run_skill(cli, base_cmd, rest):
     try:
         reply = connection.call("slash.exec", session_id=cli.session_id, command=command) or {}
     except GatewayClientError as exc:
-        _cprint(f"  {base_cmd}: {exc}")
+        _cprint("  " + command_refusal(base_cmd, exc))
         return True
     if reply.get("type") == "skill" and reply.get("message"):
         cli._queue_loaded_skills(reply["message"], t("cli.skills.loading_skill", name=reply.get("name") or command), None)
@@ -372,8 +372,8 @@ def run(cli, name, arg):
     try:
         reply = call_unbounded(cli, connection, name, name + (" " + arg if arg else ""))
     except GatewayRPCError as exc:
-        if str(exc) != "unsupported_command":
-            _cprint(f"  /{name}: {exc}")
+        if str(exc) != "unsupported_command" or exc.data.get("detail"):  # a detail: refused here, not gone
+            _cprint("  " + command_refusal(f"/{name}", exc))
             return True
         reply = {"type": "unsupported"}
     except GatewayClientError as exc:

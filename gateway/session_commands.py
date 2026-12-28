@@ -31,7 +31,8 @@ _UNLISTED_WRITE_VERBS = {'usage': ('reset',)}
 # Reads a viewer runs on a messaging-owned session against the route's existing entry.
 _ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
 _OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
-                                   'queue', 'steer', 'resume'})
+                                   'queue', 'steer', 'resume', 'voice', 'rollback', 'bg', 'btw',
+                                   'discard', 'save', 'agents'})
 _CONTROL_COMMANDS = frozenset({'title'})
 # Authoring/workflow commands whose messaging handler (``_command_handler_table``) runs as-is for a
 # local session: goal/loop/heartbeat state on the session's row, the review/refine forks of its

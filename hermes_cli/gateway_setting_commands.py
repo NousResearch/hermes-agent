@@ -71,14 +71,14 @@ def run(cli, canonical, cmd):
     if connection is None:
         return False
     from cli import _cprint
-    from hermes_cli.gateway_client import GatewayClientError
+    from hermes_cli.gateway_client import GatewayClientError, command_refusal
     from hermes_cli.gateway_plugin_commands import STOPPED
     parts = (cmd or "").strip().split(None, 1)
     arg = parts[1].strip() if len(parts) > 1 else ""
     try:
         reply = _call(cli, connection, canonical, arg)
     except GatewayClientError as exc:
-        _cprint(f"  /{canonical}: {exc}")
+        _cprint("  " + command_refusal(f"/{canonical}", exc))
         return True
     if reply is STOPPED:
         return True

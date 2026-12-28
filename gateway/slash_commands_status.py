@@ -17,7 +17,7 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_info_reads import (
-    current_pinned_session_entry, read_session_entry, transcript_estimate as _transcript_estimate,
+    current_pinned_session_entry, read_session_entry, read_session_key, transcript_estimate as _transcript_estimate,
 )
 from gateway.slash_access import is_private_chat, policy_for_runner_source
 from gateway.session_transcript import TranscriptReadError
@@ -541,7 +541,7 @@ class GatewayStatusCommandsMixin:
         session_entry = await read_session_entry(self.async_session_store, source)
         expanded = event.get_command_args().strip().lower() in {"all", "full", "details"}
         # Running agent first (mid-turn), then cached agent (between turns).
-        agent = self._resident_agent_for(self._session_key_for_source(source)) or None
+        agent = self._resident_agent_for(read_session_key(self, source)) or None
         ctx = getattr(agent, "context_compressor", None) if agent else None
         used, context_length, model_name, window_suffix = await self._resolve_context_figures(
             agent, ctx, session_entry, source
@@ -783,7 +783,7 @@ class GatewayStatusCommandsMixin:
         """Handle /usage -- token usage for the current session (live or cached agent) plus
         account/credit blocks; ``/usage reset [--force]`` redeems a banked Codex reset credit."""
         source = event.source
-        session_key = self._session_key_for_source(source)
+        session_key = read_session_key(self, source)
         raw_args = event.get_command_args().strip()
         args = [a.lower() for a in raw_args.split()] if raw_args else []
         wants_reset = bool(args) and args[0] == "reset"

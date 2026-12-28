@@ -25,7 +25,7 @@ import {
   resolveDesktopCommand,
   submittedDesktopSlashName
 } from '@/lib/desktop-slash-commands'
-import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { gatewayRefusalDetail, isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
@@ -269,6 +269,10 @@ const BUSY_KICKOFF_TEXT = {
   queued: 'session busy — message queued to send when the current turn finishes',
   busy: 'session busy — stop the current reply first (Stop button or Esc), then send this command'
 } as const
+
+/** A refused command's line: the gateway's own sentence (where the command runs) when it sent one. */
+const slashErrorText = (err: unknown) =>
+  `error: ${gatewayRefusalDetail(err) || (err instanceof Error ? err.message : String(err))}`
 
 const isAttachedFork = (ctx: SlashActionCtx) => ctx.attachments?.length && ['review', 'refine'].includes(ctx.name)
 
@@ -555,7 +559,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return false
           }
 
-          renderSlashOutput(`error: ${message}`)
+          renderSlashOutput(slashErrorText(error))
         }
 
         return true
@@ -801,7 +805,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(`error: ${dispatchMessage}`)
+          renderSlashOutput(slashErrorText(err))
         }
       }
 
@@ -849,7 +853,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+          renderSlashOutput(slashErrorText(err))
         }
       }
 
@@ -995,7 +999,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /background (alias /bg) starts a detached background turn via the
@@ -1048,7 +1052,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /compress (alias /compact) runs the gateway's dedicated
@@ -1243,7 +1247,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           } finally {
             compressInFlightRef.current.delete(sessionId)
           }
@@ -1291,7 +1295,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /yolo maps to the status-bar YOLO control — a per-session approval
@@ -1378,7 +1382,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             renderSlashOutput(renderWakeStatus(await status()))
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /handoff hands this session to a messaging platform. The platform is
@@ -1523,7 +1527,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
                 : translateNow('promptNotices.sessionCommands.titleCleared')
             )
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         help: async ctx => {
@@ -1540,7 +1544,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             renderSlashOutput(renderCommandsCatalog(catalog, copy))
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         },
         // /journey (aliases /learning, /memory-graph) opens the memory graph
@@ -1701,7 +1705,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               renderSlashOutput('next browser tool call will use this CDP endpoint')
             }
           } catch (err) {
-            renderSlashOutput(`error: ${err instanceof Error ? err.message : String(err)}`)
+            renderSlashOutput(slashErrorText(err))
           }
         }
       }

@@ -350,7 +350,8 @@ async def test_toolsets_on_a_messaging_session_marks_what_its_chat_enables(owner
     assert 'terminal' not in marked, output
 
 
-_SESSION_COMMANDS = ['new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch', 'queue hi', 'steer hi', 'resume']
+_SESSION_COMMANDS = ['new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch', 'queue hi', 'steer hi', 'resume',
+                     'voice tts', 'rollback 1', 'bg hi', 'btw hi', 'discard', 'save x', 'agents']
 
 
 @pytest.mark.asyncio
@@ -445,3 +446,30 @@ async def test_a_refused_write_never_echoes_the_users_argument(owner, caplog, co
     secret = command.split(maxsplit=1)[1]
     if secret != 'RESET':
         assert secret not in repr(reply) and secret not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('method,shown', [('prompt.btw', '/btw'), ('prompt.background', '/bg')])
+async def test_a_side_question_on_a_messaging_session_names_the_owning_chat(owner, method, shown):
+    """Desktop, Ink and the CLI send /btw and /bg on their own methods, not slash.exec."""
+    ref = _telegram(owner, chat_id='side-chat')
+    assert 'result' in await owner.dispatch('session.resume', session_id=ref.session_id)
+    reply = await owner.dispatch(method, session_id=ref.session_id, text='hi')
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    assert error['data']['detail'] == (
+        f'{shown} runs in the telegram chat that owns this session, not from this viewer'), reply
+    assert owner.adapter.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['context', 'usage'])
+async def test_a_viewer_read_reports_the_attached_sessions_agent_after_a_grouping_change(owner, monkeypatch, command):
+    ref = _telegram(owner, chat_id='regrouped-chat')
+    route = owner.authority.sessions[ref.session_id].route
+    asked = []
+    monkeypatch.setattr(owner.runner, '_session_key_for_source', lambda _source: 'another-session')
+    monkeypatch.setattr(owner.runner, '_resident_agent_for', asked.append)
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
+    assert 'result' in reply, reply
+    assert asked and set(asked) == {route}

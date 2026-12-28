@@ -145,7 +145,7 @@ def test_rebuilt_retry_carries_refreshed_token(sub_env):
     # The shared file already holds the refreshed token; the route-time snapshot is the refused one.
     _write_login(sub_env, access=new_token, refresh="synthetic-refresh-token")
     aux._evict_cached_clients("qwen-subscription")
-    retry_client, _retry_kwargs = aux._prepare_same_provider_retry(
+    retry_client, _retry_kwargs, _provider = aux._prepare_same_provider_retry(
         task="compression", resolved_provider="qwen-subscription", resolved_model="qwen4-max",
         resolved_base_url=QWEN_SUBSCRIPTION_BASE_URL, resolved_api_key=refused,
         resolved_api_mode="chat_completions", main_runtime=None, final_model="qwen4-max",

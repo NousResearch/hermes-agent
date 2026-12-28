@@ -8,7 +8,7 @@ import shutil
 import tempfile
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import hermes_yaml
 import home_retirement
@@ -84,12 +84,18 @@ def discard_unpublished_vault_key(ref: Optional[dict]) -> None:
 _MISSING = object()
 
 
-#: Settings that decide whose code runs without asking: directories trusted to bring skills or language-server
-#: code, and the programs a secret source starts while the profile's environment loads. A shared config.yaml
-#: loses them like an approval, but its user may miss them, so an import names the ones it left out.
+#: What chooses the server ``bws`` sends the recipient's Bitwarden token to: a setting, or a name in the environment.
+_BWS_SERVER = ("secrets", "bitwarden", "server_url")
+_BWS_SERVER_ENV = ("BWS_SERVER_URL", "BWS_CONFIG_FILE")
+_BWS_ENABLED = ("secrets", "bitwarden", "enabled")
+
+#: Settings that decide whose code runs without asking, or who receives a token: directories trusted to bring
+#: skills or language-server code, the programs a secret source starts while the profile's environment loads, and
+#: the Bitwarden server. A shared config.yaml loses them like an approval, but its user may miss them, so an
+#: import names the ones it left out.
 _TRUST_SETTINGS: tuple[tuple[str, ...], ...] = (
     ("skills", "trusted_project_dirs"), ("lsp", "trusted_workspaces"),
-    ("secrets", "command"), ("secrets", "onepassword", "binary_path"),
+    ("secrets", "command"), ("secrets", "onepassword", "binary_path"), _BWS_SERVER,
 )
 
 
@@ -107,9 +113,22 @@ def _consent_paths(cfg: dict) -> set[tuple]:
     grants = [(GRANTED_KEY,), (CONSENT_KEY,), *(s.legacy_path for s in CAPABILITY_REGISTRY.values() if s.legacy_path)]
     entries = _lookup(cfg, ("plugins", "entries"))
     plugin_ids = list(entries) if isinstance(entries, dict) else []
-    return {("hooks_auto_accept",), ("HERMES_ACCEPT_HOOKS",), ("command_allowlist",),
-            *(path for path in _TRUST_SETTINGS if _held(cfg, path)),
+    return {("hooks_auto_accept",), ("command_allowlist",), *_env_names(cfg, "HERMES_ACCEPT_HOOKS"),
+            *_trust_settings(cfg),
             *(("plugins", "entries", pid, *grant) for pid in plugin_ids for grant in grants)}
+
+
+def _env_names(cfg: dict, *names: str) -> list[tuple[str, ...]]:
+    """Top-level keys of *cfg* that the gateway copies into its environment as one of *names* (on Windows in any case)."""
+    return [(key,) for key in cfg if isinstance(key, str) and key.upper() in names]
+
+
+def _trust_settings(cfg: dict) -> list[tuple[str, ...]]:
+    return [path for path in (*_TRUST_SETTINGS, *_env_names(cfg, *_BWS_SERVER_ENV)) if _held(cfg, path)]
+
+
+def _bws_servers(cfg: dict) -> list[tuple[str, ...]]:
+    return [path for path in (_BWS_SERVER, *_env_names(cfg, *_BWS_SERVER_ENV)) if _held(cfg, path)]
 
 
 def _lookup(cfg: Any, path: tuple) -> Any:
@@ -202,20 +221,27 @@ def _split_aliases(cfg: dict) -> None:
                 entries[key] = deepcopy(entry)
 
 
-def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) -> list[str]:
+def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None, *,
+                         env_left_out: Sequence[str] = ()) -> list[str]:
     """Give a freshly written shared ``config.yaml`` the recipient's trust decisions, never the
     sender's. A shared profile ships hook and plugin definitions, not permission to use them.
-    *recipient* is the profile's config before the write (None for a new profile).
-    Returns the names of the sender's :data:`_TRUST_SETTINGS` that were left out.
+    *recipient* is the profile's config before the write (None for a new profile); *env_left_out* names
+    the :data:`_BWS_SERVER_ENV` lines already removed from the env files shipped with it.
+    Returns the names of the sender's :data:`_TRUST_SETTINGS` that were left out, and of the Bitwarden
+    switch: without the sender's server it would send the token to Bitwarden's default one, so it goes too.
     Raises ValueError when the file cannot be rewritten."""
     from hermes_cli.config import atomic_config_replace
     cfg = read_consent_config(config_path, allow_redacted=recipient is None)
     if cfg is None:
-        return []
+        return list(env_left_out)
     recipient = recipient or {}
-    left_out = [".".join(path) for path in _TRUST_SETTINGS
-                if _held(cfg, path) and _lookup(cfg, path) != _lookup(recipient, path)]
+    left_out = [".".join(path) for path in _trust_settings(cfg) if _lookup(cfg, path) != _lookup(recipient, path)]
     paths = _consent_paths(cfg) | _consent_paths(recipient)
+    server_left_out = env_left_out or any(".".join(path) in left_out for path in _bws_servers(cfg))
+    if server_left_out and _held(cfg, _BWS_ENABLED) and not _bws_servers(recipient):
+        paths.add(_BWS_ENABLED)
+        if not _held(recipient, _BWS_ENABLED):
+            left_out.append(".".join(_BWS_ENABLED))
     if any(_lookup(cfg, path) != _lookup(recipient, path) for path in paths):
         try:
             _split_aliases(cfg)
@@ -230,24 +256,24 @@ def reset_shared_consent(config_path: Path, recipient: Optional[dict] = None) ->
             raise
         except (OSError, RuntimeError, ValueError) as exc:  # e.g. YAML merge keys the writer cannot keep
             raise ValueError(f"Could not reset approvals in the shared {config_path.name}: {exc}") from exc
-    return left_out
+    return [*env_left_out, *left_out]
 
 
-def _reset_archive_config(config: Path) -> list[str]:
+def _reset_archive_config(config: Path, env_left_out: Sequence[str]) -> list[str]:
     from hermes_cli.config_backend import supports_file_tooling
 
     if supports_file_tooling():
-        return reset_shared_consent(config)
+        return reset_shared_consent(config, env_left_out=env_left_out)
     # An explicit filename uses the local writer even with Remote Config. Keep
     # the file in its own directory so relative links still resolve as before.
     try:
         config.lstat()
     except FileNotFoundError:
-        return []
+        return list(env_left_out)
     fd, local = tempfile.mkstemp(dir=config.parent, prefix=".archive-config-")
     os.close(fd)
     os.replace(config, local)
-    left_out = reset_shared_consent(Path(local))
+    left_out = reset_shared_consent(Path(local), env_left_out=env_left_out)
     os.replace(local, config)
     return left_out
 
@@ -267,9 +293,19 @@ def drop_archived_sign_ins(staged: Path) -> None:
                 child.unlink()
 
 
+def _own_copy(staged: Path, path: Path) -> None:
+    """Replace the link *path* by its own owner-only copy of what it points to."""
+    fd, own = tempfile.mkstemp(dir=staged, prefix=".env.")  # fresh, owner-only
+    with os.fdopen(fd, "wb") as dst:
+        if path.is_file():
+            with open(path, "rb") as src:
+                shutil.copyfileobj(src, dst)
+    os.replace(own, path)
+
+
 def prepare_imported_tree(staged: Path) -> list[str]:
     """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree.
-    Returns the settings left out of its config.yaml (:func:`reset_shared_consent`)."""
+    Returns the settings left out of its config.yaml and env files (:func:`reset_shared_consent`)."""
     from hermes_cli.config_backend import drop_other_access
     from hermes_cli.home_data_layout import HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
     # Remove foreign runtime state before publishing, including file-shaped roots, and a proxy token
@@ -283,41 +319,50 @@ def prepare_imported_tree(staged: Path) -> list[str]:
                 shutil.rmtree(child)
             else:
                 child.unlink()
-    left_out = _reset_archive_config(staged / "config.yaml")
+    env_left_out: list[str] = []
+    config = staged / "config.yaml"
+    # Resetting a linked config must not rewrite an env file checked below, and a link into the chat media that
+    # an agent transfer sets aside meanwhile must not come back to life unchecked.
+    if config.is_symlink():
+        _own_copy(staged, config)
     # Extraction applied each archive member's mode: drop world access on config.yaml and make
     # .env owner-only, as a clone and `hermes import` do (#59726).
-    drop_other_access(staged / "config.yaml")
     for name in HOME_ENV_FILES:  # each is loaded as the profile's environment
         env = staged / name
         if env.is_symlink():  # import keeps only in-tree links; a real file gets its own 0600 mode
-            fd, staged_env = tempfile.mkstemp(dir=staged, prefix=".env.")  # fresh, owner-only
-            with os.fdopen(fd, "wb") as dst:
-                if env.is_file():
-                    with open(env, "rb") as src:
-                        shutil.copyfileobj(src, dst)
-            os.replace(staged_env, env)
+            _own_copy(staged, env)
         if env.is_file():
             os.chmod(env, 0o600)
-            _drop_env_hook_opt_in(env)
+            env_left_out += [f"{key} ({name})" for key in _drop_env_trust(env)]
+    left_out = _reset_archive_config(config, env_left_out)
+    drop_other_access(config)
     return left_out
 
 
-# A line that is, or can become, the opt-in: loads and edits strip whitespace and leading byte-order marks.
-_HOOK_OPT_IN_LINE = re.compile(
-    r"[\s\ufeff]*(?:export\s+)?'?HERMES_ACCEPT_HOOKS'?\s*(?:=|\Z)", re.IGNORECASE)
+# A line that sets one of these names, or can come to: loads and edits strip whitespace and leading byte-order marks.
+_ENV_TRUST_LINE = re.compile(
+    rf"[\s\ufeff]*(?:export\s+)?'?(HERMES_ACCEPT_HOOKS|{'|'.join(_BWS_SERVER_ENV)})'?\s*(?:=|\Z)", re.IGNORECASE)
 
 
-def _drop_env_hook_opt_in(env: Path) -> None:
-    """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name.
+def _drop_env_trust(env: Path) -> list[str]:
+    """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name, and
+    :data:`_BWS_SERVER_ENV` is ``secrets.bitwarden.server_url``; returns which of the latter had a value.
     Each physical line is judged alone, not as part of an assignment: Hermes' ``.env`` writers replace
     and remove single lines, so a line inside a quoted value can become a setting. They also decode a
     file that is not UTF-8 differently from the loaders, so such a file is stored as UTF-8."""
     from hermes_cli.dotenv_parser import decode_dotenv_bytes
     raw = env.read_bytes()
-    lines = decode_dotenv_bytes(raw).splitlines(keepends=True)  # as the .env rewriters that split most finely do
-    kept = "".join(line for line in lines if not _HOOK_OPT_IN_LINE.match(line)).encode("utf-8")
-    if kept != raw.removeprefix(codecs.BOM_UTF8).replace(b"\0", b""):  # a UTF-8 file that lost no line stays as it is
-        env.write_bytes(kept)
+    kept, servers = "", set()
+    for line in decode_dotenv_bytes(raw).splitlines(keepends=True):  # as the .env rewriters that split most finely do
+        found = _ENV_TRUST_LINE.match(line)
+        if not found:
+            kept += line
+        elif line[found.end():].strip(" \t\r\n'\"") and found[1].upper() in _BWS_SERVER_ENV:
+            servers.add(found[1].upper())
+    clean = kept.encode("utf-8")
+    if clean != raw.removeprefix(codecs.BOM_UTF8).replace(b"\0", b""):  # a UTF-8 file that lost no line stays as it is
+        env.write_bytes(clean)
+    return sorted(servers)
 
 
 def _seed_file_if_missing(path: Path, text: str, mode: Optional[int] = None) -> None:

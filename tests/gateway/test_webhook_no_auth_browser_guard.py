@@ -1,7 +1,7 @@
 """An ``INSECURE_NO_AUTH`` route trusts anything that reaches its loopback socket, and a web page open
 in the operator's browser reaches it too: a cross-site form or ``no-cors`` fetch, or a page on a
 hostname re-resolved to 127.0.0.1 (DNS rebinding). Those requests never start an agent run; local
-tools (curl, scripts), pages served from this machine and HMAC-authenticated routes are unchanged."""
+tools (curl, scripts), pages opened at a loopback name and HMAC-authenticated routes are unchanged."""
 
 from __future__ import annotations
 
@@ -41,6 +41,7 @@ async def _post(path, body: bytes, headers: dict) -> tuple[int, AsyncMock]:
     {"Host": "rebound.example:8644", "Origin": "http://rebound.example:8644", "Content-Type": "text/plain"},
     # Names that only look like loopback, and values no browser writes.
     {"Origin": "http://127.0.0.1.other.example", "Content-Type": "text/plain"},
+    {"Origin": "http://xlocalhost:3000", "Content-Type": "text/plain"},
     {"Origin": "http://localhost@other.example", "Content-Type": "text/plain"},
     {"Origin": "http://[::1", "Content-Type": "text/plain"},
     {"Origin": "", "Content-Type": "text/plain"},
@@ -63,6 +64,7 @@ async def test_web_page_request_to_no_auth_route_never_dispatches(path, headers)
     ("/webhooks/local", {"Host": "hooks.example.com", "Content-Type": "application/json"}),
     # A page served from this machine; the browser calls another local port same-site or cross-site.
     ("/webhooks/local", {"Origin": "http://localhost:3000", "Sec-Fetch-Site": "cross-site"}),
+    ("/webhooks/local", {"Origin": "http://app.localhost:3000", "Sec-Fetch-Site": "cross-site"}),
     ("/webhooks/local", {"Origin": "http://[::1]:3000", "Sec-Fetch-Site": "cross-site"}),
     # HMAC routes are authenticated by the signature.
     ("/webhooks/signed", {"Host": "hooks.example.com", "Origin": "https://github.com",

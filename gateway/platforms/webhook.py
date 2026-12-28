@@ -177,8 +177,9 @@ def _is_loopback_host(host: Optional[str]) -> bool:
     return bool(host) and host.strip().lower() in _LOOPBACK_HOSTS
 
 
-# The ``Origin`` of a page served from this machine; anything else, ``null`` included, is another site's.
-_LOOPBACK_ORIGIN_RE = re.compile(r"https?://(?:localhost|127(?:\.[0-9]{1,3}){3}|\[::1\])(?::[0-9]+)?", re.IGNORECASE)
+# The ``Origin`` of a page opened at a loopback name. ``null`` (no-referrer, sandboxed frame) can be any site's.
+_LOOPBACK_ORIGIN_RE = re.compile(
+    r"https?://(?:(?:[a-z0-9_-]+\.)*localhost|127(?:\.[0-9]{1,3}){3}|\[::1\])(?::[0-9]+)?", re.IGNORECASE)
 
 
 def _no_auth_browser_refusal(headers) -> Optional[str]:
@@ -188,8 +189,8 @@ def _no_auth_browser_refusal(headers) -> Optional[str]:
     operator's browser reaches it too: a form or ``no-cors`` fetch needs no preflight (``_parse_body``
     accepts JSON and form bodies whatever the ``Content-Type``). Browsers put the page's ``Origin`` on
     every POST, including one from a hostname re-resolved to 127.0.0.1 (DNS rebinding), so ``Host`` is
-    not checked: a tunnel or container forwarding to this port sends its own. A page served from this
-    machine may still post. ``Sec-Fetch-Site`` covers a request whose ``Origin`` was stripped.
+    not checked: a tunnel or container forwarding to this port sends its own. A page opened at a
+    loopback name may still post. ``Sec-Fetch-Site`` covers a request whose ``Origin`` was stripped.
     """
     if (origin := headers.get("Origin")) is not None:
         return None if _LOOPBACK_ORIGIN_RE.fullmatch(origin) else "browser-originated request"

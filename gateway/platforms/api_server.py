@@ -307,8 +307,8 @@ def _is_compressed_summary_message(message: Any) -> bool:
 def _project_client_message(message: dict[str, Any]) -> dict[str, Any]:
     """Strip compaction scaffolding: standalone handoffs become hidden empty rows (stable
     ids), merged handoffs keep only the real prior-tail content; inherited tool calls dropped."""
-    from agent.compaction.compaction_display import (
-        _COMPACTION_INTERNAL_FIELDS, project_compaction_message_for_display)
+    from agent.compaction.ui.display import project_compaction_message_for_display
+    from session_rules.turns import _COMPACTION_INTERNAL_FIELDS
     if (message.get("display_kind") == "hidden"
             and (message.get("display_metadata") or {}).get("notification_category") == "diagnostic"):
         # Retain row identity and execution evidence in storage, not in the notification UI.

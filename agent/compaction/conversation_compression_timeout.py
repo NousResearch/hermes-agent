@@ -19,7 +19,7 @@ from typing import Any, Callable, Optional
 
 from agent.compaction.conversation_compression_deadline import _prior_timeout_failures
 from agent.compaction.conversation_compression_fence import CompressionCommitFence
-from agent.compaction.conversation_compression_telemetry import _emit_compression_attempt_telemetry
+from agent.compaction.ui.telemetry import _emit_compression_attempt_telemetry
 
 logger = logging.getLogger("agent.conversation_compression")
 

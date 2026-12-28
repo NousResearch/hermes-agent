@@ -70,11 +70,11 @@ from agent.compaction._scaffolding import (
     _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row, _todo_snapshot_is_only_content,
     close_todo_snapshot, is_user_role_scaffolding, strip_stale_todo_snapshot_from_merge_prefix,
 )
-from agent.compaction.conversation_compression_telemetry import (
+from agent.compaction.ui.telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.compaction.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.compaction.ui.display import CompressionOutcome, compression_aborted_warning
 from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name

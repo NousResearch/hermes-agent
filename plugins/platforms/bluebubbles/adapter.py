@@ -29,7 +29,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.media_cache import ext_for_mime
-from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
+from gateway.platforms.helpers import compile_mention_patterns, failed_send, send_chunks, spoken_mention_clips, strip_markdown
 from gateway.platforms.helpers import voice_mention_gate_enabled, authorization_ready
 from utils import TRUTHY_STRINGS
 
@@ -239,7 +239,10 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             msg_id = str(data.get("guid") or data.get("messageGuid") or "ok")
             return SendResult(success=True, message_id=msg_id, raw_response=res)
         except Exception as exc:
-            return SendResult(success=False, error=_safe_error(exc, self.server_url))
+            failed = failed_send(exc, error=_safe_error(exc, self.server_url))
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code >= 500:
+                failed.raw_response["never_landed"] = False  # also its answer when Messages is slow to confirm
+            return failed
 
     async def _private_api_chat_call(self, chat_id: str, action: str, method: str) -> bool:
         """Fire a private-API chat action (typing/read); True only if the call was made."""
@@ -490,8 +493,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         paragraphs = [p.strip() for p in re.split(r'\n\s*\n', text) if p.strip()] or [text]
         chunks = [c for para in paragraphs for c in (
             [para] if len(para) <= self.MAX_MESSAGE_LENGTH else self.truncate_message(para, self.MAX_MESSAGE_LENGTH))]
-        last = SendResult(success=True)
-        for chunk in chunks:
+
+        async def _send_one(chunk: str) -> SendResult:
             guid = await self._resolve_chat_guid(chat_id)
             if not guid:
                 if self._private_api_enabled and ("@" in chat_id or _ADDRESS_RE.match(chat_id)):  # address → new chat
@@ -500,9 +503,9 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             payload: dict[str, Any] = {"chatGuid": guid, "tempGuid": _temp_guid(), "message": chunk}
             if reply_to and self._private_api_enabled and self._helper_connected:
                 payload.update(method="private-api", selectedMessageGuid=reply_to, partIndex=0)
-            if not (last := await self._post_message("/api/v1/message/text", payload)).success:
-                return last
-        return last
+            return await self._post_message("/api/v1/message/text", payload)
+
+        return await send_chunks(chunks, _send_one)
 
     # --- Media sending (outbound) ---
 

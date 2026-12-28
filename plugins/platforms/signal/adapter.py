@@ -31,7 +31,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import redact_phone
-from gateway.platforms.helpers import cancel_task, authorization_ready
+from gateway.platforms.helpers import cancel_task, authorization_ready, failed_send, send_chunks
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
 from plugins.platforms.signal.signal_format import markdown_to_signal
@@ -204,6 +204,7 @@ class SignalAdapter(BasePlatformAdapter):
         self._typing_tasks: dict[str, asyncio.Task] = {}
         # Per-chat typing backoff: on NETWORK_FAILURE base.py's _keep_typing would hammer sendTyping every ~2s.
         self._typing_failures: dict[str, int] = {}
+        self._last_rpc_exc: Optional[Exception] = None
         self._typing_skip_until: dict[str, float] = {}
         self._running = False
         self._last_sse_activity = 0.0
@@ -625,7 +626,9 @@ class SignalAdapter(BasePlatformAdapter):
                    raise_on_rate_limit: bool = False, timeout: float = 30.0) -> Any:
         """Send a JSON-RPC 2.0 request to signal-cli. ``log_failures=False`` logs failures at DEBUG (typing
         path: silence NETWORK_FAILURE spam); ``raise_on_rate_limit=True`` raises ``SignalRateLimitError``
-        on a 429 / RateLimitException instead of swallowing it."""
+        on a 429 / RateLimitException instead of swallowing it. After a ``None``,
+        ``_last_rpc_exc`` is the transport failure, or None when signal-cli answered with an error."""
+        self._last_rpc_exc = None
         if not self.client:
             logger.warning("Signal: RPC called but client not connected")
             return None
@@ -636,6 +639,7 @@ class SignalAdapter(BasePlatformAdapter):
             resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
             resp.raise_for_status()
             data = resp.json()
+            self._last_rpc_exc = None  # another call may have failed while this one was in flight
             if "error" in data:
                 err = data["error"]
                 if raise_on_rate_limit and _is_signal_rate_limit_error(err):
@@ -654,6 +658,7 @@ class SignalAdapter(BasePlatformAdapter):
             raise
         except Exception as e:
             logger.log(fail_level, "Signal RPC %s failed: %s", method, e)
+            self._last_rpc_exc = e
             return None
 
     def format_message(self, content: str) -> str:
@@ -721,7 +726,9 @@ class SignalAdapter(BasePlatformAdapter):
     async def _rpc_send(self, params: dict[str, Any], fail_error: str) -> tuple[Any, Optional[SendResult]]:
         """Run a ``send`` RPC, validate and track it; ``(result, None)`` or ``(None, failed SendResult)``."""
         if (result := await self._rpc("send", params)) is None:
-            return None, SendResult(success=False, error=fail_error)
+            if e := self._last_rpc_exc:
+                return None, failed_send(e, error=f"{fail_error}: {str(e) or type(e).__name__}")
+            return None, SendResult(success=False, error=fail_error, raw_response={"never_landed": True})
         success, err_msg = self._validate_send_result(result)
         if not success:
             return None, SendResult(success=False, error=err_msg, raw_response=result)
@@ -736,8 +743,9 @@ class SignalAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=None)
         base_params = await self._with_target({"account": self.account}, chat_id)
         chunks = self._split_signal_formatted_message(*markdown_to_signal(content), self.MAX_MESSAGE_LENGTH)
-        last_result = None
-        for idx, (plain_text, text_styles) in enumerate(chunks, start=1):
+
+        async def _send_one(numbered: tuple[int, tuple[str, list[str]]]) -> SendResult:
+            idx, (plain_text, text_styles) = numbered
             params: dict[str, Any] = dict(base_params, message=plain_text)
             if len(text_styles) == 1:
                 params["textStyle"] = text_styles[0]
@@ -745,11 +753,11 @@ class SignalAdapter(BasePlatformAdapter):
                 params["textStyles"] = text_styles
             logger.info("[Signal] Sending response chunk %d/%d (%d chars) to %s", idx, len(chunks), len(plain_text),
                         chat_id)
-            last_result, err = await self._rpc_send(params, "RPC send failed")
-            if err:
-                return err
-        # No editable message identifier; message_id=None keeps the stream consumer on the non-edit path.
-        return SendResult(success=True, message_id=None, raw_response=last_result)
+            result, err = await self._rpc_send(params, "RPC send failed")
+            # No editable message identifier; message_id=None keeps the stream consumer on the non-edit path.
+            return err or SendResult(success=True, message_id=None, raw_response=result)
+
+        return await send_chunks(list(enumerate(chunks, start=1)), _send_one)
 
     def _track_sent_timestamp(self, rpc_result) -> None:
         """Record outbound message timestamp for echo-back filtering."""

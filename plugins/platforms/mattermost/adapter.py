@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
-from gateway.platforms.helpers import cancel_task, authorization_ready
+from gateway.platforms.helpers import cancel_task, authorization_ready, failed_send, send_chunks
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
@@ -128,6 +128,7 @@ class MattermostAdapter(BasePlatformAdapter):
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
         self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
         self._last_post_error: str = ""
+        self._last_post_exc: Optional[BaseException] = None
         self._user_is_bot_cache: dict[str, tuple[float, bool]] = {}
         self._dedup = MessageDeduplicator()
 
@@ -173,7 +174,7 @@ class MattermostAdapter(BasePlatformAdapter):
         url = f"{self._base_url}/api/v4/{path.lstrip('/')}"
         is_post = method == "POST"
         if is_post:
-            self._last_post_status, self._last_post_error = None, ""
+            self._last_post_status, self._last_post_error, self._last_post_exc = None, "", None
         kwargs: dict[str, Any] = {"headers": self._headers()}
         if payload is not None:
             kwargs["json"] = payload
@@ -192,7 +193,7 @@ class MattermostAdapter(BasePlatformAdapter):
                 return await resp.json()
         except aiohttp.ClientError as exc:
             if is_post:
-                self._last_post_error = str(exc)
+                self._last_post_error, self._last_post_exc = str(exc), exc
             logger.error("MM API %s %s network error: %s", method, path, exc)
             return {}
 
@@ -307,12 +308,17 @@ class MattermostAdapter(BasePlatformAdapter):
         """Send a message (or multiple chunks) to a channel; reply_to / metadata["thread_id"] is the root post."""
         if not content:
             return SendResult(success=True)
-        result = SendResult(success=True)
-        for chunk in self.truncate_message(self.format_message(content), MAX_POST_LENGTH):
-            result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
-            if not result.success:
-                break
-        return result
+
+        async def _send_one(chunk: str) -> SendResult:
+            failure = "Failed to create post"
+            try:
+                result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), failure)
+            except TimeoutError as exc:
+                return failed_send(exc, error=f"{failure}: timed out")
+            return result if result.success else failed_send(
+                self._last_post_exc, status=self._last_post_status, error=failure)
+
+        return await send_chunks(self.truncate_message(self.format_message(content), MAX_POST_LENGTH), _send_one)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         data = await self._api_get(f"channels/{chat_id}")

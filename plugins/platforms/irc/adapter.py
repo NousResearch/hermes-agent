@@ -21,7 +21,7 @@ from gateway.platforms._shared import (
 )
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from gateway.platforms.helpers import EMPHASIS_RULES, cancel_task, strip_prose_markdown
+from gateway.platforms.helpers import EMPHASIS_RULES, cancel_task, failed_send, send_chunks, strip_prose_markdown
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -211,13 +211,16 @@ class IRCAdapter(BasePlatformAdapter):
                    metadata: Optional[dict[str, Any]] = None):
         if not self._writer or self._writer.is_closing():
             return SendResult(success=False, error="Not connected")
-        for line in self._split_message(content, chat_id):
+
+        async def _send_one(line: str) -> SendResult:
             try:
                 await self._send_raw(f"PRIVMSG {chat_id} :{line}")
                 await asyncio.sleep(0.3)  # Basic flood protection
-            except Exception as e:
-                return SendResult(success=False, error=str(e))
-        return SendResult(success=True, message_id=_ms_id())
+            except Exception as e:  # health: allow BLE001 -- any send error becomes the failed SendResult the retry policy reads
+                return failed_send(e)
+            return SendResult(success=True, message_id=_ms_id())
+
+        return await send_chunks(self._split_message(content, chat_id), _send_one)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         """IRC has no typing indicator — no-op."""

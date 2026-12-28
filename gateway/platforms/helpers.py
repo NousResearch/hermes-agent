@@ -17,9 +17,10 @@ import threading
 import time
 import unicodedata
 from pathlib import Path
-from typing import Any, Callable, Iterator, MutableMapping, Optional
+from typing import Any, Awaitable, Callable, Iterator, MutableMapping, Optional, Sequence
 from urllib.parse import urljoin, urlsplit
 from agent.async_utils import consume_detached_task_result
+from gateway.platforms._shared import request_never_left
 from gateway.platforms.event import MessageEvent
 from hermes_cli.sizefmt import format_bytes
 from utils import atomic_json_write, publish_new_file
@@ -520,24 +521,74 @@ class ThreadParticipationTracker:
             self._threads.clear()
 
 
-async def send_chunks(chunks: list, send_one) -> Any:
+def _answered_status(exc: Optional[BaseException], status: Optional[int]) -> Optional[int]:
+    while exc is not None and status is None:  # the SDKs' errors, and the ones they wrap
+        response = getattr(exc, "response", None) or getattr(exc, "resp", None)  # httpx, slack_sdk, googleapiclient
+        status = next((value for value in (
+            getattr(response, "status_code", None), getattr(response, "status", None),
+            getattr(exc, "http_status", None), getattr(exc, "status", None)) if isinstance(value, int)), None)
+        exc = exc.__cause__
+    return status
+
+
+def failed_send(exc: Optional[BaseException] = None, *, status: Optional[int] = None, error: str = "") -> Any:
+    """The ``SendResult`` of a send that raised ``exc`` or was answered with HTTP ``status``.
+    ``raw_response`` tells ``send_chunks`` what it may do: ``never_landed`` when the request never left or the
+    platform itself answered with an error, which is taken at its word (a timeout, a dropped connection and a
+    proxy's 502/504 say nothing), and ``rejected`` for an answer that sending again cannot change."""
+    from gateway.platforms.base import BasePlatformAdapter, SendResult
+    error = error or str(exc or "") or type(exc).__name__
+    if isinstance(exc, TimeoutError) and not BasePlatformAdapter._is_timeout_error(error):
+        error = f"timed out ({error})"  # asyncio's has no text, and the retry policy reads the text
+    status = _answered_status(exc, status) or 0
+    answered = status >= 400 and status not in (408, 502, 504)
+    return SendResult(success=False, error=error, raw_response={
+        "never_landed": (answered or (exc is not None and request_never_left(exc)))
+        and not BasePlatformAdapter._is_timeout_error(error),
+        "rejected": answered and status < 500 and status != 429})
+
+
+async def send_chunks(chunks: Sequence[Any], send_one: Callable[[Any], Awaitable[Any]], *,
+                      finish: Optional[Callable[[list], Awaitable[Any]]] = None, landed: Sequence[Any] = ()) -> Any:
     """Send ``chunks`` in order through ``send_one(chunk) -> SendResult``, stopping at the first failure.
+    ``finish(results)`` builds the result once every chunk landed (default: the last one's).
 
     A failure after earlier chunks landed carries the ``partial_overflow`` contract that
     ``BasePlatformAdapter._is_partial_delivery`` reads, so no caller (send retry, plain-text
-    fallback, cron standalone fallback) re-sends the head the recipient already has.
+    fallback, cron standalone fallback) re-sends the head the recipient already has, and
+    ``SendResult.resume(skip=0)`` to send the parts that did not, leaving out the first ``skip``.
+    The failed chunk itself may be repeated unannounced only when it ``never_landed``
+    (``failed_send``); otherwise the result is ``delivery_uncertain``.
     """
     from gateway.platforms.base import SendResult
-    result = SendResult(success=False, error="nothing to send")
-    for delivered, chunk in enumerate(chunks):
+    done = list(landed)
+    for pos, chunk in enumerate(chunks):
         result = await send_one(chunk)
-        if not result.success:
-            if delivered:
-                raw = dict(result.raw_response) if isinstance(result.raw_response, dict) else {}
-                raw.update(partial_overflow=True, delivered_chunks=delivered, total_chunks=len(chunks))
-                result.raw_response = raw
-            break
-    return result
+        if result.success:
+            done.append(result)
+            continue
+        if done:
+            raw = dict(result.raw_response) if isinstance(result.raw_response, dict) else {}
+            certain, rest = raw.get("never_landed") is True, list(chunks[pos:])
+            raw.update(partial_overflow=True, delivered_chunks=len(done), total_chunks=len(done) + len(rest),
+                       last_message_id=done[-1].message_id, delivery_uncertain=not certain)
+            if not certain and rest[1:]:
+                raw["unattempted_chunks"] = tuple(rest[1:])  # the stream consumer sends these on its own
+            result.raw_response, result.retryable = raw, certain and not raw.get("rejected")
+            result.resume = lambda skip=0: send_chunks(rest[skip:], send_one, finish=finish, landed=done)
+        return result
+    if finish is not None:
+        return await finish(done)
+    return done[-1] if done else SendResult(success=False, error="nothing to send")
+
+
+async def resume_chunks(result: Any) -> Any:
+    """Send the parts a ``send_chunks`` failure left unsent, without one that may have landed. ``None``: none left."""
+    if result.resume is None:
+        return None
+    if not result.raw_response.get("delivery_uncertain"):
+        return await result.resume()
+    return await result.resume(skip=1) if result.raw_response.get("unattempted_chunks") else None
 
 
 _LOG_HASH_SALT_FILE = "log_hash_salt"

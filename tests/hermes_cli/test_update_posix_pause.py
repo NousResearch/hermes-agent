@@ -1820,3 +1820,38 @@ def test_a_checkout_that_is_not_whole_still_names_the_isolated_gateway_left_runn
     assert f"profile 'work' (gateway PID {os.getpid()})" in out and "mid-pull" in out.split("profile 'work'")[1]
     assert "hermes -p work gateway restart --listener-only" in out
     assert record.read()["token"]["posix_units"] == [_UNIT]
+
+
+def test_wrapped_job_gateway_stays_visible_to_the_isolated_owner_guard(tmp_path, monkeypatch):
+    """launchd reports the osascript wrapper, whose home cannot be read, so only the gateway below it shows
+    that the job owns an isolated listener. That gateway is never a bare stop target and gets no notice of
+    its own, but it must still refuse the checkout move."""
+    import hermes_cli.dashboard_procs as dash_procs
+    from gateway import control_socket
+    from hermes_cli import gateway as gw, update_cmd_fleet as fleet, update_cmd_posix_pause as pause
+
+    home = tmp_path / "home"
+    home.mkdir()
+    config = home / "config.yaml"
+    wrapper_pid, gateway_pid = 42001, 42002
+    job = {"kind": "launchd", "label": "ai.hermes.gateway", "domain": "gui/501", "plist": "p", "pid": wrapper_pid,
+           "home": None}
+    monkeypatch.setattr(gw, "_get_service_pids", lambda all_profiles=False: {wrapper_pid})
+    monkeypatch.setattr(gw, "find_gateway_pids", lambda exclude_pids=(), all_profiles=False: [gateway_pid])
+    monkeypatch.setattr(gw, "_capture_gateway_argv", lambda pid: ["hermes", "gateway", "run"])
+    monkeypatch.setattr(dash_procs, "_process_ancestors", lambda pid: [wrapper_pid] if pid == gateway_pid else [])
+    monkeypatch.setattr(fleet, "_scoped_manual_gateway_pids", lambda pids, **kw: list(pids))
+    monkeypatch.setattr(pause, "_home_of", lambda pid: str(home) if pid == gateway_pid else None)
+    monkeypatch.setattr(pause, "_supervisor_markers", lambda pid: None)
+    monkeypatch.setattr(pause, "_discover_systemd", list)
+    monkeypatch.setattr(pause, "_discover_launchd", lambda: [dict(job)])
+    monkeypatch.setattr(control_socket, "identify_gateway", lambda _h: None)
+
+    config.write_text("webapp:\n  enabled: true\n  isolate_listener: false\n", encoding="utf-8")
+    supervised, bare, notices = pause._pause_targets(force=False)
+    assert [entry["pid"] for entry in supervised] == [wrapper_pid]
+    assert bare == [] and notices == []
+
+    config.write_text("webapp:\n  enabled: true\n  isolate_listener: true\n", encoding="utf-8")
+    with pytest.raises(pause.OwnerStillLive, match=str(gateway_pid)):
+        pause._pause_targets(force=False)

@@ -1712,6 +1712,9 @@ def _reap_unsupervised_gateway_orphans(
         orphans = [
             p for p in find_gateway_pids(exclude_pids=own) if p and p > 0 and not _reaper_candidate_is_supervisor_owned(p)
         ]
+        # A wrapped service job reports its wrapper's PID; the gateway below it is supervised too (#105938).
+        from hermes_cli.gateway_supervised_restart import exclude_service_tree_pids
+        orphans = exclude_service_tree_pids(orphans, _get_service_pids(all_profiles=True)) if orphans else []
     except Exception:
         return False
     if min_age_s > 0:
@@ -1773,10 +1776,7 @@ def _reaper_exclusion_pids(extra_exclude: set | None) -> set[int]:
     # Service-managed gateways are never orphans (on macOS supports_systemd_services() is False, so a
     # launchd gateway would otherwise be SIGTERM'd); all_profiles because the scan sees siblings too.
     with contextlib.suppress(Exception):
-        # This covers macOS launchd (supports_systemd_services() is False there, so without this the launchd
-        # gateway looks like an unsupervised orphan and gets SIGTERM'd, causing launchd to restart it — or
-        # leaving it down under KeepAlive.SuccessfulExit=false) and any systemd unit reachable from a host
-        # that got past the gate above (#83683, #85344).
+        # Also covers any systemd unit reachable from a host that got past the gate above (#83683, #85344).
         # all_profiles=True: the reaper's process scan sees every profile's gateway (and on macOS the
         # now-working ps fallback surfaces sibling launchd gateways, #73626), so the service exclusion must
         # cover the whole ai.hermes.gateway* fleet — not just the current profile's label — or a sibling

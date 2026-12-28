@@ -292,6 +292,7 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
     """``(bare gateways, notices)``: this install's ``gateway run`` processes outside any unit."""
     from gateway.status import get_process_start_time
     from hermes_cli.gateway import _capture_gateway_argv, _get_service_pids, find_gateway_pids
+    from hermes_cli.gateway_supervised_restart import pid_in_service_tree
     from hermes_cli.update_cmd_fleet import _scoped_manual_gateway_pids
     known_services = {int(pid) for pid in service_pids}
     all_services = {int(pid) for pid in _get_service_pids(all_profiles=True)}
@@ -304,12 +305,16 @@ def _discover_bare(service_pids: set[int]) -> tuple[list[dict], list[str]]:
     pids = _scoped_manual_gateway_pids(find_gateway_pids(exclude_pids=exclude, all_profiles=True))
     for pid in pids:
         pid = int(pid)
-        marker = _supervisor_markers(pid)
+        # A wrapped job (launchd: osascript -> stderr_timestamp -> gateway) reports the wrapper's PID. Its own
+        # entry pauses it; the gateway below stays listed so the isolated-owner guard sees the real PID.
+        paused_with_job = pid_in_service_tree(pid, known_services)
+        marker = _supervisor_markers(pid) or ("its service job" if pid_in_service_tree(pid, exclude) else None)
         argv, home = _capture_gateway_argv(pid), _home_of(pid)
         if marker or not argv or not home:
             why = f"supervised by {marker}" if marker else "its command line could not be read" if not argv \
                 else "its Hermes home could not be proved"
-            notices.append(f"  ↷ gateway PID {pid} keeps running until after the update ({why})")
+            if not paused_with_job:
+                notices.append(f"  ↷ gateway PID {pid} keeps running until after the update ({why})")
             if home:
                 bare.append(_note_discovered({"pid": pid, "home": str(home), "unpausable": True}))
             continue

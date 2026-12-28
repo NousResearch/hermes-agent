@@ -907,6 +907,35 @@ class TestReaperStartupGrace:
         assert marked == [stale]
 
 
+@pytest.mark.platforms("linux", "macos")
+def test_reaper_spares_the_gateway_below_a_wrapped_service_job(monkeypatch):
+    """launchd's job PID is the osascript wrapper, not the gateway it runs. With an unreadable pidfile the
+    service PID is the only evidence that gateway is supervised, so its descendants count (#105938)."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    orphan = 2**22 + 7  # above Linux's and macOS's highest PID: never a live process
+    try:
+        monkeypatch.setattr(gateway, "supports_systemd_services", lambda: False)
+        # This process stands in for the wrapper; the child's parent chain is read for real.
+        monkeypatch.setattr(gateway, "_get_service_pids", lambda all_profiles=False: {os.getpid()})
+        monkeypatch.setattr("gateway.status.get_running_pid", lambda cleanup_stale=True: None)
+        monkeypatch.setattr(
+            gateway, "find_gateway_pids",
+            lambda exclude_pids=None: [p for p in (child.pid, orphan) if p not in (exclude_pids or set())],
+        )
+        signalled = []
+        monkeypatch.setattr(gateway.os, "kill", lambda pid, sig: signalled.append(pid))
+        monkeypatch.setattr("gateway.status._pid_exists", lambda pid: False)
+        monkeypatch.setattr("gateway.status.write_planned_stop_marker", lambda pid: None)
+        monkeypatch.setattr("time.sleep", lambda _: None)
+
+        assert gateway._reap_unsupervised_gateway_orphans() is True
+        assert signalled == [orphan]
+    finally:
+        monkeypatch.undo()
+        child.kill()
+        child.wait()
+
+
 class TestReaperCandidateIsSupervisorOwned:
     """Regression for the Windows pidfile-less supervisor-owned case (#83683).
 

@@ -18,15 +18,15 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent import turn_context as tc
-from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
+from agent.compaction.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.conversation_loop import _pressure_with_real_floor
 from agent.interrupt_control import _STEER_STAGE_KEY
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
-from agent.compaction.turn.context_compaction import run_turn_start_compaction
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import run_turn_start_compaction
 from agent.turn_finalizer import _rollback_interrupted_preflight_display
-from agent.compaction.turn.preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
-from agent.compaction.usage_anchor import anchored_context_tokens, capture_usage_anchor, set_usage_anchor
+from agent.compaction.turn.preflight_flow import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
+from agent.compaction.context_accounting import anchored_context_tokens, capture_usage_anchor, set_usage_anchor
 from gateway.session_usage import _context as gateway_context
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
@@ -68,7 +68,7 @@ def _session(rows: list[dict], *, threshold: int = THRESHOLD):
     try:
         db.sessions.create(NewSession(session_id="s", source="cli"))
         db.messages.append_batch("s", [NewMessage.from_live(m) for m in rows])
-        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+        with patch("agent.compaction.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = threshold

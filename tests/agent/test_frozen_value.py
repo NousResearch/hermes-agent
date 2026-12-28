@@ -7,9 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compaction import usage_anchor
+from agent.compaction import context_accounting as usage_anchor
 from agent.frozen_value import freeze, freeze_or_unique
-from agent.compaction.usage_anchor import UsageAnchor, anchored_context_tokens, capture_usage_anchor, message_fingerprint
+from agent.compaction.context_accounting import (
+    UsageAnchor,
+    anchored_context_tokens,
+    capture_usage_anchor,
+    message_fingerprint,
+)
 
 VALUES = [None, True, False, 1, 0, 1.0, 0.0, -0.0, "1", "", "None", [], {}, [1], [True], [1.0], {"a": 1}, {"a": True},
           {"a": None}, ["a", 1], {"a": [1]}, [["a"], 1], [["a", 1]], {"b": 1, "a": 2}, {"a": 2, "b": 1}, {1: "x"}, {"1": "x"}]

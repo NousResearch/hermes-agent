@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
-from agent.context_compressor import ContextCompressor
-from agent.conversation_compression import (
+from agent.compaction.context_compressor import ContextCompressor
+from agent.compaction.conversation_compression import (
     CompressionCommitFence,
     _run_summary_dispatch,
     _working_attempt_is_current,
     compress_context,
 )
-from agent.compaction.native_compaction import (
+from agent.compaction.modes.native import (
     try_native_manual_compaction,
     wrap_compress_with_native_manual,
 )

@@ -21,7 +21,7 @@ from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
 from session_rules.replay_blocks import (
-    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
+    ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, drop_replayed_reasoning, resync_ordered_sidecar,
 )
 from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
@@ -98,11 +98,11 @@ def is_content_blank(content: Any) -> bool:
 
 
 def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "", suffix: str = "") -> None:
-    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into
-    its replay sidecars, which the converters send instead of ``content``. Unlike
-    ``drop_stale_api_content`` (arbitrary rewrites) every native block, Codex commentary item and
-    phase the row already carried replays unchanged; only the added text is new."""
+    """Mirror compaction text added around a row's unchanged content (``prefix``/``suffix``) into its replay
+    sidecars, which the converters send instead of ``content``: native text blocks, Codex items and phases keep
+    their place and take the added text. An assistant reply's reasoning no longer fits that text and is dropped."""
     msg.pop("api_content", None)
+    drop_replayed_reasoning(msg)
     for key, spec in ORDERED_REPLAY_SIDECARS.items():
         if isinstance(msg.get(key), list):
             msg[key] = carry_into_ordered_sidecar(msg[key], prefix, suffix, spec)
@@ -633,6 +633,10 @@ def _is_context_summary_message(message: Any) -> bool:
     """Return True for summary handoff messages by metadata or content."""
     if not isinstance(message, dict):
         return False
+    if message.get("role") == "tool":  # only a merge carrier compaction wrote (flag or header shape), never a quote
+        text = _content_text_for_contains(message.get("content")).lstrip()
+        return _has_compressed_summary_metadata(message) or (
+            text.startswith(_MERGED_PRIOR_CONTEXT_HEADER) and classify_summary_content(text) == "merged")
     # Paraphrased echoes are model output; a user pasting the marker stays a user turn.
     return _has_compressed_summary_metadata(message) or _is_context_summary_content(
         message.get("content"), paraphrased=_may_carry_paraphrased_handoff(message)
@@ -750,7 +754,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
     """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
 
-    Weaker than ``agent.conversation_compression._is_real_user_message``, which also rejects
+    Weaker than ``agent.compaction.conversation_compression._is_real_user_message``, which also rejects
     metadata-flagged scaffolding this pair cannot see; use that one when the question is
     "is this a genuine inbound user message".
     """

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from hypothesis import given
 from hypothesis import strategies as st
 
-from agent.compaction.conversation_compression_anchors import (
+from agent.compaction.transcript_anchors import (
     _ensure_compressed_has_user_turn,
     _is_real_user_message,
     _pruned_skill_reload_notice,

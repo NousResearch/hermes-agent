@@ -3,6 +3,8 @@ export const ruUpdateWait = {
     count === 1 ? 'Выполняется 1 активная задача' : `Выполняется активных задач: ${count}`,
   preflightBody:
     'Активная работа никогда не прерывается. Обновление дождётся её завершения перед перезапуском.',
+  windowsAppBody:
+    'Hermes закроется, пока эта работа завершается (не более 10 минут), затем обновится и откроется снова. Всё, что не успеет завершиться, будет остановлено.',
   preflightErrorHeading: 'Не удалось проверить активные задачи',
   retryCheck: 'Повторить проверку',
   updateWhenIdle: 'Обновить после завершения',
@@ -33,5 +35,12 @@ export const ruUpdateWait = {
   kindRoutine: 'Запущенная рутина',
   kindSubagent: 'Субагент',
   kindProcess: 'Фоновая команда',
+  kindApi: 'Запрос к API',
+  kindDeferred: 'Работа, оставшаяся с прошлого хода',
+  kindMutation: 'Изменение чата',
+  kindNotice: 'Результат субагента, ожидающий доставки',
+  kindBackgroundPrompt: 'Фоновый запрос',
+  kindSideQuestion: 'Побочный вопрос',
+  kindPreviewRestart: 'Перезапуск предпросмотра',
   kindWork: 'Активная задача'
 }

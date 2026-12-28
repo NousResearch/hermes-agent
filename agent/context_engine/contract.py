@@ -15,7 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Optional, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar, Optional, TypeAlias
 
 from agent.compaction.stubs import elide_middle
 from agent.redact import redact_sensitive_text
@@ -348,14 +348,17 @@ class ContextEngine(ABC):
 
     # Host-owned: the session behind ``compaction_session``, built on first read.
     _compaction_session: "CompactionSession | None" = None
+    # Members that stay on the Hermes side of a plugin-host proxy (``plugins.isolation: host``): the session
+    # is Hermes state that cannot cross back from the plugin host, so the proxy runs these itself (#176903).
+    _host_owned_members: ClassVar[frozenset[str]] = frozenset({"compaction_session", "reset_compaction_session"})
 
     @property
     def compaction_session(self) -> "CompactionSession":
         """Host-owned ``CompactionSession`` for this engine: its window follows ``context_length`` and
-        ``threshold_tokens`` (``agent.compaction.turn.session_host.engine_policy``); the host reads it for
+        ``threshold_tokens`` (``agent.compaction.turn.runtime_bridge.engine_policy``); the host reads it for
         provider-stated window clamping and resets it at session boundaries. Engines need not touch it."""
         from agent.compaction.session import CompactionSession
-        from agent.compaction.turn.session_host import engine_policy
+        from agent.compaction.turn.runtime_bridge import engine_policy
 
         policy = engine_policy(self)
         session = self._compaction_session
@@ -432,7 +435,7 @@ class ContextEngine(ABC):
         value, not the previous model's override.
         """
         self.context_length = context_length
-        from agent.context_compressor import resolve_model_threshold
+        from agent.compaction.context_compressor import resolve_model_threshold
         if not hasattr(self, "_config_threshold_percent"):
             self._config_threshold_percent = self.threshold_percent
         self._base_threshold_percent = resolve_model_threshold(

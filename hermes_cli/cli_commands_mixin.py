@@ -698,7 +698,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             self._session_db.reopen_session(target_id)
         _sync_agent_to_session(self, target_id, parent_session_id=old_session_id, reason="resume")
         title_part = f" \"{session_meta['title']}\"" if session_meta.get("title") else ""
-        from agent.context_compressor import is_user_originated_turn
+        from agent.compaction.context_compressor import is_user_originated_turn
         # Count only user-originated turns: legacy compaction handoffs are durable role=user rows
         # without display_kind.
         msg_count = len([m for m in self._resume_display_history if is_user_originated_turn(m)])
@@ -1748,6 +1748,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         # A model that declares its levels (#164122) is offered only those.
         from hermes_cli.reasoning_persistent import persistent_rejection
         _base = getattr(self, "base_url", None)
+        from agent.codex_service_tiers import prime_catalog_efforts
+        prime_catalog_efforts(_route[0], _route[1], _base)
         # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
         _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state

@@ -47,13 +47,13 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
-from agent.compaction.turn.compaction_guard import TurnCompactionGuard
+from agent.compaction.turn.preflight_flow import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
 from agent.turn_loop_errors import handle_outer_loop_error
-from agent.compaction.turn.preflight_gate import run_preflight_gate
+from agent.compaction.turn.preflight_flow import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
 from agent.compaction.stubs import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
@@ -62,6 +62,7 @@ from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
+from agent.turn_surface_tools import request_tools
 from utils import base_url_host_matches
 from session_rules.turns import (
     FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES,
@@ -110,7 +111,7 @@ def _midturn_request_pressure_tokens(
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
         native = estimate_native_responses_preflight_tokens(
             agent, api_messages, system_prompt=effective_system or "",
-            tools=getattr(agent, "tools", None) or None,
+            tools=request_tools(agent, getattr(agent, "tools", None)) or None,
         )
         if isinstance(native, int) and not isinstance(native, bool) and native >= 0:
             return native
@@ -119,7 +120,7 @@ def _midturn_request_pressure_tokens(
             "native Responses mid-turn estimate unavailable; using generic transcript estimate",
             exc_info=True,
         )
-    return approx_tokens + (_estimate_tools_tokens_rough(agent.tools) if agent.tools else 0)
+    return approx_tokens + (_estimate_tools_tokens_rough(tools) if (tools := request_tools(agent, agent.tools)) else 0)
 
 
 def _review_input_budget_exhausted(agent: Any) -> bool:
@@ -145,7 +146,7 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
         (time.time() - started) < 0.8 * float(budget)
     ):
         return False
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             # Only the current tool-result tail is mutable; an older turn may already be
@@ -289,17 +290,19 @@ def _continuation_overlap_length(previous: str, continuation: str) -> int:
 
 
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
-    """Join continuation fragments, deduping only interrupted-stream seams."""
-    joined = ""
-    previous_was_partial_stub = False
-    for part, is_partial_stub in parts:
+    """Join fragments: verbatim after a real output-limit cut (flag False, #169181); a loose seam (True:
+    stream interrupt, or a stop misread as length) drops repeated overlap and unglues words (#78577)."""
+    joined, previous_seam_loose = "", False
+    for part, seam_loose in parts:
         # Overlap can't exceed len(part): scan only that tail of ``joined``.
-        overlap = _continuation_overlap_length(joined[-len(part):], part) if previous_was_partial_stub else 0
-        # Resent text already shows what follows the cut; a newline there would split a word or code.
-        if not overlap and joined and not joined[-1].isspace() and part and not part[0].isspace():
+        overlap = _continuation_overlap_length(joined[-len(part):], part)
+        # Loose seam: resent text already shows what follows the cut; a newline there would split a word or
+        # code. Real cut: resent text did not resume at the cut and may be deliberate, so both copies stay.
+        if previous_seam_loose != bool(overlap) and (
+                joined and not joined[-1].isspace() and part and not part[0].isspace()):
             joined += "\n"
-        joined += part[overlap:]
-        previous_was_partial_stub = is_partial_stub
+        joined += part[overlap:] if previous_seam_loose else part
+        previous_seam_loose = seam_loose
     return joined
 
 
@@ -1295,7 +1298,7 @@ def _redecorate_prompt_cache_for_provider(
         messages = _peel_moa_guidance(messages, guidance)
 
     strip_anthropic_cache_control(messages)
-    tools = tools_for_api if tools_for_api is not None else getattr(agent, "tools", [])
+    tools = tools_for_api if tools_for_api is not None else request_tools(agent, getattr(agent, "tools", []))
     if prepared is not None and getattr(agent, "provider", None) == "moa":
         # Prepared MoA state is canonical: the synchronous acting-aggregator
         # sender owns its destination-local cache plan after it resolves the slot.
@@ -1831,6 +1834,7 @@ def run_conversation(
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+    from agent.review_signals import save_skill_review_count
     from agent import turn_tool_tally
     from agent.interrupt_control import begin_turn_steering
     from agent.voice_turn_route import end_voice_turn_route
@@ -1871,6 +1875,7 @@ def run_conversation(
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
             end_turn_prompt_cache_warming(agent)
+            save_skill_review_count(agent)
             agent._image_replay_files = None
         observation.result = result
     fence_result_reply(result)

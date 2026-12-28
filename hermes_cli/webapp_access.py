@@ -20,6 +20,7 @@ file under the gateway home, which the gateway reads when it serves the Webapp; 
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -36,6 +37,7 @@ _REGISTRATION_PATH = Path("webapp") / "sign-in-registration.json"
 # Homes whose stale self-hosted registration already logged a warning on Hermes Cloud (hermes_home_key).
 _WARNED_CLOUD_REGISTRATIONS: set[str] = set()
 _WARNED_CLOUD_REGISTRATIONS_LOCK = threading.Lock()
+_WARNED_LOST_ADDRESSES: set[str] = set()  # lost_lan_note texts this process already logged
 #: Why Web Access does not register a client or edit ``webapp:`` on Hermes Cloud (``hosting.hosted_by_nous_cloud``).
 HERMES_CLOUD_REFUSAL = (
     "This agent is run by Hermes Cloud, so Web Access does not register a client or change its config. "
@@ -166,6 +168,61 @@ def registered_lan_origin(home: Path, port: int) -> Optional[str]:
     return f"http://{callback[0]}:{port}"
 
 
+def _holds_address(address: str) -> bool:
+    """Whether an interface of this machine has the IPv4 *address* now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.bind((address, 0))
+        except OSError:
+            return False
+    return True
+
+
+def lost_lan_origin(home: Path, bound_host: str, public_url: str) -> Optional[str]:
+    """``http://<address>:<port>`` Web Access registered Nous sign-in at, when *home*'s Webapp listens on
+    every interface but this machine no longer has that LAN address (the router gave it another): the
+    Portal then refuses sign-in at the new one with ``redirect_uri_mismatch``. None when nothing shows
+    that: no network now, a name or a public address (a router may forward it), or a container, whose
+    own addresses are never the ones other devices open."""
+    from gateway.webapp_listener import _is_wildcard
+    from hermes_constants import is_container
+
+    if public_url or not _is_wildcard(bound_host):
+        return None
+    record = _registration(home)
+    host, port = _registered_callback(record) or (None, None)
+    try:
+        private = host is not None and ipaddress.IPv4Address(host).is_private
+    except ValueError:
+        private = False
+    if not private or host is None or _registration_client(record) is None or is_container():
+        return None
+    if lan_address() in (None, host) or _holds_address(host):
+        return None
+    return f"http://{host}:{80 if port is None else port}"
+
+
+def lost_lan_note(home: Path, bound_host: str, public_url: str) -> Optional[str]:
+    """What to tell the user about :func:`lost_lan_origin`, or None."""
+    from hermes_cli.webapp_launcher import _profile_command
+
+    lost = lost_lan_origin(home, bound_host, public_url)
+    if lost is None:
+        return None
+    return (f"Nous sign-in is registered for {lost}, but this machine no longer has that address (it is now "
+            f"{lan_address()}), so signing in from other devices fails with redirect_uri_mismatch. Run "
+            f"{_profile_command(home, 'webapp register --lan')} to register the new address.")
+
+
+def warn_lost_lan_address(home: Path, bound_host: str, public_url: str) -> None:
+    """Log :func:`lost_lan_note` once per change of address: at the gateway's start and at a Nous sign-in,
+    since the router can move this machine while the gateway runs."""
+    note = lost_lan_note(home, bound_host, public_url)
+    if note is not None and note not in _WARNED_LOST_ADDRESSES:
+        _WARNED_LOST_ADDRESSES.add(note)
+        logger.warning("%s", note)
+
+
 def sign_in_address(home: Path, bound_host: str, port: int, public_url: str) -> tuple[Optional[str], Optional[str]]:
     """``(address, note)``: where a browser signs in to the gated Webapp bound to *bound_host*:*port*
     (None for its loopback address), and what to tell the user when Nous sign-in cannot finish there.
@@ -173,12 +230,12 @@ def sign_in_address(home: Path, bound_host: str, port: int, public_url: str) -> 
     *public_url* wins. A Webapp bound to one specific address opens that address, the only one it
     listens on besides loopback; a Web Access registration for another address cannot bring sign-in
     back there, so the note says so instead of opening that address. Every other bind keeps the
-    registered LAN address, as before."""
+    registered LAN address while this machine has it, and says so once it does not."""
     from gateway.webapp_listener import _public_url as read_public_url, bind_origin
 
     own = bind_origin(bound_host, port)
     if public_url or own is None:
-        return public_url or registered_lan_origin(home, port), None
+        return public_url or registered_lan_origin(home, port), lost_lan_note(home, bound_host, public_url)
     record = _registration(home)
     saved = read_public_url(record.get("callback")) or ""
     if _registration_client(record) and saved.lower().startswith("https://") and saved.endswith("/auth/callback"):
@@ -570,6 +627,7 @@ def access_status() -> dict:
         "gateway": _gateway_state(home),
         "lan_address": _shown_address(settings.host),
         "public_url": settings.public_url,
+        "lost_lan_origin": lost_lan_origin(home, settings.host, settings.public_url) if settings.enabled else None,
         "nous_signed_in": nous_signed_in(),
     }
 

@@ -24,11 +24,19 @@ class SQLiteStateMetaRepository:
         with translated():
             return self._store.holder().get_meta(key)
 
-    def set(self, key: str, value: str) -> None:
+    def get_many(self, keys: tuple[str, ...]) -> tuple[Optional[str], ...]:
+        if not keys:
+            raise ValueError("state_meta get_many requires at least one key")
+        if any(not key for key in keys):
+            raise ValueError("state_meta key must be non-empty")
+        with translated():
+            return self._store.holder().get_meta_many(keys)
+
+    def set(self, key: str, value: str, *, patience_s: Optional[float] = None) -> None:
         if not key:
             raise ValueError("state_meta key must be non-empty")
         with translated():
-            self._store.holder().set_meta(key, value)
+            self._store.holder().set_meta(key, value, patience_s=patience_s)
 
     def replace(self, key: str, expected: str, value: str) -> bool:
         if not key:

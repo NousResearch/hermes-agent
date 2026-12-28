@@ -28,7 +28,6 @@ export interface SubagentProgress {
   startedAt: number
   updatedAt: number
   durationSeconds?: number
-  costUsd?: number
   inputTokens?: number
   outputTokens?: number
   toolCount?: number
@@ -114,6 +113,11 @@ export const subagentCallKey = (item: Pick<SubagentProgress, 'delegationId' | 'i
 
   return item.id.startsWith('delegate-tool:') ? item.id.slice(0, item.id.lastIndexOf(':') + 1) : ''
 }
+
+// Live events identify the call, durable failures may identify a split delivery unit. Both
+// carry the original task index, including when several tasks share a unit.
+const delegationTaskId = (delegationId: string, taskIndex: number) =>
+  `delegation:${subagentCallKey({ delegationId, id: '' })}:${taskIndex}`
 
 const settledOutcome = (item: SubagentProgress): SettledSubagentOutcome => ({
   delegationId: item.delegationId,
@@ -218,6 +222,7 @@ function setSessionSubagents(
       retired.add(`${item.id}\0bare`)
       if (item.delegationId) {
         retired.add(runKey(item.id, item.delegationId))
+        retired.add(delegationTaskId(item.delegationId, item.taskIndex))
       }
     }
   }
@@ -385,14 +390,13 @@ function progressStatus(payload: SubagentPayload, prev: SubagentProgress | undef
 
 type ProgressUsage = Pick<
   SubagentProgress,
-  'costUsd' | 'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
+  'durationSeconds' | 'inputTokens' | 'outputTokens' | 'toolCount'
 >
 
 /** Usage counters: a frame's value when it carries one, else the previous frame's. */
 function progressUsage(payload: SubagentPayload, prev: SubagentProgress | undefined): ProgressUsage {
   return {
     durationSeconds: num(payload.duration_seconds) ?? prev?.durationSeconds,
-    costUsd: num(payload.cost_usd) ?? prev?.costUsd,
     inputTokens: num(payload.input_tokens) ?? prev?.inputTokens,
     outputTokens: num(payload.output_tokens) ?? prev?.outputTokens,
     toolCount: num(payload.tool_count) ?? prev?.toolCount
@@ -470,7 +474,40 @@ function projectSnapshotChild(
   return stored
 }
 
-const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
+function appendFailedDelegations(
+  next: SubagentProgress[],
+  failedDelegations: SubagentPayload[],
+  retired: Set<string> | undefined
+) {
+  const covered = new Set<string>()
+  for (const item of next) {
+    covered.add(item.id)
+    if (item.delegationId) {
+      covered.add(delegationTaskId(item.delegationId, item.taskIndex))
+    }
+  }
+
+  for (const payload of failedDelegations) {
+    const delegationId = str(payload.delegation_id)
+    const id = delegationTaskId(delegationId, num(payload.task_index) ?? 0)
+
+    if (!delegationId || retired?.has(id) || covered.has(id)) {
+      continue
+    }
+
+    covered.add(id)
+    const at = (num(payload.completed_at) ?? 0) * 1000 || Date.now()
+    const startedAt = (num(payload.dispatched_at) ?? 0) * 1000 || at
+
+    next.push({
+      ...toProgress({ ...payload, subagent_id: id, summary: str(payload.error) }, undefined, 'subagent.complete'),
+      durationSeconds: Math.max(0, Math.round((at - startedAt) / 1000)),
+      id,
+      startedAt,
+      updatedAt: at
+    })
+  }
+}
 
 /** Reconcile a scoped, race-checked snapshot without replacing stream history.
  *  `failedDelegations` are durable failed tasks the live roster no longer holds
@@ -523,29 +560,8 @@ export function reconcileSubagentSnapshot(
     }
   }
 
-  for (const payload of failedDelegations) {
-    const id = failedDelegationId(payload)
-    const delegationId = str(payload.delegation_id)
-    const taskIndex = num(payload.task_index) ?? 0
-
-    if (
-      !delegationId ||
-      isRetired(retired, id, delegationId, false) ||
-      next.some(item => item.id === id || (item.delegationId === delegationId && item.taskIndex === taskIndex))
-    ) {
-      continue
-    }
-
-    const at = (num(payload.completed_at) ?? 0) * 1000 || Date.now()
-    const startedAt = (num(payload.dispatched_at) ?? 0) * 1000 || at
-
-    next.push({
-      ...toProgress({ ...payload, subagent_id: id, summary: str(payload.error) }, undefined, 'subagent.complete'),
-      durationSeconds: Math.max(0, Math.round((at - startedAt) / 1000)),
-      id,
-      startedAt,
-      updatedAt: at
-    })
+  if (failedDelegations.length) {
+    appendFailedDelegations(next, failedDelegations, retired)
   }
 
   if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
@@ -661,7 +677,7 @@ export function pruneFinishedSessionSubagents(sid: string) {
   setSessionSubagents(sid, list, next)
 }
 
-export function pruneDelegateFallbackSubagents(sid: string) {
+export function pruneDelegateFallbackSubagents(sid: string, toolId?: string) {
   const map = $subagentsBySession.get()
   const list = getSubagentsForSession(map, sid)
 
@@ -669,13 +685,29 @@ export function pruneDelegateFallbackSubagents(sid: string) {
     return
   }
 
-  const next = list.filter(item => !item.id.startsWith('delegate-tool:'))
+  const call = toolId ? `delegate-tool:${toolId}:` : null
+  const next = list.filter(item => !item.id.startsWith('delegate-tool:') || (call && subagentCallKey(item) !== call))
 
   if (next.length === list.length) {
     return
   }
 
   setSessionSubagents(sid, list, next)
+}
+
+// A refresh can beat the native completion to the renderer. A durable failure is already
+// terminal, even if a later event uses the child's real id instead of the snapshot id.
+function snapshotAlreadySettled(
+  list: SubagentProgress[],
+  retired: Set<string> | undefined,
+  delegationId: string,
+  taskIndex: number | undefined
+) {
+  if (!delegationId || taskIndex === undefined || taskIndex < 0) {
+    return false
+  }
+  const taskId = delegationTaskId(delegationId, taskIndex)
+  return retired?.has(taskId) || list.some(item => item.id === taskId)
 }
 
 export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMissing = true, eventType?: string) {
@@ -688,6 +720,10 @@ export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMi
   const retired = retiredSubagents.get(list)
 
   if (isRetired(retired, id, delegationId, !!prev && !TERMINAL.has(prev.status)) || (idx < 0 && !createIfMissing)) {
+    return
+  }
+
+  if (!prev && snapshotAlreadySettled(list, retired, delegationId, num(payload.task_index))) {
     return
   }
 

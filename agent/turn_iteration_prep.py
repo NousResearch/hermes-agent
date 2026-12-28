@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Tuple
 from agent.display import KawaiiSpinner
 from agent.interrupt_control import hand_back_unapplied_redirect, interrupt_issuer, interrupted_during_api_call_reason
 from agent.route_verdicts import route_visit
-from agent.compaction.turn.context_compaction import _reanchor
+from agent.compaction.turn.preflight_flow import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -88,7 +88,7 @@ def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
             "continue. A diff or commit alone is not completion evidence."
         )
     # Only the current tool-result tail is mutable; an older turn may already be cached.
-    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.compaction.context_compressor import _DB_PERSISTED_MARKER
     if (not messages or messages[-1].get("role") != "tool"
             or messages[-1].get(_DB_PERSISTED_MARKER)):
         return False

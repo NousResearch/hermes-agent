@@ -37,6 +37,8 @@ class Box(HostSandbox):
         return "export BOX_READY=yes; " + command
 
     def accept_cwd(self, cwd):
+        if (HERE / "broken").exists():
+            raise RuntimeError("this ctx is no longer valid")
         return Path(cwd).name != "scratch"
 
     def close(self):
@@ -214,8 +216,8 @@ def test_a_chat_keeps_its_sandbox_backend_across_a_plugin_reload(mode, tmp_path,
     monkeypatch.setenv("TERMINAL_ENV", backend)
     monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
 
-    def run(name):
-        reply = json.loads(terminal_tool(f"echo {name}:$BOX_PID >> {ran}", task_id="reload"))
+    def run(name, then=""):
+        reply = json.loads(terminal_tool(f"echo {name}:$BOX_PID >> {ran}{then}", task_id="reload"))
         return reply["exit_code"], reply["error"]
 
     assert run("before") == (0, None)
@@ -223,7 +225,11 @@ def test_a_chat_keeps_its_sandbox_backend_across_a_plugin_reload(mode, tmp_path,
     assert not (folder / "closed").exists()
     assert run("after") == (0, None)
     assert (folder / "closed").exists()  # the replaced sandbox was not left behind
-    assert ran.read_text().split() == [f"before:{plugin_pid}", f"after:{plugin_pid}"]
+    if backend == "sdkbox":  # its state calls stop working when a reload lands during a command
+        assert run("once", f"; touch {folder}/broken") == (0, None)
+        (folder / "broken").unlink()
+        assert ran.read_text().count("once") == 1
+    assert ran.read_text().split()[:2] == [f"before:{plugin_pid}", f"after:{plugin_pid}"]
 
     config = tmp_path / "config.yaml"
     config.write_text(config.read_text().replace("[sdkbox]", "[]"))

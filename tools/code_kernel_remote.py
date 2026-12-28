@@ -29,6 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from terminal_backends.backends import is_retired_env
 from tools.clean_truncation import captured_stream
 from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
@@ -316,7 +317,7 @@ def _acquire_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
     if kernel is not None and reset:
         _REGISTRY.discard(key, kernel)
         kernel, state_reset = None, True
-    if kernel is not None and not kernel.is_alive():
+    if kernel is not None and (is_retired_env(kernel.env) or not kernel.is_alive()):
         # Transport drop, container restart, self-reaped on idle, OOM — all
         # the same answer: report the loss, respawn fresh (kill is then only
         # best-effort dir cleanup; the process is already gone).

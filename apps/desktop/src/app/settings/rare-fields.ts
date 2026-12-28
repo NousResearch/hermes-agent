@@ -9,9 +9,10 @@ import { getNested } from './helpers'
 
 type FieldEntry = [string, ConfigFieldSchema]
 
-/** Settings almost nobody changes that a settings page drew unfolded on a default install. The redesign draws one
- *  only while it differs from the shipped default or a link asked for it; search always lists them.
- *  Voice provider tuning is not here: it already shows only for the chosen provider. */
+/** Settings almost nobody changes that a settings page drew unfolded on a default install. The
+ *  redesign draws one only while it differs from the shipped default or a link asked for it; search
+ *  always lists them. Voice provider tuning is not here: it already shows only for the chosen
+ *  provider. Safety switches are not here either: a page must show that one is on. */
 export const RARE_FIELDS: ReadonlySet<string> = new Set([
   'agent.tool_use_enforcement',
   'browser.auto_local_for_private_urls',
@@ -21,7 +22,6 @@ export const RARE_FIELDS: ReadonlySet<string> = new Set([
   'desktop.repo_scan_exclude_paths',
   'desktop.repo_scan_roots',
   'file_read_max_chars',
-  'security.redact_secrets',
   'terminal.daytona_image',
   'terminal.docker_image',
   'terminal.env_passthrough',
@@ -50,6 +50,11 @@ function atDefault(key: string, config: HermesConfigRecord, defaults: HermesConf
   const value = getNested(config, key)
 
   return value === undefined || JSON.stringify(value) === JSON.stringify(getNested(defaults, key))
+}
+
+/** The image setting that belongs to the execution backend in use, for backends that have one. */
+export function backendImageField(config: HermesConfigRecord | null): string {
+  return `terminal.${config ? getNested(config, 'terminal.backend') : ''}_image`
 }
 
 interface RareFieldsInput {
@@ -86,8 +91,10 @@ export function splitRareFields({
   subpage,
   target
 }: RareFieldsInput): RareFields {
+  const backendImage = backendImageField(config)
+
   const hideable = ([key]: FieldEntry) =>
-    Boolean(config && defaults && RARE_FIELDS.has(key) && atDefault(key, config, defaults))
+    Boolean(config && defaults && RARE_FIELDS.has(key) && key !== backendImage && atDefault(key, config, defaults))
 
   const visible = fields.filter(field => !hideable(field) || field[0] === target || kept.has(field[0]))
 
@@ -151,14 +158,19 @@ interface UseRareFieldsOptions extends Omit<RareFieldsInput, 'defaults' | 'kept'
 }
 
 /** Which of a page's fields to draw. A rare field drawn once stays for the whole visit, so resetting
- *  one to its default never pulls it from under the cursor. */
+ *  one to its default never pulls it from under the cursor. The backend's image is the exception: it
+ *  follows the backend picked. */
 export function useRareFields({ connectionId, enabled, scope, ...page }: UseRareFieldsOptions) {
   const { data: defaults, settled } = useConfigDefaults(enabled, connectionId, scope)
   const visitId = `${page.sectionId}.${page.subpage ?? ''}`
   const [visit, setVisit] = useState({ id: visitId, keys: NO_KEYS })
   const kept = visit.id === visitId ? visit.keys : NO_KEYS
   const split = splitRareFields({ ...page, defaults: enabled ? defaults : undefined, kept })
-  const shownRare = settled ? split.visible.map(([key]) => key).filter(key => RARE_FIELDS.has(key)) : []
+  const backendImage = backendImageField(page.config)
+
+  const shownRare = settled
+    ? split.visible.map(([key]) => key).filter(key => RARE_FIELDS.has(key) && key !== backendImage)
+    : []
 
   if (visit.id !== visitId || shownRare.some(key => !kept.has(key))) {
     setVisit({ id: visitId, keys: new Set([...kept, ...shownRare]) })

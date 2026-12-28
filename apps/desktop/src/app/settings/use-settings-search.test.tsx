@@ -171,7 +171,7 @@ describe('command palette plugin inventory', () => {
   })
 })
 
-it('links a field back to the agent page the search was opened from', async () => {
+it('links fields and pages back to the agent page the search was opened from', async () => {
   requestGateway.mockResolvedValue({ plugins: [] })
   const search = renderHook(() => useSettingsSearchCatalog(true), { wrapper: Wrapper })
   const target = (field: string) => search.result.current.configEntries.find(entry => entry.target.field === field)?.target
@@ -182,6 +182,8 @@ it('links a field back to the agent page the search was opened from', async () =
   act(() => $settingsSearchAgent.set({ connectionId: 'studio', profile: 'research' }))
   const query = new URLSearchParams(settingsSearchTargetQuery(target('terminal.persistent_shell')!))
   expect(Object.fromEntries(query)).toMatchObject({ agentProfile: 'research', connection: 'studio', page: 'shell' })
+  const page = search.result.current.subpageEntries.find(entry => entry.id === 'settings-page:config:browser:network')
+  expect(page?.target.agent).toEqual({ connectionId: 'studio', profile: 'research' })
   // App updates are not one agent's setting, so that link stays global.
   expect(target('updates.non_interactive_local_changes')?.agent).toBeUndefined()
   act(() => $settingsSearchAgent.set(null))

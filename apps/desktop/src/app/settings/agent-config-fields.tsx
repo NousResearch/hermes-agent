@@ -53,10 +53,13 @@ interface AgentConfigFieldsProps {
   renderCard?: (fields: FieldEntry[], className: string) => ReactNode
   /** Section reference content filed at the top of Advanced (memory's provider status). */
   advancedExtra?: ReactNode
+  /** The image field of the execution backend in use: it sits right under the backend picker. */
+  backendImage?: string
 }
 
 export function AgentConfigFields({
   advancedExtra,
+  backendImage,
   sectionId,
   fields,
   renderField,
@@ -74,7 +77,9 @@ export function AgentConfigFields({
   const byKey = new Map(fields.map(field => [field[0], field]))
 
   const groups = definitions.map(group => {
-    const selected = group.keys.flatMap(key => {
+    const keys = group.keys.flatMap(key => (key === 'terminal.backend' && backendImage ? [key, backendImage] : [key]))
+
+    const selected = keys.flatMap(key => {
       const field = byKey.get(key)
 
       return field ? [field] : []

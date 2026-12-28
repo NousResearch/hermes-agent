@@ -42,7 +42,7 @@ export interface PluginSearchEntry {
   plugin: string
 }
 
-/** A search opened from an agent's page links its fields back to that agent, where it has the page. */
+/** A search opened from an agent's page links fields and pages back to that agent, where it has them. */
 function withAgent(entry: SettingsSearchEntry, agent: SettingsSearchTarget['agent'] | null): SettingsSearchEntry {
   const onAgentPage = resolveAgentSettingsSection(new URLSearchParams(settingsSearchTargetQuery(entry.target)))
 
@@ -197,6 +197,7 @@ export function useSettingsSearchCatalog(enabled: boolean) {
       }))
     )
     .filter(entry => !settingLabels.has(`${entry.context}\u0000${entry.label}`))
+    .map(entry => withAgent(entry, searchAgent))
 
   return {
     subpageEntries,

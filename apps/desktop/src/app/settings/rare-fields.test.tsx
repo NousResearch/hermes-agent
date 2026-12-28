@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { createRef } from 'react'
 import { MemoryRouter, useSearchParams } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -13,11 +13,14 @@ import {
   closeCommandPalette
 } from '@/store/command-palette'
 import { $shellChoice } from '@/store/shell-variant'
+import type { ConfigFieldSchema } from '@/types/hermes'
 
+import { AgentConfigFields } from './agent-config-fields'
 import { ConfigSettings } from './config-settings'
 import { SECTIONS } from './constants'
 import { SettingsOwnerContext } from './profile-scope'
-import { RARE_FIELDS } from './rare-fields'
+import { RARE_FIELDS, useRareFields } from './rare-fields'
+import { RareFieldsNote, RareFieldsNotePage } from './rare-fields-note'
 
 const DEFAULTS = {
   code_execution: { mode: 'project' },
@@ -133,6 +136,99 @@ it('searches the settings of the agent whose page the line is on', async () => {
   expect($commandPaletteOpen.get()).toBe(true)
   expect($commandPalettePage.get()).toBe('settings')
   expect($settingsSearchAgent.get()).toEqual(owner)
+})
+
+const BACKENDS = {
+  agent: { max_turns: 90 },
+  terminal: {
+    backend: 'local',
+    daytona_image: 'shipped',
+    docker_image: 'shipped',
+    modal_image: 'shipped',
+    timeout: 180
+  }
+}
+
+const entry = (key: string): [string, ConfigFieldSchema] => [key, { type: 'string' }]
+
+/** The terminal page's rows for the backend in use, across re-renders of one visit. */
+function useBackendRows(backend: string) {
+  const fields = ['backend', 'timeout', 'docker_image', 'modal_image', 'daytona_image'].map(key =>
+    entry(`terminal.${key}`)
+  )
+
+  return useRareFields({
+    config: { ...BACKENDS, terminal: { ...BACKENDS.terminal, backend } },
+    connectionId: null,
+    enabled: true,
+    fields,
+    scope: undefined,
+    sectionId: 'advanced',
+    subpage: 'terminal',
+    target: null
+  }).visible.map(([key]) => key)
+}
+
+it('shows only the image of the backend in use, and follows a switch at once', async () => {
+  getHermesConfigDefaults.mockResolvedValue(BACKENDS)
+  const client = new QueryClient()
+
+  const rows = renderHook(({ backend }) => useBackendRows(backend), {
+    initialProps: { backend: 'local' },
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  })
+
+  await waitFor(() => expect(rows.result.current).toEqual(['terminal.backend', 'terminal.timeout']))
+
+  for (const backend of ['docker', 'modal', 'daytona']) {
+    rows.rerender({ backend })
+    expect(rows.result.current).toEqual(['terminal.backend', 'terminal.timeout', `terminal.${backend}_image`])
+  }
+})
+
+it('puts that image under the backend picker on an agent page, not in the Advanced fold', () => {
+  const { container } = render(
+    <AgentConfigFields
+      backendImage="terminal.docker_image"
+      fields={['terminal.backend', 'agent.max_turns', 'terminal.timeout', 'terminal.docker_image'].map(entry)}
+      renderField={([key]) => (
+        <div data-setting key={key}>
+          {key}
+        </div>
+      )}
+      sectionId="advanced"
+    />
+  )
+
+  const outsideFold = [...container.querySelectorAll('[data-setting]')].filter(node => !node.closest('details'))
+  expect(outsideFold.map(node => node.textContent)).toEqual([
+    'terminal.backend',
+    'terminal.docker_image',
+    'agent.max_turns'
+  ])
+})
+
+it('draws the line after a fold its fields sit in, not inside it', () => {
+  const { container } = render(
+    <MemoryRouter>
+      <RareFieldsNotePage>
+        <details>
+          <RareFieldsNote count={1} />
+        </details>
+      </RareFieldsNotePage>
+    </MemoryRouter>
+  )
+
+  const note = container.querySelector('[data-slot="rare-fields-note"]')
+  expect(note?.closest('details')).toBeNull()
+  expect(note?.textContent).toContain('1')
+})
+
+it('never hides a safety switch', () => {
+  const safety = SECTIONS.find(section => section.id === 'safety')?.keys ?? []
+
+  expect(safety).toContain('security.redact_secrets')
+  expect(safety.filter(key => RARE_FIELDS.has(key))).toEqual([])
 })
 
 it('lists only settings that search can find', () => {

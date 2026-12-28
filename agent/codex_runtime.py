@@ -274,10 +274,6 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
     thread_id, turn_id = getattr(turn, "thread_id", None) or "", getattr(turn, "turn_id", None) or ""
     logger.info("codex app-server compaction observed: session=%s thread=%s turn=%s force=%s",
                 getattr(agent, "session_id", None) or "none", thread_id, turn_id, force)
-    if not force:
-        with suppress(Exception):
-            from agent.compaction.conversation_compression import COMPACTION_STATUS
-            agent._emit_status(COMPACTION_STATUS)
     compressor = getattr(agent, "context_compressor", None)
     if compressor is not None:
         compressor.compression_count = getattr(compressor, "compression_count", 0) + 1
@@ -437,6 +433,10 @@ def _stable_call_id(item: dict, name: str) -> str:
     return _deterministic_call_id(prefix or _STABLE_ID_PREFIXES.get(item_type, name), item.get("id") or "")
 
 
+# Hermes-initiated compact_thread already owns its status lifecycle.
+_explicit_codex_compaction = contextvars.ContextVar("explicit_codex_compaction", default=False)
+
+
 def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     """Build the ``on_event`` callback for ``CodexAppServerSession(on_event=...)``.
 
@@ -447,6 +447,8 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     without display hooks. Every callback is guarded so a buggy display hook cannot tear down the turn loop."""
     # item_id -> (tool_name, args, started_monotonic); duration even when codex omits durationMs.
     started: dict[str, tuple[str, dict, float]] = {}
+    compacting: set[str] = set()
+    compacted: set[str] = set()
     # The last agentMessage of the turn ``followup`` belongs to, and whether a tool ran before it. Its phase says
     # whether it is an update or the answer; without one, a tool coming next proves it was an update. Only
     # updates are offered to the chat's title.
@@ -527,12 +529,40 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
         # re-delivered with already_streamed=False as a second copy (#74248 boundary 2).
         agent._current_streamed_assistant_text = ""
 
+    def _compaction_item(item: dict, completed: bool) -> None:
+        if _explicit_codex_compaction.get():
+            return
+        from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+
+        item_id = item.get("id")
+        if not isinstance(item_id, str) or not item_id or item_id in compacted:
+            return
+        if completed:
+            compacted.add(item_id)
+            compacting.discard(item_id)
+            if not compacting:
+                agent_cb("status_callback", "native compaction completion callback raised",
+                         args=("compacted", COMPACTION_DONE_STATUS))
+        elif item_id not in compacting:
+            if not compacting:
+                agent_cb("_emit_status", "native compaction start callback raised", args=(COMPACTION_STATUS,))
+            compacting.add(item_id)
+
+    def _reset_compaction(_params: dict) -> None:
+        # A turn can end/retire without an item completion. Clear the phase, not a success notice.
+        if compacting:
+            agent_cb("status_callback", "native compaction reset callback raised", args=("ready", "ready"))
+        compacting.clear()
+        compacted.clear()
+
     def _on_item(params: dict, completed: bool) -> None:
         item = params.get("item")
         if not isinstance(item, dict):
             return
         item_type = item.get("type") or ""
-        if item_type in _CODEX_TOOL_ITEM_TYPES:
+        if item_type == "contextCompaction":
+            _compaction_item(item, completed)
+        elif item_type in _CODEX_TOOL_ITEM_TYPES:
             (_fire_tool_completed if completed else _fire_tool_started)(item)
         elif completed and item_type == "agentMessage":
             _fire_agent_message_completed(item)
@@ -541,6 +571,8 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
     }
     handlers["item/started"] = lambda p: _on_item(p, completed=False)
     handlers["item/completed"] = lambda p: _on_item(p, completed=True)
+    handlers["turn/started"] = _reset_compaction
+    handlers["turn/completed"] = _reset_compaction
 
     def on_event(note: dict) -> None:
         if not isinstance(note, dict):

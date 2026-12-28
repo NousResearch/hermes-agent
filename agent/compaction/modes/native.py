@@ -942,6 +942,9 @@ def _compress_context_via_codex_app_server(
         agent, emit_client_status=True,
         persist_activity=compaction_persists_session_activity(agent, attempt_seed.get("trigger_source")),
     ).start()
+    from agent.codex_runtime import _explicit_codex_compaction
+
+    _display_token = _explicit_codex_compaction.set(True)
     try:
         result = codex_session.compact_thread()
     except BaseException as exc:
@@ -949,6 +952,8 @@ def _compress_context_via_codex_app_server(
         # Same class shape as the Hermes route's raising exits; the caller still gets the original error.
         _record("aborted", f"exception:{type(exc).__name__}")
         raise
+    finally:
+        _explicit_codex_compaction.reset(_display_token)
     failed = bool(getattr(result, "interrupted", False) or getattr(result, "error", None))
     _activity_heartbeat.stop("context compression failed" if failed else "context compression completed")
     if getattr(result, "should_retire", False):

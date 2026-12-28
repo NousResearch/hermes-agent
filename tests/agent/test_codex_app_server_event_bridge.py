@@ -348,3 +348,57 @@ def test_native_command_secret_is_redacted_in_display_but_not_execution(monkeypa
     assert agent.tool_complete_callback.call_args.args[2]["command"].startswith("echo ")
     assert all(secret not in s for s in shown), shown
     assert item["command"] == "echo " + secret
+
+
+class TestNativeCompactionStatus:
+    @staticmethod
+    def _bridge():
+        agent = _make_stub_agent()
+        agent._emit_status = MagicMock()
+        agent.status_callback = MagicMock()
+        return agent, make_codex_app_server_event_bridge(agent)
+
+    def test_native_compaction_item_lifecycle_and_second_item(self):
+        from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS, COMPACTION_STATUS
+
+        agent, bridge = self._bridge()
+        first = {"type": "contextCompaction", "id": "one"}
+        second = {"type": "contextCompaction", "id": "two"}
+        bridge(_item_started(first))
+        bridge(_item_started(first))
+        agent._emit_status.assert_called_once_with(COMPACTION_STATUS)
+        agent.status_callback.assert_not_called()
+        bridge(_item_completed(first))
+        bridge(_item_completed(first))
+        agent.status_callback.assert_called_once_with("compacted", COMPACTION_DONE_STATUS)
+        bridge(_item_started(second))
+        bridge(_item_completed(second))
+        assert agent._emit_status.call_count == agent.status_callback.call_count == 2
+
+    def test_native_compaction_without_start_has_only_terminal_edge(self):
+        from agent.compaction.conversation_compression import COMPACTION_DONE_STATUS
+
+        agent, bridge = self._bridge()
+        bridge(_item_completed({"type": "contextCompaction", "id": "adopted"}))
+        agent._emit_status.assert_not_called()
+        agent.status_callback.assert_called_once_with("compacted", COMPACTION_DONE_STATUS)
+
+    def test_native_compaction_reset_does_not_report_completion(self):
+        agent, bridge = self._bridge()
+        bridge(_item_started({"type": "contextCompaction", "id": "interrupted"}))
+        bridge({"method": "turn/completed", "params": {"turn": {"status": "interrupted"}}})
+        agent.status_callback.assert_called_once_with("ready", "ready")
+
+    def test_explicit_compaction_keeps_its_existing_status_owner(self):
+        from agent.codex_runtime import _explicit_codex_compaction
+
+        agent, bridge = self._bridge()
+        item = {"type": "contextCompaction", "id": "explicit"}
+        token = _explicit_codex_compaction.set(True)
+        try:
+            bridge(_item_started(item))
+            bridge(_item_completed(item))
+        finally:
+            _explicit_codex_compaction.reset(token)
+        agent._emit_status.assert_not_called()
+        agent.status_callback.assert_not_called()

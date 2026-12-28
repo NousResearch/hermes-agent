@@ -541,7 +541,10 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // A live local-model load is a named wait too — it must not wait out the
   // quiet window (the load IS the story from second one).
   const active =
-    working && !awaitingInput && !toolNarrating && (Boolean(hint) || localLoad !== null || quietSince !== undefined)
+    working &&
+    (!awaitingInput || compacting) &&
+    (!toolNarrating || compacting) &&
+    (Boolean(hint) || localLoad !== null || quietSince !== undefined)
 
   // Compaction owns the whole turn, so it keeps counting from the turn's start;
   // anything else counts from the moment the turn last produced something — the

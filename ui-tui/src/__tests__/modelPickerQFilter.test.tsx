@@ -123,6 +123,10 @@ describe('ModelPicker q is filter text on list stages (#157542)', () => {
     // Sibling path: the key stage is not a list stage, so the shared overlay
     // q-handler used to stay active and quit mid-key-entry (#157542).
     const h = harness(async (method: string) => {
+      if (method === 'model.save_key') {
+        return new Promise(() => {}) // a save that never answers
+      }
+
       if (method !== 'model.options') {
         throw new Error('invalid_params')
       }
@@ -158,7 +162,10 @@ describe('ModelPicker q is filter text on list stages (#157542)', () => {
       // The 'q' landed in the key input (one masked bullet), not a quit.
       expect(h.take()).toContain('•')
 
-      // Esc still backs out of key entry to the provider list.
+      // Esc still backs out of key entry to the provider list, also while the key is being saved.
+      h.stdin.write('\r')
+      await flush()
+      h.take()
       h.stdin.write('\x1b')
       await flushEsc()
       expect(h.onCancel).not.toHaveBeenCalled()

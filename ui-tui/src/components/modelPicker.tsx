@@ -279,13 +279,14 @@ export function ModelPicker({
   useInput((ch, key) => {
     // Key entry stage handles its own input
     if (stage === 'key') {
-      if (keySaving) {
-        return
-      }
-
+      // Before the saving guard: a slow save can still be left.
       if (key.escape) {
         back()
 
+        return
+      }
+
+      if (keySaving) {
         return
       }
 

@@ -1052,6 +1052,7 @@ class _CodexResponseAssembler:
     saw_answer_item_added = False
     # Live consumption only: Relay's finalizer replays the same frames and must not raise again.
     abort_degenerate_args = False
+    on_reasoning_started: Callable | None = None
 
     def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
@@ -1075,6 +1076,8 @@ class _CodexResponseAssembler:
     def _on_item_added(self, event: Any, event_type: str) -> None:
         item = _event_field(event, "item")
         item_type = _event_field(item, "type", "")
+        if item_type == "reasoning":
+            self._safe(self.on_reasoning_started, "on_reasoning_started")
         self.active_message_phase = _message_phase(item) if item_type == "message" else None
         if item_type == "message" and self.active_message_phase not in ("commentary", "analysis"):
             self.saw_answer_item_added = True
@@ -1306,7 +1309,7 @@ class _CodexResponseAssembler:
 
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
-    on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False,
+    on_first_delta=None, on_event=None, interrupt_check=None, abort_degenerate_args=False, on_reasoning_started=None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1314,13 +1317,15 @@ def _consume_codex_event_stream(
 
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
     ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary
-    callback); ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
+    callback); ``on_reasoning_started`` when a reasoning item opens, before any of its text;
+    ``on_commentary_message`` once per completed ``phase=commentary`` message, before any following
     tool item; ``on_first_delta`` one-shot; ``on_event`` every event before any processing; ``interrupt_check()``
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
     must not become a partial final response."""
     assembler = _CodexResponseAssembler(model=model, on_text_delta=on_text_delta, on_reasoning_delta=on_reasoning_delta,
                                         on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
     assembler.abort_degenerate_args = abort_degenerate_args
+    assembler.on_reasoning_started = on_reasoning_started
     for event in event_iter:
         if on_event is not None:
             try:
@@ -1595,7 +1600,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     on_reasoning_delta=_live(agent._fire_reasoning_delta), on_commentary_message=on_commentary_message,
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
-                    abort_degenerate_args=True,
+                    abort_degenerate_args=True, on_reasoning_started=_live(agent._fire_reasoning_started),
                 )
             except transport_errors as exc:
                 if attempt >= max_stream_retries:

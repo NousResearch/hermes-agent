@@ -525,7 +525,7 @@ as the safety net for anything else.
 The TUI ships a `/agents` overlay (alias `/tasks`) that turns recursive `delegate_task` fan-out into a first-class audit surface:
 
 - Live tree view of running and recently-finished subagents, grouped by parent
-- Per-branch cost, token, and file-touched rollups
+- Per-branch token and file-touched rollups
 - Kill and pause controls — cancel a specific subagent mid-flight without interrupting its siblings
 - Post-hoc review: step through each subagent's turn-by-turn history even after they've returned to the parent
 

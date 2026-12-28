@@ -9,8 +9,9 @@ import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { useThemeEpoch } from '@/hooks/use-theme-epoch'
-import { isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
+import { isReadFileErrorResult, readDesktopFileText } from '@/lib/desktop-fs'
 import { inlinePreviewFileScope } from '@/lib/inline-preview-scope'
+import { agentIsHere } from '@/lib/local-file'
 import { localPreviewTarget } from '@/lib/local-preview'
 import { deferNetworkPreview } from '@/lib/media'
 import { isContainedPath } from '@/lib/path-compare'
@@ -368,6 +369,8 @@ function InlineHtmlFrame({
   // open in a window pointed at a remote gateway, and its HTML lives here).
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
+  // A stored chat keeps its id across a reconnect; its runtime id does not, and must not re-read the file.
+  const draftRuntimeId = storedId ? null : runtimeId
   // The widget belongs to THIS transcript's chat: a tile's widget must send to
   // its own composer, never to whichever sibling chat the bus calls active.
   const composerTarget = useComposerScope().target
@@ -395,10 +398,7 @@ function InlineHtmlFrame({
   // gets the card, so the user chooses to open a page from elsewhere.
   const resolved = localPreviewTarget(file, cwd || undefined)
   const candidate = resolved?.path
-  const path =
-    candidate && cwd && isContainedPath(cwd, candidate) && (isDesktopFsRemoteMode() || !deferNetworkPreview(candidate))
-      ? candidate
-      : null
+  const path = candidate && cwd && isContainedPath(cwd, candidate) ? candidate : null
 
   useEffect(() => {
     // Wait for turn settle: mid-stream the file is often mid-write, and a
@@ -414,11 +414,18 @@ function InlineHtmlFrame({
     // gateway (or by this computer while the window is remote) reads a disk the
     // file isn't on and degrades to the attachment card.
     void (async () => {
-      const scope = await inlinePreviewFileScope(storedId, runtimeId, resolveSessionOwner)
+      const scope = await inlinePreviewFileScope(storedId, draftRuntimeId, resolveSessionOwner)
 
       // Owner resolution is a registry round trip: don't issue the read for a
       // frame that has already unmounted or been replaced.
       if (!alive) {
+        return
+      }
+
+      // A network share is dialed from this computer only when the user opens it.
+      if (deferNetworkPreview(path) && agentIsHere({ connectionId: scope?.owner?.connectionId, sessionId: scope?.sessionId })) {
+        setFailed(true)
+
         return
       }
 
@@ -435,6 +442,7 @@ function InlineHtmlFrame({
       }
 
       setDoc(result.text)
+      setFailed(false)
     })().catch(() => {
       if (alive) {
         setFailed(true)
@@ -444,7 +452,7 @@ function InlineHtmlFrame({
     return () => {
       alive = false
     }
-  }, [cwd, path, runtimeId, storedId, streaming])
+  }, [cwd, draftRuntimeId, path, storedId, streaming])
 
   useEffect(() => {
     // Human-speed gate on widget intents. A closure local, not state: it's

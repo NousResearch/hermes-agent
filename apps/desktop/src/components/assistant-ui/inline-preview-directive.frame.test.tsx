@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as FocusModule from '@/app/chat/composer/focus'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
-import { $currentCwd } from '@/store/session'
+import { $connection, $currentCwd, $selectedStoredSessionId, setSessions } from '@/store/session'
+import type { SessionInfo } from '@/types/hermes'
 
 import { InlinePreviewDirective, MAX_FRAME_WIDTH } from './inline-preview-directive'
 
@@ -169,6 +170,32 @@ describe('inline preview file source', () => {
     expect(container.querySelector('iframe')).toBeNull()
     expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
     expect(readFileText).not.toHaveBeenCalled()
+  })
+})
+
+describe('inline preview of a chat on another machine (#170987)', () => {
+  const PAGE = { binary: false, mimeType: 'text/html', path: '/work/card.html', text: '<p>card</p>' }
+
+  afterEach(() => {
+    $connection.set(null)
+    $selectedStoredSessionId.set(null)
+    setSessions([])
+  })
+
+  it.each([
+    { chat: 'box', reads: 'box', window: 'local' },
+    { chat: 'local', reads: 'local', window: 'box' }
+  ])('reads a $chat chat from $reads while the window is on $window', async ({ chat, reads, window: on }) => {
+    const api = vi.fn(async (_request: { connectionId?: string; path: string }) => PAGE)
+    window.hermesDesktop = { ...original, api, readFileText } as never
+    $connection.set({ connectionId: on, mode: on === 'local' ? 'local' : 'remote', profile: 'default' } as never)
+    setSessions([{ connection_id: chat, cwd: '/work', id: 'chat-1', profile: 'default' } as unknown as SessionInfo])
+    $selectedStoredSessionId.set('chat-1')
+
+    await mountFrame()
+
+    expect(readFileText).not.toHaveBeenCalled()
+    expect(api.mock.calls.map(([request]) => request.connectionId)).toEqual([reads])
   })
 })
 

@@ -39,7 +39,7 @@ export function resolveProfileColor(name: null | string | undefined, overrides: 
     return null
   }
 
-  return overrides[key] ?? profileColor(key)
+  return (Object.hasOwn(overrides, key) ? overrides[key] : undefined) ?? profileColor(key)
 }
 
 // Curated swatches for the rail color picker — evenly spaced hues at the same

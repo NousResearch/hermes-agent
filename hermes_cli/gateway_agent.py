@@ -820,7 +820,7 @@ class GatewayAgent:
         a ``noop`` answer (a failed summary or nothing removable) committed nothing, so the history,
         the tail and the compression count stay as they were."""
         from agent.context_compressor import _DB_PERSISTED_MARKER
-        from agent.conversation_compression import COMPACTION_STATUS
+        from agent.compaction.conversation_compression import COMPACTION_STATUS
         from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT
         payload = {}
         if focus_topic:

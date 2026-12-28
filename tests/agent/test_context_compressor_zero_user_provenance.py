@@ -15,7 +15,7 @@ from agent.context_compressor import (
     ContextCompressor,
     _NO_USER_TASK_SENTINEL,
 )
-from agent.conversation_compression import (
+from agent.compaction.conversation_compression import (
     compress_context,
 )
 from agent.completion_notices.rendering import format_process_notification

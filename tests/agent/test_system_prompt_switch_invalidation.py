@@ -166,7 +166,7 @@ def test_compression_tip_adoption_applies_the_identity_check(store):
     (``turn_context``: restore/rebuild only while the slot is None) would then send the parent
     session's prompt for the child turn unvalidated.
     """
-    from agent.conversation_compression import _adopt_live_compression_child
+    from agent.compaction.conversation_compression import _adopt_live_compression_child
 
     stale = _stored_prompt("model-a", "prov-a")
     parent_prompt = _stored_prompt("parent-model", "parent-provider")

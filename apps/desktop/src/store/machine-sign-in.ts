@@ -11,10 +11,16 @@ import { dismissNotification, notify, notifyError } from '@/store/notifications'
  *  entry goes once a socket to the machine opens. */
 export const $signedOutMachines = atom<Readonly<Record<string, () => void>>>({})
 
+/** Per machine, what dials its parked agents again. Kept past the notice: an agent can still be parked
+ *  after another one's socket opened. */
+const reconnects = new Map<string, () => void>()
+
 const noticeId = (connectionId: string) => `machine-signed-out:${connectionId}`
 
-/** Open *target*'s own sign-in window. True once signed in; a failure is reported, a closed window is not.
- *  *stillWanted* is asked again afterwards, since the person can move on while the window is open. */
+/** Open *target*'s own sign-in window, and once signed in reconnect every agent parked on that machine.
+ *  True when the caller should go on; a failure is reported, a closed window is not. *stillWanted* is
+ *  asked again afterwards, since the person can move on while the window is open: that only drops the
+ *  caller's own follow-up, never the machine's. */
 export async function signInToGateway(
   target: { connectionId?: string; url: string },
   stillWanted: () => boolean = () => true
@@ -28,12 +34,14 @@ export async function signInToGateway(
       renew: true
     })
 
-    if (!stillWanted() || result.cancelled) {
+    if (result.cancelled) {
       return false
     }
 
     if (!result.connected) {
-      notifyError(result.error, translateNow('boot.failure.signInFailed'))
+      if (stillWanted()) {
+        notifyError(result.error, translateNow('boot.failure.signInFailed'))
+      }
 
       return false
     }
@@ -42,8 +50,9 @@ export async function signInToGateway(
     // Loaded here: the store reaches back into the gateway pool that offers this sign-in.
     const { clearAllSidebarSnapshots } = await import('@/store/sidebar-snapshot')
     clearAllSidebarSnapshots()
+    reconnects.get(target.connectionId ?? '')?.()
 
-    return true
+    return stillWanted()
   } catch (error) {
     if (stillWanted()) {
       notifyError(error, translateNow('boot.failure.signInFailed'))
@@ -54,7 +63,7 @@ export async function signInToGateway(
 }
 
 /** A machine refused this app's sign-in, and only a new one reconnects it: one notice per machine, however
- *  many of its agents were refused, that signs in and then runs *reconnect*. Only a machine with its own
+ *  many of its agents were refused. Any sign-in to that machine then runs *reconnect*. Only a machine with its own
  *  sign-in window gets one; the caller reports any other. */
 export function offerMachineSignIn(connectionId: null | string, error: unknown, reconnect: () => void): void {
   const row = $connectionsRegistry.get()?.connections.find(saved => saved.id === connectionId)
@@ -72,11 +81,10 @@ export function offerMachineSignIn(connectionId: null | string, error: unknown, 
     }
 
     running = true
-    void signInToGateway({ connectionId: row.id, url })
-      .then(signedIn => signedIn && reconnect())
-      .finally(() => (running = false))
+    void signInToGateway({ connectionId: row.id, url }).finally(() => (running = false))
   }
 
+  reconnects.set(row.id, reconnect)
   $signedOutMachines.set({ ...$signedOutMachines.get(), [row.id]: signIn })
   notify({
     action: { label: translateNow('boot.errors.signInAgain'), onClick: signIn },

@@ -229,7 +229,8 @@ export const itAssistant = {
       reloadLocalPluginsHint: 'Rilegge dal disco le modifiche manuali',
       capabilitiesTitle: 'Funzioni dell’host',
       pinInspectionFailed: (pin, reason) => `Impossibile esaminare il commit ${pin}: ${reason}`,
-      pinInspectionMismatch: pin => `Il commit ${pin} non è stato esaminato. Ripeti la revisione prima di installare.`
+      pinInspectionMismatch: pin => `Il commit ${pin} non è stato esaminato. Ripeti la revisione prima di installare.`,
+      updateDesktopHalfFailed: (name, reason) => `${name} è stato aggiornato in Hermes, ma la sua pagina in questa app no: ${reason}`
     },
     officialCatalog: 'Disponibili per l’installazione',
     officialPill: 'Ufficiale',
@@ -774,7 +775,13 @@ export const itAssistant = {
               undo: 'Annulla',
               undone: 'Rimossa',
               undoFailed: 'Impossibile rimuovere'
-            }
+            },
+      alreadyAnswered: 'Risposta già data. La tua scelta non è stata confermata.',
+      permanentUnconfirmed: 'Risposta già data. L’accesso permanente non è stato confermato.',
+      fileEdit: {
+        title: 'Consentire questa modifica al file?',
+        partial: 'Questa modifica è troppo lunga per essere mostrata per intero: la parte centrale è omessa.'
+      }
     },
     clarify: itClarify,
     themePicker: itThemePicker,

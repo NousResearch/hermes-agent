@@ -991,6 +991,8 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     confirmTitle: 'Aggiornare {0}?',
     failed: 'Impossibile aggiornare questa macchina',
     machineAvailable: '{0}: aggiornamento disponibile',
+    machineUpdates: 'Aggiornamenti delle macchine',
+    updateOnRemote: 'Esegui `hermes update` su quella macchina',
     machineAvailableBody: 'Attualmente su v{0}. L’aggiornamento installa v{1}.',
     machinesAvailable: 'Aggiornamenti per {0} macchine',
     machinesTitle: 'Macchine',
@@ -1353,7 +1355,7 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     'dialog.notNow': 'Non ora',
     'dialog.seeShared': 'Vedi cosa viene condiviso',
     'dialog.sending':
-      'Include il layout del desktop, lo stile della barra laterale e la spaziatura, anche quelli predefiniti. Inviate una volta al giorno con un ID casuale. Disattivalo quando vuoi in Impostazioni.',
+      'Include il layout del desktop, lo stile della barra laterale e la spaziatura, anche quelli predefiniti. Inviate una volta al giorno con un ID casuale. Disattivalo quando vuoi in Impostazioni. Una nuova installazione che condivide i dati può ricevere alcune funzioni più tardi di altre, così possiamo confrontarle.',
     'dialog.share': 'Condividi statistiche',
     'dialog.title': 'Aiuta a migliorare Hermes',
     'tray.action': 'Rivedi',
@@ -1377,5 +1379,14 @@ export const itRedesignCopy: Readonly<Record<string, BundledCopyLayer>> = {
     notReady: 'Non configurato',
     ready: 'Pronto',
     readyNous: 'Pronto: accesso effettuato a Nous'
+  },
+  sshAgentTools: {
+    noteDesc: 'L’agente la legge quando decide dove eseguire il lavoro. Le modifiche valgono per le nuove chat.',
+    notePlaceholder: 'Macchina con GPU veloce: da usare per build e test',
+    noteTitle: 'Descrizione per l’agente',
+    rowBadge: 'Strumenti dell’agente',
+    toggleDesc: 'Consenti al tuo agente di eseguire strumenti di terminale e file su questa macchina via SSH.',
+    toggleTitle: 'Consenti strumenti dell’agente',
+    toolOnlyBadge: 'Solo strumenti dell’agente'
   }
 }

@@ -16,5 +16,6 @@ export const itClarify: Partial<ClarifyCopy> = {
   questionProgress: (answered, total) => `${answered} di ${total} risposte`,
   oneQuestion: '1 domanda',
   notDelivered:
-    'Questa domanda non è arrivata all’app, quindi non si può rispondere qui. Premi Interrompi per terminare il turno e poi rispondi in chat.'
+    'Questa domanda non è arrivata all’app, quindi non si può rispondere qui. Premi Interrompi per terminare il turno e poi rispondi in chat.',
+  alreadyClosed: 'Questa domanda era già chiusa, quindi Hermes potrebbe non aver usato la tua risposta. Se conta ancora, inviala come messaggio.'
 }

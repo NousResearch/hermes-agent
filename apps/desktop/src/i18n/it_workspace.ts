@@ -936,7 +936,11 @@ export const itWorkspace = {
     steerRanSeparatelyFailedTitle: 'Inviata come messaggio a sé, ma non riuscita',
     steerRanSeparatelyFailedBody: 'La connessione è caduta prima che Hermes inserisse la correzione nel turno in corso, quindi la coda l’ha eseguita come turno a sé, che è terminato con un errore. È stata consegnata e non viene inviata di nuovo: l’errore è nella chat.',
     queuedAutomatic: (count: number) => `${count} ${count === 1 ? 'automatico' : 'automatici'}`,
-    queueAutomaticNote: 'Automatico, non inviato da te'
+    queueAutomaticNote: 'Automatico, non inviato da te',
+    placeholderPreparingPlugins: 'Preparazione dei plugin dopo un aggiornamento (alcuni minuti)…',
+    queueUnsavedTitle: 'Messaggio in coda non salvato',
+    queueUnsavedBody: 'Hermes non è riuscito a salvare su questo dispositivo il messaggio in coda. Verrà comunque inviato, ma tieni Hermes aperto fino ad allora o il messaggio andrà perso.',
+    imageAttachmentLimit: limit => `Un messaggio può contenere al massimo ${limit} immagini. Rimuovi quelle in più e invia di nuovo.`
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -1106,7 +1110,11 @@ export const itWorkspace = {
       sessionBranches: (count: number) => (count === 1 ? '1 branch' : `${count} branch`),
       sessionBranchesTitle: 'Branch su cui sta lavorando questa chat',
       pinnedTo: title => `Fissato a ${title}`,
-      pinnedToOtherChat: 'Fissato a un’altra chat'
+      pinnedToOtherChat: 'Fissato a un’altra chat',
+      turnDiffLabel: 'Diff del turno · Sola lettura',
+      readOnlyTurnDiff: 'Diff del turno in sola lettura, ricavato dalle modifiche fatte in questo turno',
+      returnToChatFolder: 'Torna alla cartella della chat',
+      switchRepo: 'Cambia repository'
     },
     backgroundTask: 'Attività in background',
     subagent: 'Subagente',
@@ -1516,6 +1524,41 @@ export const itWorkspace = {
     embeddedPreviewHint: 'Alcuni siti bloccano l\'anteprima incorporata. Apri la pagina originale in una scheda del browser.',
 
 
+    },
+    notUtf8: 'Questo file non è in UTF-8: alcuni caratteri non si possono mostrare e qui è in sola lettura.',
+    versionHistory: {
+      title: 'Cronologia delle versioni',
+      previewFile: 'Anteprima del file',
+      loading: 'Caricamento delle versioni',
+      loadFailed: reason => `Impossibile caricare le versioni: ${reason}`,
+      retry: 'Riprova',
+      emptyTitle: 'Ancora nessuna versione salvata',
+      emptyBody: 'Hermes salva una versione prima di modificare un file. Nessuna include ancora questo file.',
+      disabledTitle: 'I checkpoint sono disattivati',
+      disabledBody: 'Attiva Checkpoint in Impostazioni → Sicurezza e Hermes salverà una versione prima di modificare un file.',
+      openSettings: 'Apri le impostazioni dei checkpoint',
+      unsupportedTitle: 'La cronologia delle versioni non è disponibile qui',
+      unsupportedBody: 'Questa conversazione usa una versione di Hermes meno recente. Aggiornala per vedere e ripristinare le versioni dei file.',
+      noSessionTitle: 'Apri prima la conversazione',
+      noSessionBody: 'Apri una conversazione nella stessa cartella di progetto per vederne le versioni salvate.',
+      sandboxTitle: 'Nessuna versione per questa cartella',
+      sandboxBody: 'Questa conversazione lavora in un container o via SSH. Hermes conserva le versioni solo per le cartelle del computer su cui è in esecuzione.',
+      current: 'Attuale',
+      beforeEdit: 'Prima di una modifica al file',
+      beforeCommand: command => `Prima di eseguire: ${command}`,
+      beforeRestore: 'Prima di un ripristino',
+      changes: 'Modifiche',
+      changesHint: 'Cosa cambia con il ripristino: le righe verdi tornano, quelle rosse spariscono.',
+      same: 'Uguale al file attuale.',
+      unavailable: 'Non è possibile vedere l’anteprima di questa versione.',
+      restore: 'Ripristina questa versione',
+      restoring: 'Ripristino…',
+      confirmTitle: name => `Ripristinare ${name}?`,
+      confirmBody: when => `Il file torna alla versione salvata (${when}) e il contenuto attuale viene sostituito. Gli altri file e questa conversazione restano come sono.`,
+      restored: when => `Versione ripristinata (${when}).`,
+      conflict: 'Non è stato ripristinato nulla, perché il file è cambiato dopo l’apertura di questo confronto. Ora il confronto è aggiornato: controllalo, poi ripristina di nuovo.',
+      restoreFailed: reason => `Il file non è stato ripristinato. ${reason}`,
+      unsaved: 'L’anteprima di questo file contiene modifiche non salvate. Salvale o annullale prima di ripristinare una versione.'
     }
   },
   interfaceMode: {
@@ -1774,5 +1817,10 @@ export const itWorkspace = {
     projectsDiscovery: 'Dove lavorano i tuoi agenti su questo computer e in quali cartelle Hermes cerca i progetti.',
     providers: 'I servizi di IA su cui funzionano i tuoi agenti. Accedi con un account o aggiungi una chiave.',
     toolsKeys: 'Chiavi che permettono ai tuoi agenti di usare strumenti esterni, come la ricerca web o la voce.'
+  },
+  previewDraft: {
+    discardTitle: 'Scartare le modifiche non salvate?',
+    discardBody: label => `${label} contiene modifiche non salvate. Se chiudi la scheda andranno perse.`,
+    discardConfirm: 'Scarta modifiche'
   }
 } satisfies TranslationOverrides

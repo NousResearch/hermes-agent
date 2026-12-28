@@ -1423,6 +1423,8 @@ export const itSettings = {
       title: 'Accesso web',
       unavailable: 'Non disponibile',
       unavailableDetail: (reason) => `Il gateway non ha potuto servire la web app: ${reason}`,
+      lanMovedTitle: 'Indirizzo cambiato',
+      lanMoved: origin => `L’accesso è ancora registrato per ${origin}, un indirizzo che questo computer non ha più, quindi gli altri dispositivi non possono accedere. Scegli Ferma e poi Avvia per registrare il nuovo indirizzo.`,
 
     },
     webappHostDesc: 'La Webapp usa sempre il host Hermes che la serve. Per cambiare gateway, accedi a Hermes Cloud o gestisci le connessioni salvate dall\'app desktop di Hermes.',
@@ -1449,6 +1451,8 @@ export const itSettings = {
     },
       signOutUnconfirmed: 'Disconnesso su questo computer. La disconnessione remota non è stata confermata.',
       sshRetryPaused: (seconds: number) => `Nuovo tentativo in pausa per ${seconds} s.`,
+      useTokenInstead: 'Usa invece un token di sessione',
+      signInInstead: 'Accedi invece con il tuo account',
 
 
 
@@ -1479,6 +1483,45 @@ export const itSettings = {
     selectedProvider: 'Provider di memoria selezionato',
     statusUnavailable: 'Stato memoria non disponibile',
     statusUnavailableDesc: 'Impossibile leggere quale provider di memoria è attivo o se è pronto.',
+      pendingMemory: {
+        title: 'Modifiche alla memoria in sospeso',
+        description: 'Controlla le modifiche che Hermes vuole salvare in memoria prima che abbiano effetto.',
+        loading: 'Caricamento delle modifiche in sospeso…',
+        emptyTitle: 'Nessuna modifica in sospeso',
+        emptyDescription: 'Hermes non ha nulla da farti controllare. Le nuove scritture in memoria compaiono qui quando l’approvazione è attiva.',
+        originBackground: 'Revisione in background',
+        originForeground: 'Modifica proposta',
+        originUnknown: 'Modifica alla memoria',
+        targetMemory: 'Memoria dell’agente (MEMORY.md)',
+        targetUser: 'Il tuo profilo (USER.md)',
+        actionAdd: 'Aggiunta',
+        actionEdit: 'Modifica',
+        actionRemove: 'Rimozione',
+        before: 'Prima',
+        after: 'Dopo',
+        stale: 'Non aggiornata',
+        unpinned: 'Non verificabile',
+        staleWhy: 'La voce è cambiata dopo questa proposta, quindi non si può applicare così com’è. Scartala, poi chiedi di nuovo a Hermes.',
+        unpinnedWhy: 'Hermes non trova la voce su cui si basava questa modifica. Scartala, poi chiedi di nuovo a Hermes.',
+        approve: 'Approva',
+        discard: 'Scarta',
+        approveAll: 'Approva tutte',
+        discardAll: 'Scarta tutte',
+        done: 'Fine',
+        retry: 'Riprova',
+        approvalGateOn: 'Approvazione: attiva',
+        approvalGateOff: 'Approvazione: disattivata',
+        loadFailed: 'Impossibile caricare le modifiche alla memoria in sospeso.',
+        approveFailed: 'Impossibile approvare questa modifica.',
+        discardFailed: 'Impossibile scartare questa modifica.',
+        partialFailure: count =>
+          count === 1
+            ? 'Non è stato possibile applicare 1 modifica, che resta nell’elenco.'
+            : `Non è stato possibile applicare ${count} modifiche, che restano nell’elenco.`,
+        pendingRowDesc: count => (count === 1 ? '1 modifica da controllare.' : `${count} modifiche da controllare.`),
+        pendingRowAction: 'Controlla',
+        reviewChanges: 'Controlla le modifiche'
+      },
 
 
     },

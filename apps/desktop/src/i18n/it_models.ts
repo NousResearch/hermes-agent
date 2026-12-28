@@ -70,7 +70,10 @@ export const itSettingsModels = {
       deepLinkErrorConfig: 'La configurazione del link non è JSON valido codificato in base64.',
       deepLinkErrorShape: 'La configurazione deve essere un oggetto JSON con un campo `url` o `command` di tipo stringa.',
       deepLinkErrorUrl: 'Sono consentiti solo URL di server http:// e https://.',
-      deepLinkErrorTooLarge: 'La configurazione supera il limite di 32 KB.'
+      deepLinkErrorTooLarge: 'La configurazione supera il limite di 32 KB.',
+      signInKept: server => `L’accesso precedente a ${server} è ancora in uso.`,
+      keepSignIn: 'Mantieni',
+      signedOut: server => `Disconnesso da ${server}.`
     },
     model: {
       setupProviderFallback: 'provider',
@@ -678,7 +681,8 @@ export const itSettingsModels = {
         description:
           'Collega Hermes a qualsiasi endpoint compatibile con OpenAI (Zyphra, vLLM, llama.cpp, Ollama, ecc.).'
       },
-      loading: 'Caricamento provider...'
+      loading: 'Caricamento provider...',
+      signInCheckFailed: 'Impossibile verificare questo accesso'
     },
     sessions: {
       loading: 'Caricamento sessioni archiviate…',

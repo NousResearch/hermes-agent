@@ -77,6 +77,11 @@ def _open():
     return json.loads(_handle_preview({"action": "open", "url": "./page.html"}))
 
 
+def _asked(window):
+    """What *window* was asked to do; a claim changes nothing."""
+    return [frame["method"] for frame in window.frames if frame["params"].get("action") != "claim"]
+
+
 def test_the_window_showing_the_group_chat_opens_the_members_page(turn):
     shows, elsewhere, stranger = _Window("room-1"), _Window("room-2"), _Window("room-1", owner="uid:2")
     turn("bot_room").update({shows, elsewhere, stranger})
@@ -85,8 +90,17 @@ def test_the_window_showing_the_group_chat_opens_the_members_page(turn):
     assert (params["action"], params["url"], params["cwd"], params["room_id"]) == ("open", "./page.html", "/work", "room-1")
     # Reading and clicking in that page reach the same window.
     assert turn.agent.read_preview_callback() and turn.agent.drive_preview_callback({"action": "elements"})
-    assert [frame["method"] for frame in shows.frames] == ["preview.tab", "preview.read", "preview.act"]
+    assert _asked(shows) == ["preview.tab", "preview.read", "preview.act"]
     assert stranger.frames == []  # another person's window never sees the file name
+
+
+def test_of_two_windows_showing_the_group_chat_one_acts_and_keeps_the_page(turn):
+    windows = [_Window("room-1"), _Window("room-1")]
+    turn("bot_room").update(windows)
+    assert _open()["success"] is True
+    assert turn.agent.drive_preview_callback({"action": "click", "ref": "e1"})
+    assert turn.agent.read_preview_callback()
+    assert sorted(map(_asked, windows)) == [[], ["preview.tab", "preview.act", "preview.read"]]
 
 
 @pytest.mark.parametrize("source", ["bot_room", "gui"])

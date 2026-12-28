@@ -7,7 +7,7 @@
  */
 
 const views = new Map<string, { visible: boolean }[]>()
-const roomBySession = new Map<string, string>()
+const roomBySession = new Map<string, { key: string; roomId: string }>()
 
 /** A mounted view of `roomId`; `visible` = in front, not a background tab. Returns its removal. */
 export function trackRoomView(roomId: string, visible: boolean): () => void {
@@ -22,15 +22,19 @@ export function trackRoomView(roomId: string, visible: boolean): () => void {
   }
 }
 
-/** `sessionId` is a member's session of `roomId`. */
-export function noteRoomMemberSession(sessionId: string, roomId: string): void {
-  roomBySession.set(sessionId, roomId)
+/** `sessionId` is a member's session of `roomId`; `profile` and `connectionId` are the member's own. */
+export function noteRoomMemberSession(sessionId: string, roomId: string, profile = '', connectionId = ''): void {
+  roomBySession.set(sessionId, { key: JSON.stringify([roomId, profile, connectionId]), roomId })
 }
+
+/** Who a member's pages belong to: its group chat, agent and machine. Undefined for any other session. */
+export const roomPageOwner = (...sessionIds: (null | string)[]): string | undefined =>
+  sessionIds.map(id => roomBySession.get(id ?? '')?.key).find(Boolean)
 
 /** A member's session is named by its stored id from the start; null for any other session. */
 export const roomMemberStoredId = (sessionId: string): null | string => (roomBySession.has(sessionId) ? sessionId : null)
 
-const viewsFor = (sessionId: string) => views.get(roomBySession.get(sessionId) ?? '') ?? []
+const viewsFor = (sessionId: string) => views.get(roomBySession.get(sessionId)?.roomId ?? '') ?? []
 
 /** This window has the member's group chat open, in front or as a background tab. */
 export const roomMemberIsOpen = (sessionId: string): boolean => viewsFor(sessionId).length > 0

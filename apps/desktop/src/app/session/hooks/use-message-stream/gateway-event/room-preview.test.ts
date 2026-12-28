@@ -1,10 +1,17 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { readActivePreview } from '@/app/chat/right-rail/preview-reader'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $rightRailActiveTabId } from '@/store/layout'
-import { $visiblePreviewTabs, closeRightRail, openPreview } from '@/store/preview'
-import { trackRoomView } from '@/store/room-views'
+import {
+  $previewTabs,
+  $visiblePreviewTabs,
+  closeRightRail,
+  openPreview,
+  previewTabIdsVisibleTo
+} from '@/store/preview'
+import { noteRoomMemberSession, trackRoomView } from '@/store/room-views'
 import { setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
 
 import type { ServerRequestContext } from './server-request-context'
@@ -48,14 +55,18 @@ beforeEach(() => {
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
     value: {
-      normalizePreviewTarget: vi.fn(async (path: string, cwd: string) => ({
-        kind: 'file',
-        label: path,
-        path: `${cwd}/${path}`,
-        previewKind: 'html',
-        source: path,
-        url: `file://${cwd}/${path}`
-      }))
+      normalizePreviewTarget: vi.fn(async (path: string, cwd: string) =>
+        path.startsWith('https:')
+          ? { kind: 'url', label: path, source: path, url: path }
+          : {
+              kind: 'file',
+              label: path,
+              path: `${cwd}/${path}`,
+              previewKind: 'html',
+              source: path,
+              url: `file://${cwd}/${path}`
+            }
+      )
     }
   })
 })
@@ -91,5 +102,35 @@ it('leaves the page the user has in front alone while the group chat is a backgr
   await vi.waitFor(() => expect(respond).toHaveBeenCalled())
   expect(paths()).toContain('/bot/page.html')
   expect($rightRailActiveTabId.get()).toBe(front)
+  leave()
+})
+
+it("keeps a group-chat bot out of other chats' pinned pages, and other chats out of the bot's page", async () => {
+  const mineUrl = 'https://mine.test/'
+  const leave = trackRoomView('room-1', true)
+  openPreview({ kind: 'url', label: 'Mine', source: mineUrl, url: mineUrl }, 'my-chat')
+  $previewTabs.set($previewTabs.get().map(tab => ({ ...tab, pinned: true })))
+  const [mine] = $previewTabs.get()
+
+  // The bot runs as the user's own agent, so nothing but the group chat tells the two apart.
+  const settle = async (params: Record<string, unknown>) => {
+    const { respond } = ask({ profile: 'default', ...params })
+    await vi.waitFor(() => expect(respond).toHaveBeenCalled())
+  }
+
+  await settle({ action: 'close', url: mineUrl })
+  expect(await readActivePreview({}, 'member')).toBeNull()
+  await settle({ action: 'open', url: 'https://bot.test/' })
+  expect($previewTabs.get()[0]).toEqual(mine)
+  expect($previewTabs.get().map(tab => tab.target.url)).toEqual([mineUrl, 'https://bot.test/'])
+
+  // The bot's page shows beside the user's chat, but only the bot's own group chat can use it.
+  const botPage = $previewTabs.get()[1].id
+  noteRoomMemberSession('other-member', 'room-2', 'default', 'local')
+  expect($visiblePreviewTabs.get().map(tab => tab.id)).toContain(botPage)
+  expect((await readActivePreview({}, 'my-chat'))?.url).toBe(mineUrl)
+  expect(previewTabIdsVisibleTo('my-chat')).toEqual([mine.id])
+  expect(previewTabIdsVisibleTo('other-member')).toEqual([])
+  expect(previewTabIdsVisibleTo('member')).toEqual([botPage])
   leave()
 })

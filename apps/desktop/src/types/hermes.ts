@@ -920,6 +920,8 @@ export interface SessionMessagesResponse {
    *  request named none). Absent on backends that predate the field. */
   profile?: string
   messages: SessionMessage[]
+  /** Read contracts the serving backend honours (`session-history-reads-v1`); absent on an older one. */
+  capabilities?: string[]
   pagination?: {
     has_more?: boolean
     limit: number

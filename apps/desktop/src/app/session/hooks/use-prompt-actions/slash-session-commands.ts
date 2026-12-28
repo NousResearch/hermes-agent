@@ -1,8 +1,10 @@
 import type { MutableRefObject } from 'react'
 
+import { HistoryReadsUnsupportedError } from '@/api/history-reads'
 import type { ClientSessionState, SessionRedirectResponse } from '@/app/types'
 import { runtimeTranslations } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { setComposerDraft } from '@/store/composer'
 import { enqueueQueuedPrompt, getQueuedPrompts, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
@@ -207,6 +209,47 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     return { count, content: target?.content, id: target?.id, timestamp: target?.timestamp }
   }
 
+  // The rows a rewind target is derived from, and the CAS fence they were read under.
+  async function rewindSource(
+    sessionId: string,
+    storedSessionId: null | string | undefined,
+    turnsBack: number
+  ): Promise<{ fence: { expected_generation?: number; expected_revision?: number }; rows: SnapshotRow[] }> {
+    if (storedSessionId) {
+      // Prime the CAS revision/generation with a metadata-only attach: `omit_messages` keeps the transcript out
+      // of the RPC response (#173070). Primed BEFORE the read: a commit (and its WS metadata event) landing
+      // while the REST read is in flight must conflict the rewind, not re-stamp the new fence on this older target.
+      const resumed = await requestGateway<{ execution_generation?: unknown; revision?: unknown }>('session.resume', {
+        session_id: sessionId,
+        omit_messages: true
+      })
+
+      try {
+        // Durable row ids from the paginated REST transcript on the owner's connection + profile, widened page
+        // by page only until it holds the Nth newest user turn.
+        const rows = await readRecentStoredRows(storedSessionId, destination.owner, turnsBack)
+
+        return {
+          fence: {
+            ...(typeof resumed?.revision === 'number' ? { expected_revision: resumed.revision } : {}),
+            ...(typeof resumed?.execution_generation === 'number' ? { expected_generation: resumed.execution_generation } : {})
+          },
+          rows: rows.map(asSnapshotRow) as SnapshotRow[]
+        }
+      } catch (err) {
+        if (!(err instanceof HistoryReadsUnsupportedError) && !isUnroutedRestPath(err)) {
+          throw err
+        }
+      }
+    }
+
+    // An older backend: its REST rows can miss a live prompt, so the owner's full snapshot names the target. That
+    // resume primes the fence itself.
+    const snapshot = await requestGateway<{ messages?: SnapshotRow[] }>('session.resume', { session_id: sessionId })
+
+    return { fence: {}, rows: Array.isArray(snapshot?.messages) ? snapshot.messages : [] }
+  }
+
   // Derive the Nth newest user turn from the owner's snapshot and rewind it. Resolves undefined after
   // it rendered why nothing was rewound.
   async function deriveAndRewind(
@@ -217,22 +260,8 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
   ): Promise<RewindReceipt | undefined> {
     const { render, sessionId, storedSessionId } = out
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
-    // Prime the CAS revision/generation the rewind mutation presents (as Ink's mutateCanonical does)
-    // with a metadata-only attach: `omit_messages` keeps the transcript out of the RPC response (a bare
-    // resume inlines it all and is refused with 4130 past the resume guard, #173070). Primed BEFORE the
-    // read, so a commit landing in between conflicts the rewind instead of rewinding a stale target.
-    // Its revision/generation are the fence the target is derived under: a commit (and its WS metadata
-    // event) landing while the REST read is in flight must conflict the rewind, not re-stamp the new
-    // fence on this older target.
-    const resumed = await requestGateway<{ execution_generation?: unknown; revision?: unknown }>('session.resume', {
-      session_id: sessionId,
-      omit_messages: true
-    })
-
-    // The durable row ids come from the paginated REST transcript on the owner's connection + profile,
-    // widened page by page only until it holds the Nth newest user turn.
-    const rows = storedSessionId ? await readRecentStoredRows(storedSessionId, destination.owner, turnsBack) : []
-    const target = userTurnFromEnd(rows.map(asSnapshotRow) as SnapshotRow[], turnsBack)
+    const { fence, rows } = await rewindSource(sessionId, storedSessionId, turnsBack)
+    const target = userTurnFromEnd(rows, turnsBack)
 
     if (!target) {
       return void render(nothing)
@@ -261,8 +290,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       session_id: sessionId,
       target_message_id: target.row_id,
       derived_target: true,
-      ...(typeof resumed?.revision === 'number' ? { expected_revision: resumed.revision } : {}),
-      ...(typeof resumed?.execution_generation === 'number' ? { expected_generation: resumed.execution_generation } : {})
+      ...fence
     })
 
     return { ...receipt, derivedRowId: target.row_id as number }

@@ -1,3 +1,4 @@
+import { requireHistoryReads } from '@/api/history-reads'
 import {
   getAllSessionMessages,
   getLatestSessionMessages,
@@ -18,6 +19,9 @@ import type { GatewayRequest } from './utils'
 // session owner's connection + profile exactly like a session tile's read.
 
 const OLDER_PAGE_CAP = 25
+
+// Past this much JSON (mostly tool arguments `/history` never prints) the owner's bounded snapshot is quicker.
+const HISTORY_READ_MAX_CHARS = 16_000_000
 
 /** The REST read scope for a session owner: the owner's connection and the profile it actually stores
  *  under (`targetProfile` wins); a bare profile string or no owner stays ambient. */
@@ -94,7 +98,9 @@ function markAncestorSegments(rows: SessionMessage[], tip = tipSessionId(rows)):
 /** The live transcript a rewind derives its target from, newest page first, widened page by page only
  *  until it holds `minUserTurns` selectable turns. Read as the ACTIVE view (`include_compacted=false`):
  *  it keeps the live `model_only` micro-compaction rows the display view hides, and the live segment
- *  of a rotated lineage. Does not register a tail for "Show earlier" (that is the display view's). */
+ *  of a rotated lineage. A backend that does not advertise that view is refused
+ *  (`HistoryReadsUnsupportedError`): it hides those rows, and the wrong turn would be rewound. Does not
+ *  register a tail for "Show earlier" (that is the display view's). */
 export async function readRecentStoredRows(
   storedSessionId: string,
   owner: SessionOwnerScope,
@@ -102,31 +108,16 @@ export async function readRecentStoredRows(
 ): Promise<SessionMessage[]> {
   const scope = ownerRestScope(owner)
 
-  const read = (extra: { beforeCursor?: string; offset?: number }) =>
+  const read = (beforeCursor?: string) =>
     getSessionMessages(storedSessionId, scope, {
       includeCompacted: false,
       limit: LATEST_SESSION_MESSAGES_LIMIT,
       order: 'latest',
       toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS,
-      ...extra
+      ...(beforeCursor ? { beforeCursor } : {})
     })
 
-  let page = await read({})
-
-  // No pagination at all (the pre-paging generation) is the complete transcript; a backend that ignored
-  // `order` served the OLDEST page, so a full one means the complete read is the only honoured contract.
-  if (!page.pagination) {
-    return markAncestorSegments(page.messages ?? [])
-  }
-
-  if (page.pagination.order !== 'latest') {
-    return markAncestorSegments(
-      page.messages.length < page.pagination.limit
-        ? page.messages
-        : ((await getAllSessionMessages(storedSessionId, scope)).messages ?? [])
-    )
-  }
-
+  let page = requireHistoryReads(await read())
   const newest = page.messages ?? []
   const tip = tipSessionId(newest)
   let rows = markAncestorSegments(newest, tip)
@@ -134,12 +125,9 @@ export async function readRecentStoredRows(
 
   for (let pages = 0; turns() < minUserTurns; pages += 1) {
     const { pagination } = page
-    // An omitted `has_more` (offset/latest endpoints that predate it): a full page implies more.
-    const more =
-      pagination?.has_more ?? Boolean(pagination && pagination.returned > 0 && pagination.returned >= pagination.limit)
 
     // Older rows of a rotated segment are archived, never a target: nothing older can help.
-    if (!pagination || !more || rows.some(row => row.archived)) {
+    if (!pagination?.has_more || !pagination.next_cursor || rows.some(row => row.archived)) {
       return rows
     }
 
@@ -147,11 +135,7 @@ export async function readRecentStoredRows(
       throw new StoredHistorySearchExhaustedError()
     }
 
-    page = await read(
-      pagination.next_cursor
-        ? { beforeCursor: pagination.next_cursor }
-        : { offset: pagination.offset + pagination.returned }
-    )
+    page = await read(pagination.next_cursor)
 
     if (!page.messages?.length) {
       return rows
@@ -189,10 +173,32 @@ export async function readWithLegacyResumeFallback(
   }
 }
 
-/** The complete transcript, read page by page, without tool outputs: `/history` prints none, and they put a very
- *  long chat past the safe-load limit. */
-export async function readFullStoredRows(storedSessionId: string, owner: SessionOwnerScope): Promise<SessionMessage[]> {
-  return (await getAllSessionMessages(storedSessionId, ownerRestScope(owner), { omitToolOutputs: true })).messages ?? []
+/** The complete transcript for `/history`, read page by page without tool outputs (it prints none). Any read that
+ *  does not finish (an older backend, a missing route, a chat past the safe-load limit) takes the owner's own
+ *  `session.resume` snapshot instead: that one is bounded by the gateway, so `/history` always has it to print. */
+export async function readHistoryRows(
+  storedSessionId: null | string | undefined,
+  owner: SessionOwnerScope,
+  fallback: { requestGateway: GatewayRequest; sessionId: string }
+): Promise<SessionMessage[]> {
+  if (storedSessionId) {
+    try {
+      const read = await getAllSessionMessages(storedSessionId, ownerRestScope(owner), {
+        maxJsonChars: HISTORY_READ_MAX_CHARS,
+        omitToolOutputs: true
+      })
+
+      return read.messages
+    } catch {
+      // The snapshot below answers, or raises the error the user sees.
+    }
+  }
+
+  const snapshot = await fallback.requestGateway<{ messages?: SessionMessage[] }>('session.resume', {
+    session_id: fallback.sessionId
+  })
+
+  return Array.isArray(snapshot?.messages) ? snapshot.messages : []
 }
 
 /** The newest page, for repainting a view. */

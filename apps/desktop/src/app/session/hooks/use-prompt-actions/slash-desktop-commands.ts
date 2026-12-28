@@ -11,7 +11,7 @@ import type { SessionMessage } from '@/types/hermes'
 
 import type { ClientSessionState } from '../../../types'
 
-import { readFullStoredRows, readLatestStoredRows, readWithLegacyResumeFallback } from './stored-history'
+import { readHistoryRows, readLatestStoredRows, readWithLegacyResumeFallback } from './stored-history'
 import type { GatewayRequest } from './utils'
 
 // T11 (#134889): /rollback, /agents (/tasks), /config and /history on the session owner's existing
@@ -19,7 +19,7 @@ import type { GatewayRequest } from './utils'
 // `/config` / `/history` were marked terminal-only, so Desktop either dead-ended or never offered them.
 // Each verb here is the one Ink and the owner already serve: rollback.list|diff|restore,
 // subagent.list + process.list, config.get key=full (the presentation-only projection) and the
-// paginated REST transcript (never a bare session.resume, #173070).
+// paginated REST transcript, with session.resume only where that read cannot finish (#173070).
 
 interface SlashOutput {
   render: (text: string) => void
@@ -539,14 +539,9 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       }
 
       try {
-        // Paginated REST read: no inlined transcript, no 4130, no live attach for a read.
-        const storedId = out.storedSessionId
-
-        const rows = storedId
-          ? await readWithLegacyResumeFallback(() => readFullStoredRows(storedId, owner), legacyFallback(out))
-          : []
-
-        out.render(formatHistory(rows))
+        out.render(
+          formatHistory(await readHistoryRows(out.storedSessionId, owner, { requestGateway, sessionId: out.sessionId }))
+        )
       } catch (err) {
         out.render(errorText(err))
       }

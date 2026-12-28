@@ -42,15 +42,9 @@ test('per-connection windowing keeps remote-only profile unpinned chats when loc
     { perConnectionWindow: true }
   ) as { sessions: Array<{ id: string; connection_id?: string; profile?: string }> }
 
-  const remoteAgentRows = result.sessions.filter(
-    row => row.connection_id === 'remote-b' && row.profile === 'agent-a'
-  )
+  const remoteAgentRows = result.sessions.filter(row => row.connection_id === 'remote-b' && row.profile === 'agent-a')
 
-  assert.equal(
-    result.sessions.filter(row => !row.connection_id).length,
-    50,
-    'local keeps its full 50-row window'
-  )
+  assert.equal(result.sessions.filter(row => !row.connection_id).length, 50, 'local keeps its full 50-row window')
   assert.equal(
     remoteAgentRows.length,
     11,

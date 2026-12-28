@@ -302,7 +302,7 @@ def _restore_existing(directory, claim, snap, external):
     finally:
         # Never discard the previous directory when even the recovery rename failed.
         if published or not aside.exists():
-            shutil.rmtree(holder, ignore_errors=True)
+            _discard_snapshot(holder)
 
 
 def _provider_claim(directory):

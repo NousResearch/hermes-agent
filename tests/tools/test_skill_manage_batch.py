@@ -65,6 +65,15 @@ class TestSkillManageBatch(unittest.TestCase):
                                                "new_string": "Step 2."}])
                 self.assertTrue(result["success"], result)
                 self.assertEqual(list(Path(scratch).glob("skill_batch_*")), [])
+                result = self._call("probe", [
+                    {"action": "patch", "old_string": "Step 2.", "new_string": "Step 3."},
+                    {"action": "write_file", "file_path": "bad/nope.md", "file_content": "x"},
+                ])
+                self.assertFalse(result["success"], result)
+                self.assertEqual(result["failed_index"], 1)
+                self.assertIn("Step 2.", (skill / "SKILL.md").read_text())
+                self.assertEqual(list(skill.parent.glob(".probe.rollback-*")), [])
+                self.assertEqual(list(Path(scratch).glob("skill_batch_*")), [])
             self.assertEqual(refs.stat().st_mode & 0o777, 0o555)
             self.assertEqual(target.stat().st_mode & 0o777, 0o555)
             self.assertEqual(note.read_text(), "keep")

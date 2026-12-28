@@ -1490,6 +1490,9 @@ export const ruOverrides = {
       authenticatedMessage: (server, count) =>
         `${server}: ${count} ${RU_PLURAL(count, 'инструмент', 'инструмента', 'инструментов')}`,
       authenticate: 'Аутентифицироваться',
+      signInKept: server => `Прежний вход в ${server} всё ещё используется.`,
+      keepSignIn: 'Оставить',
+      signedOut: server => `Выполнен выход из ${server}.`,
       noOutput: 'Вывода пока нет.',
       deepLinkTitle: 'Добавить MCP-сервер?',
       deepLinkDescription:

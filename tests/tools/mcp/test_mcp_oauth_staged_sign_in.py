@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 import threading
 from urllib.parse import parse_qs, urlsplit
 
@@ -31,7 +32,10 @@ def servers(hermes_home):
         mcp_srv.faults.require_bearer = oauth.config.access_token
         mcp_srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
         (hermes_home.path / "config.yaml").write_text(
-            json.dumps({"mcp_servers": {"srv": {"url": mcp_srv.url, "auth": "oauth"}}}), encoding="utf-8")
+            json.dumps({"mcp_servers": {"srv": {
+                "url": mcp_srv.url, "auth": "oauth",
+                # The five fixed callback ports of the client-metadata flow are shared by every process here.
+                "oauth": {"cimd": False}}}}), encoding="utf-8")
         yield mcp_srv, oauth
 
 
@@ -60,7 +64,15 @@ def _gateway_sign_in(home, url, browser, monkeypatch) -> bool:
 
 
 def _open(url: str, **params) -> None:
-    httpx.get(url, params=params or None, follow_redirects=True, timeout=10.0)
+    """A browser that answers at once can come back before the callback listener is up; it tries again."""
+    def answered() -> bool:
+        try:
+            httpx.get(url, params=params or None, follow_redirects=True, timeout=10.0)
+        except httpx.ConnectError:
+            return False
+        return True
+
+    wait_until(answered, timeout=15.0, what="the callback listener")
 
 
 @pytest.mark.parametrize("sign_in", [_cli_sign_in, _gateway_sign_in], ids=["cli", "gateway"])
@@ -97,6 +109,70 @@ def test_failed_sign_in_leaves_the_stored_one_in_use(hermes_home, servers, monke
     assert attempt(_open)
     assert stored() == ("tok-initial-1", "fake-client-2")
     assert [p.name for p in token_dir.iterdir() if p.is_dir()] == []
+
+
+def _refuse(auth_url: str) -> None:
+    query = parse_qs(urlsplit(auth_url).query)
+    _open(query["redirect_uri"][0], error="access_denied", state=query["state"][0])
+
+
+@pytest.mark.parametrize("answer, keeps", [("", True), ("n", False), (KeyboardInterrupt, True), (None, True)],
+                         ids=["enter", "no", "ctrl-c", "no-terminal"])
+def test_cli_asks_before_a_failed_sign_in_keeps_the_previous_one(
+        hermes_home, servers, monkeypatch, capsys, answer, keeps) -> None:
+    from tools.mcp.auth import flows
+
+    asked: list[int] = []
+
+    def reply(*_a) -> str:
+        asked.append(1)
+        if answer is None or isinstance(answer, type):
+            raise (answer or AssertionError)("asked")
+        return answer
+
+    monkeypatch.setattr("builtins.input", reply)
+    monkeypatch.setattr(flows, "_stdin_is_console", lambda: answer is not None)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+
+    def attempt(browser) -> str:
+        assert _cli_sign_in(hermes_home.path, servers[0].url, browser, monkeypatch) is (browser is _open)
+        return capsys.readouterr().out
+
+    assert "previous sign-in" not in attempt(_refuse) and not asked  # a first sign-in has nothing to keep
+    assert "previous sign-in" not in attempt(_open) and not asked
+    printed = attempt(_refuse)
+    assert "Authentication failed: OAuth authorization failed: access_denied" in printed
+    assert storage.has_cached_tokens() is keeps
+    assert ("Your previous sign-in to srv is still in use." if keeps else "Signed out of srv.") in printed
+    assert ("Keep using your previous sign-in to srv? [Y/n]" in printed) is (answer is not None) is bool(asked)
+    assert ("hermes mcp logout srv" in printed) is (answer is None)
+
+
+def test_reauth_all_asks_nothing_and_lists_the_servers_still_on_the_previous_sign_in(
+        hermes_home, servers, monkeypatch, capsys) -> None:
+    from hermes_cli.mcp_config import mcp_command
+    from tools.mcp.auth import flows
+
+    assert _cli_sign_in(hermes_home.path, servers[0].url, _open, monkeypatch)
+    monkeypatch.setattr(flows, "_announce_authorization_url",
+                        lambda url, *_a, **_k: threading.Thread(target=_refuse, args=(url,)).start())
+    monkeypatch.setattr(flows, "_stdin_is_console", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda *_a: pytest.fail("asked"))
+    assert mcp_command(argparse.Namespace(mcp_action="reauth", name=None, flow=None, all=True)) == 1
+    assert "Still using the previous sign-in: srv." in capsys.readouterr().out
+    assert HermesTokenStorage("srv", hermes_home=hermes_home.path).has_cached_tokens()
+
+
+def test_a_changed_client_id_leaves_no_previous_sign_in_to_offer(hermes_home, servers, monkeypatch, capsys) -> None:
+    """The next connection discards tokens of a client the config no longer names, so none is offered."""
+    assert _cli_sign_in(hermes_home.path, servers[0].url, _open, monkeypatch)
+    entry = {"url": servers[0].url, "auth": "oauth", "oauth": {"client_id": "other-client"}}
+    (hermes_home.path / "config.yaml").write_text(json.dumps({"mcp_servers": {"srv": entry}}), encoding="utf-8")
+    capsys.readouterr()
+    assert not _cli_sign_in(hermes_home.path, servers[0].url, _refuse, monkeypatch)
+    assert "previous sign-in" not in capsys.readouterr().out
 
 
 def test_cli_sign_in_asks_for_no_prompts_or_resources(hermes_home, servers, monkeypatch) -> None:

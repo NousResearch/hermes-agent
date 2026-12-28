@@ -1,9 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
+import { capabilityScoped } from '@/api/client'
 import {
   deleteMcpServer,
   getHermesConfigRecord,
+  hasStoredMcpSignIn,
   type HermesGateway,
   type McpTestResult,
   peekConfigReadOrigin,
@@ -11,7 +13,8 @@ import {
   profileScopeKey,
   saveMcpServerEnabled,
   saveMcpServers,
-  saveMcpServerTools
+  saveMcpServerTools,
+  signOutMcpServer
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isUnroutedRestPath } from '@/lib/gateway-rpc'
@@ -144,8 +147,29 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
   }
 
+  // `scope` is where the failed sign-in ran: the button can be clicked after a switch.
+  const signOut = async (serverName: string, scope: ProfileScope) => {
+    const epoch = profileEpoch.current
+
+    try {
+      await signOutMcpServer(serverName, scope)
+    } catch (err) {
+      notifyError(err, t.settings.gateway.signOutFailed)
+
+      return
+    }
+
+    notify({ kind: 'success', message: m.signedOut(serverName) })
+
+    if (profileEpoch.current === epoch) {
+      await silentReload()
+      void fleet.runProbe(serverName, { refresh: true })
+    }
+  }
+
   const authenticate = async (serverName: string) => {
     const epoch = profileEpoch.current
+    const scope = capabilityScoped(profile)
     setAuthing(serverName)
     fleet.setProbe(serverName, 'probing')
 
@@ -193,7 +217,21 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
         notifyError(new Error(result.error), serverName)
       }
     } catch (err) {
+      const kept = profileEpoch.current === epoch && (await hasStoredMcpSignIn(serverName, scope))
+
       if (profileEpoch.current !== epoch) {
+        return
+      }
+
+      if (kept) {
+        // The row shows how the sign-in still in use does, not the attempt that failed.
+        void fleet.runProbe(serverName)
+        notifyError(err, serverName, {
+          action: { label: m.keepSignIn, onClick: () => undefined },
+          note: m.signInKept(serverName),
+          secondaryAction: { label: t.settings.gateway.signOut, onClick: () => void signOut(serverName, scope) }
+        })
+
         return
       }
 

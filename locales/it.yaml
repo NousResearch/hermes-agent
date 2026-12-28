@@ -2470,6 +2470,15 @@ cli:
     bell_context: "chiarimento"
     label: "Chiarimento"
     timed_out_locked_answers: "(chiarimento scaduto dopo {timeout}s — restituite le risposte bloccate)"
+  mcp_sign_in:
+    question: "Continuare a usare l'accesso precedente a {name}?"
+    still_in_use: "L'accesso precedente a {name} è ancora in uso."
+    how_to_sign_out: "Per uscire, esegui `{command}`."
+    signed_out: "Disconnesso da {name}."
+    sign_out_failed: "Impossibile disconnettersi da {name}: {error}"
+    cancelled: "l'accesso è stato annullato"
+    all_still_in_use: "Accesso precedente ancora in uso: {names}."
+    still_saved: "L'accesso precedente a {name} è ancora salvato."
   connect:
     bell_context: "configurazione connessione"
     cannot_restart: "Questa connessione non può essere riavviata. Annulla e chiedi di nuovo all'agente."

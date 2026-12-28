@@ -2470,6 +2470,15 @@ cli:
     bell_context: "Rückfrage"
     label: "Rückfrage"
     timed_out_locked_answers: "(Rückfrage nach {timeout}s abgelaufen — festgelegte Antworten zurückgegeben)"
+  mcp_sign_in:
+    question: "Ihre bisherige Anmeldung bei {name} weiter verwenden?"
+    still_in_use: "Ihre bisherige Anmeldung bei {name} wird weiter verwendet."
+    how_to_sign_out: "Zum Abmelden führen Sie `{command}` aus."
+    signed_out: "Von {name} abgemeldet."
+    sign_out_failed: "Abmeldung von {name} fehlgeschlagen: {error}"
+    cancelled: "die Anmeldung wurde abgebrochen"
+    all_still_in_use: "Weiterhin mit der bisherigen Anmeldung: {names}."
+    still_saved: "Ihre bisherige Anmeldung bei {name} ist noch gespeichert."
   connect:
     bell_context: "Verbindungseinrichtung"
     cannot_restart: "Diese Verbindung kann nicht erneut gestartet werden. Brechen Sie ab und fragen Sie den Agenten erneut."

@@ -19,6 +19,10 @@ pytestmark = pytest.mark.platforms("linux")
 
 
 class _Endpoint(Model):
+    def do_POST(self):
+        self.server.keys.add(self.headers["Authorization"])
+        super().do_POST()
+
     def do_GET(self):
         body = json.dumps({"data": [{"id": self.server.model}]}).encode()
         self.send_response(200)
@@ -29,11 +33,12 @@ class _Endpoint(Model):
 
 @contextmanager
 def _endpoints():
-    """The trial service and three endpoints, two of them serving a model of the same name."""
-    models = {"trial": "nous/welcome", "private": "shared", "office": "shared", "third": "third-model"}
+    """The trial service and three endpoints, two of them serving a model of the trial's own name."""
+    models = {"trial": "nous/welcome", "private": "nous/welcome", "office": "nous/welcome", "third": "third-model"}
     peers = {name: ThreadingHTTPServer(("127.0.0.1", 0), _Endpoint) for name in models}
     for name, peer in peers.items():
-        peer.model, peer.requests, peer.url = models[name], [], f"http://127.0.0.1:{peer.server_port}/v1"
+        peer.model, peer.requests, peer.keys = models[name], [], set()
+        peer.url = f"http://127.0.0.1:{peer.server_port}/v1"
         threading.Thread(target=peer.serve_forever, daemon=True).start()
     try:
         yield peers
@@ -68,9 +73,10 @@ def _seed_replaced_pick(home, peer):
         db.execute("UPDATE sessions SET model=?", (peer.model,))
 
 
-def _replay(tmp_path, before, after, *, replaced_pick=False):
+def _replay(tmp_path, before, after, *, replaced_pick=False, **launch):
     """Run the steps *before* and *after* a gateway restart: ``"default <endpoint>"``, ``"<chat> pick <endpoint>"``
-    or ``"<chat> <message>"``. Returns the messages each endpoint was sent, in order."""
+    or ``"<chat> <message>"``. *launch* is what every chat is created with. Returns the messages each endpoint was
+    sent, in order, once it is known that each received its own key alone."""
     root, home, user = Path(__file__).resolve().parents[2], tmp_path / "state", tmp_path / "user"
     home.mkdir(mode=0o700)
     user.mkdir()
@@ -98,7 +104,8 @@ def _replay(tmp_path, before, after, *, replaced_pick=False):
                     configure(peers, *step)
                     continue
                 if chat not in chats:
-                    chats[chat] = (await call("session.create", source="gui", request_id=chat, toolsets=[]))["session_id"]
+                    created = await call("session.create", source="gui", request_id=chat, toolsets=[], **launch)
+                    chats[chat] = created["session_id"]
                 now = await call("session.resume", session_id=chats[chat])
                 if step[0] == "pick":
                     await call("session.mutate", session_id=chats[chat], request_id=chat, operation="model",
@@ -125,6 +132,8 @@ def _replay(tmp_path, before, after, *, replaced_pick=False):
             _seed_replaced_pick(home, peers["private"])
         with daemon(root, home, env, barrier=False) as (_, desc):
             asyncio.run(drive(desc, peers, after))
+        for name in ("private", "office", "third"):
+            assert peers[name].keys <= {"Bearer endpoint-key"}, name
         return {name: [next(m["content"] for m in reversed(r["messages"]) if m["role"] == "user")
                        for r in peer.requests] for name, peer in peers.items()}
 
@@ -143,3 +152,8 @@ def test_a_pick_an_earlier_build_already_replaced_stays_replaced(tmp_path):
     """Both endpoints serve one model name, so the model the chat last ran does not say which it was on."""
     sent = _replay(tmp_path, ["chat c1", "default office"], ["chat c2", "default third", "chat c3"], replaced_pick=True)
     assert sent == {"trial": ["c1"], "private": [], "office": ["c2", "c3"], "third": []}
+
+
+def test_a_key_given_at_launch_never_reaches_the_default_the_chat_moves_to(tmp_path):
+    sent = _replay(tmp_path, ["chat c1", "default third", "chat c2"], ["chat c3"], provider="nous", api_key="launch-key")
+    assert sent == {"trial": ["c1"], "private": [], "office": [], "third": ["c2", "c3"]}

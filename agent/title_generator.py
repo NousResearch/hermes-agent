@@ -65,8 +65,8 @@ _CONTEXT_FOOTER_RE = re.compile(r"\n+--- (?:Context Warnings|Attached Context) -
 # The folder in a generated attachment note (``[Image attached at: /home/me/shot.png]``): the title model needs
 # to know that a file came along and its name, not where it is stored.
 _ATTACHMENT_FOLDER_RE = re.compile(
-    r"(?m)^(\[(?:(?:Image|Audio|Video) attached at: |Video frames from |The user attached (?:an audio file|a video) at: "
-    r"|[^\]\n]*\bimage_url: ))[^\n|]*[/\\]")
+    r"(?m)^(\[(?:[^\]\n]*\b(?:image_url|saved at): |(?:Image|Audio|Video) attached at: |Video frames from "
+    r"|(?:The user|User) (?:sent|attached) [^\]\n:]*: |Shared attachment\] file: ))(?:(?!\. )[^\n|])*[/\\]")
 # Cap on the instant derived title; a raw fragment reads worse the longer it runs.
 MAX_DERIVED_TITLE_CHARS = 48
 # Answer-shaped guard: a tiny model sometimes answers instead of titling; longer is rejected, not truncated.
@@ -412,13 +412,18 @@ def _first_line(text: str) -> str:
 
 
 def _extract_json_title(raw: str) -> tuple[Optional[str], bool]:
-    """Read both fields from one object, even when a provider wraps it in prose."""
-    decoder = json.JSONDecoder()
-    for start in re.finditer(r"{", raw):
+    """Read both fields from one object, even when a provider wraps it in prose: the last one, since a model
+    that thinks in its reply drafts before it answers."""
+    decoder, found, start = json.JSONDecoder(), None, raw.find("{")
+    while start != -1:
+        end = start + 1
         with suppress(ValueError):
-            parsed, _ = decoder.raw_decode(raw, start.start())
+            parsed, end = decoder.raw_decode(raw, start)
             if isinstance(parsed.get("title"), str):
-                return parsed["title"].strip(), parsed.get("needs_context") is True
+                found = parsed["title"].strip(), parsed.get("needs_context") is True
+        start = raw.find("{", end)
+    if found is not None:
+        return found
     # A loose title can still name the chat, but prose cannot opt it into follow-up requests.
     match = re.search(r'"title\"\s*:\s*"((?:[^"\\]|\\.)*)"', raw)
     if match:
@@ -999,6 +1004,7 @@ class TitleFollowup:
         self._closed = False
         self._pending: Optional[tuple[str, bool]] = None
         self._progress_left = _MAX_PROGRESS_TITLES
+        self._numbered: dict[str, str] = {}  # title asked for -> title stored ("Name" -> "Name #2")
 
     def watch(self, opener: threading.Thread) -> None:
         self._working = True
@@ -1079,12 +1085,13 @@ class TitleFollowup:
             if not reply.title or reply.needs_context:
                 return
             source = "llm" if final else "derived"
-            title, held = reply.title, _stored_title(session_db, session_id, persistence=persistence)
-            if held and re.fullmatch(re.escape(title) + r" #\d+", held):
-                title = held  # its own numbered name: numbering it again would skip to the next one
+            # The chat's own numbered name, when the answer repeats an update's title: numbering it again would
+            # skip to the next one.
+            title = self._numbered.get(reply.title, reply.title)
             persisted = _persist_session_title(
                 session_db, session_id, title, source=source, persistence=persistence, replace=True)
             if persisted:
+                self._numbered[reply.title] = persisted
                 self._progress_left = 0
                 _notify_title(self._title_callback, persisted, source, "Follow-up title")
         except Exception:

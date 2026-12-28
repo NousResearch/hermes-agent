@@ -240,13 +240,21 @@ def test_fix_with_a_file_is_named_from_the_first_look_and_keeps_its_folder_priva
     "[The user attached an image: shot.png]\n[Examine it with the vision_analyze tool using image_url: /home/me/shot.png]",
     "[The user attached a video at: /home/me/clip.mp4]",
     "[The user attached an audio file at: /home/me/rec.mp3]",
+    "[User sent audio: /home/me/rec.ogg]",
+    "[The user sent a voice message: /home/me/rec.ogg (duration: 0:12)]",
+    "[Shared attachment] file: /home/me/a.pdf",
+    "[The user sent a video attachment: 'clip.mp4'. It is saved at: /home/me/clip.mp4. Its content is not inlined here.]",
+    "[The user sent an image~ Here's what I can see:\na bar]\n[If you need a closer look, use vision_analyze with "
+    "image_url: /home/me/shot.png ~]",
 ])
 def test_a_file_the_model_cannot_open_directly_is_named_after_a_tool_without_its_folder(chat, fake_llm, note):
     fake_llm.push_aux(reply("Fix attached file", True), reply("Garbled sidebar text"))
     chat.user(f"{note}\n\nfix")
     chat.progress("It shows garbled sidebar text.")
     assert chat.stored() == ("Garbled sidebar text", TitleSource.DERIVED)
-    assert not any("/home/me" in r["messages"][-1]["content"] for r in fake_llm.aux_requests())
+    for request in fake_llm.aux_requests():
+        asked = request["messages"][-1]["content"]
+        assert "/home/me" not in asked and note.rsplit("/home/me/")[-1] in asked
 
 
 def test_a_bare_recording_is_named_from_the_reply(chat, fake_llm):
@@ -273,6 +281,23 @@ def test_a_name_another_chat_holds_keeps_its_number_when_the_answer_repeats_it(c
     assert chat.stored() == ("Gateway restart #2", TitleSource.DERIVED)
     chat.answer(ANSWER)
     assert chat.stored() == ("Gateway restart #2", TitleSource.LLM)
+
+
+def test_a_number_that_belongs_to_an_early_title_is_not_kept(chat, fake_llm):
+    fake_llm.push_aux(reply("Discord thread link", True), reply("Gateway restart #42"), reply("Gateway restart"))
+    chat.user(OPENER)
+    chat.progress(PROGRESS)
+    chat.answer(ANSWER)
+    assert chat.stored() == ("Gateway restart", TitleSource.LLM)
+
+
+def test_a_draft_in_the_reply_does_not_override_its_final_title(chat, fake_llm):
+    draft = json.dumps({"title": "Discord thread", "needs_context": False})
+    fake_llm.push_aux(Text(f"<think>{draft}</think>\n" + reply("Discord thread link", True).text), reply("Gateway restart"))
+    chat.user(OPENER)
+    assert chat.stored() == ("Discord thread link", TitleSource.DERIVED)
+    chat.answer(ANSWER)
+    assert chat.stored() == ("Gateway restart", TitleSource.LLM)
 
 
 def test_a_turn_that_failed_over_to_another_model_still_names_the_chat(chat, fake_llm):

@@ -12,6 +12,7 @@ import { parseErrorSurface } from '@/lib/error-surface'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { mergeLiveAssistantRun } from './live-turn-remainder'
+import { withoutStoredLiveSteps } from './stored-live-steps'
 import { reconcileDurableHistory } from './utils'
 
 const rowId = (row: SessionMessage) => row.row_id ?? row.id
@@ -423,5 +424,5 @@ export function reconcilePersistedLiveTurn(
     }
   }
 
-  return keepWaitingToolCallsRunning(result, previous)
+  return keepWaitingToolCallsRunning(withoutStoredLiveSteps(result, previous), previous)
 }

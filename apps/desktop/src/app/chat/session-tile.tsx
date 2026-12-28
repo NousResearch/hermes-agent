@@ -81,6 +81,7 @@ import {
   patchSessionTile,
   type SessionTile,
   sessionTileDelegate,
+  tileOpenedElsewhere,
   unbindTileRuntime
 } from '@/store/session-states'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
@@ -1034,6 +1035,7 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
               !current.runtimeId &&
               !tileStoredRow(tile.storedSessionId) &&
               !tileBackendIdentityChanged(tile.ownerRoute?.connectionId, $connection.get()) &&
+              !tileOpenedElsewhere(tile) &&
               !draft.text.trim() &&
               draft.attachments.length === 0
             ) {

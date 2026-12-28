@@ -75,9 +75,13 @@ export function pushClosedTab(entry: ClosedTab): void {
   }
 }
 
-/** A removed profile's chats go; the shared pane history stays. */
-export function dropClosedTabs(scope: string): void {
+/** A removed profile's chats go, from its own scope and from a shared one; the pane history stays. */
+export function dropClosedTabs(scope: string, owned: (tile: SessionTile) => boolean = () => false): void {
   delete tileStacks[scope]
+
+  for (const [key, stack] of Object.entries(tileStacks)) {
+    tileStacks[key] = stack.filter(entry => entry.kind !== 'tile' || !owned(entry.tile))
+  }
 }
 
 const paneData = (paneId: string) =>

@@ -38,6 +38,8 @@ export interface SessionTile {
   ownerRoute?: SessionOwnerRoute
   /** Stable title for hidden relationship chats absent from the Sessions list. */
   workspaceTabTitle?: string
+  /** Backend scope the tab was opened in (session-tile-window.ts). Bookkeeping, never a route. */
+  openedIn?: string
 }
 
 export interface SessionTileWorkspaceScope {
@@ -153,6 +155,7 @@ export type StoredTile = Pick<
   | 'anchor'
   | 'before'
   | 'dir'
+  | 'openedIn'
   | 'ownerProfile'
   | 'ownerRoute'
   | 'storedSessionId'
@@ -165,6 +168,7 @@ export const toStoredTile = (t: SessionTile): StoredTile => ({
   anchor: t.anchor,
   before: t.before,
   dir: t.dir,
+  ...(t.openedIn ? { openedIn: t.openedIn } : {}),
   ...(t.ownerProfile ? { ownerProfile: t.ownerProfile } : {}),
   ...(t.ownerRoute ? { ownerRoute: t.ownerRoute } : {}),
   storedSessionId: t.storedSessionId,
@@ -193,6 +197,7 @@ export function parseTileList(value: unknown): StoredTile[] {
                 : undefined,
             before: typeof raw.before === 'string' || raw.before === null ? raw.before : undefined,
             dir: raw.dir,
+            openedIn: typeof raw.openedIn === 'string' ? raw.openedIn : undefined,
             ownerProfile: typeof raw.ownerProfile === 'string' ? normalizeProfileKey(raw.ownerProfile) : undefined,
             ownerRoute:
               raw.ownerRoute &&

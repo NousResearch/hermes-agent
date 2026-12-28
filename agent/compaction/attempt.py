@@ -523,8 +523,9 @@ def _is_delegation_result(message: dict[str, Any]) -> bool:
         return False
     from session_rules.user_provenance import is_delegation_text
     content = message.get("content")
-    return message.get("display_kind") == "async_delegation_complete" or (
-        isinstance(content, str) and is_delegation_text(content))
+    return message.get("display_kind") == "async_delegation_complete" or (isinstance(content, str) and (
+        # The gateway joins results that finish separately into one row under its own header.
+        is_delegation_text(content) or " background subagent delegations completed for this session" in content[:160]))
 
 
 def tail_cut_progress_floor(compressor: Any, messages: list[dict[str, Any]], head_end: int, cut_idx: int) -> int:

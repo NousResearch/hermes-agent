@@ -12,6 +12,7 @@ const RUNTIME_SESSION_ID = 'rt-abc123'
 // this file sits in the same directory, so the mocks resolve to the same
 // modules the parent suite mocks.
 vi.mock('@/hermes', () => ({
+  attachRequestTimeoutMs: (chars: number) => Math.min(300_000, Math.max(30_000, Math.ceil(chars / 30_000) * 1_000 + 15_000)),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getSession: vi.fn(),
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_800_000,
@@ -95,7 +96,7 @@ describe('uploadComposerAttachment image cache contract', () => {
       content_base64: 'ZnJvbS1kaXNr',
       filename: 'shot.png',
       session_id: RUNTIME_SESSION_ID
-    })
+    }, 30_000)
     expect(uploaded.path).toBe('/gw/images/shot.png')
   })
 })
@@ -140,7 +141,7 @@ describe('uploadComposerAttachment local cross-platform staging', () => {
       content_base64: 'aGVsbG8=',
       filename: 'photo.jpg',
       session_id: RUNTIME_SESSION_ID
-    })
+    }, 30_000)
     expect(requestGateway).not.toHaveBeenCalledWith('image.attach', expect.anything())
     expect(uploaded.path).toBe('/root/tmp/photo.jpg')
   })
@@ -182,7 +183,7 @@ describe('uploadComposerAttachment audio and video clips', () => {
       content_base64: 'Y2xpcA==',
       filename: 'clip.mp4',
       session_id: RUNTIME_SESSION_ID
-    })
+    }, 30_000)
     expect(next.path).toBe('/gw/media/clip.mp4')
   })
 

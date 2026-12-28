@@ -29,6 +29,7 @@ vi.mock('@/i18n', () => ({
 }))
 
 vi.mock('@/hermes', () => ({
+  attachRequestTimeoutMs: (chars: number) => Math.min(300_000, Math.max(30_000, Math.ceil(chars / 30_000) * 1_000 + 15_000)),
   HermesGateway: class {},
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_000,
   setApiRequestProfile: vi.fn(),
@@ -160,7 +161,7 @@ describe('session tile attachment occurrence ownership', () => {
       submitted = result.current.submitText('describe this')
     })
 
-    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything()))
+    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything(), expect.any(Number)))
     expect(scope.attachments.updateIfCurrent(original, { thumbnailUrl: THUMBNAIL })).toBe(true)
 
     attach.resolve({ attached: true, path: STAGED_PATH })
@@ -206,7 +207,7 @@ describe('session tile attachment occurrence ownership', () => {
       submitted = result.current.submitText('describe this')
     })
 
-    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything()))
+    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything(), expect.any(Number)))
     scope.attachments.remove(original.id)
     scope.attachments.add(replacement)
 
@@ -244,7 +245,7 @@ describe('session tile attachment occurrence ownership', () => {
       submitted = result.current.submitText('describe this')
     })
 
-    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything()))
+    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything(), expect.any(Number)))
     scope.attachments.remove(original.id)
     scope.attachments.add(replacement)
     attach.resolve({ attached: true, path: STAGED_PATH })

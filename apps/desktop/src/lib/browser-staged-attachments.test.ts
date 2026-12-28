@@ -145,7 +145,7 @@ describe('browser staged attachment transport', () => {
 
       expect(requestGateway).toHaveBeenCalledWith('file.attach', {
         name: attachment.label, session_id: 'owner-runtime', staged_upload: source
-      })
+      }, 30_000)
       expect(result.refText).toBe(refText)
       expect(result.stagedUpload).toEqual(source)
       expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -197,7 +197,7 @@ describe('browser staged attachment transport', () => {
     })
     expect(requestGateway).toHaveBeenCalledWith('file.attach', {
       name: sourceName, path, session_id: 'runtime', data_url: 'data:text/plain;base64,cGF5bG9hZA=='
-    })
+    }, 30_000)
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
@@ -244,7 +244,7 @@ describe('browser staged attachment transport', () => {
     expect(recovered).toHaveBeenCalledWith('new-runtime')
     expect(requestGateway).toHaveBeenLastCalledWith('file.attach', {
       name: sourceName, session_id: 'new-runtime', staged_upload: source
-    })
+    }, 30_000)
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
@@ -364,7 +364,7 @@ describe('browser staged attachment transport', () => {
     expect(requestGateway).toHaveBeenCalledWith('file.attach', {
       name: 'notes.txt', path, session_id: 'runtime',
       ...(upload ? { data_url: 'data:text/plain;base64,cGF5bG9hZA==' } : {})
-    })
+    }, 30_000)
   })
 
   it.each([
@@ -405,12 +405,12 @@ describe('browser staged attachment transport', () => {
         name: 'recording.mov',
         path,
         session_id: 'runtime'
-      })
+      }, 30_000)
       expect(requestGateway).toHaveBeenNthCalledWith(2, 'file.attach', {
         data_url: dataUrl,
         name: 'recording.mov',
         session_id: 'runtime'
-      })
+      }, 30_000)
       expect(result.refText).toBe(refText)
     }
   )

@@ -30,6 +30,7 @@ vi.mock('@/i18n', () => ({
 }))
 
 vi.mock('@/hermes', () => ({
+  attachRequestTimeoutMs: (chars: number) => Math.min(300_000, Math.max(30_000, Math.ceil(chars / 30_000) * 1_000 + 15_000)),
   HermesGateway: class {},
   PROMPT_SUBMIT_REQUEST_TIMEOUT_MS: 1_000,
   setApiRequestProfile: vi.fn(),

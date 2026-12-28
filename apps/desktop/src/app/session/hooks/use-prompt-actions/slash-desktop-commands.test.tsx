@@ -19,6 +19,7 @@ import { formatHistory } from './slash-desktop-commands'
 // offered, run on the owner's existing verbs instead.
 
 vi.mock('@/hermes', () => ({
+  attachRequestTimeoutMs: (chars: number) => Math.min(300_000, Math.max(30_000, Math.ceil(chars / 30_000) * 1_000 + 15_000)),
   getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getHermesConfig: vi.fn(async () => ({ display: { timestamps: false } })),

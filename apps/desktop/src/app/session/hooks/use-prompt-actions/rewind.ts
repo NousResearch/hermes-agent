@@ -15,7 +15,7 @@ import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
-import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
+import { attachRequestTimeoutMs, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import {
   branchGroupForUser,
   type ChatMessage,
@@ -383,7 +383,7 @@ async function stageLegacyImage(requestGateway: RequestGateway, sessionId: strin
     session_id: sessionId,
     content_base64: payload.contentBase64,
     filename: payload.filename
-  })
+  }, attachRequestTimeoutMs(payload.contentBase64.length))
 
   if (!attached?.attached) {
     throw new Error(attached?.message || `Could not attach ${label}`)

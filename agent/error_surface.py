@@ -197,7 +197,8 @@ def _apply_effect_evidence(surface: dict, result: dict) -> dict:
     if result.get("tools_may_have_run") is True:
         surface["retryable"] = False
         surface["tools_may_have_run"] = True
-        surface.pop("resets_at", None)
+        if (resets_at := surface.pop("resets_at", None)) is not None:
+            surface["quota_resets_at"] = resets_at  # for display only: ``resets_at`` offers a retry at that time
     return surface
 
 

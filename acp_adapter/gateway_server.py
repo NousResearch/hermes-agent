@@ -34,6 +34,16 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 logger = logging.getLogger(__name__)
 
 
+def _receipt_failure(result):
+    """What a live ``message.complete`` says of a failed turn, from its saved result."""
+    surface = result.get("error_surface")
+    if not isinstance(surface, dict):
+        from agent.error_surface import build_error_surface_from_result
+        surface = build_error_surface_from_result(result, provider=str(result.get("provider") or ""),
+                                                  model=str(result.get("model") or ""))
+    return {"text": result.get("final_response") or "", "error_surface": surface}
+
+
 # ACP's quota-exceeded error: a client shows the message as a usage limit, with ``data.resetsAt``.
 _QUOTA_EXCEEDED = -32003
 
@@ -48,7 +58,7 @@ def _turn_failed(terminal):
     if not isinstance(surface, dict):
         surface = {}
     data = {"details": "admitted_turn_failed", **({"error_surface": surface} if surface else {})}
-    resets_at = surface.get("resets_at")
+    resets_at = surface.get("resets_at") or surface.get("quota_resets_at")
     if (surface.get("layer") == "billing" or surface.get("code") == "free_plan_limit"
             or (surface.get("code") == "rate_limit" and resets_at)):
         if resets_at:
@@ -1185,7 +1195,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 "text": result.get("final_response") or "", "outcome": outcome,
                 "response_reused": result.get("response_reused"), "receipt": True})
             async with self._changed:
-                self._terminals[admission_id] = {"outcome": outcome}
+                self._terminals[admission_id] = {"outcome": outcome, **(_receipt_failure(result) if outcome == "failed" else {})}
                 self._changed.notify_all()
         finally:
             self._settling.discard(admission_id)

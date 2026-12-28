@@ -92,6 +92,8 @@ async def test_failed_turn_error_names_the_turns_failure():
 @pytest.mark.parametrize('surface,resets', [
     ({'layer': 'billing', 'code': 'billing'}, {}),
     ({'layer': 'provider', 'code': 'rate_limit', 'resets_at': 1893456000.0}, {'resetsAt': '2030-01-01T00:00:00+00:00'}),
+    # After a tool ran: no retry is offered at the reset, and it is still a quota error.
+    ({'layer': 'provider', 'code': 'rate_limit', 'quota_resets_at': 1893456000.0}, {'resetsAt': '2030-01-01T00:00:00+00:00'}),
 ])
 async def test_a_spent_quota_is_the_protocols_quota_error(surface, resets):
     """Editors show ACP's -32003 as a usage limit with its reset time, not as an internal error."""
@@ -102,3 +104,10 @@ async def test_a_spent_quota_is_the_protocols_quota_error(surface, resets):
         await agent.prompt([TextContentBlock(type='text', text='hello')], 's')
     assert (raised.value.code, str(raised.value)) == (-32003, 'Out of credits.')
     assert raised.value.data == {'details': 'admitted_turn_failed', 'error_surface': surface, **resets}
+
+
+def test_the_reset_time_survives_a_turn_that_ran_a_tool():
+    from agent.error_surface import build_error_surface_from_result
+    surface = build_error_surface_from_result({'error': '429', 'failure_reason': 'rate_limit',
+                                               'failure_resets_at': 1893456000, 'tools_may_have_run': True})
+    assert (surface['retryable'], surface.get('resets_at'), surface['quota_resets_at']) == (False, None, 1893456000.0)

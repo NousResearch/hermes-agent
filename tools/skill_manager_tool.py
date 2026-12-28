@@ -847,10 +847,12 @@ def _skill_anchor_specs(payload: dict) -> dict[str, str | None]:
 
 def _skill_anchor(payload: dict) -> Optional[dict]:
     """§5.1 staging anchor for the skill targets of ``payload``: ``git_tree`` inside a git
-    worktree, ``sha256`` for a local skill, ``absent`` for a missing target. Targets under
-    ``skills.create_dir`` carry ``root="create_dir"`` with paths relative to that root. Staging
-    must never fail on capture: any error returns None (harvest then refuses the proposal,
-    fail-closed)."""
+    worktree, ``sha256`` for a local skill, ``absent`` for a missing target. ``git_tree`` paths
+    are relative to the git worktree root and carry no ``root``. Non-git targets under a
+    ``skills.create_dir`` root outside ``<home>/skills`` carry ``root="create_dir"`` with paths
+    relative to that root; a nested creation root under ``<home>/skills`` keeps paths relative to
+    ``<home>/skills`` without ``root``. Staging must never fail on capture: any error returns None
+    (harvest then refuses the proposal, fail-closed)."""
     try:
         specs = _skill_anchor_specs(payload)
         if not specs:

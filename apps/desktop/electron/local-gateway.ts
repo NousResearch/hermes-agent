@@ -335,7 +335,12 @@ const PYTHON_TICKET_BINDING_REJECTED = 'ticket_binding_rejected'
 
 const unservedProfileError = (home: string) => new Error(`The gateway does not serve profile '${path.basename(home)}' (${home})`)
 
+/** `reason` of a ticket failure on this side of the socket: no Hermes Python to ask the gateway with. It
+ *  says nothing about the gateway, so starting it again cannot help. */
+export const TICKET_RUNTIME_UNAVAILABLE = 'ticket_runtime_unavailable'
+
 export function isStaleLocalGatewayError(error: unknown): boolean {
+  if ((error as { reason?: string } | null)?.reason === TICKET_RUNTIME_UNAVAILABLE) {return false}
   const message = error instanceof Error ? error.message : String(error ?? '')
 
   return message.startsWith('Gateway ticket') || STALE_CONTROL_ERRORS.has(message)

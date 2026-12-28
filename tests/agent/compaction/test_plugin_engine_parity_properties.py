@@ -32,7 +32,7 @@ from agent.compaction.route_plan import summary_floor_tokens
 from agent.compaction.session import CompactionSession
 from agent.compaction.turn.preflight_flow import idle_compaction_admission, overflow_noop_deferral_reason
 from agent.compaction.turn.runtime_bridge import agent_compaction_session, reset_engine_compaction_session
-from agent.context_compressor import ContextCompressor
+from agent.compaction.context_compressor import ContextCompressor
 from agent.context_engine import ContextEngine
 from agent.prompt_cache_lifecycle.edge import _grew_enough
 from agent.turn_overflow import _adopt_provider_context_limit

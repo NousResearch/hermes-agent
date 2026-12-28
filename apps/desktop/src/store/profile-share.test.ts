@@ -12,6 +12,7 @@ vi.mock('@/store/gateway', async () => {
     $gateway: atom<unknown>(null),
     activeGatewayConnectionId: () => null,
     ensureGatewayForProfile: vi.fn(async () => undefined),
+    isActivePrimary: () => true,
     openGatewayForProfile: vi.fn(async () => undefined)
   }
 })

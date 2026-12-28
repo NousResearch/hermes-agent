@@ -64,7 +64,8 @@ import {
   setYoloActive
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
+import { ambientGatewayOwnsEverySession, sessionOwnerIsKnown } from '@/store/session-owner-resolution'
+import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -257,6 +258,23 @@ function forwardableOptions(options: SlashCommandOptions | undefined): SubmitTex
   return rest
 }
 
+/**
+ * Prove a late owner before a slash retry reads its journal entry, or a skill
+ * kickoff journals it, under that owner. A retry that cannot prove its owner
+ * refuses rather than re-running the command in the ambient scope; every other
+ * command keeps its own refusal path (an exec path refuses through its routed
+ * gateway and `/new` explains itself).
+ */
+async function settleLateSlashOwner(resolve: () => Promise<void>, retrying: boolean): Promise<void> {
+  try {
+    await resolve()
+  } catch (err) {
+    if (retrying) {
+      throw err
+    }
+  }
+}
+
 type PreparedSlashMessage = Awaited<ReturnType<ReturnType<typeof createSlashMessage>>>
 
 /** A side RPC's (prompt.btw / prompt.background) params from its prepared message. */
@@ -382,11 +400,49 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           : (initialRoutedId ?? initialSelectedId))
 
       let destination =
-        options?.destination ?? captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway)
+        options?.destination ??
+        captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway, undefined, {
+          ambient: true
+        })
 
       let requestGateway = destination.requestGateway
 
+      // `/new`, `/branch`, `/memory` and the owner-scoped read commands may run
+      // on an existing chat whose owner only the async probe can name. Adopt
+      // that proof into the destination the command uses (source/scope/request
+      // gateway included), exactly as submit does for a late lookup.
+      const needsLateOwner = () =>
+        !sessionOwnerIsKnown(destination.owner) &&
+        Boolean(destination.sessionId) &&
+        !ambientGatewayOwnsEverySession()
+
+      const adoptLateOwner = (owner: SessionOwnerScope): void => {
+        if (!sessionOwnerIsKnown(owner)) {
+          return
+        }
+
+        destination = captureSubmissionDestination(destination.sessionId, ambientRequestGateway, { owner }, {
+          ambient: true
+        })
+        requestGateway = destination.requestGateway
+      }
+
+      const resolveLateOwner = async (method: string, runtimeId?: null | string): Promise<void> => {
+        if (!needsLateOwner()) {
+          return
+        }
+
+        adoptLateOwner(await destination.assertResolved(method, runtimeId))
+      }
+
       const retryOptions: SubmitTextOptions = { ...forwardableOptions(options), retryText: rawCommand }
+
+      // The retry journal entry and the skill kickoff both key on this
+      // destination, so a late owner must land before either is read or built.
+      await settleLateSlashOwner(
+        () => resolveLateOwner('slash.exec', initialRuntimeId),
+        Boolean(options?.submission_id)
+      )
 
       try {
         // An explicit retry of this exact invocation reuses its retained expansion; the same
@@ -887,6 +943,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           get requestGateway() {
             return requestGateway
           },
+          resolveOwner: (runtimeId?: null | string) => resolveLateOwner('slash.exec', runtimeId),
           runExec,
           submitPromptText,
           updateSessionState,
@@ -900,13 +957,27 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return requestGateway
           },
           updateSessionState,
-          withSlashOutput
+          // These read the owner through a getter, so the late proof must land
+          // before the handler body runs.
+          withSlashOutput: async ctx => {
+            await resolveLateOwner('slash.exec', ctx.sessionHint ?? initialRuntimeId).catch(() => undefined)
+
+            return withSlashOutput(ctx)
+          }
         }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
-        new: async ({ arg }) => {
+        new: async ({ arg, sessionHint }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,
           // like the sidebar's New chat on a viewed chat; only an ownerless
-          // composer (a blank draft) falls back to the generic default.
+          // composer (a blank draft) falls back to the generic default. Explain
+          // a refusal instead of silently opening the draft on the default
+          // machine; the rejection still lets the composer recover.
+          try {
+            await resolveLateOwner('slash.exec', sessionHint ?? initialRuntimeId)
+          } catch (err) {
+            notifyError(err, copy.sessionUnavailable)
+            throw err
+          }
           const owner = destination.owner
 
           if (isSessionOwnerRoute(owner) || (typeof owner === 'string' && owner)) {
@@ -924,6 +995,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // `/branch` forks the tile's chat on the tile's machine and profile, not
         // the foreground's. Never mints a session: a bare draft has nothing to fork.
         branch: async ({ sessionHint }) => {
+          await resolveLateOwner('slash.exec', sessionHint ?? initialRuntimeId)
           await branchCurrentSession(
             sessionHint
               ? { owner: destination.owner, runtimeId: sessionHint, storedSessionId: initialStoredId }
@@ -1595,6 +1667,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
             return
           }
+
+          // Outside the dialog's try/catch: an owner that stays unresolved must
+          // refuse the command, not open another machine's local queue.
+          await resolveLateOwner('memory.pending', initialRuntimeId)
 
           const scope = profileScopeForSessionOwner(destination.owner)
 

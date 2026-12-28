@@ -10,7 +10,7 @@ Perform code reviews on local changes before pushing, or review open PRs on GitH
 ### Setup (for PR interactions)
 
 ```bash
-if command -v gh &>/dev/null && gh auth status &>/dev/null; then
+if command -v gh &>/dev/null && { gh auth status || gh api user --silent; } &>/dev/null; then
   AUTH="gh"
 else
   AUTH="git"

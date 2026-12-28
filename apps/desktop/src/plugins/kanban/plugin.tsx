@@ -180,6 +180,7 @@ const plugin: HermesPlugin = {
             category: 'view',
             defaults: ['p'],
             label: ctx.i18n.t('dependencyPinShortcutLabel'),
+            passthrough: true,
             run: togglePinOfHovered
           } satisfies KeybindContribution
         },
@@ -191,6 +192,7 @@ const plugin: HermesPlugin = {
             category: 'view',
             defaults: ['g'],
             label: ctx.i18n.t('dependencyScopeShortcutLabel'),
+            passthrough: true,
             run: toggleScopeOfHovered
           } satisfies KeybindContribution
         },
@@ -202,6 +204,7 @@ const plugin: HermesPlugin = {
             category: 'view',
             defaults: ['o'],
             label: ctx.i18n.t('dependencyReturnShortcutLabel'),
+            passthrough: true,
             run: returnToDependencySource
           } satisfies KeybindContribution
         },

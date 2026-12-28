@@ -3,7 +3,7 @@
  * measurement of the drawn group, and the SVG layer that draws it inside the scrolling lane
  * band, plus the legend of its marks, its scope switch and its pinned group.
  */
-import { atom, Tip, useKeybindHint, useValue } from '@hermes/plugin-sdk'
+import { atom, OVERLAY_SURFACE_SELECTOR, Tip, useKeybindHint, useValue } from '@hermes/plugin-sdk'
 import { Fragment, type ReactNode, type RefObject, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 
@@ -146,38 +146,55 @@ export const DEPENDENCY_NEXT_ACTION = 'kanban.nextLinkedCard'
 // The action runs outside React: it reaches the hover of the mounted board through this.
 let mountedHover: DependencyHover | null = null
 
-/** Pins or releases the hovered card; nothing with the lines off, a dialog open or no card hovered. */
-export function togglePinOfHovered() {
+/** Pins or releases the hovered card; declines when the lines are off, an overlay is open or no card is hovered. */
+export function togglePinOfHovered(): boolean {
   const id = mountedHover?.hovered.get()
 
-  if (mountedHover && id && $dependencyLines.get() !== 'off' && !document.querySelector('[role="dialog"]')) {
+  if (mountedHover && id && $dependencyLines.get() !== 'off' && !document.querySelector(OVERLAY_SURFACE_SELECTOR)) {
     mountedHover.togglePin(id)
+    return true
   }
+
+  return false
 }
 
-/** Back to the source card of the held list (the O key, and the band's counter); nothing without a step. */
-export function returnToDependencySource() {
+/** Back to the source card of the held list (the O key, and the band's counter); declines without a step or over an overlay. */
+export function returnToDependencySource(): boolean {
   const held = mountedHover?.heldNav.get()
 
-  if (mountedHover && held && held.focus !== null && $dependencyLines.get() !== 'off' && !document.querySelector('[role="dialog"]')) {
+  if (
+    mountedHover &&
+    held &&
+    held.focus !== null &&
+    $dependencyLines.get() !== 'off' &&
+    !document.querySelector(OVERLAY_SURFACE_SELECTOR)
+  ) {
     mountedHover.heldNav.set(null)
     scrollToCard(cardOnPage(held.id))
+    return true
   }
+
+  return false
 }
 
 // The arrow keys step outside React: they reach the mounted layer's band through this.
 let mountedStep: ((down: boolean) => boolean) | null = null
 
-/** One step of the band of the shown card, from the arrow keys; false (not handled) without a band or a dialog, else consumed even when the step is off the list. */
+/** One step of the band of the shown card, from the arrow keys; false (not handled) over an overlay or without a band, else consumed even when the step is off the list. */
 export function stepOfHovered(down: boolean): boolean {
-  return !document.querySelector('[role="dialog"]') && (mountedStep?.(down) ?? false)
+  return !document.querySelector(OVERLAY_SURFACE_SELECTOR) && (mountedStep?.(down) ?? false)
 }
 
-/** Shows or hides the whole group of the hovered or pinned card; nothing with the lines off or a dialog open. */
-export function toggleScopeOfHovered() {
-  if (mountedHover && $dependencyLines.get() !== 'off' && !document.querySelector('[role="dialog"]')) {
+/** Shows or hides the whole group of the hovered or pinned card; declines with the lines off, over an overlay or without a shown card. */
+export function toggleScopeOfHovered(): boolean {
+  const shown = mountedHover?.hovered.get() || mountedHover?.pinned.get()
+
+  if (mountedHover && shown && $dependencyLines.get() !== 'off' && !document.querySelector(OVERLAY_SURFACE_SELECTOR)) {
     mountedHover.toggleScope()
+    return true
   }
+
+  return false
 }
 
 // A card's own flag, read from one store: the card re-renders only when its flag flips.
@@ -432,7 +449,7 @@ function layoutOf(
   return { paths, width: geometry.width, height: geometry.height }
 }
 
-// Keys the pin shortcut must leave alone: modified keys, a text field, a dialog open.
+// Keys the pin shortcut must leave alone: modified keys, a text field, a dialog or menu open.
 function pinKeysBlocked(event: KeyboardEvent): boolean {
   if (event.ctrlKey || event.metaKey || event.altKey) {
     return true

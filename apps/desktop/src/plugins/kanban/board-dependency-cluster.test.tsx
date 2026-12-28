@@ -833,6 +833,52 @@ describe('kanban board: pin of a group', () => {
     }
   })
 
+  it('with a menu open, P, G and Escape leave the dependency state to the menu', async () => {
+    await renderIn('hover')
+    await hoverAndWait('t_c')
+    pressKey('p')
+    expect(pinnedIds(), 'precondition: C is pinned before the menu opens').toEqual(['t_c'])
+
+    const menu = root.ownerDocument.createElement('div')
+
+    menu.setAttribute('role', 'menu')
+    root.append(menu)
+
+    try {
+      const pNotPrevented = fireEvent.keyDown(root, { key: 'p' })
+
+      expect(pNotPrevented, 'P over a menu must not be consumed by the board').toBe(true)
+      expect(pinnedIds(), 'P over a menu must not release the pin').toEqual(['t_c'])
+
+      const gNotPrevented = fireEvent.keyDown(root, { key: 'g' })
+
+      expect(gNotPrevented, 'G over a menu must not be consumed by the board').toBe(true)
+      expect(scopeButton()?.getAttribute('aria-pressed'), 'G over a menu must not switch the scope').toBe('false')
+
+      const escapeNotPrevented = fireEvent.keyDown(root, { key: 'Escape' })
+
+      expect(escapeNotPrevented, 'Escape over a menu must reach the menu').toBe(true)
+      expect(pinnedIds(), 'Escape over a menu must not release the pin').toEqual(['t_c'])
+    } finally {
+      menu.remove()
+    }
+
+    pressKey('Escape')
+    expect(pinnedIds(), 'once the menu is gone, Escape releases the pin again').toEqual([])
+  })
+
+  it('P, G and O decline the chord when the board has nothing to act on', async () => {
+    await renderIn('hover')
+
+    expect(contributedKeybindHandler('kanban.toggleDependencyPin')!(), 'P declines without a hovered card').toBe(false)
+    expect(contributedKeybindHandler('kanban.toggleDependencyScope')!(), 'G declines without a shown card').toBe(false)
+    expect(
+      contributedKeybindHandler('kanban.returnToDependencySource')!(),
+      'O declines without a held navigation step'
+    ).toBe(false)
+    expect(fireEvent.keyDown(root, { key: 'p' }), 'a declined P must leave the key unconsumed').toBe(true)
+  })
+
   it('Escape clears the selection, but not while a dialog owns the keyboard', async () => {
     await renderIn('hover')
     fireEvent.click(cardOf('t_a'), { ctrlKey: true })

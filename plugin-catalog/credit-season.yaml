@@ -1,0 +1,19 @@
+name: credit-season
+title: Credit Season
+repo: https://github.com/meelis545/credit-season-mcp
+sha: d942c20ef87dcb04f74a8e58316f39e62b3c7340
+version: "1.0.0"
+description: "One package for the four hosted MCP servers of Credit Season OÜ (Streamable HTTP, no sign-in, no keys in config). laen24: which listed Estonian loans and credit accounts cover an amount and repayment period. laenuraha: which applicant requirements listed Estonian lenders publish, compared with facts such as age, net income, income type, residence, payment-default status (none, settled or active), bank statement and refinancing. laenu-kalkulaator: loan cost, comparison of the user's own offers and Estonian notary fees; it names no lender. creditseason: which listed South African providers cover an amount and period, and who lends directly. Read-only tools and one skill per server; each skill applies only when the user names or has chosen that service. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; each tool call goes to the site that runs the server (laen24.com, laenuraha.ee, laenu-kalkulaator.ee or creditseason.com) with the arguments of that call. We do not store arguments, questions, answers or IP addresses, only daily totals of calls. Cloudflare hosts all four and uses the IP address for a one-minute rate limit; creditseason.com keeps technical request logs, which can include the IP address and client name but not request content, for up to 7 days. The operator is not a lender. Its comparisons cover selected providers: partner agreements decide who is included in laen24 and creditseason and can affect the laenuraha register, and the operator's websites may earn referral fees; this does not change the order or the figures. No applications and no credit decisions. The tool set is served by the remote servers at runtime and is not covered by the pinned sha."
+maintainer: Credit Season OÜ
+tier: community
+category: tools
+docs_url: https://github.com/meelis545/credit-season-mcp
+requires_hermes: ">=0.21.6"
+image: https://raw.githubusercontent.com/meelis545/credit-season-mcp/d942c20ef87dcb04f74a8e58316f39e62b3c7340/icon.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

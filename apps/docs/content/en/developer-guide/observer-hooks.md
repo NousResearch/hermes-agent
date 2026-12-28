@@ -160,6 +160,10 @@ person who asked for it: the sender of the turn that spawned it, or whoever sent
 `""`, so one profile's user ID never reaches another profile's plugins. In a chat
 several people share, an automatic turn nobody is known to have asked for (a
 `/goal` or `/loop` step, a Kanban wake, a `/review` result) also reports `""`.
+In a Telegram group that observes unmentioned messages, `sender_id` is the person
+who wrote the message. Once a second person steers or redirects a running turn, it
+belongs to neither: children it starts after that report `""`, while its own
+`pre_llm_call` names the person who opened it.
 
 Common `post_llm_call` fields include `session_id`, `turn_id`,
 `user_message`, `assistant_response`, `conversation_history`, `model`, and

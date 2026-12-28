@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
@@ -50,7 +51,9 @@ it('shows rich single-connection agent names while capability scopes keep canoni
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
   const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </MemoryRouter>
   )
 
   try {
@@ -72,4 +75,36 @@ it('shows rich single-connection agent names while capability scopes keep canoni
   } finally {
     client.clear()
   }
+})
+
+it('names agents on every connected machine by title, keeping connection and profile as the value (#174558)', async () => {
+  vi.mocked(getProfiles).mockResolvedValue({ profiles: [profile('default')] })
+  vi.stubGlobal('hermesDesktop', {
+    connections: { list: async () => ({ connections: [{ id: 'local' }, { id: 'beta' }] }) },
+    getAgentRoster: async () => ({
+      agents: [
+        { connectionId: 'beta', connectionLabel: 'Beta', profile: 'u5c0f', profileMetadata: { title: '小' } },
+        { connectionId: 'beta', connectionLabel: 'Beta', profile: 'ops' }
+      ],
+      sources: []
+    })
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const { result } = renderHook(() => useCapabilityScope({}), { wrapper })
+
+  await waitFor(() =>
+    expect(result.current.options).toEqual([
+      { key: 'beta::u5c0f', label: '小 — Beta', value: 'beta::u5c0f' },
+      { key: 'beta::ops', label: 'ops — Beta', value: 'beta::ops' }
+    ])
+  )
+  client.clear()
+  vi.unstubAllGlobals()
 })

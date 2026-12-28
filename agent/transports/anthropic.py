@@ -9,6 +9,17 @@ _MCP_PREFIX = "mcp__"
 _THINKING_TYPES = ("thinking", "redacted_thinking")
 
 
+def _progress_updates(response: Any) -> list[str]:
+    """Claude's notes to the user, from a reply to a request that returns no reasoning text (``perform_api_call``
+    marks it). Each sits right before the call it introduces; thinking text anywhere else is the API's filler
+    on a reply that was cut short."""
+    if getattr(response, "_thinking_is_progress", False) is not True:
+        return []
+    return [block.thinking.strip() for block, following in zip(response.content, response.content[1:])
+            if block.type == "thinking" and (block.thinking or "").strip()
+            and following.type in ("tool_use", "server_tool_use")]
+
+
 def _unprefix_oauth_tool_name(name: str, offered: Collection[str] = ()) -> str:
     """Reverse the OAuth-wire ``mcp__`` prefix back to the registered tool name.
     Two originals map onto one wire name (``read_file`` / ``mcp_linear_get_issue``), so
@@ -33,6 +44,7 @@ def _unprefix_oauth_tool_name(name: str, offered: Collection[str] = ()) -> str:
 _BUILD_KWARG_DEFAULTS = {
     "max_tokens": 16384, "reasoning_config": None, "tool_choice": None, "is_oauth": False, "preserve_dots": False,
     "context_length": None, "base_url": None, "fast_mode": False, "drop_context_1m_beta": False,
+    "progress_updates": False,
 }
 
 
@@ -87,7 +99,7 @@ class AnthropicTransport(ProviderTransport):
             if block.type == "text":
                 text_parts.append(block.text)
             elif block.type in _THINKING_TYPES:
-                if block.type == "thinking":
+                if block.type == "thinking" and block.thinking:
                     reasoning_parts.append(block.thinking)
                 detail = clean_block if clean_block is not None else block_dict  # raw only if sanitize dropped it
                 if isinstance(detail, dict):
@@ -98,6 +110,8 @@ class AnthropicTransport(ProviderTransport):
                     name = _unprefix_oauth_tool_name(name, offered_tool_names)
                 tool_calls.append(ToolCall(id=block.id, name=name, arguments=json.dumps(block.input)))
         provider_data = {"reasoning_details": reasoning_details} if reasoning_details else {}
+        if notes := _progress_updates(response):
+            provider_data["progress_updates"] = notes
         stop_details = _to_plain_data(getattr(response, "stop_details", None))
         if stop_details is not None:
             provider_data["stop_details"] = stop_details

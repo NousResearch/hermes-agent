@@ -292,6 +292,7 @@ class TestPortalBodyFields:
             _get_transport=lambda: transport,
             _prepare_anthropic_messages_for_api=lambda msgs: msgs,
             _anthropic_preserve_dots=lambda: False,
+            _wants_progress_updates=lambda: False,
         )
         return build_api_kwargs(agent, [{"role": "user", "content": "hi"}])
 

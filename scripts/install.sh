@@ -820,7 +820,7 @@ unfiltered_clone_fallback() {
     fi
     log_warn "checkout of the partial clone failed; downloading ${INSTALL_COMMIT:-${release:-$BRANCH}} again without a filter"
     rm -rf "$tree"
-    if ! run_logged --may-fail "Cloning $REPO_URL ($BRANCH) without a filter" git clone ${progress[@]+"${progress[@]}"} \
+    if ! run_logged --may-fail "Cloning $REPO_URL ($BRANCH) without a filter" git clone ${progress:+"$progress"} \
         --depth 1 --no-checkout --branch "$BRANCH" "$REPO_URL" "$tree"; then
         rm -rf "$tree"
         return 1
@@ -829,10 +829,10 @@ unfiltered_clone_fallback() {
     git -C "$tree" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*' || { rm -rf "$tree"; return 1; }
     if [ -n "$release" ]; then
         run_logged --may-fail "Fetching $release" \
-            git -C "$tree" fetch --depth 1 origin "+refs/tags/$release:refs/tags/$release" || { rm -rf "$tree"; return 1; }
+            git -C "$tree" fetch ${progress:+"$progress"} --depth 1 origin "+refs/tags/$release:refs/tags/$release" || { rm -rf "$tree"; return 1; }
     elif [ -n "$INSTALL_COMMIT" ]; then
         run_logged --may-fail "Fetching $INSTALL_COMMIT" \
-            git -C "$tree" fetch --depth 1 origin "$want" || { rm -rf "$tree"; return 1; }
+            git -C "$tree" fetch ${progress:+"$progress"} --depth 1 origin "$want" || { rm -rf "$tree"; return 1; }
         target="$want"
     fi
     # Revalidate: the tag (or pin) must still name the commit the partial clone resolved.
@@ -846,7 +846,7 @@ unfiltered_clone_fallback() {
         run_logged --may-fail "Checking out files" git -C "$tree" reset --hard HEAD || { rm -rf "$tree"; return 1; }
     else
         run_logged --may-fail "Checking out $target" \
-            git -C "$tree" checkout --force --detach "$target" || { rm -rf "$tree"; return 1; }
+            git -C "$tree" checkout ${progress:+"$progress"} --force --detach "$target" || { rm -rf "$tree"; return 1; }
     fi
 }
 

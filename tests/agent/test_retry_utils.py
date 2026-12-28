@@ -128,6 +128,13 @@ class TestParseRetryAfterSeconds:
 
 
 
+    def test_mixed_case_plain_dict(self):
+        from agent.retry_utils import parse_retry_after_seconds
+
+        assert parse_retry_after_seconds({"rEtRy-AfTeR": "17"}) == 17.0
+        assert parse_retry_after_seconds({"RETRY-AFTER": "0"}) == 0.0
+        assert parse_retry_after_seconds({"X-Retry-After": "17"}) is None
+
     def test_headers_get_raises(self):
         from agent.retry_utils import parse_retry_after_seconds
 

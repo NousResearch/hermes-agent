@@ -69,3 +69,27 @@ def test_first_setup_offers_the_key_already_set_and_enter_accepts_it(seeded_home
             patch("hermes_cli.setup._print_setup_summary"), patch("hermes_cli.setup._record_setup_completed"):
         run_setup_wizard(Namespace(non_interactive=False, section=None, reset=False, reconfigure=False, quick=False))
     assert full.call_args.kwargs["is_existing"] is True
+
+
+@pytest.mark.parametrize("env_var, listed, expected", [
+    ("OPENAI_API_KEY", None, "openai-api"),
+    ("DEEPINFRA_API_KEY", ["anthropic/claude-opus-4-9", "deepseek-ai/DeepSeek-V4-Flash"], "deepinfra"),
+])
+def test_a_key_only_start_records_a_model_every_reader_sees(seeded_home, monkeypatch, env_var, listed, expected):
+    """Chat resolved the key per turn while cron, reading ``model.default``, refused every job."""
+    from cron.scheduler import _load_cron_job_config
+    from hermes_cli.config import load_config
+    from hermes_cli.key_only_route import adopt_key_only_model
+
+    monkeypatch.setenv(env_var, "sk-0123456789abcdef0123456789abcdef")
+    if listed:
+        monkeypatch.setattr("hermes_cli.models.cached_provider_model_ids", lambda *_a, **_k: listed)
+    else:  # a job that fires before anything recorded the model
+        assert _load_cron_job_config({}, "j", "job").model
+    assert expected.split("-")[0] in adopt_key_only_model().lower()
+
+    model = load_config()["model"]
+    assert model["provider"] == expected and model["default"]
+    assert listed is None or model["default"] == listed[1]  # not the Opus the list starts with
+    assert _load_cron_job_config({}, "j", "job").model == model["default"]
+    assert adopt_key_only_model() == ""  # once

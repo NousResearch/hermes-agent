@@ -1373,8 +1373,7 @@ def _first_run_setup_guard(args) -> bool:
         reply = "n"
     if reply in {"", "y", "yes"}:
         cmd_setup(args)
-        configured = _has_any_provider_configured()
-        if configured:
+        if configured := _has_any_provider_configured():
             print("Starting Hermes...")
         return configured
     print("\nYou can run 'hermes setup' at any time to configure.")
@@ -1437,9 +1436,10 @@ def cmd_chat(args):
     _pin_kanban_board_env()
     from hermes_cli.observability.shared_metrics_consent import offer_consent_before_chat
 
-    # Not before setup: a blank install meets "Setup Required" first. The offer stays
-    # undecided, so it is asked on the first launch with a provider.
+    # Not before setup: a blank install meets "Setup Required" first and is asked on its next launch.
     if provider_configured:
+        from hermes_cli.key_only_route import adopt_and_tell
+        adopt_and_tell()
         offer_consent_before_chat(args)
     _confirm_startup_expensive_model_override(args)
 

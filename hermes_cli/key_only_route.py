@@ -1,7 +1,10 @@
 """What an install with an API key and no chosen model runs on: the key's provider and its default model."""
 from __future__ import annotations
 
+import logging
 import sys
+
+logger = logging.getLogger(__name__)
 
 
 def detected_key_route() -> tuple[str, str]:
@@ -51,21 +54,37 @@ def unset_model_route(config: dict) -> tuple[str, str]:
     return detected_key_route()
 
 
-def adopt_key_only_model(args) -> None:
-    """A launch with only an API key set, for a provider with no built-in default model: pick one from
-    its list and save it, instead of sending requests that name no model."""
-    from hermes_cli.config import is_managed, load_config, save_config
-    from hermes_cli.models import provider_label
+def unpicked_model(config: dict) -> str:
+    """The model to run when nobody chose one: the claimed welcome trial's, else the set API key's default."""
+    from hermes_cli.anon_auth import trial_model
+    return trial_model() or unset_model_route(config)[1]
 
-    if getattr(args, "model", None) or getattr(args, "provider", None) or is_managed():
-        return
-    config = load_config()
-    provider, model = unset_model_route(config)
-    if not provider or model:
-        return
-    provider, model = detected_key_model()
-    if model:
+
+def adopt_key_only_model() -> str:
+    """Record the provider and model of an install that has only an API key, as ``hermes setup`` would,
+    so every part that reads ``model.default`` (cron, agents, screens) agrees with the chat. Called by
+    each process that starts Hermes; a no-op once a model is chosen. Returns the line to tell the
+    user, or ``""``. Never raises: a home that cannot be written keeps resolving the key per turn."""
+    try:
+        from hermes_cli.config import is_managed, load_config, save_config, supports_file_tooling, user_config_ignored
+        from hermes_cli.models import provider_label
+
+        if is_managed() or user_config_ignored() or not supports_file_tooling():
+            return ""
+        config = load_config()
+        if not unset_model_route(config)[0]:
+            return ""
+        provider, model = detected_key_model()
+        if not model:
+            return ""
         set_model(config, provider, model)
         save_config(config)
-        print(f"Using your {provider_label(provider)} key with {model}. Change it any time with: hermes model",
-              file=sys.stderr)
+        return f"Using your {provider_label(provider)} key with {model}. Change it any time with: hermes model"
+    except Exception:
+        logger.warning("could not record the model for the API key that is set", exc_info=True)
+        return ""
+
+
+def adopt_and_tell() -> None:
+    if line := adopt_key_only_model():
+        print(line, file=sys.stderr)

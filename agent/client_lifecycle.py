@@ -133,6 +133,30 @@ def _prepared_pool_key(provider: Any, entry: Any, api_key: str) -> str:
     return profile.prepare_pool_entry(entry, api_key) if profile is not None else api_key
 
 
+def _bind_vertex_claude_client(agent, timeout) -> None:
+    """Install AnthropicVertex on an agent running Claude-on-Vertex (construction, ``/model`` switch, fallback).
+
+    Vertex authenticates through ADC, and its base_url is display-only: a direct Anthropic client would
+    POST to ``…/publishers/anthropic/v1/messages`` and 404. Project and region come from the shared
+    vertex config chain, so this works when the session started on another provider."""
+    from agent.anthropic_vertex_adapter import build_anthropic_vertex_client, get_anthropic_vertex_config
+    project_id, region = get_anthropic_vertex_config()
+    agent._vertex_project_id = project_id or getattr(agent, "_vertex_project_id", None)
+    agent._vertex_region = region or getattr(agent, "_vertex_region", None) or "global"
+    agent._anthropic_client = build_anthropic_vertex_client(
+        agent._vertex_project_id, agent._vertex_region, timeout=timeout)
+
+
+def init_vertex_claude_client(agent, timeout) -> None:
+    """Agent construction on Claude-on-Vertex. ``vertex-adc`` is a placeholder: the SDK mints its own tokens."""
+    _bind_vertex_claude_client(agent, timeout)
+    agent.api_key = agent._anthropic_api_key = "vertex-adc"
+    agent._is_anthropic_oauth = False
+    if not agent.quiet_mode:
+        print(f"🤖 AI Agent initialized with model: {agent.model} "
+              f"(Anthropic on Vertex AI, {agent._vertex_project_id}/{agent._vertex_region})")
+
+
 def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb_base_url: str, fb_api_mode: str) -> None:
     """Install the fallback client(s) in place, honoring request_timeout_seconds (None = SDK default)."""
     timeout = get_provider_request_timeout(fb_provider, fb_model)
@@ -161,21 +185,7 @@ def _swap_fallback_clients(agent, fb_client, fb_provider: str, fb_model: str, fb
         # Vertex Claude uses AnthropicVertex (ADC); a direct Anthropic client
         # would POST to .../publishers/anthropic/v1/messages and 404.
         if fb_provider == "vertex":
-            from agent.anthropic_vertex_adapter import (
-                build_anthropic_vertex_client,
-                get_anthropic_vertex_config,
-            )
-            try:
-                _project_id, _vx_region = get_anthropic_vertex_config()
-            except Exception:  # noqa: BLE001
-                _project_id, _vx_region = None, None
-            _project_id = _project_id or getattr(agent, "_vertex_project_id", None)
-            _vx_region = _vx_region or getattr(agent, "_vertex_region", None) or "global"
-            agent._vertex_project_id = _project_id
-            agent._vertex_region = _vx_region
-            agent._anthropic_client = build_anthropic_vertex_client(
-                _project_id, _vx_region, timeout=timeout,
-            )
+            _bind_vertex_claude_client(agent, timeout)
         else:
             agent._anthropic_client = build_anthropic_client(effective_key, fb_base_url, timeout=timeout, provider=fb_provider)
         agent._is_anthropic_oauth = anthropic_route_is_oauth(fb_base_url, effective_key, provider=fb_provider)
@@ -607,7 +617,7 @@ class ClientLifecycleMixin:
                 "vertex",
                 getattr(self, "_vertex_project_id", None),
                 getattr(self, "_vertex_region", None) or "global",
-                get_provider_request_timeout(self.provider, self.model),
+                get_provider_request_timeout(_provider, getattr(self, "model", None)),
             )
         return (
             "direct", self._anthropic_api_key, getattr(self, "_anthropic_base_url", None),
@@ -617,6 +627,8 @@ class ClientLifecycleMixin:
 
     def _build_direct_anthropic_client(self, token: str, base_url: Any) -> Any:
         """Native Anthropic client for ``token``/``base_url`` with the provider/model request timeout."""
+        if getattr(self, "provider", None) == "vertex":  # ADC-only: a pool key never authenticates Claude-on-Vertex
+            return self._build_anthropic_client_for_key(self._request_anthropic_client_key())
         from agent.anthropic_adapter import build_anthropic_client
         # Only a named route passes its name (it binds that entry's extra_headers); a bare route stays URL-matched.
         named = {"requested_provider": rp} if (rp := getattr(self, "requested_provider", None)) else {}

@@ -50,12 +50,12 @@ def is_vertex_express_base_url(base_url: str) -> bool:
     """An aiplatform host speaking the native API with an API key: the bare express surface, or its
     ``…/projects/{p}/locations/{l}`` form, which reaches models served only in ``global`` (Gemini 4).
     The OAuth Vertex provider's ``…/endpoints/openapi`` base is OpenAI-compatible and must stay off
-    the native adapter."""
+    the native adapter, and so must Claude's ``…/publishers/anthropic`` (Anthropic Messages)."""
     normalized = str(base_url or "").strip().lower()
     host = _base_url_hostname(normalized)
     # Vertex project URLs also use {region}-aiplatform.googleapis.com.
     vertex = host == _VERTEX_EXPRESS_HOST or host.endswith(f"-{_VERTEX_EXPRESS_HOST}")
-    return vertex and "/endpoints/" not in normalized
+    return vertex and "/endpoints/" not in normalized and "/publishers/anthropic" not in normalized
 
 
 def normalize_gemini_base_url(base_url: Optional[str]) -> str:

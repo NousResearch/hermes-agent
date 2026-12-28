@@ -243,7 +243,7 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
     #     ``<publisher>/<model>`` (``google/gemini-*``, ``anthropic/claude-*``) so
     #     ``_resolve_vertex_runtime`` and ``is_anthropic_vertex_model`` accept it.
     #     Wire-level ``anthropic/`` stripping for AnthropicVertex happens at request
-    #     build time (``normalize_model_name`` / ``_build_vertex_client``).
+    #     build time (``normalize_model_name`` / ``build_vertex_claude_auxiliary_client``).
     if provider == "vertex":
         if name.lower().startswith("anthropic/"):
             suffix = name.split("/", 1)[1]

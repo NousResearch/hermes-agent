@@ -3,7 +3,7 @@
 Vertex Model Garden hosts both Google Gemini (OpenAI-compat aggregator) and
 Anthropic Claude (native Messages at ``publishers/anthropic/models/*:rawPredict``).
 One provider name, and the model name picks the wire protocol inside
-``_build_vertex_client``, mirroring the main-agent dispatch in
+``_resolve_vertex_arm``, mirroring the main-agent dispatch in
 :func:`hermes_cli.runtime_provider.resolve_runtime_provider` so auxiliary calls
 behave identically.
 
@@ -64,7 +64,7 @@ class TestVertexAnthropicDispatch:
                 return_value=_mock_google_credentials(),
             ),
             patch(
-                "agent.anthropic_vertex_adapter._get_anthropic_sdk",
+                "agent.anthropic_adapter._get_anthropic_sdk",
                 return_value=_mock_anthropic_sdk(),
             ),
         )
@@ -77,7 +77,7 @@ class TestVertexAnthropicDispatch:
 
         p1, p2, p3 = self._patched_anthropic_success()
         with p1, p2, p3:
-            client, model = resolve_provider_client(
+            client, _model = resolve_provider_client(
                 "vertex", "anthropic/claude-opus-5-5", is_vision=True,
             )
         assert isinstance(client, AnthropicAuxiliaryClient), (
@@ -182,7 +182,7 @@ class TestVertexAnthropicDispatch:
                 return_value=_mock_google_credentials(),
             ),
             patch(
-                "agent.anthropic_vertex_adapter._get_anthropic_sdk",
+                "agent.anthropic_adapter._get_anthropic_sdk",
                 return_value=None,
             ),
         ):

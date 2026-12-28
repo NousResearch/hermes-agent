@@ -84,7 +84,7 @@ def spies(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.anthropic_vertex_adapter", vertex_mod)
     monkeypatch.setattr(direct_mod, "build_anthropic_client", _build_direct)
     monkeypatch.setattr(
-        direct_mod, "build_anthropic_bedrock_client", _build_bedrock, raising=False
+        direct_mod, "build_anthropic_bedrock_client", _build_bedrock
     )
     return calls
 

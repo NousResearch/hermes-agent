@@ -649,40 +649,9 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
     agent.client = None
     agent._client_kwargs = {}
     agent._anthropic_base_url = base_url
-    # Anthropic Claude on Vertex → use AnthropicVertex SDK. Same protocol
-    # as native Anthropic Messages, but authenticates via Google-cloud
-    # OAuth (ADC or service-account JSON) against Vertex's publisher-model
-    # endpoints. Project + region come from the vertex_adapter config
-    # (env vars + config.yaml + credentials-embedded project_id), which is
-    # the single source of truth shared with the Gemini-on-Vertex path.
-    # Same shape as the bedrock branch below: one ``vertex`` provider,
-    # model-name-driven wire selection at resolve_runtime_provider time,
-    # detected here by the ``anthropic_messages`` api_mode we were handed.
     if agent.provider == "vertex":
-        from agent.anthropic_vertex_adapter import (
-            build_anthropic_vertex_client,
-            get_anthropic_vertex_config,
-        )
-        _project_id, _region = get_anthropic_vertex_config()
-        if not _project_id:
-            # runtime_provider.resolve_runtime_provider() already validated
-            # this at auth-resolution time — if it fails here, credentials
-            # were revoked mid-session (deleted SA file, revoked ADC token).
-            raise RuntimeError(
-                "Anthropic-on-Vertex credentials became unavailable during "
-                "agent init. Re-check GOOGLE_APPLICATION_CREDENTIALS / ADC."
-            )
-        agent._vertex_project_id = _project_id
-        agent._vertex_region = _region
-        agent._anthropic_client = build_anthropic_vertex_client(
-            _project_id, _region, timeout=_provider_timeout,
-        )
-        agent._anthropic_api_key = "vertex-adc"
-        agent._is_anthropic_oauth = False
-        agent.api_key = "vertex-adc"
-        if not agent.quiet_mode:
-            print(f"🤖 AI Agent initialized with model: {agent.model} (Anthropic on Vertex AI, {_project_id}/{_region})")
-        return
+        from agent.client_lifecycle import init_vertex_claude_client
+        return init_vertex_claude_client(agent, _provider_timeout)
     if agent.provider == "bedrock":
         # AnthropicBedrock SDK for full feature parity (prompt caching, thinking budgets).
         from agent.bedrock_adapter import bind_bedrock_runtime
@@ -691,8 +660,7 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
             print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock + AnthropicBedrock SDK, {agent._bedrock_region})")
         return
     # ANTHROPIC_TOKEN fallback only for native Anthropic — other anthropic_messages providers
-    # must use their own key or Anthropic credentials leak to third-party endpoints.
-    # Falling back would send Anthropic credentials to third-party endpoints (Fixes #1739, #minimax-401).
+    # must use their own key or Anthropic credentials leak to third-party endpoints (#1739, #minimax-401).
     _is_native_anthropic = agent.provider == "anthropic"
     effective_key = api_key or (native_anthropic_fallback_token(base_url, model=getattr(agent, "model", None)) if _is_native_anthropic else None) or ""
 
@@ -706,12 +674,9 @@ def _init_anthropic_client(agent, api_key, base_url, _provider_timeout):
         except Exception as _mm_exc:
             logging.getLogger(__name__).warning(
                 "MiniMax OAuth: failed to install per-request token provider "
-                "(%s); falling back to static bearer that will expire ~15min in.",
-                _mm_exc,
-            )
+                "(%s); falling back to static bearer that will expire ~15min in.", _mm_exc)
 
-    agent.api_key = effective_key
-    agent._anthropic_api_key = effective_key
+    agent.api_key = agent._anthropic_api_key = effective_key
     # OAuth only for native Anthropic routes (the anthropic provider, or a custom provider whose host
     # is exactly api.anthropic.com, incl. a key_cmd callable token — #114967). Third-party
     # providers (MiniMax, Kimi, GLM, LiteLLM proxies) that accept the Anthropic protocol must never

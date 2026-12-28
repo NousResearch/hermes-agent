@@ -19,7 +19,7 @@ Anthropic Claude on Vertex uses the **same `vertex` provider** as Gemini on Vert
 - **Credentials**, one of:
   - a **service-account JSON** key file with the `roles/aiplatform.user` role, or
   - **Application Default Credentials** via `gcloud auth application-default login` (or the metadata server when running on a GCP VM).
-- **`anthropic>=0.39.0`** and **`google-auth`** — installed automatically the first time you select the provider (lazy install), or explicitly with `pip install 'anthropic>=0.39.0' 'hermes-agent[anthropic]'`.
+- The **`anthropic`** SDK and **`google-auth`** — installed automatically the first time you select the provider. Run `hermes pm repair` if the managed install needs repair.
 
 ## Quick Start
 

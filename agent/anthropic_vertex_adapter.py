@@ -27,14 +27,14 @@ Anthropic Claude via native Anthropic Messages API — share credentials,
 project/region config, and OAuth token cache. Adding this provider does
 not introduce a second authentication surface.
 
-Requires: ``pip install 'anthropic>=0.39.0'`` (for
-``anthropic.AnthropicVertex``) plus ``google-auth``.
+Requires the ``anthropic`` SDK (for ``anthropic.AnthropicVertex``) plus
+``google-auth``; Hermes installs both on first use.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Any, Optional, Tuple
+from typing import Any, Optional
 
 from agent import vertex_adapter
 from agent.vertex_adapter import (
@@ -45,20 +45,6 @@ from agent.vertex_adapter import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _get_anthropic_sdk():
-    """Return the ``anthropic`` SDK module, importing lazily.
-
-    Delegates to :mod:`agent.anthropic_adapter` so the SDK is imported at
-    most once per process regardless of which adapter first triggers it.
-    Returns ``None`` when the SDK is not installed (e.g. minimal install
-    without the ``anthropic`` extra) — the callers surface a friendly
-    ImportError with the install command.
-    """
-    from agent.anthropic_adapter import _get_anthropic_sdk as _get_from_adapter
-
-    return _get_from_adapter()
 
 
 def _resolve_google_credentials():
@@ -94,13 +80,13 @@ def _resolve_google_credentials():
 
         return creds, project_id
     except Exception as exc:
-        logger.error("Failed to resolve Anthropic-Vertex credentials: %s", exc)
+        logger.error("Failed to resolve Anthropic-Vertex credentials: %s", exc, exc_info=True)
         return None, None
 
 
 def get_anthropic_vertex_config(
     region: Optional[str] = None,
-) -> Tuple[Optional[str], Optional[str]]:
+) -> tuple[Optional[str], Optional[str]]:
     """Return ``(project_id, region)`` for the Anthropic-on-Vertex call.
 
     Does NOT include an access token — the token minting happens inside
@@ -119,7 +105,7 @@ def get_anthropic_vertex_config(
 
 
 def build_anthropic_vertex_base_url(
-    project_id: str, region: str = DEFAULT_REGION
+    project_id: str, region: Optional[str] = DEFAULT_REGION
 ) -> str:
     """Build a display-only base URL for the Anthropic-on-Vertex endpoint.
 
@@ -139,6 +125,7 @@ def build_anthropic_vertex_base_url(
     on Vertex, this project, this region" without leaking the specific
     model name.
     """
+    region = region or DEFAULT_REGION
     host = (
         "aiplatform.googleapis.com"
         if region == "global"
@@ -151,8 +138,8 @@ def build_anthropic_vertex_base_url(
 
 
 def build_anthropic_vertex_client(
-    project_id: str,
-    region: str = DEFAULT_REGION,
+    project_id: Optional[str],
+    region: Optional[str] = DEFAULT_REGION,
     timeout: Optional[float] = None,
 ) -> Any:
     """Create an ``AnthropicVertex`` client for Claude models on Vertex AI.
@@ -188,17 +175,18 @@ def build_anthropic_vertex_client(
     Raises ``ImportError`` when the ``anthropic`` package is not
     installed or is too old (``AnthropicVertex`` was added in 0.30.0).
     """
-    _anthropic_sdk = _get_anthropic_sdk()
-    if _anthropic_sdk is None:
-        raise ImportError(
-            "The 'anthropic' package is required for the Anthropic-on-Vertex "
-            "provider. Install it with: pip install 'anthropic>=0.39.0'"
-        )
-    if not hasattr(_anthropic_sdk, "AnthropicVertex"):
-        raise ImportError(
-            "anthropic.AnthropicVertex not available. "
-            "Upgrade with: pip install 'anthropic>=0.39.0'"
-        )
+    from agent.anthropic_adapter import (
+        _COMMON_BETAS,
+        _beta_header,
+        _client_timeout,
+        _refuse_cross_origin_redirects,
+        _require_sdk,
+    )
+    from agent.served_model import install_llm_response_hook
+
+    sdk = _require_sdk("the Anthropic-on-Vertex provider")
+    if not hasattr(sdk, "AnthropicVertex"):
+        raise ImportError("anthropic.AnthropicVertex not available. Run: hermes pm repair")
 
     creds, resolved_project_id = _resolve_google_credentials()
     if creds is None or resolved_project_id is None:
@@ -217,26 +205,17 @@ def build_anthropic_vertex_client(
     # precedence used by Gemini-on-Vertex.
     final_project_id = project_id or resolved_project_id
 
-    from httpx import Timeout
-
-    from agent.anthropic_adapter import _COMMON_BETAS
-
-    read_timeout = (
-        timeout
-        if (isinstance(timeout, (int, float)) and timeout > 0)
-        else 900.0
-    )
-
-    return _anthropic_sdk.AnthropicVertex(
+    # Same transport policy as build_anthropic_bedrock_client: no cross-origin redirects, and the
+    # response hook that feeds llm_response observers. ``copy``/``with_options`` need no re-wrap —
+    # AnthropicVertex clones share this client's httpx transport, hooks included.
+    return install_llm_response_hook(_refuse_cross_origin_redirects(sdk.AnthropicVertex(
         project_id=final_project_id,
-        region=region,
+        region=region or DEFAULT_REGION,
         credentials=creds,
-        timeout=Timeout(timeout=float(read_timeout), connect=10.0),
-        # Delegate retry to hermes's outer loop (honors Retry-After); the SDK
-        # default max_retries=2 ignores it and double-retries. Matches Bedrock.
-        max_retries=0,
-        default_headers={"anthropic-beta": ",".join(_COMMON_BETAS)},
-    )
+        timeout=_client_timeout(timeout),
+        max_retries=0,  # retry belongs to hermes's outer loop (honors Retry-After)
+        default_headers=_beta_header(_COMMON_BETAS),
+    )))
 
 
 def has_anthropic_vertex_credentials() -> bool:
@@ -254,7 +233,7 @@ def has_anthropic_vertex_credentials() -> bool:
     return False
 
 
-def is_anthropic_vertex_model(model_id: str) -> bool:
+def is_anthropic_vertex_model(model_id: Optional[str]) -> bool:
     """Return True if a Vertex model ID should route via the AnthropicVertex SDK.
 
     Used by :mod:`hermes_cli.runtime_provider` to dispatch the shared
@@ -278,7 +257,7 @@ def is_anthropic_vertex_model(model_id: str) -> bool:
     :func:`hermes_cli.runtime_provider._resolve_vertex_runtime` refuses
     publisher-less ``model.default`` values at startup with a "missing
     its publisher prefix" error that suggests the prefixed ID. (Aux
-    dispatch in ``agent.auxiliary_client._build_vertex_client``
+    dispatch in ``agent.auxiliary_client_registry._resolve_vertex_arm``
     separately widens detection to bare ``claude-*``.)
 
     Case-insensitive. Whitespace is stripped.
@@ -289,3 +268,33 @@ def is_anthropic_vertex_model(model_id: str) -> bool:
     if not m:
         return False
     return m.startswith("anthropic/")
+
+
+def build_vertex_claude_auxiliary_client(provider: str, model: Optional[str]) -> tuple[Optional[Any], Optional[str]]:
+    """``(client, wire model)`` for an auxiliary task on Claude-on-Vertex, or ``(None, None)``.
+
+    Same shape as ``agent.auxiliary_client._build_bedrock_client``'s Claude path: the real SDK client
+    behind the OpenAI-compatible shim."""
+    from agent.auxiliary_client import AnthropicAuxiliaryClient, _normalize_resolved_model
+
+    if not has_anthropic_vertex_credentials():
+        logger.debug("resolve_provider_client: vertex-anthropic requested but no GCP credentials found")
+        return None, None
+    project_id, region = get_anthropic_vertex_config()
+    if not project_id:
+        logger.warning("resolve_provider_client: vertex-anthropic requested but project_id resolution failed")
+        return None, None
+    # The SDK puts ``model`` verbatim into ``publishers/anthropic/models/{model}:rawPredict``.
+    final_model = _normalize_resolved_model(model, provider) or model or ""
+    if final_model.lower().startswith("anthropic/"):
+        final_model = final_model.split("/", 1)[1]
+    try:
+        real_client = build_anthropic_vertex_client(project_id, region)
+    except (ImportError, RuntimeError) as exc:
+        logger.warning("resolve_provider_client: cannot create AnthropicVertex client: %s", exc)
+        return None, None
+    client = AnthropicAuxiliaryClient(
+        real_client, final_model, api_key="vertex-adc",
+        base_url=build_anthropic_vertex_base_url(project_id, region))
+    logger.debug("resolve_provider_client: vertex anthropic (%s, %s/%s)", final_model, project_id, region)
+    return client, final_model

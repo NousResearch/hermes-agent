@@ -1331,12 +1331,9 @@ def _resolve_vertex_runtime(requested_provider: str, target_model: str = "") -> 
     # decisions, so the failure can surface as an unrelated ImportError
     # before any request is made.
     if _model_default and "/" not in _model_default:
-        try:
-            from hermes_cli.model_normalize import suggest_prefixed_model_id
+        from hermes_cli.model_normalize import suggest_prefixed_model_id
 
-            _suggestion = suggest_prefixed_model_id(requested_provider, _model_default)
-        except Exception:
-            _suggestion = None
+        _suggestion = suggest_prefixed_model_id(requested_provider, _model_default)
         _hint = (
             f" Did you mean '{_suggestion}'?"
             if _suggestion

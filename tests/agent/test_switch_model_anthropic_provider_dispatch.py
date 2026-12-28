@@ -66,17 +66,14 @@ def spies(monkeypatch):
 
     monkeypatch.setattr(direct_mod, "build_anthropic_client", _build_direct)
     monkeypatch.setattr(
-        direct_mod, "build_anthropic_bedrock_client", _build_bedrock, raising=False
+        direct_mod, "build_anthropic_bedrock_client", _build_bedrock
     )
     # Credential helpers resolve from agent.anthropic_credentials, not from
-    # agent.anthropic_adapter — the adapter only re-exports them behind a
-    # deprecation shim that upstream removes on 2026-09-14. Patching the shim
-    # is a silent no-op (raising=False hides it) and breaks outright once the
-    # re-export goes away.
+    # agent.anthropic_adapter, so that is the module to patch.
     import agent.anthropic_credentials as creds_mod
 
-    monkeypatch.setattr(creds_mod, "resolve_anthropic_token", lambda: "", raising=False)
-    monkeypatch.setattr(creds_mod, "_is_oauth_token", lambda k: False, raising=False)
+    monkeypatch.setattr(creds_mod, "native_anthropic_fallback_token", lambda *a, **kw: "")
+    monkeypatch.setattr(creds_mod, "_is_oauth_token", lambda k: False)
     return calls
 
 
@@ -126,13 +123,13 @@ def _switch(agent, new_model, new_provider, base_url):
     from run_agent import AIAgent
 
     with (
-        patch.object(AIAgent, "_ensure_lmstudio_runtime_loaded", lambda self, *a, **k: None, create=True),
-        patch.object(AIAgent, "_lmstudio_load_was_unverified", lambda self, *a, **k: False, create=True),
-        patch.object(AIAgent, "_effective_lmstudio_context_length", lambda self, *a, **k: None, create=True),
-        patch.object(AIAgent, "_anthropic_prompt_cache_policy", lambda self, *a, **k: (False, False), create=True),
-        patch.object(AIAgent, "_apply_client_headers_for_base_url", lambda self, *a, **k: None, create=True),
-        patch.object(AIAgent, "_create_openai_client", lambda self, *a, **k: MagicMock(), create=True),
-        patch("agent.credential_pool.load_pool", lambda *a, **k: None, create=True),
+        patch.object(AIAgent, "_ensure_lmstudio_runtime_loaded", lambda self, *a, **k: None),
+        patch.object(AIAgent, "_lmstudio_load_was_unverified", lambda self, *a, **k: False),
+        patch.object(AIAgent, "_effective_lmstudio_context_length", lambda self, *a, **k: None),
+        patch.object(AIAgent, "_anthropic_prompt_cache_policy", lambda self, *a, **k: (False, False)),
+        patch.object(AIAgent, "_apply_client_headers_for_base_url", lambda self, *a, **k: None),
+        patch.object(AIAgent, "_create_openai_client", lambda self, *a, **k: MagicMock()),
+        patch("agent.credential_pool.load_pool", lambda *a, **k: None),
     ):
         try:
             arh.switch_model(
@@ -241,13 +238,13 @@ def _switch_strict(agent, new_model, new_provider, base_url, api_mode="anthropic
     from run_agent import AIAgent
 
     with (
-        patch.object(AIAgent, "_ensure_lmstudio_runtime_loaded", lambda self, *a, **k: None, create=True),
-        patch.object(AIAgent, "_lmstudio_load_was_unverified", lambda self, *a, **k: False, create=True),
-        patch.object(AIAgent, "_effective_lmstudio_context_length", lambda self, *a, **k: None, create=True),
-        patch.object(AIAgent, "_anthropic_prompt_cache_policy", lambda self, *a, **k: (False, False), create=True),
-        patch.object(AIAgent, "_apply_client_headers_for_base_url", lambda self, *a, **k: None, create=True),
-        patch.object(AIAgent, "_create_openai_client", lambda self, *a, **k: MagicMock(), create=True),
-        patch("agent.credential_pool.load_pool", lambda *a, **k: None, create=True),
+        patch.object(AIAgent, "_ensure_lmstudio_runtime_loaded", lambda self, *a, **k: None),
+        patch.object(AIAgent, "_lmstudio_load_was_unverified", lambda self, *a, **k: False),
+        patch.object(AIAgent, "_effective_lmstudio_context_length", lambda self, *a, **k: None),
+        patch.object(AIAgent, "_anthropic_prompt_cache_policy", lambda self, *a, **k: (False, False)),
+        patch.object(AIAgent, "_apply_client_headers_for_base_url", lambda self, *a, **k: None),
+        patch.object(AIAgent, "_create_openai_client", lambda self, *a, **k: MagicMock()),
+        patch("agent.credential_pool.load_pool", lambda *a, **k: None),
     ):
         arh.switch_model(
             agent, new_model, new_provider,

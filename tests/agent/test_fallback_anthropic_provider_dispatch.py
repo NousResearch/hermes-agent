@@ -57,12 +57,12 @@ def spies(monkeypatch):
 
     monkeypatch.setattr(direct_mod, "build_anthropic_client", _build_direct)
     monkeypatch.setattr(
-        direct_mod, "build_anthropic_bedrock_client", _build_bedrock, raising=False
+        direct_mod, "build_anthropic_bedrock_client", _build_bedrock
     )
     import agent.anthropic_credentials as creds_mod
 
-    monkeypatch.setattr(creds_mod, "resolve_anthropic_token", lambda **kw: "", raising=False)
-    monkeypatch.setattr(creds_mod, "_is_oauth_token", lambda k: False, raising=False)
+    monkeypatch.setattr(creds_mod, "native_anthropic_fallback_token", lambda *a, **kw: "")
+    monkeypatch.setattr(creds_mod, "_is_oauth_token", lambda k: False)
     return calls
 
 

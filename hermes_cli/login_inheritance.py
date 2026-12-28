@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import threading
 from collections.abc import Iterator
 from typing import Any, Optional
 
 from hermes_cli.auth_constants import _decode_jwt_claims
+from hermes_cli.auth_store_paths import same_dir
 
 # Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
 _SHARED_RENEWAL_KEY = "renewal"
@@ -26,13 +28,36 @@ def login_that_fetches_config() -> Iterator[None]:
         _FETCHING_CONFIG.reset(token)
 
 
+_HELD = threading.local()  # .setting: (home, inherits) while this thread holds a login-store lock
+
+
+@contextlib.contextmanager
+def login_setting_held() -> Iterator[None]:
+    """Read ``auth.inherit_default_logins`` before a login-store lock is taken and keep it until the lock is
+    released. A config read may wait for ``_CONFIG_LOCK``, whose holder can be waiting for this lock (Remote
+    Config resolves its login inside a config save), or may itself refresh the login being locked."""
+    from hermes_constants import get_hermes_home
+    home, before = get_hermes_home(), getattr(_HELD, "setting", None)
+    if before is not None and before[0] == home:
+        yield
+        return
+    _HELD.setting = (home, inherits_default_logins())
+    try:
+        yield
+    finally:
+        _HELD.setting = before
+
+
 def inherits_default_logins() -> bool:
     """False in a named profile whose config says ``auth.inherit_default_logins: false``: it signs in with its
     own logins only, never the default profile's ``auth.json`` or the shared Nous store. The default profile
     has nothing to inherit, so the key does nothing there and no config is read."""
     from hermes_constants import get_default_hermes_root, get_hermes_home
-    if get_hermes_home().resolve() == get_default_hermes_root().resolve():
+    if same_dir(get_hermes_home(), get_default_hermes_root()):
         return True
+    held = getattr(_HELD, "setting", None)
+    if held is not None and held[0] == get_hermes_home():
+        return held[1]
     from hermes_cli.config import load_config_readonly
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from utils import is_truthy_value

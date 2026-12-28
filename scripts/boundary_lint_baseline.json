@@ -26,6 +26,7 @@
     "plugins/config_backends/remote/backend.py hermes_cli.config_migrations.SUPPORT_FLOOR_VERSION": 2,
     "plugins/config_backends/remote/backend.py hermes_cli.config_migrations.run_migrations": 1,
     "plugins/config_backends/remote/backend.py hermes_cli.managed_scope": 1,
+    "plugins/config_backends/remote/credentials.py hermes_cli.auth.login_that_fetches_config": 1,
     "plugins/config_backends/remote/credentials.py tui_gateway.launch_profile_policy.owner_secret_scope": 1,
     "plugins/config_backends/remote/values.py hermes_cli.config_backend.ConfigValueError": 1,
     "plugins/cron_providers/chronos/__init__.py cron.jobs.get_job": 2,

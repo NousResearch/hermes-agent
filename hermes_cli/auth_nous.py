@@ -31,7 +31,7 @@ from hermes_cli.auth_constants import (
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
 from hermes_cli.login_inheritance import (
-    _SHARED_RENEWAL_KEY, inherits_default_logins, may_use_shared_nous_login, same_nous_grant)
+    _SHARED_RENEWAL_KEY, inherits_default_logins, login_setting_held, may_use_shared_nous_login, same_nous_grant)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -516,7 +516,7 @@ def _nous_shared_store_lock(timeout_seconds: float = AUTH_LOCK_TIMEOUT_SECONDS):
     except RuntimeError:
         yield  # No HERMES_HOME yet (pre-setup): fall through without locking.
         return
-    with _file_lock(
+    with login_setting_held(), _file_lock(
         lock_path, _nous_shared_lock_holder, timeout_seconds,
         f"Timed out waiting for shared Nous auth lock ({lock_path})"):
         yield

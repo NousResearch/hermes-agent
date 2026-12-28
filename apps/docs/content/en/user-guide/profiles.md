@@ -126,7 +126,7 @@ hermes -p work auth add openai-codex
 - Logins and keys already copied into the agent's `auth.json` stay. Check with `hermes -p work auth list` and drop them with `hermes -p work auth remove`. A Nous login imported from the shared one is still the same account: sign the agent in to Nous again right after turning the setting off.
 - Restart the agent's gateway and start new chats after changing the setting. A session with a frozen config, such as a Kanban worker's, keeps the value it started with.
 - `hermes -p work cloud ...` always uses the default agent's Nous login, and a run with `--ignore-user-config` or `--safe-mode` ignores this setting like any other.
-- With [Remote Config](/user-guide/remote-config), the Nous login that fetches the agent's settings at startup is chosen before this setting is known, so it can still be the shared one.
+- With [Remote Config](./remote-config.md), the login that fetches the agent's settings at startup is chosen before this setting is known, so it can still be the shared one. After that the agent needs its own Nous login: without one it cannot save settings or receive changes until it restarts.
 
 The setting does nothing in the default agent. It separates accounts and billing; it is not a security boundary, since agents of one OS user can read each other's files.
 

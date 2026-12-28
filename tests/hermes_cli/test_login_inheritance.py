@@ -175,6 +175,58 @@ def test_a_pool_loaded_before_the_opt_out_stops_using_the_default_profiles_login
     assert (root / "auth.json").read_bytes() == before
 
 
+@pytest.mark.parametrize("lock", [lambda: auth_mod._auth_store_lock(), lambda: auth_nous._nous_shared_store_lock()],
+                         ids=["auth-store", "shared-nous"])
+def test_the_setting_is_read_before_a_login_store_lock_and_kept_until_its_release(root, work, monkeypatch, lock):
+    """Reading config under the lock could wait for a config save that is itself waiting for the lock."""
+    import hermes_cli.config as config_mod
+    from hermes_cli.login_inheritance import inherits_default_logins
+
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    with monkeypatch.context() as patch, lock():
+        patch.setattr(config_mod, "load_config_readonly", lambda: pytest.fail("config read under a login-store lock"))
+        with auth_mod._auth_store_lock(target_path=root / "auth.json"):
+            assert inherits_default_logins() is False
+        assert auth_mod._global_auth_file_path() is None
+
+    (work / "config.yaml").write_text("", encoding="utf-8")
+    assert inherits_default_logins() is True
+
+
+def test_the_setting_held_under_a_lock_is_that_homes_only(root, work):
+    from hermes_cli.login_inheritance import inherits_default_logins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    (work / "config.yaml").write_text(OPT_OUT, encoding="utf-8")
+    other = root / "profiles" / "other"
+    other.mkdir()
+    with auth_mod._auth_store_lock():
+        token = set_hermes_home_override(str(other))
+        try:
+            assert inherits_default_logins() is True
+            with auth_mod._auth_store_lock():
+                assert inherits_default_logins() is True
+        finally:
+            reset_hermes_home_override(token)
+        assert inherits_default_logins() is False
+
+
+def test_an_unreadable_remote_config_is_not_taken_for_consent(root, work, monkeypatch):
+    """Only the login that fetches the config may go ahead without the setting."""
+    import hermes_cli.config as config_mod
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.login_inheritance import inherits_default_logins, login_that_fetches_config
+
+    def unavailable():
+        raise ConfigBackendUnavailable("plane down")
+
+    monkeypatch.setattr(config_mod, "load_config_readonly", unavailable)
+    with login_that_fetches_config():
+        assert inherits_default_logins() is True
+    with pytest.raises(ConfigBackendUnavailable):
+        inherits_default_logins()
+
+
 def test_the_sign_in_command_names_the_profile_once_it_is_on_its_own(root, work):
     from hermes_cli.web_server_oauth import _profile_cli_command
 

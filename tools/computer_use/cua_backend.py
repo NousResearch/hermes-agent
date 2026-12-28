@@ -187,6 +187,10 @@ def sandbox_invocation(argv: list[str], *, interactive: bool) -> Optional[tuple[
     from bots.desktop import placement, runtime as _bd_runtime  # health: allow PLC0415 -- like tool.py's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
     if _bd_runtime.tool_placement() == placement.GATEWAY:
         return None
+    from tools.computer_use.cua_backend_driver import targets_windows_host
+    if targets_windows_host():
+        raise RuntimeError("Windows-host Computer Use requires gateway desktop placement; "
+                           "the selected terminal sandbox cannot control the Windows host")
     published = _bd_runtime.published_env()
     if not published.get("DISPLAY"):
         raise RuntimeError("the screen inside the terminal backend's sandbox is gone; start it again")
@@ -388,7 +392,8 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             contract = {"ready": True}
             self._keep_driver_in_sandbox()
         else:
-            if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip():
+            from tools.computer_use.cua_backend_driver import targets_windows_host
+            if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip() and not targets_windows_host():
                 from pm import ensure  # health: allow PLC0415 -- on-demand runtime acquisition, host path only
                 ensure("cua-driver")
             contract = cua_driver_runtime_contract_status()

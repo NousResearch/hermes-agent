@@ -1,12 +1,12 @@
 """An approval panel that was just drawn ignores keys that would approve it."""
 
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from cli import HermesCLI
 from hermes_cli import cli_modal_mixin
+from tests.waiting import wait_until
 
 
 def test_approving_keys_wait_from_the_first_draw_but_deny_never_does(monkeypatch):
@@ -25,10 +25,7 @@ def test_approving_keys_wait_from_the_first_draw_but_deny_never_does(monkeypatch
         worker = threading.Thread(
             target=lambda: answers.append(cli._approval_callback("rm -rf build/", "delete")), daemon=True)
         worker.start()
-        give_up = time.monotonic() + 30
-        while cli._approval_state is None and time.monotonic() < give_up:
-            time.sleep(0.01)
-        return cli._approval_state, worker, answers
+        return wait_until(lambda: cli._approval_state, timeout=30, what="the approval prompt"), worker, answers
 
     state, worker, answers = ask()
     clock[0] += 10  # requested long ago, still not on screen

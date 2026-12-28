@@ -154,6 +154,14 @@ class PluginHost:
         return (self._channel is not None and self._channel.closed_reason is None
                 and self._proc is not None and self._proc.poll() is None)
 
+    def reloading(self) -> bool:
+        """Whether another thread is loading or unloading this profile's plugins now."""
+        lock = self._manager._discovery_lock
+        if not lock.acquire(blocking=False):
+            return True
+        lock.release()
+        return False
+
     def _build_base_context(self) -> contextvars.Context:
         # A fresh context, not a copy of whichever caller created the host: requests with no
         # caller (a ``spawn_task`` loop) must not inherit that caller's session or approvals.
@@ -573,9 +581,10 @@ class PluginHost:
     # -- parent -> host -----------------------------------------------------------------------------
     def _call(self, method: str, params: dict[str, Any], *, generation: Optional[int] = None,
               timeout: Optional[float] = None, returns: Any = None,
-              before_send: Optional[Callable[[], None]] = None) -> Any:
+              before_send: Optional[Callable[[], None]] = None, owner: Optional[tuple[str, Any]] = None) -> Any:
         """``returns`` is the type a core ABC declares for the result; the reply is rebuilt as it. ``before_send``
-        runs once the queued releases are flushed, right before *method* is sent."""
+        runs once the queued releases are flushed, right before *method* is sent. ``owner``: the plugin and load
+        a returned object belongs to."""
         channel = self._channel
         deadline = time.monotonic() + timeout if timeout is not None else None
         try:
@@ -589,7 +598,7 @@ class PluginHost:
             if before_send is not None:
                 before_send()
             timeout = max(0, deadline - time.monotonic()) if deadline is not None else None
-            resolve = functools.partial(self._resolve_result_ref, base=_host_object_base(returns))
+            resolve = functools.partial(self._resolve_result_ref, base=_host_object_base(returns), owner=owner)
             return restore(decode(channel.call(method, params, timeout=timeout), resolve), returns)
         except PluginHostUnavailable as exc:
             raise PluginHostUnavailable(self._exit_reason()) from exc
@@ -626,7 +635,7 @@ class PluginHost:
         return self._call("obj_invoke", {"ref": ref, "method": method,
                                          "args": encode(list(args), self._callable_refs()),
                                          "kwargs": encode(kwargs, self._callable_refs())},
-                          generation=generation, returns=returns)
+                          generation=generation, returns=returns, owner=slot.owner)
 
     def _callable_refs(self) -> Callable[[Any], Optional[dict]]:
         """Refs for one ``obj_invoke``: a host-side callable in the call's arguments (``notice_callback``)
@@ -773,7 +782,7 @@ class PluginHost:
                 or method in HOST_SKIPPED_CTX_METHODS or method in {"on_unload", "spawn_task"}):
             raise PluginHostUnsupported(f"ctx.{method}() cannot be called across the plugin host")
         base = _import_ref(HOST_OBJECT_BASES[method]) if method in HOST_OBJECT_BASES else None
-        resolve = functools.partial(self._resolve_ref, base=base)
+        resolve = functools.partial(self._resolve_ref, base=base, owner=(str(params.get("plugin")), params.get("load")))
         args = decode(params.get("args") or [], resolve)
         kwargs = decode(params.get("kwargs") or {}, resolve)
         if method == "register_skill_catalog":
@@ -853,23 +862,25 @@ class PluginHost:
         return encode(value, refs)
 
     # -- proxies ------------------------------------------------------------------------------------
-    def _resolve_ref(self, ref: dict[str, Any], base: Optional[type] = None) -> Any:
+    def _resolve_ref(self, ref: dict[str, Any], base: Optional[type] = None,
+                     owner: Optional[tuple[str, Any]] = None) -> Any:
         if "__callable__" in ref:
             return self._callable_proxy(ref, returns=base)
         if "__object__" in ref:
             if base is None:
                 raise PluginHostUnsupported(f"a {ref.get('type', 'plugin')} object cannot be passed here "
                                             "across the plugin host")
-            return self._object_proxy(ref, base)
+            return self._object_proxy(ref, base, owner=owner)
         raise PluginHostUnsupported("registration handles are owned by the plugin host")
 
-    def _resolve_result_ref(self, ref: dict[str, Any], base: Optional[type] = None) -> Any:
+    def _resolve_result_ref(self, ref: dict[str, Any], base: Optional[type] = None,
+                            owner: Optional[tuple[str, Any]] = None) -> Any:
         """A provider object a hosted method returned (``ContextEngine.clone_for_agent``): a proxy when
         the contract declares that provider type, otherwise a placeholder (and the host drops it)."""
         if "__object__" in ref and base is None:
             self._release(self._generation, int(ref["__object__"]))
             return Opaque(str(ref.get("type") or "object"))
-        return self._resolve_ref(ref, base)
+        return self._resolve_ref(ref, base, owner)
 
     def _callable_proxy(self, ref: dict[str, Any], returns: Optional[type] = None) -> Callable[..., Any]:
         ref_id, generation = int(ref["__callable__"]), self._generation
@@ -894,11 +905,12 @@ class PluginHost:
         return proxy
 
     def _object_proxy(self, ref: dict[str, Any], base: type,
-                      reload: Optional[Callable[[], dict[str, Any]]] = None) -> Any:
+                      reload: Optional[Callable[[], dict[str, Any]]] = None,
+                      owner: Optional[tuple[str, Any]] = None) -> Any:
         """An instance of ``base`` whose methods and public attributes live in the host. Attributes
         Hermes assigns go to the plugin's object when they can cross; live handles stay local."""
         host = self
-        slot = _ObjectSlot(self, ref, reload)
+        slot = _ObjectSlot(self, ref, reload, owner)
         # Members the contract keeps on the Hermes side (``ContextEngine._host_owned_members``) resolve on the
         # proxy through ``base``: what they hold cannot cross back from the plugin host.
         host_owned: frozenset[str] = frozenset(getattr(base, "_host_owned_members", ()))
@@ -943,8 +955,9 @@ class _ObjectSlot:
     """Which host object (id + host generation) a proxy addresses; re-resolved after a host restart
     when the proxy knows how to load its plugin again."""
 
-    def __init__(self, host: PluginHost, ref: dict[str, Any], reload: Optional[Callable[[], dict[str, Any]]]):
-        self._host, self._reload = host, reload
+    def __init__(self, host: PluginHost, ref: dict[str, Any], reload: Optional[Callable[[], dict[str, Any]]],
+                 owner: Optional[tuple[str, Any]] = None):
+        self._host, self._reload, self.owner = host, reload, owner
         self.ref, self.generation = int(ref["__object__"]), int(ref.get("generation") or host._generation)
         self._finalizer: Optional[weakref.finalize] = None
         self._proxy: Optional[weakref.ref] = None
@@ -963,6 +976,16 @@ class _ObjectSlot:
             if proxy is not None:
                 self.track(proxy)
         return self.ref, self.generation
+
+    def retired(self) -> bool:
+        """The plugin was reloaded, disabled or removed since it made this object, or its host process ended. Not
+        while that reload is still running: there is no replacement yet."""
+        if self.owner is None or self._reload is not None:
+            return False
+        if self.generation != self._host._generation or not self._host.alive:
+            return True
+        plugin, load = self.owner
+        return self._host._loads.get(plugin) != load and not self._host.reloading()
 
 
 class _StrongRef:
@@ -1020,6 +1043,12 @@ def is_hosted_object(obj: Any) -> bool:
     host``): its methods run there and anything they return that is not plain data arrives as an
     :class:`Opaque` placeholder."""
     return "__hermes_plugin_host_ref__" in vars(type(obj))
+
+
+def is_retired_object(obj: Any) -> bool:
+    """``obj`` is a hosted object its plugin no longer stands behind (:meth:`_ObjectSlot.retired`): whoever
+    keeps one asks the plugin's current provider for a new one."""
+    return is_hosted_object(obj) and type(obj).__hermes_plugin_host_ref__.retired()
 
 
 def _run_on_gateway_loop(coro: Any) -> Any:

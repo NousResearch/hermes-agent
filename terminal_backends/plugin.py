@@ -71,6 +71,10 @@ class _Foreground:
         if self._closing:
             raise EnvironmentConnectionError("The terminal sandbox is closed")
 
+    def busy(self) -> bool:
+        with self._cond:
+            return self._starting > 0 or any(p.poll() is None for p in self._running)
+
     def start(self, spawn: Callable[[], subprocess.Popen], kill: Callable[[subprocess.Popen], None], *,
               track: bool = True) -> subprocess.Popen:
         """Run *spawn*, whose process must already carry what *kill* needs: a cleanup that began meanwhile
@@ -492,6 +496,11 @@ def leave_plugin_host(env: object) -> SandboxOpening | ShellOpening:
         except Exception as exc:
             raise refusal from exc
     raise refusal
+
+
+def shell_is_busy(env: object) -> bool:
+    """Whether a command runs, or is starting, in *env*."""
+    return isinstance(env, (SandboxedShell, PrefixedShell)) and env._foreground.busy()
 
 
 def hosted_shell(opened: object) -> SandboxedShell | PrefixedShell:

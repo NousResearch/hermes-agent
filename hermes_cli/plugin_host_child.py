@@ -736,7 +736,10 @@ class HostRuntime:
             except Exception as exc:
                 errors.append(f"{type(exc).__name__}: {exc}")
         with self._lock:
-            for ref in [r for r, owner in self.owners.items() if owner == plugin_key]:
+            # An object stays until Hermes drops its proxy (``op_release``): a command running in a sandbox
+            # finishes through it, and a container behind it is closed through it. Nothing else holds a callable.
+            for ref in [r for r, owner in self.owners.items()
+                        if owner == plugin_key and _provider_base(self.refs[r]) is None]:
                 self.refs.pop(ref, None)
                 self.owners.pop(ref, None)
             # A load without a current entry counts as abandoned anyway.

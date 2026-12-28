@@ -18,6 +18,7 @@ from terminal_backends.backends import (
     _container_config_from_config,
     _local_config_from_config,
     _ssh_config_from_config,
+    is_retired_env,
 )
 from terminal_backends.config import _quiet
 from terminal_backends.environment_foreground import kill_live_foreground_processes
@@ -395,6 +396,25 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
         env, task_id, force_remove=force_remove,
         done_msg="Manually cleaned up environment for task: %s",
     )
+
+
+def close_retired_env(key: str) -> None:
+    """Drop the env cached under *key* when its hosted sandbox is retired (``is_retired_env``), before a new one
+    opens there. One that still runs a command or a background process is only forgotten: whoever runs it
+    holds it, and it is cleaned up when they let go (``BaseEnvironment.__del__``)."""
+    from tools.terminal_tool import (  # health: allow PLC0415 -- tools.terminal_tool imports this module; the cache is read at call time
+        _active_environments, _env_lock)
+    with _env_lock:
+        env = _active_environments.get(key)
+        if env is None or not is_retired_env(env):
+            return
+        del _active_environments[key]
+    _clear_file_ops_cache(key)
+    logger.info("The plugin behind the sandbox for task %s was reloaded or stopped; not reusing it", key[:16])
+    from terminal_backends.plugin import shell_is_busy  # health: allow PLC0415 -- only a plugin sandbox gets here
+    from terminal_backends.process_registry import process_registry  # health: allow PLC0415 -- as in _settle_env_processes
+    if not shell_is_busy(env) and not process_registry._any_running(lambda s: s.env_ref is env):
+        _teardown_env(env, key)
 
 
 def _evict_environment_for_task(task_id: Optional[str]) -> None:

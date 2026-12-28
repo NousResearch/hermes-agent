@@ -10,7 +10,8 @@ import subprocess
 from typing import Any, Dict, Optional
 
 from agent.secret_scope import get_secret, serves_routed_profile
-from hermes_cli.plugin_host import is_hosted_object
+from hermes_cli.plugin_host import is_hosted_object, is_retired_object
+from terminal_backends.environment import BaseEnvironment
 from terminal_backends.plugin import hosted_shell
 from terminal_backends.device import build_device_environment
 from terminal_backends.docker import DockerEnvironment as _DockerEnvironment
@@ -245,6 +246,11 @@ def _stamp_sandbox_home(env_obj, provider, cwd) -> None:
             pass
 
 
+def is_retired_env(env) -> bool:
+    """*env* wraps a hosted sandbox from before its plugin was reloaded, disabled or removed, or its host ended."""
+    return isinstance(env, BaseEnvironment) and is_retired_object(env._shell_policy)
+
+
 def _refuse_plugin_host_provider(provider, env_type) -> None:
     if is_hosted_object(provider):
         # The environment would come back as an opaque placeholder, and its execute() would run outside
@@ -268,6 +274,8 @@ def _stamp_plugin_env(env_obj, provider, cwd):
 
 
 def _build_plugin_env(*, env_type, image, cwd, timeout, cc, task_id, **_):
+    from terminal_backends.lifecycle import close_retired_env  # health: allow PLC0415 -- lifecycle imports this module
+    close_retired_env(task_id)  # first: the new sandbox may resume the same container
     provider = _get_plugin_env_provider(env_type)
     if provider is not None:
         if is_hosted_object(provider) and not getattr(provider, "_hermes_host_sandbox", False):

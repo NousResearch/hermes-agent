@@ -712,12 +712,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
     )
   }
 
-  it('does not claim the focus bus when the composer mounts inside a hidden pane', () => {
-    renderScopedHidden('tile:bg', true)
-
-    expect(getActiveComposer('focus')).toBe('main')
-  })
-
   it('still claims the bus when the same composer becomes visible', () => {
     const { rerender } = renderScopedHidden('tile:fg', true)
 
@@ -799,12 +793,6 @@ describe('useComposerDraft — a hidden keep-alive tab never auto-focuses its co
     rerender(<Draft focusKey="second" />)
     expect(globalThis.document.activeElement).toBe(getByLabelText(focused))
     $shellChoice.set(null)
-  })
-
-  it('claims the bus on mount when visible', () => {
-    renderScopedHidden('tile:vis', false)
-
-    expect(getActiveComposer('focus')).toBe('tile:vis')
   })
 
   function renderHiddenDraftHarness() {
@@ -996,5 +984,64 @@ describe('useComposerDraft — touch never re-enters the editor on its own', () 
     act(() => draft.focusInput())
     act(() => draft.clearDraft())
     expect(draft.editorRef.current?.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
+  })
+})
+
+describe('useComposerDraft — empty-to-empty switch skips redundant DOM/selection churn', () => {
+  let draft!: ReturnType<typeof useComposerDraft>
+
+  function DesktopDraft({ sessionId }: { sessionId: string }) {
+    draft = useComposerDraft({
+      activeQueueSessionKey: sessionId,
+      focusKey: null,
+      inputDisabled: false,
+      queueEditRef: { current: null },
+      sessionId
+    })
+
+    return <div contentEditable data-slot="composer-rich-input" ref={draft.editorRef} tabIndex={0} />
+  }
+
+  afterEach(() => {
+    cleanup()
+    clearSessionDraft('empty-A')
+    clearSessionDraft('empty-B')
+    clearSessionDraft('draft-C')
+    vi.restoreAllMocks()
+  })
+
+  it('does not touch window.getSelection or replaceChildren when switching between empty sessions', () => {
+    const { rerender } = render(<DesktopDraft sessionId="empty-A" />)
+    const editor = draft.editorRef.current!
+    expect('empty' in editor.dataset).toBe(true)
+    expect(editor.childNodes.length).toBe(0)
+
+    const selection = window.getSelection()!
+    const removeSpy = vi.spyOn(selection, 'removeAllRanges')
+    const addSpy = vi.spyOn(selection, 'addRange')
+    const replaceSpy = vi.spyOn(editor, 'replaceChildren')
+
+    act(() => {
+      rerender(<DesktopDraft sessionId="empty-B" />)
+    })
+
+    expect(removeSpy).not.toHaveBeenCalled()
+    expect(addSpy).not.toHaveBeenCalled()
+    expect(replaceSpy).not.toHaveBeenCalled()
+
+    // Still repaints and updates the caret when loading a non-empty draft or forcing a reload.
+    stashSessionDraft('draft-C', 'hello', [])
+    act(() => {
+      rerender(<DesktopDraft sessionId="draft-C" />)
+    })
+    expect(composerPlainText(editor)).toBe('hello')
+    expect(replaceSpy).toHaveBeenCalled()
+
+    // And still repaints when switching back from a non-empty draft to an empty session.
+    act(() => {
+      rerender(<DesktopDraft sessionId="empty-A" />)
+    })
+    expect(composerPlainText(editor)).toBe('')
+    expect('empty' in editor.dataset).toBe(true)
   })
 })

@@ -1,6 +1,9 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export const APPLE_GIT_STUB = '/usr/bin/git'
 export const XCODE_SELECT_PATH = '/usr/bin/xcode-select'
@@ -8,14 +11,14 @@ export const XCODE_SELECT_TIMEOUT_MS = 2_000
 export const NEGATIVE_CACHE_TTL_MS = 5_000
 
 export interface CltGitCache {
-  check: (probe: () => boolean, opts?: { nowMs?: () => number }) => boolean
+  check: (probe: () => Promise<boolean>, opts?: { nowMs?: () => number }) => Promise<boolean>
 }
 
 export interface MacGitCheckOptions {
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   appleStubPath?: string
-  developerDirProbe?: (env: NodeJS.ProcessEnv) => string
+  developerDirProbe?: (env: NodeJS.ProcessEnv) => Promise<string>
   cache?: CltGitCache
   nowMs?: () => number
   realpath?: (filePath: string) => string
@@ -28,7 +31,7 @@ export interface PosixGitResolveOptions extends MacGitCheckOptions {
   // /usr/bin:/bin:/usr/sbin:/sbin, while gh's env and the backend's PATH still reach Homebrew git.
   fallbackDirs?: readonly string[]
   fileExists: (filePath: string) => boolean
-  binaryRuns: (filePath: string) => boolean
+  binaryRuns: (filePath: string) => Promise<boolean>
 }
 
 export function createCltGitCache(negativeTtlMs: number = NEGATIVE_CACHE_TTL_MS): CltGitCache {
@@ -51,7 +54,7 @@ export function createCltGitCache(negativeTtlMs: number = NEGATIVE_CACHE_TTL_MS)
   }
 
   return {
-    check(probe, opts = {}) {
+    async check(probe, opts = {}) {
       const nowMs = opts.nowMs ?? Date.now
       const hit = readCached(nowMs())
 
@@ -59,7 +62,7 @@ export function createCltGitCache(negativeTtlMs: number = NEGATIVE_CACHE_TTL_MS)
         return hit
       }
 
-      const result = Boolean(probe())
+      const result = await probe()
 
       usable = result
       expiresAt = result ? null : nowMs() + negativeTtlMs
@@ -113,25 +116,25 @@ export function hasDeveloperGit(
   return false
 }
 
-export function probeXcodeSelectDeveloperDir(
+export async function probeXcodeSelectDeveloperDir(
   env: NodeJS.ProcessEnv = process.env,
   opts: { xcodeSelect?: string; timeoutMs?: number } = {}
-): string {
+): Promise<string> {
   try {
-    const out = execFileSync(opts.xcodeSelect ?? XCODE_SELECT_PATH, ['-p'], {
+    const { stdout } = await execFileAsync(opts.xcodeSelect ?? XCODE_SELECT_PATH, ['-p'], {
       encoding: 'utf8',
       env,
-      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
       timeout: opts.timeoutMs ?? XCODE_SELECT_TIMEOUT_MS
     })
 
-    return String(out || '').trim()
+    return stdout.trim()
   } catch {
     return ''
   }
 }
 
-export function isUsableMacGitCandidate(candidate: string, opts: MacGitCheckOptions = {}): boolean {
+export async function isUsableMacGitCandidate(candidate: string, opts: MacGitCheckOptions = {}): Promise<boolean> {
   if (!candidate) {
     return false
   }
@@ -157,20 +160,20 @@ export function isUsableMacGitCandidate(candidate: string, opts: MacGitCheckOpti
     return hasDeveloperGit(devDir, isExecutableFile)
   }
 
-  const probe = opts.developerDirProbe ?? (probeEnv => probeXcodeSelectDeveloperDir(probeEnv))
+  const probe = opts.developerDirProbe ?? probeXcodeSelectDeveloperDir
   const cache = opts.cache ?? defaultCltCache
 
-  return cache.check(() => hasDeveloperGit(probe(env), isExecutableFile), { nowMs: opts.nowMs })
+  return cache.check(async () => hasDeveloperGit(await probe(env), isExecutableFile), { nowMs: opts.nowMs })
 }
 
-export function resolvePosixGitBinary(opts: PosixGitResolveOptions): string | null {
+export async function resolvePosixGitBinary(opts: PosixGitResolveOptions): Promise<string | null> {
   const fallbacks = (opts.fallbackDirs ?? []).map(dir => path.join(dir, 'git'))
   const existing = [...new Set([...opts.candidates, ...fallbacks])].filter(opts.fileExists)
   let firstNonStub: string | null = null
   let blockedCltStub = false
 
   for (const candidate of existing) {
-    if (!isUsableMacGitCandidate(candidate, opts)) {
+    if (!(await isUsableMacGitCandidate(candidate, opts))) {
       blockedCltStub = true
 
       continue
@@ -178,7 +181,7 @@ export function resolvePosixGitBinary(opts: PosixGitResolveOptions): string | nu
 
     firstNonStub ??= candidate
 
-    if (opts.binaryRuns(candidate)) {
+    if (await opts.binaryRuns(candidate)) {
       return candidate
     }
   }
@@ -200,7 +203,7 @@ export function resolvePosixGitBinary(opts: PosixGitResolveOptions): string | nu
     platform === 'darwin' &&
     env.PATH === undefined &&
     opts.fileExists(appleStubPath) &&
-    !isUsableMacGitCandidate(appleStubPath, opts)
+    !(await isUsableMacGitCandidate(appleStubPath, opts))
   ) {
     return null
   }

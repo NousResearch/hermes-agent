@@ -465,48 +465,6 @@ def test_recover_with_credential_pool_rotates_on_xai_spending_limit_403():
 
 
 # ---------------------------------------------------------------------------
-# Fix D-bis: bad-credentials 403 must NOT be classified as entitlement (#29344)
-#
-# xAI returns the same permission-denied ``code`` text for two distinct
-# conditions: unsubscribed account vs. stale OAuth access token.  The
-# ``error`` field's ``[WKE=unauthenticated:...]`` suffix (and the
-# accompanying "OAuth2 access token could not be validated" phrasing) is
-# xAI's authoritative disambiguator — when present, the body is an auth
-# failure, not entitlement, and the credential-pool refresh path must
-# run.  Pre-fix, long-running TUI sessions stuck on a stale token
-# surfaced as a non-retryable client error; the workaround was to exit
-# and reopen the TUI so the startup-resolve path refreshed.
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# Fix E: grok-4.3 context length must be 1M, not 256K
-# ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-# ---------------------------------------------------------------------------
 # Cross-issuer reasoning replay guard
 #
 # When a session switches model providers mid-conversation (e.g. user runs

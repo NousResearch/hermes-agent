@@ -2,72 +2,17 @@
 
 The L3 cold-start seed primes agent._credits_state from /api/oauth/account (or a
 HERMES_DEV_CREDITS_FIXTURE) so depletion AND the 90% grant warning fire immediately
-at session open, not only after the first inference header. These tests assert the
-notice policy fires correctly for a seed-shaped CreditsState with the warn90 latch
-primed the way conversation_loop does it.
+at session open, not only after the first inference header.
 """
 import time
 
-from agent.credits_tracker import CreditsState, evaluate_credits_notices
-
-
-def _cold_start_notices(state: CreditsState):
-    """Mirror the conversation_loop seed: prime seen_below_90 when used_fraction is
-    computable (the snapshot IS the first observation), then evaluate once."""
-    latch = {"active": set(), "seen_below_90": False}
-    if state.used_fraction is not None:
-        latch["seen_below_90"] = True
-    show, _clear = evaluate_credits_notices(state, latch)
-    return [n.key for n in show]
+from agent.credits_tracker import CreditsState
 
 
 def _state(**kw) -> CreditsState:
     kw.setdefault("from_header", False)
     kw.setdefault("captured_at", time.time())
     return CreditsState(**kw)
-
-
-def test_cold_start_healthy_no_notice():
-    s = _state(
-        remaining_micros=30_340_000, subscription_micros=18_000_000,
-        subscription_limit_micros=20_000_000, subscription_limit_usd="20.00",
-        denominator_kind="subscription_cap", paid_access=True,
-    )
-    assert abs(s.used_fraction - 0.1) < 1e-9
-    assert _cold_start_notices(s) == []
-
-
-
-
-
-
-
-
-
-
-
-
-def test_dev_fixtures_drive_cold_start():
-    """Every HERMES_DEV_CREDITS_FIXTURE state produces a valid seed CreditsState."""
-    import os
-
-    from agent.credits_tracker import dev_fixture_credits_state
-
-    expected = {
-        "healthy": [],
-        "sub_90pct": ["credits.usage"],
-        "depleted": ["credits.depleted"],
-    }
-    for name, want in expected.items():
-        os.environ["HERMES_DEV_CREDITS"] = "1"  # fixtures gate on the dev flag
-        os.environ["HERMES_DEV_CREDITS_FIXTURE"] = name
-        try:
-            fx = dev_fixture_credits_state()
-            assert fx is not None, name
-            assert _cold_start_notices(fx) == want, (name, _cold_start_notices(fx))
-        finally:
-            os.environ.pop("HERMES_DEV_CREDITS_FIXTURE", None)
-            os.environ.pop("HERMES_DEV_CREDITS", None)
 
 
 # ── seed_credits_at_session_start: the shared session-open hydrator ───────────

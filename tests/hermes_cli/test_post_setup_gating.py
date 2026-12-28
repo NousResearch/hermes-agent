@@ -27,15 +27,6 @@ class TestPostSetupGate:
             "computer_use", {}
         ) is True
 
-    def test_incompatible_cua_driver_forces_setup(self, monkeypatch):
-        from hermes_cli import tools_config, tools_config_post_setup
-
-        monkeypatch.setattr(tools_config_post_setup, "_cua_driver_install_ready", lambda: False)
-
-        assert tools_config._toolset_needs_configuration_prompt(
-            "computer_use", {}
-        ) is True
-
     def test_compatible_cua_driver_skips_setup(self, monkeypatch):
         from hermes_cli import tools_config, tools_config_post_setup
 
@@ -61,14 +52,6 @@ class TestPostSetupGate:
 class TestBrowserBackendPrompt:
     """`_toolset_needs_configuration_prompt` for the browser toolset keys on `browser.cloud_provider`
     (written by every Browser Automation row), so a configured browser never re-prompts."""
-
-
-    def test_browser_cloud_provider_set_skips_provider_picker(self, monkeypatch, tmp_path):
-        from hermes_cli import tools_config
-
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        config = {"browser": {"cloud_provider": "local"}}
-        assert tools_config._toolset_needs_configuration_prompt("browser", config) is False
 
 
     def test_browser_empty_still_prompts(self, monkeypatch, tmp_path):

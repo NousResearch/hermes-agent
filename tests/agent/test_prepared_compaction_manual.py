@@ -13,9 +13,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import prepared_compaction as pc
-from agent.conversation_compression_manual import compress_now, parse_compress_args
-from agent.prepared_compaction import PreparedCompaction
+from agent.compaction.modes import prepared as pc
+from agent.compaction.modes.manual import compress_now, parse_compress_args
+from agent.compaction.modes.prepared import PreparedCompaction
 from tests.agent.test_compaction_offload import _transcript
 
 

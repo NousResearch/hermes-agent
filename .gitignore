@@ -71,6 +71,7 @@ node_modules
 **/npm-shrinkwrap.json
 !/apps/docs/package-lock.json
 !/scripts/whatsapp-bridge/package-lock.json
+/scripts/whatsapp-bridge/.hermes-npm-install.lock
 !/plugins/platforms/photon/sidecar/package-lock.json
 browser-use/
 agent-browser/

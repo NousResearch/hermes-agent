@@ -1,0 +1,24 @@
+name: posttu
+title: Posttu
+repo: https://github.com/posttu/plugins
+sha: "86a900de982b44ceaacaa420ae23b77d324ff3a6"
+subdir: plugins/posttu
+description: "Draft social posts, plan campaigns, manage your calendar and inbox, track mentions and automate replies with Posttu. Includes 12 skills and a hosted MCP connector. Disclosure — Workspace calls send arguments to Posttu Inc. at https://posttu.com/api/v1/mcp/simple and count against your plan. Private posts, inbox data and analytics can reach your model provider. With OAuth grants, hosted tools can publish, approve or delete posts, finalize uploads, message people, moderate, change tags, track mentions and start automatic replies. Hosted tools can change independently of this package. Keep mcp_servers.posttu.trust set to untrusted when overriding the server manually."
+maintainer: Posttu
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://docs.posttu.com/mcp-simple
+version: "1.1.0"
+readme: true
+platforms: []
+known_issues:
+  - "Choose Posttu explicitly in your request. Writing in chat needs no account. Workspace tools require a Posttu account and may require a paid plan from Posttu Inc."
+  - "Run hermes mcp login posttu to select a workspace and grant OAuth permissions. Start with Channels Read and Calendar Read for a read-only test."
+  - "Tool calls go to https://posttu.com/api/v1/mcp/simple, count against your Posttu plan and return workspace data to your model provider. The commit pins the package. The hosted tool list can change."
+  - "With permission, tools can publish, edit or delete posts, send replies, moderate messages, change tags, create listening monitors and start automated replies. Hermes treats the server as untrusted and may prompt even for reads."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,6 +1,6 @@
-"""Contract cases for the read verbs of ``persistence.gateway.hosted_rooms.HostedRoomAttachmentRepository`` (``read``, ``describe``, ``read_range``, ``read_viewer``) and for ``append_user_event``, the gateway composition over the attachment verbs and ``HostedRoomRepository.append_event``.
+"""Contract cases for the read verbs of ``persistence.gateway.hosted_rooms.HostedRoomAttachmentRepository`` (``read``, ``describe``, ``read_range``, ``read_viewer``).
 
-Every case runs on each registered backend through the ``backend`` fixture and seeds through public verbs. The cases pin the committed-row checks with their messages in their order, the frozen recipient set, the published-owner rule for room-visible rows, the viewer authority fence, and the compensation and crash cover of a failed publication.
+Every case runs on each registered backend through the ``backend`` fixture and seeds through public verbs. The cases pin the committed-row checks with their messages in their order, the frozen recipient set, the published-owner rule for room-visible rows, the viewer authority fence, and the crash cover of a failed publication.
 """
 
 from __future__ import annotations
@@ -11,7 +11,6 @@ from persistence import NotFound
 from persistence.gateway.hosted_rooms import (
     AttachmentError,
     AttachmentNotFoundError,
-    AuthorityConflictError,
     EventAttachmentConflictError,
 )
 
@@ -43,24 +42,6 @@ def _publish(store, metas, *, event_id: str = "e1", epoch: int = 1, now: float =
     return store.hosted_rooms.append_event(
         placement="profile", room_id="room", event_id=event_id, kind="message.user", actor={"kind": "user", "id": "desktop"},
         payload={"text": "hi", "attachments": [_entry(meta) for meta in metas]}, authority_gateway_id="gw", authority_epoch=epoch, now=now)
-
-
-def append_user_event(store, *, event_id: str, payload: dict, gateway_id: str, epoch: int, now: float):
-    """A user-event append with its attachment commit, over the contract verbs, all on one placement."""
-    manifest, transitioned = payload.get("attachments", []), ()
-    if manifest:
-        members = store.hosted_rooms.room_state(placement="profile", room_id="room")["members"]
-        _, transitioned = store.hosted_room_attachments.commit_message_with_receipt(
-            placement="profile", room_id="room", event_id=event_id, manifest=manifest,
-            recipient_member_ids=[member["member_id"] for member in members], viewer_access=True, hold_until_event=True, now=now)
-    try:
-        return store.hosted_rooms.append_event(
-            placement="profile", room_id="room", event_id=event_id, kind="message.user", actor={"kind": "user", "id": "desktop"},
-            payload=payload, authority_gateway_id=gateway_id, authority_epoch=epoch, now=now)
-    except Exception:
-        if transitioned:
-            store.hosted_room_attachments.abort_message_commit(placement="profile", room_id="room", event_id=event_id, attachment_ids=list(transitioned), now=now)
-        raise
 
 
 def _read(store, meta, *, member: str | None = "m1", event_id: str | None = "e1", viewer: bool = False, now: float = 140.0):
@@ -186,32 +167,7 @@ def test_read_viewer_is_fenced_on_the_live_room_and_its_authority(backend, scope
         store.hosted_room_attachments.read_viewer(placement="profile", room_id="nowhere", attachment_id=meta["attachment_id"], authority_gateway_id="gw", authority_epoch=1, now=160.0)
 
 
-# ── append_user_event (gateway composition) ───────────────────────────────────
-
-
-def test_append_user_event_publishes_and_retains_its_attachments(backend, scope_a):
-    store = backend.open(scope_a)
-    _room(store)
-    meta = _put(store)
-    event = append_user_event(store, event_id="e1", payload={"text": "hi", "attachments": [_entry(meta)]}, gateway_id="gw", epoch=1, now=120.0)
-    assert event["seq"] == 1 and event["payload"]["attachments"] == [_entry(meta)]
-    # The recipient set is the room roster read before the commit; the published row no longer expires.
-    for member in ("m1", "m2"):
-        assert _read(store, meta, member=member, now=10.0 ** 9).data == DATA
-    assert _viewer(store, meta, now=10.0 ** 9).data == DATA
-
-
-def test_append_user_event_aborts_the_commitment_when_the_append_refuses(backend, scope_a):
-    store = backend.open(scope_a)
-    _room(store)
-    meta = _put(store)
-    payload = {"text": "hi", "attachments": [_entry(meta)]}
-    with pytest.raises(AuthorityConflictError, match="stale hosted room authority"):
-        append_user_event(store, event_id="e1", payload=payload, gateway_id="gw", epoch=2, now=120.0)
-    # CONTRACT: the compensation returned the row to an upload, so the retry commits it again and publishes.
-    with pytest.raises(AttachmentNotFoundError, match="attachment is not committed for this room"):
-        _read(store, meta, now=130.0)
-    assert append_user_event(store, event_id="e1", payload=payload, gateway_id="gw", epoch=1, now=130.0)["seq"] == 1
+# ── a commitment whose event never landed ─────────────────────────────────────
 
 
 def test_a_commitment_whose_publication_never_ran_expires_with_the_upload_ttl(backend, scope_a):

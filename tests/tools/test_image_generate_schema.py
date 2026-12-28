@@ -68,15 +68,14 @@ class TestDynamicParamGating(unittest.TestCase):
         self.assertIn("cannot edit", schema["description"])
 
     def test_edit_model_advertises_edit_args_with_cap(self):
-        model = self._edit_multi_ref()
-        schema = self._schema_for(model)
-        props = schema["parameters"]["properties"]
-        self.assertIn("image_url", props)
-        self.assertIn("reference_image_urls", props)
-        self.assertEqual(
-            props["reference_image_urls"]["maxItems"],
-            int(FAL_MODELS[model]["max_reference_images"]),
-        )
+        # References alone may fill the cap; the description states the combined limit with image_url.
+        for model in (self._edit_multi_ref(), "google/nano-banana-3"):
+            schema = self._schema_for(model)
+            props = schema["parameters"]["properties"]
+            cap = int(FAL_MODELS[model]["max_reference_images"])
+            self.assertIn("image_url", props)
+            self.assertEqual(props["reference_image_urls"]["maxItems"], cap)
+            self.assertIn(f"At most {cap} images in total", props["reference_image_urls"]["description"])
 
     def test_fal_always_advertises_upscale(self):
         # Clarity Upscaler chains for any FAL model on explicit request.
@@ -160,6 +159,19 @@ class TestDynamicParamGating(unittest.TestCase):
         self.assertEqual(props["reference_image_urls"]["maxItems"], cap)
         self.assertLessEqual({"thinking", "resolution"}, set(props))
         self.assertNotIn("creativity", props)
+
+    def test_managed_fal_model_advertises_the_fal_catalog(self):
+        """provider nous + a FAL catalog id generates on FAL, so the schema advertises that model's
+        FAL limits and upscale, not the Portal plugin's."""
+        home = Path(os.environ["HERMES_HOME"])
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text("image_gen:\n  provider: nous\n  model: fal-ai/nano-banana-pro\n")
+        caps = ig._active_image_capabilities()
+        props = _build_dynamic_image_schema()["parameters"]["properties"]
+        cap = int(FAL_MODELS["fal-ai/nano-banana-pro"]["max_reference_images"])
+        self.assertEqual(caps["provider"], "FAL.ai")
+        self.assertEqual(props["reference_image_urls"]["maxItems"], cap)
+        self.assertIn("upscale", props)
 
     def test_static_schema_carries_no_capability_args(self):
         """The registration-time placeholder must stay minimal — dynamic

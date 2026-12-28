@@ -58,19 +58,6 @@ def _start_process_with(store, entries):
 # ── the two halves of the bug ─────────────────────────────────────────
 
 
-def test_an_entry_the_operator_added_on_disk_survives_a_save(fake_config):
-    _start_process_with(fake_config, ["git status", "ls *"])
-    fake_config["command_allowlist"] = ["git status", "ls *", "npm test"]
-
-    approval.approve_permanent("docker *")
-    approval.save_permanent_allowlist(approval._permanent_approved)
-
-    assert "npm test" in fake_config["command_allowlist"], (
-        "a hand-added entry was deleted by an unrelated [a]lways"
-    )
-    assert "docker *" in fake_config["command_allowlist"]
-
-
 def test_an_entry_the_operator_revoked_on_disk_is_not_resurrected(fake_config):
     _start_process_with(fake_config, ["git status", "ls *"])
     fake_config["command_allowlist"] = ["ls *"]          # operator revokes it

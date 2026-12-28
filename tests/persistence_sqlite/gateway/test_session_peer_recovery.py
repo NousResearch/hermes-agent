@@ -1,11 +1,14 @@
 """Gateway peer recovery and routing in the SQLite backend: the routing repository's ``latest_session_for_peer`` round trip, its reset-boundary and own-profile fences, child profile inheritance within a key namespace, ``session_for_origin`` matching, and the rebuild of a legacy ``gateway_routing`` primary key on open."""
 
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import pytest
 
 from persistence import ProfileScope
-from persistence.sqlite import SQLiteBackend
+from persistence.sqlite import SQLiteBackend, _registry
 from persistence.sqlite._schema import _heal_gateway_routing_pk
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.sessions import create_session, end_session, get_session
@@ -29,31 +32,65 @@ def db(store):
     return store.holder()
 
 
-def test_gateway_session_peer_round_trip_and_recovery(db, store):
-    create_session(db,
-        "gw-session",
-        "telegram",
-        user_id="user-1",
-        session_key="agent:main:telegram:dm:chat-1",
-        chat_id="chat-1",
-        chat_type="dm",
-        thread_id=None,
-    )
-    append_message(db, "gw-session", "user", "hello")
+@pytest.mark.parametrize("recover", [False, True], ids=["insert", "fallback-read"])
+def test_peer_operation_finishes_during_profile_sweep(backend, scope_a, monkeypatch, recover):
+    store = backend.open(scope_a)
+    holder = store.holder()
+    peer = dict(source="telegram", user_id="42", chat_id="42", chat_type="dm")
+    if recover:
+        store.routing.record_session_peer("peer", session_key="old", **peer)
+        append_message(holder, "peer", "user", "hello")
+        monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
 
-    row = get_session(db, "gw-session")
-    assert row["session_key"] == "agent:main:telegram:dm:chat-1"
-    assert row["chat_id"] == "chat-1"
-    assert row["chat_type"] == "dm"
+    closing = threading.Event()
+    close = holder.close
+    write = holder._execute_write
+    read = holder._read_ctx
 
-    recovered = store.routing.latest_session_for_peer(
-        source="telegram",
-        user_id="user-1",
-        session_key="agent:main:telegram:dm:chat-1",
-        chat_id="chat-1",
-        chat_type="dm",
-    )
-    assert recovered.session.session_id == "gw-session"
+    def close_during_operation():
+        # Ownership is gone. Bound the real registry wait so a regression releases the writer lock.
+        barrier = _registry._tearing_down[holder.db_path.resolve()].event
+        wait = barrier.wait
+
+        def bounded_wait():
+            assert wait(2), "peer operation waited for its own teardown"
+
+        monkeypatch.setattr(barrier, "wait", bounded_wait)
+        closing.set()
+        close()
+
+    def during_write(fn):
+        def body(conn):
+            start.set()
+            assert closing.wait(5)
+            return fn(conn)
+        return write(body)
+
+    @contextmanager
+    def during_read():
+        with read() as conn:
+            start.set()
+            assert closing.wait(5)
+            yield conn
+
+    start = threading.Event()
+
+    def sweep():
+        assert start.wait(5)
+        return _registry.close_all_under(holder.db_path.parent)
+
+    monkeypatch.setattr(holder, "close", close_during_operation)
+    monkeypatch.setattr(holder, "_execute_write", during_write)
+    monkeypatch.setattr(holder, "_read_ctx", during_read)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        swept = pool.submit(sweep)
+        if recover:
+            found = store.routing.latest_session_for_peer(session_key="new", **peer)
+            assert found.session.session_id == "peer"
+        else:
+            store.routing.record_session_peer("peer", session_key="new", **peer)
+        assert swept.result(timeout=5) == 1
+    assert get_session(store.holder(), "peer")["profile_name"] == scope_a.name
 
 
 @pytest.mark.parametrize(

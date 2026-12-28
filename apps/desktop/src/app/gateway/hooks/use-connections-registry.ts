@@ -6,6 +6,8 @@ import { initializeConnectionsRegistry, refreshConnectionsRegistry } from '@/sto
 import { keepGatewaysConnected } from '@/store/gateway-persistence'
 import { isAuxiliaryWindow, isPeerInstanceWindow } from '@/store/windows'
 
+import { followSavedGateways } from './follow-saved-gateways'
+
 const RETRY_DELAYS_MS = [1_000, 2_000]
 
 /** Gateway discovery belongs to the window, not its optional navigation chrome. */
@@ -63,6 +65,7 @@ export function useConnectionsRegistry(): void {
     }
 
     const off = window.hermesDesktop?.connections?.onChanged?.(() => void refresh())
+    const unfollow = followSavedGateways()
     window.addEventListener('focus', onFocus)
     void refresh()
 
@@ -71,6 +74,7 @@ export function useConnectionsRegistry(): void {
       clearTimeout(timer)
       window.removeEventListener('focus', onFocus)
       off?.()
+      unfollow()
     }
   }, [])
 

@@ -67,6 +67,7 @@ def test_only_reinstallable_directories_of_idle_trees_are_deleted(repo):
     (repo / "node_modules").mkdir()
     (repo / "node_modules" / "own.js").write_text("the checkout's own install\n")
     linked = _tree(repo, "hermes-linked", deps=False)
+    (linked / "pkg" / "mod.py").write_text("x = 'unsaved edit'\n")  # keeps the tree through the reclaim that follows
     (linked / "node_modules").symlink_to(repo / "node_modules", target_is_directory=True)
 
     assert _prune_emergency("--repo", str(repo)) == 0

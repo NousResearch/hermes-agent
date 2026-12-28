@@ -4,8 +4,8 @@
  * already a tile (or the main tab) is JUMPED TO instead of yanked into main.
  *
  * Intents:
- *   - `in-place` (sidebar click / Enter) — focus existing tile/main if on
- *     screen; else load into main (same as the left sessions sidebar).
+ *   - `in-place` — focus existing tile/main if on screen; else load into main.
+ *   - `sidebar` — like `in-place`, but target the last focused Portal chat split.
  *   - `stack` (⌘K, notifications — anything that opens a chat from outside the
  *     workspace) — like `tab`, but may spend main or an open blank draft tab
  *     when either is empty.
@@ -30,6 +30,7 @@ import {
   reuseBlankDraftTile,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
+import { focusSidebarSession } from '@/store/session-states/chat-splits'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
 import { canOpenSessionWindow, openSessionInNewWindow } from '@/store/windows'
 
@@ -147,7 +148,7 @@ export function promoteSessionToMain(
 export function openSession(
   storedSessionId: string,
   navigate: OpenSessionNavigate,
-  intent: OpenSessionIntent = 'in-place',
+  intent: OpenSessionIntent | 'sidebar' = 'in-place',
   workspaceScope: OpenSessionWorkspaceScope = { workspaceMode: 'sessions' }
 ): void {
   if (!storedSessionId) {
@@ -185,7 +186,7 @@ export function openSession(
   const botWorkspaceScope = workspaceScope.workspaceMode === 'bots' ? workspaceScope : undefined
 
   // No pop-out support → treat like a new tab.
-  let resolved: OpenSessionIntent = intent === 'window' ? 'tab' : intent
+  let resolved = intent === 'window' ? 'tab' : intent
 
   // A chat opened in this window: the launch restore must not close it.
   noteUserSessionOpen()
@@ -262,11 +263,10 @@ export function openSession(
     return
   }
 
-  // Already on screen (open tile, or the main session)? Jump to its tab;
-  // otherwise load it into main. From a full page (artifacts, skills, …) a
-  // `'main'` hit still has to route back: fronting the workspace tab alone
-  // leaves the page showing.
-  const focused = focusOpenSession(storedSessionId, workspaceScope)
+  // Jump to an existing chat before spending a split. A main hit still has to
+  // route back from a full page: fronting the workspace alone leaves the page showing.
+  const focus = intent === 'sidebar' ? focusSidebarSession : focusOpenSession
+  const focused = focus(storedSessionId, workspaceScope)
 
   noteSessionVisit(navigate, storedSessionId, workspaceScope, { before: focusBefore, focused })
 

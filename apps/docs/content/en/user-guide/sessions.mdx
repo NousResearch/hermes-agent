@@ -649,6 +649,19 @@ completely bare `hermes sessions prune` keeps the 90-day cutoff. Every
 non-`--yes` run shows the match count plus the oldest and newest matching
 session before asking for confirmation.
 
+Pinned sessions are protected: `prune` skips them unless you pass
+`--include-pinned`, an explicit override that deletes matching pinned sessions
+too. `--include-archived` likewise opts archived sessions in.
+
+`--never-active` selects something different: gateway routing rows that were
+opened and never used (no messages, tokens, tool calls, or title) and are older
+than the age bound (`--older-than`, default 30 days). Ordinary prune only ever
+selects ended sessions, so it never reaches these rows.
+
+```bash
+hermes sessions prune --never-active --dry-run
+```
+
 Archived sessions are skipped by default; pass `--include-archived` to
 delete them too.
 
@@ -694,6 +707,14 @@ A chat hidden by the `sessions.auto_archive` idle sweep comes back on its own
 once it is live again — when it is resumed, or when new activity compresses it
 into a fresh continuation. A chat you archived yourself (sidebar, API, or
 `hermes sessions archive`) stays archived until you unarchive it.
+
+The idle sweep is off by default. Turn it on with `sessions.auto_archive: true`;
+it then hides (never deletes) sessions with no activity for
+`sessions.auto_archive_days` (default 3). Pinned sessions are exempt.
+
+Subagent runs started by `delegate_task` are left out of session lists by
+default. Set `sessions.show_subagents: true` to list them in the Desktop
+sidebar and dashboard, nested under the session that started them.
 
 ### Session Statistics
 
@@ -1096,6 +1117,38 @@ group_sessions_per_user: false
 
 That reverts groups/channels to a single shared session per room, which preserves shared conversational context but also shares token costs, interrupt state, and context growth.
 
+### Keeping group members' recall apart
+
+By default (`recall_scope: shared`), the `session_search` tool searches every session the agent
+has, so in a group chat the agent can find and quote one member's conversation while answering
+another. To limit recall in group chats to the person asking, set:
+
+```yaml
+group_sessions:
+  recall_scope: sender            # default: shared
+  # Optional: senders who may also recall their own DMs with the agent from a group chat
+  recall_operators: ["telegram:123456789"]
+```
+
+With `recall_scope: sender`, when someone talks to the agent in a group, channel or thread,
+`session_search` (searching, browsing recent sessions, reading or scrolling a session by ID) only
+reaches sessions stored with the same platform, the same chat and that person's own user ID. A
+sender listed in `recall_operators` (as `<platform>:<user id>`) can also reach their own direct
+messages with the agent on that platform. Sessions with no stored sender, other members' sessions,
+other chats, CLI/TUI/Desktop sessions and other profiles are not reachable from a group chat; a
+session outside the scope reads as not found.
+
+The sender is the person whose message the agent is answering now, not whoever started the
+session, so it also holds in a session several people share. It is designed for per-user group
+sessions (`group_sessions_per_user: true`, the default). Threads and topics are a separate
+setting, `thread_sessions_per_user`, which defaults to `false`: every participant then shares one
+thread session, and the sessions that thread stores are attributed to the member who started it,
+so the others cannot recall them. Set `thread_sessions_per_user: true` to give each thread member
+their own recallable session. It changes nothing in direct messages or in the CLI, TUI and Desktop. Built-in memory (`MEMORY.md`,
+`USER.md`) is still one store per agent, shared by everyone who talks to it, and anyone with
+operator access to the agent can still open every member's conversation. To keep people fully
+apart, give each of them their own [profile](./profiles.md).
+
 ### Session continuity
 
 Gateway conversations do not reset after inactivity or at a daily boundary. Use `/new`
@@ -1184,7 +1237,7 @@ It only ever contains gateway/messaging entries, so if you run a messaging
 platform you'll see only those (e.g. `agent:main:whatsapp:dm:...`).
 
 This is **expected** and does **not** mean your CLI sessions are missing.
-`hermes sessions list`, `/sessions`, and the dashboard all read `state.db`,
+`hermes sessions list`, `/resume`, and the dashboard all read `state.db`,
 which holds **every** session (CLI, TUI, and gateway). The `/save` snapshots
 under `~/.hermes/sessions/saved/*.json` are convenience exports, not the index.
 

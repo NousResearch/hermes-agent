@@ -5,6 +5,11 @@ description: "Read-only telemetry contract for plugins: event families, correlat
 
 # Hermes Observer Hooks
 
+:::caution[Legacy native API]
+`ctx.register_hook` is deprecated for new Python plugins. Use `@plugin.on(...)` with the [hook targets](./plugins/sdk/hooks.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API. `llm_http_response` has no SDK target; a plugin that needs it stays on this API.
+:::
+
 Hermes observer hooks are the read-only telemetry contract for plugins that
 need to reconstruct agent execution without changing runtime behavior. This
 contract supports trace, metrics, audit, replay, and export integrations such
@@ -107,6 +112,36 @@ Common fields include `session_id`, `completed`, `interrupted`, `reason`,
 `on_session_end` is turn/run scoped. It is not necessarily the final lifetime
 boundary for a chat identity. Use `on_session_finalize` and `on_session_reset`
 for lifecycle cleanup that must happen once per session identity.
+
+Once `pre_llm_call` has been dispatched, `on_session_end` is delivered once even
+if an early return (including the native Codex runtime) or an exception bypasses
+normal finalization. These fallback notifications preserve the start event's
+`session_id`, `task_id`, and `turn_id`. A turn that ends because the provider
+kept failing (retries and fallbacks exhausted) reports `failed: true` with the
+classified cause as `turn_exit_reason` (for example `server_error`,
+`rate_limit`, `billing`). `turn_exit_reason` is `early_return`, `exception`, or
+`interrupted` when no more specific result reason exists.
+
+Every `on_session_end` also carries four failure fields, so a hook can act on
+the final outcome without stitching together per-attempt `api_request_error`
+events:
+
+| Field | Value on a turn that failed on a provider error | Otherwise |
+|---|---|---|
+| `failure_class` | The error classifier's reason, a closed set (`rate_limit`, `billing`, `auth_permanent`, `server_error`, `overloaded`, `timeout`, `context_overflow`, ...) | `null` |
+| `failure_retryable` | The classifier's own retry verdict (`true`/`false`) | `null` |
+| `failure_resets_at` | Unix epoch seconds when the provider named a limit reset, else `null` | `null` |
+| `failure_attempts` | Failed requests sent on the route that failed last this turn, including retries after a repair, a client rebuild or an auto-recovery wait; a fallback switch starts a new count. Reconnects inside one request (a dropped stream reopened, a non-streaming re-issue after a 5xx) count as that one request | `null` |
+
+A turn that recovers after retries (two 429s, then an answer) has all four
+`null`. A turn interrupted while waiting between retries reports
+`interrupted: true` and no failure class. A turn that failed for a local reason
+(process shutdown, persistence) also leaves them `null`; read
+`turn_exit_reason` there. The four failure fields never carry provider response
+text.
+
+An exit before `pre_llm_call`, or a persistence-disabled internal fork, does not
+produce a synthetic turn-end event. Process termination cannot guarantee delivery.
 
 ### Turn-Scoped LLM Hooks
 

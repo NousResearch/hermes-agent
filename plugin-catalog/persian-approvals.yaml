@@ -1,0 +1,17 @@
+name: persian-approvals
+title: Persian Approvals
+repo: https://github.com/Goodrich347/persian-approvals
+sha: df60846526bb91bfdbfd596a0d1e6aa2c227d50e
+description: "Persian approval cards for Hermes Desktop: Persian labels on approval buttons, menus and the always-allow dialog (the rest of the UI stays English), and Persian text inside approval cards shown in the chat font with per-line RTL while commands stay monospace. Disclosure — enabled by default; overlays only the assistant.approval keys of the English UI catalog via ctx.i18n.registerAppLocale, and injects one stylesheet keyed on the approval card's data-slot selectors, so a Desktop update can break the styling; display-only, never changes which actions need approval or what the buttons do; no network, no storage."
+maintainer: Goodrich347
+tier: community
+category: desktop
+requires_hermes: ">=0.21.3"
+docs_url: https://github.com/Goodrich347/persian-approvals#readme
+version: "1.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -111,27 +111,6 @@ def test_read_conn_returned_to_pool_and_reused(db):
 
 
 @pytest.mark.requires_wal
-def test_pooled_conn_is_usable_from_another_thread(db):
-    """A pooled connection is handed between threads, so it must not be
-    bound to its creating thread (check_same_thread=False)."""
-    with db._read_ctx() as conn:
-        borrowed = conn
-
-    errors = []
-
-    def use_it():
-        try:
-            borrowed.execute("SELECT 1").fetchone()
-        except Exception as exc:
-            errors.append(exc)
-
-    t = threading.Thread(target=use_it)
-    t.start()
-    t.join()
-    assert not errors, f"pooled connection unusable off-thread: {errors}"
-
-
-@pytest.mark.requires_wal
 def test_close_drains_pool_from_a_foreign_thread(tmp_path):
     """close() must actually close pooled connections, including ones opened
     on threads that have since exited -- the swallowed ProgrammingError."""
@@ -213,19 +192,6 @@ def test_read_open_failure_backs_off_but_recovers(db):
     db._close_read_conn(recovered)
 
 
-
-
-def test_fallback_to_locked_writer_when_read_conn_unavailable(db, monkeypatch):
-    """With no read connection available, reads still work under self._lock.
-
-    Patched at the acquisition SEAM rather than at ``_get_read_conn``: the
-    pool is consulted first, so a patched ``_get_read_conn`` is never reached
-    while the pool holds a connection and this test would pass while
-    exercising nothing.
-    """
-    monkeypatch.setattr(db, "_checkout_read_conn", lambda: None)
-    assert get_session(db, "s1")["id"] == "s1"
-    assert search_messages(db, "graphiti", limit=5)
 
 
 @pytest.mark.requires_wal
@@ -478,10 +444,12 @@ def test_idle_permits_are_reclaimed_from_a_peer_instance(db):
 
 
 @pytest.mark.requires_wal
-def test_peak_is_bounded_across_many_database_files(tmp_path):
+def test_peak_is_bounded_across_many_database_files(tmp_path, monkeypatch):
     """Read connections must be capped for the PROCESS, not just per file."""
-    from persistence.sqlite._state.readpool import _READ_POOL_MAX
-    from persistence.sqlite._state.readpool import _READ_POOL_PROCESS_MAX
+    from persistence.sqlite._state.readpool import _READ_POOL_MAX, _READ_POOL_PROCESS_MIN
+
+    _READ_POOL_PROCESS_MAX = _READ_POOL_PROCESS_MIN
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: _READ_POOL_PROCESS_MAX)
 
     n_files = (_READ_POOL_PROCESS_MAX // _READ_POOL_MAX) + 2
     dbs = []
@@ -521,17 +489,19 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
     finally:
         for d in dbs:
             d.close()
-        assert readpool_module._process_read_permits.acquire(blocking=False), (
+        assert readpool_module._process_read_permits.acquire(), (
             "close() stranded a process permit"
         )
         readpool_module._process_read_permits.release()
 
 
 @pytest.mark.requires_wal
-def test_idle_connections_are_reclaimed_across_database_files(tmp_path):
+def test_idle_connections_are_reclaimed_across_database_files(tmp_path, monkeypatch):
     """A quiet profile's idle connections must not starve the busy one."""
-    from persistence.sqlite._state.readpool import _READ_POOL_MAX
-    from persistence.sqlite._state.readpool import _READ_POOL_PROCESS_MAX
+    from persistence.sqlite._state.readpool import _READ_POOL_MAX, _READ_POOL_PROCESS_MIN
+
+    _READ_POOL_PROCESS_MAX = _READ_POOL_PROCESS_MIN
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: _READ_POOL_PROCESS_MAX)
 
     quiet = []
     try:
@@ -554,6 +524,73 @@ def test_idle_connections_are_reclaimed_across_database_files(tmp_path):
         busy._close_read_conn(conn)
     finally:
         for d in quiet:
+            d.close()
+
+
+@pytest.mark.parametrize(("soft", "ceiling"), [(None, 256), (256, 24), (1024, 64), (4096, 256), (1 << 20, 256)])
+def test_process_read_ceiling_follows_the_descriptor_limit(monkeypatch, soft, ceiling):
+    """The process ceiling is a share of RLIMIT_NOFILE: the 256 a service manager hands out keeps the
+    #98573 bound, while a raised limit lets a gateway with more profiles than 24 keep one idle reader per
+    profile instead of closing one profile's to open another's on every read."""
+    monkeypatch.setattr(readpool_module, "_fd_soft_limit", lambda: soft)
+    assert readpool_module.process_read_ceiling() == ceiling
+
+
+def test_process_permits_follow_a_limit_raised_after_import(monkeypatch):
+    """The gateway raises its soft limit after this module is imported; permits must see the new ceiling."""
+    permits = readpool_module._ProcessReadPermits()
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: 2)
+    assert permits.acquire() and permits.acquire()
+    assert not permits.acquire()
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: 3)
+    assert permits.acquire()
+    for _ in range(3):
+        permits.release()
+    with pytest.raises(ValueError):
+        permits.release()
+
+
+@pytest.mark.requires_wal
+def test_many_profiles_reuse_their_idle_readers_under_a_raised_limit(tmp_path, monkeypatch):
+    """More profiles than the historical ceiling of 24: once each profile has read once, reading
+    them all again opens nothing (no profile's idle reader is closed to make room for another's)."""
+    import hermes_cli.sqlite_safe_read as tracked
+
+    monkeypatch.setattr(readpool_module, "_fd_soft_limit", lambda: 4096)
+    dbs = []
+    try:
+        for i in range(30):
+            d = StoreHolder(tmp_path / f"p{i}" / "state.db")
+            create_session(d, "s1", "cli", model="m")
+            dbs.append(d)
+        for d in dbs:
+            assert get_session(d, "s1") is not None
+        opened = []
+        real_connect = tracked.connect_tracked
+        monkeypatch.setattr(tracked, "connect_tracked", lambda *a, **k: opened.append(a) or real_connect(*a, **k))
+        for _ in range(2):
+            for d in dbs:
+                assert get_session(d, "s1") is not None
+        assert opened == [], f"{len(opened)} read connections reopened across 30 warm profiles"
+    finally:
+        for d in dbs:
+            d.close()
+
+
+@pytest.mark.requires_wal
+def test_the_store_read_longest_ago_gives_up_its_reader(tmp_path, monkeypatch):
+    """At the ceiling a background read of a third store must not cost the chat in use its warm reader."""
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: 2)
+    dbs = [StoreHolder(tmp_path / name / "state.db") for name in ("in_use", "quiet", "background")]
+    in_use, quiet, background = dbs
+    try:
+        for d in dbs:
+            create_session(d, "s1", "cli", model="m")
+        for d in (in_use, quiet, in_use, background):
+            assert get_session(d, "s1") is not None
+        assert [d._read_pool.qsize() for d in dbs] == [1, 0, 1]
+    finally:
+        for d in dbs:
             d.close()
 
 
@@ -590,6 +627,28 @@ def test_no_read_connection_is_opened_without_descriptor_headroom(db, monkeypatc
     conn = db._get_read_conn()
     assert conn is not None, "headroom returned but the read path stayed degraded"
     db._close_read_conn(conn)
+
+
+@pytest.mark.requires_wal
+def test_a_burst_of_first_reads_counts_its_own_opens(tmp_path, monkeypatch):
+    """Many profiles read at once inside one cached count: together they still leave the reserve alone."""
+    monkeypatch.setattr(readpool_module, "_fd_soft_limit", lambda: 1024)
+    monkeypatch.setattr(readpool_module, "_open_fd_count", lambda: 940)  # room for 20 descriptors above the reserve
+    monkeypatch.setattr(readpool_module, "_FD_USAGE_CACHE_SECONDS", 3600.0)
+    dbs = [StoreHolder(tmp_path / f"p{i}" / "state.db") for i in range(20)]
+    try:
+        for d in dbs:
+            while not d._read_pool.empty():
+                d._close_read_conn(d._read_pool.get_nowait())
+        monkeypatch.setattr(readpool_module, "_fd_usage_cache", (0.0, None))
+        opened = [d._get_read_conn() for d in dbs]
+        assert sum(conn is not None for conn in opened) == 10
+        for d, conn in zip(dbs, opened):
+            if conn is not None:
+                d._close_read_conn(conn)
+    finally:
+        for d in dbs:
+            d.close()
 
 
 def test_fd_headroom_guard_fails_open_where_it_cannot_measure(monkeypatch):

@@ -41,6 +41,9 @@ def test_split_strips_outer_pipes_and_trims():
     assert split_table_row("| a | b | c |") == ["a", "b", "c"]
     assert split_table_row("|配置|状态|") == ["配置", "状态"]
     assert split_table_row("a | b | c") == ["a", "b", "c"]
+    assert split_table_row("| a ||") == ["a", ""]
+    assert split_table_row("|| a |") == ["", "a"]
+    assert split_table_row("|") == [""]
 
 
 def test_split_keeps_pipes_inside_inline_code_spans():
@@ -76,6 +79,19 @@ def test_split_preserves_cells_when_backticks_pair_across_boundaries():
     # Code glued to the text around it (CJK has no spaces around inline code) is still code.
     assert split_table_row("| 2 | 运行`ps aux | grep py`即可 |") == ["2", "运行`ps aux | grep py`即可"]
     assert split_table_row("| 2 | run`ls | grep`now |") == ["2", "run`ls | grep`now"]
+
+
+def test_split_contractions_beside_glued_code_with_any_whitespace_around_pipes():
+    # Tabs, NBSP and ideographic spaces delimit cells like a plain space does.
+    cells = ["don`t", "run`ls | grep`now", "it`s"]
+    for sep in (" ", "\t", "\u00a0", "\u3000"):
+        row = "| " + f"{sep}|{sep}".join(cells) + " |"
+        assert split_table_row(row) == cells, repr(sep)
+        padded = f"执行` ls{sep}|{sep}grep py `即可"
+        assert split_table_row(f"| 命令 | {padded} | OK |") == ["命令", padded, "OK"]
+        rendered = realign_markdown_tables("| a | b | c |\n| --- | --- | --- |\n" + row)
+        assert split_table_row(rendered.splitlines()[-1]) == cells, repr(sep)
+        assert split_table_row(f"| we`ll{sep}|{sep}|{sep}`| sort`{sep}|{sep}I`m |") == ["we`ll", "", "`| sort`", "I`m"]
 
 
 def test_split_keeps_code_cell_whose_content_starts_or_ends_with_a_pipe():

@@ -238,13 +238,15 @@ export function createPortalSession(deps: PortalSessionDependencies) {
   }
 
   async function postExchange(subjectToken: string, agentId: string): Promise<NativeTokenSet> {
-    return parseAgentTokenResponse(
+    const pass = parseAgentTokenResponse(
       await deps.postJson(portalTokenUrl(portal()), agentTokenExchangeGrant({ subjectToken, agentId }), {
         timeoutMs: TOKEN_REQUEST_TIMEOUT_MS
       }),
       agentId,
       nowSeconds()
     )
+
+    return { ...pass, machinePassSource: 'portal' }
   }
 
   // §5 is rate limited per desktop session: after a 429 no exchange (for any

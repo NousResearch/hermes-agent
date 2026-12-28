@@ -56,17 +56,30 @@ def publish_approval_mode(authority) -> None:
                 logger.warning('Approval mode repaint failed for %s', session_id, exc_info=True)
 
 
+def _managed_config_signature():
+    """The administrator's config lies over every profile's own; None while there is none."""
+    from hermes_cli.managed_scope import get_managed_dir
+    from utils import file_cache_version
+    folder = get_managed_dir()
+    try:
+        return None if folder is None else file_cache_version(folder / 'config.yaml')
+    except OSError:
+        return None
+
+
 def poll_approval_modes(runner) -> None:
-    """One change-watcher pass (its thread): for each served profile, one config signature read; the
-    mode is read only when that moved, and published only when the mode changed. First sight seeds."""
+    """One change-watcher pass (its thread): for each served profile, one config signature read (its own
+    and the administrator's); the mode is read only when that moved, and published only when the mode
+    changed. First sight seeds."""
     from gateway.session_authorities import serving_authorities
     from hermes_cli.config_backend import config_cache_version_or_none
+    managed = _managed_config_signature()
     served = set()
     for authority in serving_authorities(runner):
         key = str(authority.profile_id)
         served.add(key)
         try:
-            signature = config_cache_version_or_none(Path(key) / 'config.yaml')
+            signature = (config_cache_version_or_none(Path(key) / 'config.yaml'), managed)
             with _lock:
                 seen = _seen.get(key)
             if seen is not None and seen[0] == signature:

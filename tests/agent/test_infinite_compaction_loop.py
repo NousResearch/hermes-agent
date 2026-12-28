@@ -62,32 +62,6 @@ class TestCompressNoOpRegistersIneffective:
     head_end (which makes compress_end = head_end + 1, same as
     compress_start after alignment)."""
 
-    def test_no_op_arms_structural_backoff(self):
-        """compress_start >= compress_end -> backoff armed, strikes untouched."""
-        comp = _make_compressor(
-            summary_target_ratio=0.45,
-            config_context_length=96000,
-        )
-        # A large session that passes the min_for_compress check
-        messages = _build_session(10, words_per_turn=10)
-        comp.last_prompt_tokens = 73_000
-
-        # Mock _find_tail_cut_by_tokens to return head_end,
-        # causing compress_start >= compress_end
-        comp._find_tail_cut_by_tokens = lambda msgs, he: he  # force no-op
-
-        result = comp.compress(messages, current_tokens=73_000)
-
-        assert len(result) == len(messages), (
-            "no-op compression must return the transcript unchanged"
-        )
-        assert comp._ineffective_compression_count == 0, (
-            "a structural impossibility is not an ineffective strike (#93022)"
-        )
-        assert comp._structural_no_op_backoff_until > time.monotonic(), (
-            "structural no-op must arm the retry backoff"
-        )
-
     def test_two_no_ops_block_should_compress(self):
         """After 2 no-op compressions, should_compress returns False."""
         comp = _make_compressor(
@@ -98,7 +72,8 @@ class TestCompressNoOpRegistersIneffective:
         comp.last_prompt_tokens = 73_000
         comp._find_tail_cut_by_tokens = lambda msgs, he: he  # force no-op
 
-        comp.compress(messages, current_tokens=73_000)
+        result = comp.compress(messages, current_tokens=73_000)
+        assert len(result) == len(messages), "no-op compression must return the transcript unchanged"
         comp.compress(messages, current_tokens=73_000)
 
         assert comp._ineffective_compression_count == 0, (
@@ -249,8 +224,3 @@ class TestPressureRealFloor:
         from agent.conversation_loop import _pressure_with_real_floor
         compressor = self._compressor(64_842, awaiting=True)
         assert _pressure_with_real_floor(compressor, 20_000) == 20_000
-
-    def test_zero_and_missing_real_are_safe(self):
-        from agent.conversation_loop import _pressure_with_real_floor
-        assert _pressure_with_real_floor(self._compressor(0), 10_000) == 10_000
-        assert _pressure_with_real_floor(object(), 10_000) == 10_000

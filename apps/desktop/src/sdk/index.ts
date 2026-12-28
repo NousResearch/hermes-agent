@@ -17,6 +17,7 @@
  *    and the future seam for per-plugin capability grants.
  *  - `ui.*` — the design language, so plugin UI looks native by default.
  */
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { computed, type ReadableAtom } from 'nanostores'
 
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
@@ -715,7 +716,9 @@ export const host = {
     const registryPayload = await bridge.list()
     const rows = Array.isArray(registryPayload?.connections) ? registryPayload.connections : []
 
-    return rows.map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
+    return rows
+      .filter(connection => !isAgentToolsOnlyConnection(connection))
+      .map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
   },
 
   /** The union agent roster across every registered connection: one row per
@@ -1249,6 +1252,11 @@ export const host = {
   /** One-shot system status snapshot (platforms, versions, …). */
   status: async () => getStatus(),
 
+  /** This installation's bot-relay identity (a scoped hash, never the installation id), or "" on a shell
+   *  that predates the door: the gateway tells apart Desktops that each call their machine `local`. */
+  relayOwnerId: async (): Promise<string> =>
+    String((await window.hermesDesktop?.relayOwnerId?.().catch(() => '')) || ''),
+
   /** Credential-free routes, optionally limited to one captured connection.
    *  Identity is (connectionId, profile); endpoint/auth details stay in Electron. */
   profileRoutes: pluginProfileRoutes,
@@ -1592,6 +1600,8 @@ export type { TitlebarTool } from '@/app/shell/titlebar-controls'
 export { MessageTextContent } from '@/components/assistant-ui/markdown-text'
 export { type ToolRecord, ToolRecordRows } from '@/components/assistant-ui/tool/record-rows'
 export { composerInputBacking, composerSurfaceRing } from '@/components/chat/composer-dock'
+/** "File changed on disk": Overwrite or Discard & reload, for a save that found newer text. */
+export { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
 /** The oversized Collapse lettering an empty chat is titled with — core writes
  *  "HERMES AGENT" with it, a `chat.empty` contribution writes its own name. */
 export { Wordmark } from '@/components/chat/wordmark'
@@ -1875,7 +1885,14 @@ export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } fr
  *  the user opens the session, `forgetSessionUnread` drops it when the session
  *  is gone. Pass the owning profile — a hidden session has no row to read it
  *  from, and the persisted half is bucketed per profile. */
-export { ackStoredSessionId, forgetSessionUnread, markSessionUnreadFinished } from '@/store/session-unread'
+export {
+  ackStoredSessionId,
+  forgetBotChatUnread,
+  forgetSessionUnread,
+  markSessionUnreadFinished,
+  setBotChatUnreadOwners,
+  waitForBotChatReply
+} from '@/store/session-unread'
 export { usePortalShell } from '@/store/shell-variant'
 /** `sidebarNav.prefs`: hide / re-order the sidebar's nav rows by CONTRIBUTING a
  *  preference (union of hides, `capabilities` never hidden; the first order

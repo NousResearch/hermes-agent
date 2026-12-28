@@ -43,6 +43,41 @@ export interface QuickEntrySubmitRelay {
   reconcilableCount: () => number
 }
 
+export interface QuickEntryWindowImage {
+  label: string
+  path: string
+}
+
+/**
+ * Validate a quick-window submit into what the primary renderer receives. A
+ * window capture is resolved through `claimImage` (owner-bound, single-use),
+ * so only the image this Quick Entry captured and showed can travel, and only
+ * to the chat in front.
+ */
+export async function parseQuickEntrySubmit(
+  payload: unknown,
+  claimImage: (attachmentId: unknown) => Promise<null | QuickEntryWindowImage>
+): Promise<
+  { image: null | QuickEntryWindowImage; target: string; text: string } | { refusal: QuickEntrySubmitRelayResult }
+> {
+  const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+  const raw = typeof payload === 'string' ? payload : record.text
+  const text = typeof raw === 'string' ? raw.trim() : ''
+
+  if (!text) {
+    return { refusal: { code: 'empty', message: 'Enter a prompt before submitting.', ok: false, retryable: false } }
+  }
+
+  const target = typeof record.target === 'string' && record.target ? record.target : 'current'
+  const image = record.windowAttachment && target === 'current' ? await claimImage(record.windowAttachment) : null
+
+  if ('windowAttachment' in record && !image) {
+    return { refusal: { code: 'window-expired', message: 'That window capture expired.', ok: false, retryable: false } }
+  }
+
+  return { image, target, text }
+}
+
 export function createQuickEntrySubmitRelay(options: {
   onLateResult?: (correlationId: string, result: QuickEntrySubmitRelayResult) => void
   onSuccess: () => void
@@ -89,6 +124,7 @@ export function createQuickEntrySubmitRelay(options: {
           reconcilable.add(correlationId)
           resolve({
             code: 'timeout',
+            correlationId,
             message: 'Hermes has not confirmed the prompt yet — it may still be delivered.',
             ok: false,
             retryable: false
@@ -368,6 +404,22 @@ export function sanitizeQuickEntrySettings(raw: unknown): QuickEntrySettings {
     enabled: record.enabled === undefined ? true : record.enabled === true,
     shortcut: parsed.ok ? parsed.accelerator : DEFAULT_QUICK_ENTRY_SHORTCUT
   }
+}
+
+/** Reject invalid edits before saving or rebinding. The default fallback is for reading the settings file. */
+export function parseQuickEntrySettingsPatch(
+  current: QuickEntrySettings,
+  patch: Partial<QuickEntrySettings>
+): null | QuickEntrySettings {
+  const enabled = patch?.enabled === undefined ? current.enabled : patch.enabled === true
+
+  if (typeof patch?.shortcut !== 'string' || !patch.shortcut.trim()) {
+    return { enabled, shortcut: current.shortcut }
+  }
+
+  const parsed = parseQuickEntryShortcut(patch.shortcut)
+
+  return parsed.ok ? { enabled, shortcut: parsed.accelerator } : null
 }
 
 /** The slice of Electron's `globalShortcut` we use (injected for testing). */

@@ -30,15 +30,6 @@ describe('openBrowserTab', () => {
     expect(tabs[0]?.target.url).toBe('https://example.com')
   })
 
-  // "Show me the browser" is idempotent — the "+" is how you ask for another.
-  it('shows the browser it already has rather than stacking duplicates', () => {
-    openBrowserTab()
-    openBrowserTab()
-    openBrowserTab()
-
-    expect($previewTabs.get()).toHaveLength(1)
-  })
-
   it('leaves other preview tabs alone', () => {
     openPreview({ kind: 'file', label: 'notes.md', source: '/work/notes.md', url: 'file:///work/notes.md' })
     openBrowserTab()

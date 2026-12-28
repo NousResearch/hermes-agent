@@ -181,6 +181,16 @@ async def operation(authority, name, params, actor=None):
         from gateway.owner_identity import same_owner
         row = next((r for r in rows if r.request_id == request_id and same_owner(r.principal_id, actor.subject)), None)
         if row is None:
+            # ``consumes_prepared``: this owner reads gate output a firer forwards on the admission
+            # journal (cron/scheduler_pregate.py) AND sees that firer's journal: it echoes the
+            # nonce the firer just wrote beside it, so a remote owner (or a stale marker) never matches.
+            from cron.scheduler_authority import journal_path
+            try:
+                nonce = journal_path(params['job_id'], params['request_id']).with_suffix('.pregate').read_text(encoding='utf-8-sig')
+            except OSError:
+                nonce = ''
+            if nonce:
+                return {'status': 'missing', 'result': None, 'consumes_prepared': nonce}
             return {'status': 'missing', 'result': None}
         state = await operation(authority, 'status', {'session_id': sid, 'admission_id': row.admission_id}, actor)
         from gateway.session_local_recovery import restore_local_session
@@ -212,10 +222,15 @@ async def operation(authority, name, params, actor=None):
             ref = restore_local_session(authority, ref['session_id'])
         from gateway.session_authority import admission_row
         store = authority_persistence(authority)
-        receipt = await tracked_write(authority, lambda: admission_row(store.admissions.admit(
-            epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
-            payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0]),
-            then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
+
+        def admit():
+            from gateway.session_queued_controls import read_launch_source
+            read_launch_source(authority, ref.session_id)
+            return admission_row(store.admissions.admit(
+                epoch=authority.epoch, principal_id=actor.subject, session_id=ref.session_id, request_id=request_id,
+                payload={'text': params['extra_prompt'] or ''}, gate=authority.gate_refusal())[0])
+        receipt = await tracked_write(
+            authority, admit, then=partial(authority._admitted, ref, None), ordered=True, after=partial(authority._schedule_admitted, ref))
         return {'session_id': ref.session_id, 'admission_id': receipt.admission_id}
     if set(params) != {'session_id', 'admission_id'} or name not in {'status', 'cancel'}:
         raise AuthorityRefusal('invalid_params')

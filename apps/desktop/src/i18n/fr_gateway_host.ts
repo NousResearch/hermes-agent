@@ -7,6 +7,8 @@ export const frGatewayHost: GatewayHostTranslations = {
   webappHostTitle: 'Hôte Hermes',
   webappHostDesc:
     'La Webapp s’exécute toujours sur l’hôte Hermes qui la sert. Les connexions enregistrées ci-dessous sont la liste de cette machine, partagée avec l’app Hermes Desktop ; les autres passerelles sont atteintes via cet hôte.',
+  useTokenInstead: 'Utiliser plutôt un jeton de session',
+  signInInstead: 'Se connecter plutôt',
   webappOauthPaste: {
     title: 'Terminer la connexion',
     description:
@@ -57,6 +59,9 @@ export const frGatewayHost: GatewayHostTranslations = {
     lanUnencrypted:
       "La connexion n'est pas chiffrée : d'autres personnes sur ce réseau pourraient lire ce que vous envoyez et recevez.",
     noLan: "Cet ordinateur n'a aucune adresse réseau accessible aux autres appareils.",
+    lanMovedTitle: "L'adresse a changé",
+    lanMoved: origin =>
+      `La connexion est encore enregistrée pour ${origin}, une adresse que cet ordinateur n'a plus : les autres appareils ne peuvent donc pas se connecter. Choisissez Arrêter, puis Démarrer, pour enregistrer la nouvelle adresse.`,
     modePublic: 'Ma propre URL',
     modePublicDetail: port =>
       `Une adresse HTTPS que vous gérez déjà, comme Tailscale Serve ou un tunnel, redirigée vers http://127.0.0.1:${port}.`,
@@ -75,6 +80,7 @@ export const frGatewayHost: GatewayHostTranslations = {
       'Git for Windows est nécessaire pour exécuter des commandes ici. Installez-le depuis git-scm.com, puis redémarrez Hermes.',
     computerUseOn: 'Le contrôle de l’ordinateur est disponible.',
     computerUseOff: 'Le contrôle de l’ordinateur n’est pas installé sur cet ordinateur.',
-    failed: 'Impossible de modifier ce réglage'
+    failed: 'Impossible de modifier ce réglage',
+    notAsked: 'Pas encore demandé : Hermes vous demande la première fois que cet agent veut utiliser cet ordinateur.'
   }
 }

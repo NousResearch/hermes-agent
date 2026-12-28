@@ -103,6 +103,34 @@ def caller_scope(bound: Optional[dict[str, Any]], label: str) -> Optional[dict[s
     return scope
 
 
+class SessionHistory:
+    def __init__(self, session_id: str, home: str,
+                 scrub: Callable[[list[tuple[str, str]]], list[tuple[str, str]]]) -> None:
+        self._scrub = scrub
+        self.session_id = session_id
+        self._scope = bound_scope(home, None)
+
+    def read(self, limit: int) -> tuple[tuple[str, str], ...]:
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ValueError("Memory history limit must be between 1 and 100")
+        session_id = self.session_id
+        verified = caller_scope(self._scope, "memory history") if session_id else None
+        if verified is None:
+            return ()
+        from pathlib import Path
+        from persistence.conversation.messages import TranscriptRead
+        from persistence_assembly import open_persistence_reader, profile_scope, store_exists
+
+        scope = profile_scope(home=Path(verified["hermes_home"]))
+        if not store_exists(scope):
+            return ()
+        with open_persistence_reader(scope.profile_dir) as reader:
+            rows = reader.messages.read_transcript(session_id, TranscriptRead(limit=limit, latest=True))
+            texts = [(row.role, row.content) for row in rows if row.role in ("user", "assistant")
+                     and isinstance(row.content, str) and not row.display_kind]
+        return tuple(self._scrub(texts))
+
+
 def _forget(pid: int, ref: weakref.ref) -> None:
     # Only this dead instance's own entry: once it is collected its id() can be reused by a new
     # provider whose claim already replaced the entry, and that claim must survive.

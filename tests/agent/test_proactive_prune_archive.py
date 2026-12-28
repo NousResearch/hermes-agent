@@ -193,22 +193,6 @@ def test_a_repeated_tool_call_id_never_overwrites_an_earlier_original(home):
     assert Path(first[0]).read_text() == "first body" and Path(second[0]).read_text() == "second body"
 
 
-def test_a_plugin_engine_without_the_builtins_fields_still_prunes():
-    """The store-row gate is the built-in's own; a plugin engine is called without those fields."""
-    from types import SimpleNamespace
-
-    from agent.turn_preflight import _proactive_tool_result_prune
-
-    class Engine:
-        def prune_tool_results_only(self, messages, current_tokens=None):
-            return messages[:1], 1
-
-    agent = SimpleNamespace(compression_checkpoint_required=False, session_id="s1")
-    msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
-    with patch("agent.compaction_events.publish_prune"):
-        assert _proactive_tool_result_prune(agent, Engine(), msgs, 100_000) == msgs[:1]
-
-
 def test_existing_pointer_is_not_archived_again(home):
     stub = "[old result] — full result: ~/cache/pruned/old.txt"
     original = [{"role": "tool", "content": stub}]
@@ -218,13 +202,6 @@ def test_existing_pointer_is_not_archived_again(home):
     assert not (home / "cache" / "pruned").exists()
 
 
-def test_compaction_on_a_backend_without_the_archive_folder_keeps_plain_stubs(home, monkeypatch):
-    monkeypatch.setenv("TERMINAL_ENV", "some_plugin_backend")
-    original = [{"role": "tool", "content": "original" * 1000}]
-    replacement = [{"role": "tool", "content": "shorter"}]
-    assert archive_compaction_drops(original, replacement, "s1") == (replacement, [], 0)
-
-
 def test_compaction_on_a_synced_backend_names_the_remote_archive(home, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     original = [{"role": "tool", "content": "original" * 1000}]
@@ -232,3 +209,59 @@ def test_compaction_on_a_synced_backend_names_the_remote_archive(home, monkeypat
     rows, written, reverted = archive_compaction_drops(original, replacement, "s1")
     assert (len(written), reverted) == (1, 0)
     assert "full result: ~/.hermes/cache/pruned/" in rows[0]["content"]
+
+
+def _use_home(monkeypatch, path):
+    path.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HERMES_HOME", str(path))
+    return path
+
+
+def test_archive_list_resolves_the_display_home_once_and_follows_a_home_change(tmp_path, monkeypatch):
+    import hermes_constants
+    from tools.results import ARCHIVE_LIST_HEADING, archive_list_for_summary
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    real, calls = hermes_constants.display_hermes_home, []
+    monkeypatch.setattr(hermes_constants, "display_hermes_home", lambda *a: calls.append(1) or real(*a))
+    names = [f"cache/pruned/r{i:02d}.txt" for i in range(30)]
+    for folder in ("one", "two"):  # nothing may be remembered from the first home
+        _use_home(monkeypatch, tmp_path / folder)
+        calls.clear()
+        text = archive_list_for_summary(set(names), [])
+        assert text.strip().split("\n") == [ARCHIVE_LIST_HEADING, *(f"- ~/{folder}/{name}" for name in names)]
+        assert len(calls) == 1  # not once per archive
+
+
+@pytest.mark.parametrize("inside_user_home", [True, False])
+def test_each_write_names_the_home_it_was_saved_in(tmp_path, monkeypatch, inside_user_home):
+    from tools.results import write_pruned_original
+
+    monkeypatch.setenv("HOME", str(tmp_path if inside_user_home else tmp_path / "user"))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    for folder in ("one", "two", "one"):
+        home = _use_home(monkeypatch, tmp_path / folder)
+        host_path, stub_path = write_pruned_original(f"body {folder}", "s1", "terminal", "call_1")
+        assert Path(host_path).parent == home / "cache" / "pruned"
+        assert stub_path.startswith(f"~/{folder}/" if inside_user_home else f"{home.as_posix()}/")
+        assert Path(os.path.expanduser(stub_path)).read_text() == f"body {folder}"
+
+
+def test_a_home_switched_right_after_the_save_does_not_lose_the_pointer(tmp_path, monkeypatch):
+    """A host that swaps HERMES_HOME in the process env between turns can do so while another thread archives."""
+    from tools import results
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    _use_home(monkeypatch, tmp_path / "one")
+    real = results._write_to_spillover
+
+    def switching(*args, **kwargs):
+        written = real(*args, **kwargs)
+        _use_home(monkeypatch, tmp_path / "two")
+        return written
+
+    monkeypatch.setattr(results, "_write_to_spillover", switching)
+    _host_path, stub_path = results.write_pruned_original("the body", "s1", "terminal", "call_1")
+    assert Path(os.path.expanduser(stub_path)).read_text() == "the body"

@@ -65,9 +65,9 @@ async def host_terminal_ws(ws: WebSocket) -> None:
     await host_terminal(ws)
 
 
-def _mint_handoff_ticket(state, ttl: float, *, launch: bool) -> str:
-    """One-use ticket that ``/webapp/window-session`` exchanges for this start's session token. The
-    store keeps ``(expiry, browser credential generation, launch)``, never the credential itself."""
+def _mint_handoff_ticket(state, ttl: float, *, launch: bool, login_uid: int | None = None) -> str:
+    """One-use ticket that ``/webapp/window-session`` exchanges for this start's session token. The store
+    keeps ``(expiry, browser credential generation, launch, login_uid)``, never the credential itself."""
     from hermes_cli import browser_credential
 
     now = time.monotonic()
@@ -79,13 +79,14 @@ def _mint_handoff_ticket(state, ttl: float, *, launch: bool) -> str:
         if len(tickets) >= _MAX_WINDOW_TICKETS:
             raise HTTPException(429, "Too many pending Webapp windows; try again shortly")
         ticket = secrets.token_urlsafe(32)
-        tickets[ticket] = (now + ttl, browser_credential.generation(), launch)
+        tickets[ticket] = (now + ttl, browser_credential.generation(), launch, login_uid)
     return ticket
 
 
-def mint_launch_ticket(state) -> str:
-    """Ticket for the browser the server opens itself: a launcher's argv carries this, not the token."""
-    return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=True)
+def mint_launch_ticket(state, login_uid: int | None = None) -> str:
+    """Ticket for the browser the server opens itself: a launcher's argv carries this, not the token.
+    *login_uid* (``gateway_runtime_discovery.login_session_uid``) is the one other OS user who may spend it."""
+    return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=True, login_uid=login_uid)
 
 
 def launch_link(origin: str, ticket: str, query: str = "") -> str:
@@ -95,10 +96,10 @@ def launch_link(origin: str, ticket: str, query: str = "") -> str:
     return f"{origin}/webapp/launch#{fragment}"
 
 
-def launch_url(state, origin: str, query: str = "", *, checked: bool) -> str:
-    """*origin*'s one-use launch link: a launch ticket (``checked``) for a browser launcher, else one the
-    user opens by hand (``mint_printed_launch_ticket``), opening the page at *query*."""
-    ticket = mint_launch_ticket(state) if checked else mint_printed_launch_ticket(state)
+def launch_url(state, origin: str, query: str = "", *, checked: bool, login_uid: int | None = None) -> str:
+    """*origin*'s one-use launch link: a launch ticket (``checked``, for *login_uid* too) for a browser
+    launcher, else one the user opens by hand (``mint_printed_launch_ticket``), opening the page at *query*."""
+    ticket = mint_launch_ticket(state, login_uid) if checked else mint_printed_launch_ticket(state)
     return launch_link(origin, ticket, query)
 
 
@@ -126,10 +127,21 @@ def _peer_is_server_user(request: Request, platform: str = sys.platform) -> bool
         return True
     if platform != "linux":
         return False
+    return _peer_uid(request) == os.getuid()  # windows-footgun: ok — Linux-only branch
+
+
+def _peer_uid(request: Request) -> int | None:
+    """The OS user who owns the client end of *request*'s loopback connection, or None (Linux only)."""
     client, server = request.client, request.scope.get("server")
     if client is None or not server:
-        return False
-    return loopback_peer_uid((client.host, client.port), (server[0], server[1])) == os.getuid()  # windows-footgun: ok — Linux-only branch
+        return None
+    return loopback_peer_uid((client.host, client.port), (server[0], server[1]))
+
+
+def _may_spend_launch_ticket(request: Request, login_uid: int | None) -> bool:
+    """Whether a launch ticket may be spent over *request*'s connection: the server user's, or that of
+    *login_uid*, the login that asked for the link (its SSH tunnel carries the browser). Nobody else's."""
+    return _peer_is_server_user(request) or (login_uid is not None and _peer_uid(request) == login_uid)
 
 
 @router.post("/api/webapp/window-ticket")
@@ -238,7 +250,7 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
 
 async def _read_bounded_body(request: Request, limit: int) -> bytes:
     """Read *request*'s body up to *limit* bytes, answering 413 before buffering past it."""
-    too_large = f"Batch ticket body exceeds {limit} bytes"
+    too_large = f"Request body exceeds {limit} bytes"
     for raw_length in request.headers.getlist("content-length"):
         try:
             declared = int(raw_length)
@@ -254,6 +266,33 @@ async def _read_bounded_body(request: Request, limit: int) -> bytes:
             raise HTTPException(413, too_large)
         body.extend(part)
     return bytes(body)
+
+
+@router.post("/api/webapp/experiments/evaluate")
+async def evaluate_experiments(request: Request) -> JSONResponse:
+    """Use the local login only on an authenticated native request, never a browser's."""
+    from hermes_cli import experiments, webapp_sign_in
+    from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
+
+    native = getattr(request.state, "native_http_principal", None) is not None
+    if not native and not (webapp_sign_in.applies(request) and webapp_sign_in.sign_in_of(request)):
+        raise HTTPException(404, "Not Found")
+    raw = await _read_bounded_body(request, 2048)
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(400, "Invalid JSON") from exc
+    keys = body.get("experiments") if isinstance(body, dict) and len(body) == 1 else None
+    if not experiments.valid_experiments(keys):
+        raise HTTPException(400, "Invalid experiments")
+
+    if native:
+        variants = await experiments.evaluate_experiments(keys, surface="desktop")
+    else:
+        session = request.state.session
+        token = session.access_token if session.provider == "nous" and session.issuer == DEFAULT_NOUS_PORTAL_URL else None
+        variants = await experiments.evaluate_experiments(keys, surface="webapp", viewer_token=token)
+    return JSONResponse({"variants": variants}, headers={"Cache-Control": "no-store"})
 
 
 async def _batch_socket_names(request: Request, socket: str) -> list[str] | None:
@@ -401,13 +440,17 @@ async def redeem_window_ticket(request: Request):
     with _ticket_lock:
         tickets = getattr(request.app.state, "webapp_window_tickets", {})
         entry = tickets.get(ticket)
-        # A launch ticket crossed a browser launcher's argv: only a connection owned by this
-        # server's user may spend it, and a refused attempt must not burn it for the real browser.
-        if entry is not None and entry[2] and not _peer_is_server_user(request):
+        if entry is not None and entry[0] <= time.monotonic():
             entry = None
-        elif entry is not None:
+        # A launch ticket crossed a browser launcher's argv: only a connection owned by this
+        # server's user, or by the login that asked for the link, may spend it, and a refused
+        # attempt must not burn it for the real browser. The answer says so, for the launch page.
+        if entry is not None and entry[2] and not _may_spend_launch_ticket(request, entry[3]):
+            return JSONResponse({"detail": "This connection belongs to another user of this computer",
+                                 "reason": "other_user"}, status_code=403, headers={"Cache-Control": "no-store"})
+        if entry is not None:
             del tickets[ticket]
-    token = browser_credential.current_if(entry[1]) if entry is not None and entry[0] > time.monotonic() else None
+    token = browser_credential.current_if(entry[1]) if entry is not None else None
     if token is None:
         raise HTTPException(403, "Webapp window link expired or was already used; open a new window")
     return JSONResponse({"token": token}, headers={"Cache-Control": "no-store"})
@@ -422,12 +465,20 @@ history.replaceState(null, '', location.pathname);
 const ticket = params.get('ticket') || '';
 const show = message => { document.getElementById('status').textContent = message; };
 const fail = () => show('This launch link was already used or has expired. Run __COMMAND__ again for a new one.');
+const refused = async response => {
+  const {reason} = await response.json().catch(() => ({}));
+  if (reason !== 'other_user') { fail(); return; }
+  show('Hermes did not open this link because this browser\'s connection does not belong to the user that runs Hermes. '
+    + 'If you use an SSH tunnel, sign in to SSH as that user to open it, then run __COMMAND__ again for a new link.');
+};
 if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
   fail();
 } else {
   fetch(`${basePath}/webapp/window-session`, {
     method: 'POST', credentials: 'same-origin', headers: {'X-Hermes-Window-Ticket': ticket}
-  }).then(response => response.ok ? response.json() : Promise.reject()).then(({token}) => {
+  }).then(async response => {
+    if (!response.ok) { await refused(response); return; }
+    const {token} = await response.json();
     // Any value the backend accepts: a provisioned token (HERMES_DASHBOARD_SESSION_TOKEN) has no fixed form.
     if (typeof token !== 'string' || !token) throw new Error();
     try {
@@ -440,7 +491,8 @@ if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
     const target = new URL(`${basePath}/`, location.origin);
     target.search = params.get('query') || '';
     location.replace(target.href);
-  }).catch(fail);
+  }).catch(() => show('This page could not reach Hermes. Check that Hermes is running, and your SSH tunnel if you use '
+    + 'one, then run __COMMAND__ again.'));
 }
 """
 

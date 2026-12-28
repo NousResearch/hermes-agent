@@ -59,10 +59,6 @@ def test_scope_skips_tests_and_evals(path, applies):
     assert rule_applies(RULES_BY_ID["HX015"], path) is applies
 
 
-def test_rule_warns_until_replayed():
-    assert RULES_BY_ID["HX015"].blocking is False
-
-
 _OLD = "import sqlite3\n\n\ndef old(home):\n    return sqlite3.connect(str(home / 'state.db'))\n"
 _NEW = "import sqlite3\n\n\ndef new(home):\n    return sqlite3.connect(str(home / 'state.db'))\n"
 

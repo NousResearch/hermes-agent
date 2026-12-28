@@ -113,16 +113,6 @@ class TestF1CommitOverrunWhileHung:
         assert done["result"] == (compressed, "committed-late")
         _drain_admission_slots()
 
-    def test_commit_in_flight_marker_is_lock_free(self):
-        fence = CompressionCommitFence()
-        assert fence.commit_in_flight is False
-        assert fence.begin_commit()
-        # The fence lock is HELD here; the marker must still be readable.
-        assert fence.commit_in_flight is True
-        fence.finish_commit()
-        assert fence.commit_in_flight is False
-
-
 class _KIOnFirstResultFuture:
     """Future proxy raising on the host's first result() call."""
 

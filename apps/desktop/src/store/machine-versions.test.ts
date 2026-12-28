@@ -9,6 +9,7 @@ const checkHermesUpdate = vi.fn<(force: boolean, owner?: { connectionId: null | 
 vi.mock('@/api/system', () => ({ checkHermesUpdate: (...args: [boolean, never]) => checkHermesUpdate(...args) }))
 
 const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+const { $connectionSockets } = await import('@/store/connection-sockets')
 
 const {
   $machinesBehind,
@@ -54,6 +55,7 @@ beforeEach(() => {
   checkHermesUpdate.mockReset()
   $machineVersions.set({})
   $connectionsRegistry.set(null)
+  $connectionSockets.set({})
 })
 
 afterEach(() => {
@@ -140,6 +142,30 @@ describe('each machine reports its own version', () => {
 
     expect($machineVersions.get().local).toMatchObject({ behind: true, current: '1.0.2', updatable: true })
     expect(updateAllPlan([local], $machineVersions.get()).run).toEqual([local])
+  })
+
+  it('recovers the installed version when a socket opens after the app updater answered without one', async () => {
+    vi.useFakeTimers()
+    const local = row('local', { kind: 'local', url: undefined })
+    const clientStatus = atom<DesktopUpdateStatus | null>({ behind: 0, supported: true, updateAvailable: false })
+    $connectionsRegistry.set({ connections: [local], launchMode: 'primary', primary: 'local', version: 2 } as never)
+    checkHermesUpdate.mockRejectedValue(new Error('offline'))
+
+    startMachineVersionWatch({ backendStatus: atom<DesktopUpdateStatus | null>(null), clientStatus })
+    await vi.runAllTimersAsync()
+    expect($machineVersions.get().local).toMatchObject({ state: 'known', current: null, viaApp: true })
+    expect(checkHermesUpdate).toHaveBeenCalledTimes(PROBE_ATTEMPTS)
+
+    checkHermesUpdate.mockResolvedValue(check({ current_version: '1.0.5', source_version: '1.0.6' }))
+    $connectionSockets.set({ local: 'open' })
+    await vi.runAllTimersAsync()
+    expect($machineVersions.get().local).toMatchObject({ state: 'known', current: '1.0.5', viaApp: true })
+    expect(checkHermesUpdate).toHaveBeenCalledTimes(PROBE_ATTEMPTS + 1)
+
+    $connectionSockets.set({ local: 'closed' })
+    $connectionSockets.set({ local: 'open' })
+    await vi.runAllTimersAsync()
+    expect(checkHermesUpdate).toHaveBeenCalledTimes(PROBE_ATTEMPTS + 1)
   })
 
   it('an answer for where a row led before an edit is never that row’s, and a removed row’s answer goes', async () => {

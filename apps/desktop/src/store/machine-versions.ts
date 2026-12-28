@@ -258,7 +258,9 @@ function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState
       continue
     }
 
-    if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
+    const version = $machineVersions.get()[row.id]
+
+    if (next[row.id] === 'open' && previous[row.id] !== 'open' && (version?.state !== 'known' || version.current === null)) {
       void refreshMachineVersion(row)
     }
   }

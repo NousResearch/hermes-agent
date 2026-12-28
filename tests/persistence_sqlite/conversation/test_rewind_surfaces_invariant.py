@@ -118,3 +118,105 @@ def test_undo_after_an_unanswered_turn_rewinds_the_merged_turn_in_every_call(hol
     assert [c for _i, _r, c, a in _active_rows(holder, sid) if a] == ["q1", "a1"]
     assert _rewind_via(call, holder, sid, 1) is not None
     assert [c for _i, _r, c, a in _active_rows(holder, sid) if a] == []
+
+
+def _seed_mid_reply_compaction(holder, sid: str) -> None:
+    """Turn 1 completes, then turn 2 runs tool steps, compacts mid-reply carrying turn 1 + q2, and finishes."""
+    from persistence.sqlite.conversation._store.messages import archive_and_compact
+
+    create_session(holder, sid, source="cli")
+    append_message(holder, sid, "user", "q1")
+    append_message(holder, sid, "assistant", "a1")
+    append_message(holder, sid, "user", "q2")
+    append_message(holder, sid, "assistant", "", tool_calls=[
+        {"id": "call-2a", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}])
+    append_message(holder, sid, "tool", "step-2a-output", tool_call_id="call-2a", tool_name="terminal")
+    append_message(holder, sid, "assistant", "partial step 2a")
+    carried = [m for m in get_messages_as_conversation(holder, sid) if m.get("content") in {"q1", "a1", "q2"}]
+    archive_and_compact(
+        holder,
+        sid,
+        [*carried, {"role": "assistant", "content": "[CONTEXT COMPACTION] mid-reply summary"}],
+        carried_messages=carried,
+    )
+    append_message(holder, sid, "assistant", "a2 final")
+
+
+def _compacted_visible_contents(holder, sid: str) -> list[str]:
+    from persistence.sqlite.conversation._store.messages import get_messages
+
+    return [r.get("content") for r in get_messages(holder, sid, include_compacted=True)]
+
+
+def test_rewind_retires_mid_reply_pre_compaction_rows(holder):
+    """#178142: undoing turn 2 after a mid-reply compaction must also retire turn 2's archived steps."""
+    sid = "mid-reply-rewind"
+    _seed_mid_reply_compaction(holder, sid)
+    assert rewind_user_turn(holder, sid, -1).rewound_count
+    visible = _compacted_visible_contents(holder, sid)
+    assert "q1" in visible and "a1" in visible
+    for leaked in ("q2", "step-2a-output", "partial step 2a", "[CONTEXT COMPACTION] mid-reply summary", "a2 final"):
+        assert leaked not in visible, f"{leaked!r} survived rewind in {visible!r}"
+
+
+def test_replace_archive_dropped_retires_mid_reply_pre_compaction_rows(holder):
+    """Sibling path: replace_messages(..., archive_dropped=True) must match rewind on mid-reply compaction."""
+    from persistence.sqlite.conversation._store.messages import replace_messages
+
+    sid = "mid-reply-replace"
+    _seed_mid_reply_compaction(holder, sid)
+    kept = [m for m in get_messages_as_conversation(holder, sid) if m.get("content") in {"q1", "a1"}]
+    replace_messages(holder, sid, kept, archive_dropped=True)
+    visible = _compacted_visible_contents(holder, sid)
+    assert "q1" in visible and "a1" in visible
+    for leaked in ("q2", "step-2a-output", "partial step 2a", "[CONTEXT COMPACTION] mid-reply summary", "a2 final"):
+        assert leaked not in visible, f"{leaked!r} survived replace_messages in {visible!r}"
+
+
+@pytest.mark.parametrize("summary_flag", [True, False], ids=["compressed_summary", "merged_user_suffix"])
+def test_rewind_after_two_compactions_preserves_earlier_turn_archived_rows(holder, summary_flag):
+    """Multi-compaction invariant: turn 1 carried into compaction 1 and then archived in compaction 2 has a
+    higher row id / display_order than turn 2's original row, yet its birth id precedes turn 2 and must stay."""
+    from persistence.sqlite.conversation._store.messages import archive_and_compact
+
+    sid = f"two-compactions-rewind-{summary_flag}"
+    create_session(holder, sid, source="cli")
+    append_message(holder, sid, "user", "q1")
+    append_message(holder, sid, "assistant", "a1")
+    append_message(holder, sid, "user", "q2")
+    append_message(holder, sid, "assistant", "t2 step 1")
+
+    # Compaction 1 carries turn 1 + q2 forward (new rows with ids above original q2), archiving t2 step 1.
+    carried_1 = [m for m in get_messages_as_conversation(holder, sid) if m.get("content") in {"q1", "a1", "q2"}]
+    archive_and_compact(
+        holder,
+        sid,
+        [*carried_1, {"role": "assistant", "content": "[CONTEXT COMPACTION] c1"}],
+        carried_messages=carried_1,
+    )
+    append_message(holder, sid, "assistant", "t2 step 2")
+
+    # Compaction 2 summarizes turn 1 (so turn 1's carried rows become active=0, compacted=1 with id > orig q2)
+    # while carrying only q2 forward.
+    carried_2 = [m for m in get_messages_as_conversation(holder, sid) if m.get("content") in {"q2"}]
+    summary_msg = {
+        "role": "user",
+        "content": "[CONTEXT COMPACTION] c2 summary of t1",
+        **({"_compressed_summary": True} if summary_flag else {}),
+    }
+    archive_and_compact(
+        holder,
+        sid,
+        [summary_msg, *carried_2],
+        carried_messages=carried_2,
+    )
+    append_message(holder, sid, "assistant", "a2 final")
+
+    assert rewind_user_turn(holder, sid, -1).rewound_count
+    visible = _compacted_visible_contents(holder, sid)
+    assert "q1" in visible and "a1" in visible, f"turn 1 archived rows were falsely retired: {visible!r}"
+    for leaked in ("q2", "t2 step 1", "[CONTEXT COMPACTION] c1", "t2 step 2", "a2 final"):
+        assert leaked not in visible, f"{leaked!r} survived rewind in {visible!r}"
+    if summary_flag:
+        active = [m.get("content") for m in get_messages_as_conversation(holder, sid)]
+        assert "[CONTEXT COMPACTION] c2 summary of t1" in active

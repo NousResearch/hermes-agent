@@ -108,12 +108,37 @@ def test_misread_quote_after_a_word_internal_hash_keeps_the_heredoc_target():
     assert list(_heredoc_write_targets("cat > r.sh <<'EOF' tag#1 `echo $'it\\'s'`")) == ["r.sh"]
 
 
-@pytest.mark.parametrize("argument", ['"# it\'s done"', "'# a\\'", 'done#1 "it\'s"'])
+@pytest.mark.parametrize("argument", ['"it\'s done"', '"# it\'s done"', "'# a\\'", 'done#1 "it\'s"'])
 def test_quote_left_in_a_joined_token_does_not_hide_the_other_commands(argument):
     from cron.lifecycle_guard import scan_gateway_lifecycle
 
     # The grep makes the data-argument rewriter join the tokens of this line again.
     assert scan_gateway_lifecycle(f"pkill python; grep -c x app.log; echo {argument}")[0] is True
+
+
+@pytest.mark.parametrize("command", [
+    "eval \"hermes 'gateway' stop\"",
+    "ssh host \"hermes 'gateway' stop\"",
+    "watch \"launchctl kick\\\\start gui/501/ai.hermes.gateway\"",
+    "python3 -c \"import subprocess; subprocess.run(['hermes', 'gateway', 'stop'])\"",
+])
+@pytest.mark.parametrize("separator", ["; ", "\n"])
+def test_nested_quotes_next_to_a_data_argument_still_resolve(command, separator):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    search = 'grep "hermes gateway stop" notes.txt'
+    assert scan_gateway_lifecycle(search)[0] is False
+    assert scan_gateway_lifecycle(f"{search}{separator}{command}")[0] is True
+
+
+def test_quoted_current_profile_next_to_a_data_argument_is_recognised(monkeypatch):
+    import cron.lifecycle_guard as guard
+
+    monkeypatch.setattr(guard, "_current_profile_name", lambda: "zeus")
+
+    command = "grep x notes.txt; eval \"hermes -p '{}' gateway stop\""
+    assert guard.scan_gateway_lifecycle(command.format("zeus"))[0] is True
+    assert guard.scan_gateway_lifecycle(command.format("venus"))[0] is False
 
 
 @pytest.mark.parametrize("command, blocked", [

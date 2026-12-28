@@ -863,7 +863,7 @@ def contains_launchctl_submit_command(command: str) -> bool:
     return False
 
 
-def _mask_data_sink_arguments(text: str) -> str:
+def _mask_data_sink_arguments(text: str, *, escape_literals: bool = True) -> str:
     """Replace data-sink executables' arguments with a neutral placeholder.
 
     The regex cannot tell an EXECUTED lifecycle command from the same characters as *data* (a grep
@@ -871,6 +871,11 @@ def _mask_data_sink_arguments(text: str) -> str:
     and a match that survives is a real command. Strictly fail-closed: masking is skipped when the
     line pipes into a shell/interpreter, any argument carries an execution marker, or the line
     cannot be tokenized. Masking can only ALLOW what the plain regex would block, never block more.
+
+    The tokens joined again are literal text. With *escape_literals* a ``#``, quote or backslash left
+    in one is escaped, so it cannot act again when the joined line is tokenized; without it, quotes
+    nested in an argument (``eval "hermes 'gateway' stop"``) are resolved once more, which
+    approximates what a command that runs the argument does.
     """
     lines_out: list[str] = []
     changed = False
@@ -899,19 +904,24 @@ def _mask_data_sink_arguments(text: str) -> str:
                     rebuilt.extend("arg" for _ in arguments)
                     continue
             rebuilt.extend(segment)
-        # The tokens are literal text now: a "#", quote or backslash left in one must not act again
-        # when the joined line is tokenized.
-        lines_out.append(re.sub(r"""([\\"'#])""", r"\\\1", " ".join(rebuilt)))
+        joined = " ".join(rebuilt)
+        lines_out.append(re.sub(r"""([\\"'#])""", r"\\\1", joined) if escape_literals else joined)
     return "\n".join(lines_out) if changed else text
 
 
 def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:
     """Lifecycle scan exempting matches inside data arguments: cheap regex first (no-match pays
-    nothing), then re-scan with data-sink arguments masked; only a surviving match blocks."""
+    nothing), then re-scan with data-sink arguments masked; only a surviving match blocks. Each way
+    of joining the tokens hides commands the other shows (a stray quote, a nested one), so a match in
+    either counts."""
     if not contains_gateway_lifecycle_command(text):
         return False
     normalized = _SHELL_LINE_CONTINUATION.sub(" ", text)
-    return contains_gateway_lifecycle_command(_mask_data_sink_arguments(normalized))
+    escaped = _mask_data_sink_arguments(normalized)
+    if contains_gateway_lifecycle_command(escaped):
+        return True
+    unescaped = _mask_data_sink_arguments(normalized, escape_literals=False)
+    return unescaped != escaped and contains_gateway_lifecycle_command(unescaped)
 
 
 # Shell syntax words that may precede the executed command in a `;`/`&&`-split segment

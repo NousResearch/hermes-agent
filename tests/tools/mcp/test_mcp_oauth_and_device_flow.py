@@ -157,6 +157,59 @@ def test_unreadable_discovery_cache_falls_back_to_discovery_for_a_valid_grant(he
     assert rediscovered == [True]
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metadata_on_disk", [True, False], ids=["replaced", "missing"])
+async def test_disk_reload_checks_fresh_grant_against_fresh_metadata(hermes_home, monkeypatch, metadata_on_disk):
+    from mcp.shared.auth import OAuthMetadata
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider
+
+    url = "https://mcp.example/mcp"
+    old_issuer, new_issuer = "https://old.example", "https://new.example"
+    writer = HermesTokenStorage("billing", hermes_home=hermes_home.path, server_url=url)
+
+    def save_metadata(issuer):
+        writer.save_oauth_metadata(OAuthMetadata.model_validate({
+            "issuer": issuer, "authorization_endpoint": f"{issuer}/authorize",
+            "token_endpoint": f"{issuer}/token", "response_types_supported": ["code"],
+        }), server=None)
+
+    async def save_grant(issuer, access, refresh):
+        writer.bind_issuer(issuer)
+        await writer.set_tokens(OAuthToken(access_token=access, token_type="Bearer", refresh_token=refresh))
+
+    discovered = []
+
+    async def prefetch(provider):
+        discovered.append(provider.context.oauth_metadata)
+
+    monkeypatch.setattr(HermesMCPOAuthProvider, "_prefetch_oauth_metadata", prefetch)
+    save_metadata(old_issuer)
+    await save_grant(old_issuer, "old-access", "old-refresh")
+    manager = get_manager()
+    provider = manager.get_or_build_provider("billing", url, {})
+    await provider._initialize()
+    assert not await manager.invalidate_if_disk_changed("billing")  # establish the disk watch baseline
+    assert str(provider.context.oauth_metadata.issuer).rstrip("/") == old_issuer
+
+    if metadata_on_disk:
+        save_metadata(new_issuer)
+    else:
+        writer._meta_path().unlink()
+    await save_grant(new_issuer, "new-access", "new-refresh")
+    assert await manager.invalidate_if_disk_changed("billing")
+    await provider._initialize()
+
+    assert provider.context.current_tokens.refresh_token == "new-refresh"
+    assert (await writer.get_tokens()).refresh_token == "new-refresh"
+    if metadata_on_disk:
+        assert str(provider.context.oauth_metadata.issuer).rstrip("/") == new_issuer
+        assert discovered == []
+    else:
+        assert provider.context.oauth_metadata is None
+        assert discovered == [None]
+
+
 def test_oauth_callback_server_and_query_parsing() -> None:
     parsed = _parse_redirect_query("code=c1&state=s1&iss=https%3A%2F%2Fas.example")
     assert parsed["code"] == "c1"

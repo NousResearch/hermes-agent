@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
 from tools import skill_revocation
-from tools.skills_guard import ScanResult, content_hash
+from tools.skills_guard import ScanResult, content_hash, may_be_executable
 from tools.skills_hub_github import GitHubAuth
 from tools.skills_hub_search import unsearched_source_notice
 from tools.skills_hub_models import (
@@ -101,7 +101,7 @@ def quarantine_bundle(bundle: SkillBundle) -> Path:
                 # newline="" keeps the bundle's LF bytes verbatim; the default None mode would
                 # translate to os.linesep on Windows and desync content_hash from bundle_content_hash.
                 file_dest.write_text(file_content, encoding="utf-8", newline="")
-            if rel_path in executables:
+            if rel_path in executables and may_be_executable(file_dest):
                 # Execute where read is allowed (0644 -> 0755), so the umask still decides group/other.
                 mode = file_dest.stat().st_mode
                 file_dest.chmod(mode | (mode & 0o444) >> 2)

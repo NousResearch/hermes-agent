@@ -21,6 +21,19 @@ FOLLOW_THROUGH_GUIDANCE = (
     "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
 )
 
+# GPT takes the default persona's length and no-narration rules as "say little, and nothing until the end": 0 progress notes in 52
+# runs, 52 in 52 with this. It is not in the persona because Claude answered no better with it, and slower.
+GPT_REPLY_GUIDANCE = (
+    "# Answers and updates\n"
+    "Answer the question first, then give what the user needs to act on it: the default that applies, the setting or command that changes it, "
+    "the exception likely to catch them, and how to check. Look at the real code, config or data in reach before you answer from general "
+    "knowledge. A one-line factual question gets a one-line answer; otherwise be as short as a complete answer allows. Write for someone who "
+    "has not seen your work: no shorthand from your notes, and explain a term the first time.\n"
+    "When a request needs tools, first say in a sentence what you are going to check. On longer work, send a short update when you learn "
+    "something that matters, about once a minute. That is not narrating tool calls; skip play-by-play of single calls. The final answer must "
+    "stand on its own, because earlier updates are collapsed."
+)
+
 # Where no person asked (``side_question_lease.no_person_asked``) nobody can stop a repair, so a saved "check nginx" stays a check.
 UNATTENDED_FOLLOW_THROUGH_GUIDANCE = (
     "# Following through\n"

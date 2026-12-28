@@ -422,7 +422,7 @@ def test_a_select_context_selection_is_stripped_before_the_provider():
 
 
 def test_the_inflight_task_restated_onto_the_carrier_records_its_uid():
-    from agent.context_compressor import (
+    from agent.compaction.context_compressor import (
         COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX, _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
         ContextCompressor,
     )

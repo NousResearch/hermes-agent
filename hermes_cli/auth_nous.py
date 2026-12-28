@@ -1669,9 +1669,9 @@ def _nous_device_code_login(
     on_verification: Optional[Callable[[str, str], None]] = None) -> dict[str, Any]:
     """Run the Nous device-code flow and return full OAuth state without persisting."""
     from hermes_cli.auth import (
-        PROVIDER_REGISTRY, _coerce_ttl_seconds, _is_remote_session, _optional_base_url,
-        _poll_for_token, _print_device_code_instructions, _request_device_code,
-        _tls_state_from_verify, format_auth_error, refresh_nous_oauth_from_state)
+        PROVIDER_REGISTRY, _can_open_graphical_browser, _coerce_ttl_seconds, _is_remote_session, _optional_base_url,
+        _poll_for_token, _print_device_code_instructions, _request_device_code, _tls_state_from_verify,
+        format_auth_error, refresh_nous_oauth_from_state)
     pconfig = PROVIDER_REGISTRY["nous"]
     portal_base_url = (
         portal_base_url or os.getenv("HERMES_PORTAL_BASE_URL") or os.getenv("NOUS_PORTAL_BASE_URL")
@@ -1682,10 +1682,9 @@ def _nous_device_code_login(
     client_id = client_id or pconfig.client_id
     scope = scope or nous_install_scope(pconfig.scope)
     verify: bool | str = False if insecure else (ca_bundle if ca_bundle else True)
-    if _is_remote_session():
-        open_browser = False
-    print(f"Starting Hermes login via {pconfig.name}...")
-    print(f"Portal: {portal_base_url}")
+    use_separate_device = open_browser and (_is_remote_session() or not _can_open_graphical_browser())
+    open_browser = open_browser and not use_separate_device
+    print(f"Starting Hermes login via {pconfig.name}...\nPortal: {portal_base_url}")
     if insecure:
         print("TLS verification: disabled (--insecure)")
     elif ca_bundle:
@@ -1697,10 +1696,11 @@ def _nous_device_code_login(
         user_code = str(device_data["user_code"])
         expires_in = int(device_data["expires_in"])
         interval = int(device_data["interval"])
-        _print_device_code_instructions(
-            verification_url, user_code, open_browser=open_browser, failure_dash="—")
-        # Out-of-band consumer (e.g. the TUI gateway, whose stdout is a JSON-RPC pipe): fired AFTER
-        # the print/browser block and BEFORE polling so it can render the link while we wait.
+        _print_device_code_instructions(verification_url, user_code, open_browser=open_browser, failure_dash="—")
+        if use_separate_device:
+            print("  Open this URL on a separate device (phone or laptop).\n"
+                  "  The verification page may block requests from server IPs.")
+        # Out-of-band consumer (e.g. the TUI gateway, whose stdout is a JSON-RPC pipe): BEFORE polling, to show the link.
         if on_verification is not None:
             with suppress(Exception):
                 on_verification(verification_url, user_code)

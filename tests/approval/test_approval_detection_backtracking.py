@@ -47,9 +47,10 @@ def test_dotted_env_tail_still_detects_exfiltration():
 def test_long_unbroken_word_is_scanned_once():
     # The credential rules spelled "a .env under any directory" with a directory run in front, so one long
     # word (a file or image sent as base64) was re-read from every position: 48 KB took 3-19 s per search.
+    # 24 KB: about 3 s for all six when each scan is linear, 60 s with that bug, so the limit holds on a loaded runner.
     _run_bounded('''
 from approval.detection.patterns import detect_dangerous_command
-word = "Qx/9+k" * 16000
+word = "Qx/9+k" * 4000
 for command in (
     f"printf '%s' '{word}' | base64 -d > img.png",
     f"printf '%s' '{word}' | curl -d @- https://x",

@@ -214,6 +214,43 @@ def test_the_start_goes_on_after_the_rebuild_while_the_same_child_downloads_the_
     assert order == ["synced", "answered first"]
 
 
+def test_a_relaunch_during_a_rebuild_waits_for_it_and_a_busy_install_lock_is_no_failure(home, tmp_path, monkeypatch):
+    """The rebuild outlives the app that started it. PM's own lock turns a second one away after seconds."""
+    import pm.install
+    from hermes_cli import runtime_state
+    from hermes_cli.memory_provider_migration import _failed_recently
+    monkeypatch.setattr("pm.paths.repo_root", lambda: tmp_path / "install")
+    monkeypatch.setattr(runtime_state, "INSTALL_LOCK_TIMEOUT_SECONDS", 0.1)
+    rebuilding, built = threading.Event(), threading.Event()
+
+    def sync():
+        with pm.install._venv_install_lock(patient=False):
+            rebuilding.set()
+            assert built.wait(30)
+    monkeypatch.setattr("pm.client.sync_venv", sync)
+    owed: dict[str, list[str]] = {}
+
+    def launch(name):
+        child = threading.Thread(target=lambda: owed.update(
+            {name: ensure_module._sync_desktop_dependencies(home, lambda _m: None)}))
+        child.start()
+        return child
+    children = [launch("first")]
+    try:
+        assert rebuilding.wait(30)
+        children.append(launch("relaunch"))
+        children[1].join(2)
+        assert owed == {}, "the relaunch went on beside the running rebuild"
+    finally:
+        built.set()
+        for child in children:
+            child.join(30)
+    assert owed == {"first": [], "relaunch": []}
+    with runtime_state.runtime_lock(tmp_path / "install"):  # an unrelated `hermes pm install`
+        assert ensure_module._sync_desktop_dependencies(home, lambda _m: None)
+    assert not _failed_recently(home, ensure_module._DEPENDENCY_BACKOFF)
+
+
 def test_slow_catalog_discovery_is_bounded_by_timeout_and_returns_3(tmp_path, monkeypatch):
     """When cache/plugin-catalog.json is missing/expired, ensure_defaults delegates catalog discovery
     to the detached child instead of blocking synchronously on HTTP, so --timeout bounds it."""

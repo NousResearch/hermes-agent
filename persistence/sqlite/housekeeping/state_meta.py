@@ -38,11 +38,11 @@ class SQLiteStateMetaRepository:
         with translated():
             self._store.holder().set_meta(key, value, patience_s=patience_s)
 
-    def replace(self, key: str, expected: str, value: str) -> bool:
+    def replace(self, key: str, expected: Optional[str], value: str, *, patience_s: Optional[float] = None) -> bool:
         if not key:
             raise ValueError("state_meta key must be non-empty")
         with translated():
-            return self._store.holder().replace_meta(key, expected, value)
+            return self._store.holder().replace_meta(key, expected, value, patience_s=patience_s)
 
     def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
         if not key:

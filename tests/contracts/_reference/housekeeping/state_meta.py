@@ -59,7 +59,7 @@ class InMemoryStateMetaRepository:
         require_key(key)
         state_meta_table(self._backend, scope)[key] = value
 
-    def replace(self, key: str, expected: str, value: str) -> bool:
+    def replace(self, key: str, expected: Optional[str], value: str, *, patience_s: Optional[float] = None) -> bool:
         scope = self._backend.scope
         require_key(key)
         table = state_meta_table(self._backend, scope)

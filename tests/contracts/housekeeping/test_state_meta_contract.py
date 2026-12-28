@@ -183,3 +183,14 @@ def test_replace_writes_only_over_the_expected_value(backend, scope_a):
     assert store_a.state_meta.get("claim:one") == "b"
     with pytest.raises(ValueError):
         store_a.state_meta.replace("", "a", "b")
+
+
+def test_replace_initializes_only_absent_key(backend, scope_a, scope_b):
+    first = backend.open(scope_a).state_meta
+    other = backend.open(scope_a).state_meta
+    foreign = backend.open(scope_b).state_meta
+    assert first.replace("new-counter", None, "1")
+    assert not other.replace("new-counter", None, "2")
+    assert other.get("new-counter") == "1"
+    assert foreign.replace("new-counter", None, "3")
+    assert foreign.get("new-counter") == "3"

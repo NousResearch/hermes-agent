@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 
 MUTATOR_ROUTE_TABLE: dict[str, str] = {
     "prompt.submit": "turn-path", "session.interrupt": "turn-path", "reload.mcp": "run-concurrent",
-    "session.save": "run-concurrent", "session.compress": "idle-gated",
+    "session.save": "run-concurrent", "session.compress": "idle-gated", "session.reclaim": "idle-gated",
     "prompt.submit.truncate": "idle-gated", "slash.model": "idle-gated",
     "slash.personality": "idle-gated", "slash.prompt": "idle-gated", "slash.compress": "idle-gated",
     "slash.refine": "idle-gated",
@@ -306,6 +306,7 @@ class HostSupervisor:
     def control(
         self, sid: str, *, route_name: str, payload: dict[str, Any] | None = None,
         wait: bool = True, timeout: float = 30.0, on_late_ack: Callable[[dict], None] | None = None,
+        start_if_needed: bool = True,
     ) -> dict:
         """Send a control frame; with ``wait`` block up to ``timeout`` for its ack. ``on_late_ack``
         (only with ``wait``) keeps the request adoptable after the waiter gives up: the host's
@@ -313,7 +314,10 @@ class HostSupervisor:
         ``_LATE_CONTROL_TTL_SECS``/``_MAX``) instead of being dropped."""
         if route_name not in MUTATOR_ROUTE_TABLE:
             raise ValueError(f"unclassified host mutator route: {route_name}")
-        self.start()
+        if start_if_needed:
+            self.start()
+        elif not self.is_running():
+            return {"status": "not_running"}
         payload = payload or {}
         request_id = str(payload.get("request_id") or uuid.uuid4().hex)
         frame = {"type": "control", **payload, "sid": sid, "route_name": route_name,

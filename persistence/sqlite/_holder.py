@@ -1711,10 +1711,16 @@ class StoreHolder:
         else:
             self._write_sql(sql, (key, value), patience_s=patience_s)
 
-    def replace_meta(self, key: str, expected: str, value: str) -> bool:
-        """Compare-and-set state_meta[key]: one UPDATE that writes ``value`` only over ``expected``."""
+    def replace_meta(self, key: str, expected: Optional[str], value: str, *,
+                     patience_s: Optional[float] = None) -> bool:
+        """Compare-and-set state_meta[key]; None creates only an absent key."""
+        if expected is None:
+            return self._write_rowcount(
+                "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                (key, value), patience_s=patience_s) == 1
         return self._write_rowcount(
-            "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
+            "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected),
+            patience_s=patience_s) == 1
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
         """Literal prefix matches, ASCII case folded, in stored (rowid) order.

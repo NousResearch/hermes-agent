@@ -62,6 +62,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.compression_marker": "module",  # v0.21.6..v1.1.0: agent/context_compressor_prune.py:172@v1.1.0
     "agent.conversation_compression_archive": "module",  # v0.21.6..v1.1.0: agent/conversation_compression.py:3470@v1.1.0
     "agent.conversation_compression_checkpoint": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1324@v1.1.0
+    "agent.conversation_compression_deadline": "module",  # rc.1-v0.22.2..canary.20261225T064627Z-v1.1.1: gateway/run_turn_hygiene.py:283@canary.20261225T064627Z-v1.1.1 (also agent/conversation_compression.py:2809, agent/compression_facade.py:265)
     "agent.conversation_compression_feasibility": "module",  # v0.23.0..v1.1.0: agent/agent_runtime_helpers.py:1842@v1.1.0
     "agent.conversation_compression_image_shrink": "module",  # v0.21.6..v1.1.0: agent/turn_request_assembly.py:139@v1.1.0
     "agent.compaction.conversation_compression_image_shrink": "module",  # canary.20261226T064437Z-v1.1.1: agent/turn_request_assembly.py:139@canary.20261226T064437Z-v1.1.1
@@ -87,6 +88,14 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.compaction.session_host": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/turn_overflow.py:502@canary.20261226T205946Z-v1.1.1 (also run_agent.py:191, agent/context_engine/contract.py:358, agent/compaction/compression_facade.py:245)
     "agent.compaction.turn_context_compaction": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/turn_context.py:1572@canary.20261226T205946Z-v1.1.1 (also gateway/run_watchers_idle.py:92)
     "agent.compaction.turn_preflight": "module",  # canary.20261226T205946Z-v1.1.1..canary.20261227T064431Z-v1.1.1: agent/compaction/stubs.py:1267@canary.20261226T205946Z-v1.1.1 (also agent/compaction/turn_context_compaction.py:529)
+    # Collapsed into agent.compaction.persistence (store / locks): canary sessions that outlive an update
+    # import these lazily from compaction, gateway and agent code they had already loaded.
+    "agent.compaction.compression_lock_attestation": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: gateway/run_inbound.py:1454@canary.20261228T024322Z-v1.1.2
+    "agent.compaction.conversation_compression_archive": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/conversation_compression.py:1133@canary.20261228T024322Z-v1.1.2 (also agent/session_persistence.py:308, agent/compaction/turn/runtime_bridge.py:597)
+    "agent.compaction.conversation_compression_checkpoint": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/agent_init.py:1343@canary.20261228T024322Z-v1.1.2 (also agent/codex_runtime.py:894, agent/curator.py:1121)
+    "agent.compaction.conversation_compression_deadline": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: gateway/run_turn_hygiene.py:285@canary.20261228T024322Z-v1.1.2 (also agent/conversation_compression.py:612, agent/turn_api_request.py:286)
+    "agent.compaction.conversation_compression_store": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/compaction/attempt.py:986@canary.20261228T024322Z-v1.1.2 (also agent/compaction/conversation_compression_manual.py:106@canary.20261226T205946Z-v1.1.1)
+    "agent.compaction.conversation_compression_watermark": "module",  # canary.20261226T064437Z-v1.1.1..canary.20261228T024322Z-v1.1.2: agent/compaction/summary.py:499@canary.20261228T024322Z-v1.1.2
     "agent.conversation_compression_manual": "module",  # v0.21.6..v1.1.0: gateway/slash_commands_session.py:867@v1.1.0 (also CLI/TUI /compress: hermes_cli/cli_session_mixin.py:1030, tui_gateway/methods_slash.py:456)
     "agent.conversation_compression_reply_anchor": "module",  # v2026.9.24..v1.1.0: agent/conversation_compression.py:2284@v1.1.0
     "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0

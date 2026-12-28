@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.compaction import conversation_compression_checkpoint as gate
-from agent.compaction.conversation_compression_checkpoint import _prune_would_have_run
+from agent.compaction.persistence import store as gate
+from agent.compaction.persistence.store import _prune_would_have_run
 from agent.compaction.turn.preflight_flow import _proactive_tool_result_prune
 
 

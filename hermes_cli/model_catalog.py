@@ -491,6 +491,34 @@ def get_default_model_from_cache(provider: str) -> str | None:
     return _default_model_from_block(_block_of(copy.body, provider)) if copy is not None else None
 
 
+def _invalidate_provider_model_caches_after_update() -> None:
+    """Drop the live provider lists for each profile sharing this checkout."""
+    from hermes_cli.models_cache_lock import write_under_cache_lock
+
+    homes: list[Path] = []
+    try:
+        from hermes_constants import get_default_hermes_root
+
+        homes.append(get_default_hermes_root())
+    except Exception:
+        logger.debug("default provider model cache resolution after update failed", exc_info=True)
+    try:
+        from hermes_cli.profiles import _iter_named_profile_dirs
+
+        homes.extend(_iter_named_profile_dirs())
+    except Exception:
+        logger.debug("named-profile model cache enumeration after update failed", exc_info=True)
+
+    for home in dict.fromkeys(homes):
+        path = home / "provider_models_cache.json"
+        try:
+            if path.exists():
+                # Like other writers, serialize the removal against cache read-modify-write.
+                write_under_cache_lock(path, lambda: path.unlink(missing_ok=True))
+        except OSError:
+            logger.debug("provider model cache invalidation after update failed for %s", home, exc_info=True)
+
+
 def seed_cache_from_checkout(project_root: Path | str) -> bool:
     """Overwrite the disk cache with the checkout's model-catalog manifest.
 
@@ -499,6 +527,7 @@ def seed_cache_from_checkout(project_root: Path | str) -> bool:
     ``apps/docs/public/api/model-catalog.json`` is preferred; the legacy copy at
     ``website/static/api/model-catalog.json`` (kept for the raw URL released clients fetch)
     still seeds pre-relocation checkouts. Validated, then written via the same atomic writer."""
+    _invalidate_provider_model_caches_after_update()
     for rel in (
         ("apps", "docs", "public", "api", "model-catalog.json"),
         ("website", "static", "api", "model-catalog.json"),

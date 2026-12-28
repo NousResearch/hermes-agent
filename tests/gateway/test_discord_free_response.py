@@ -487,6 +487,85 @@ def test_discord_free_response_auto_thread_yaml_bridge(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_backfill_uses_authorized_history_not_just_the_trigger_sender(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_ALLOW_BOTS", "mentions")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    adapter.config.extra.update(discord_platform._apply_yaml_config({}, {"history_media": True}))
+    adapter._authorization_check = lambda uid, *_, is_bot=False: uid in {"42", "55"} or (is_bot and uid == "77")
+    adapter._is_allowed_user = lambda uid, *args, **kwargs: uid in {"42", "55", "66"}
+    bot = adapter._client.user
+
+    def upload(mid, uid, mime):
+        author = SimpleNamespace(id=uid, display_name=f"user{uid}", bot=uid == 77)
+        att = SimpleNamespace(id=1000 + mid, filename=f"file{mid}", content_type=mime, size=4,
+                              read=AsyncMock(return_value=b"data"))
+        return make_history_message(author=author, content="caption", msg_id=mid, attachments=[att])
+
+    rows = [upload(9, 66, "image/png"), upload(8, 77, "image/png"), upload(7, 55, "audio/ogg"),
+            upload(6, 42, "text/plain"), upload(5, 42, "image/png"), upload(4, 55, "image/png"),
+            make_history_message(author=bot, content="earlier", msg_id=2), upload(1, 42, "image/png")]
+    monkeypatch.setattr(discord_platform, "cache_image_from_bytes_async", AsyncMock(return_value="shot.png"))
+    monkeypatch.setattr(discord_platform, "cache_audio_from_bytes_async", AsyncMock(return_value="note.ogg"))
+    monkeypatch.setattr(discord_platform, "cache_document_from_bytes_async", AsyncMock(return_value="note.txt"))
+    message = make_message(channel=FakeHistoryChannel(rows, channel_id=321),
+                           content=f"<@{bot.id}> thoughts?", mentions=[bot])
+    await adapter._handle_message(message)
+    event = adapter.handle_message.await_args.args[0]
+    assert event.media_urls == ["shot.png", "shot.png", "note.txt", "note.ogg", "shot.png"]
+    assert event.media_types == ["image/png", "image/png", "text/plain", "audio/ogg", "image/png"]
+    assert event.message_type == discord_platform.MessageType.AUDIO  # historical speech is not a new voice command
+    assert not any(event.media_text_inlined) and event.text == "thoughts?"
+    assert "[user55] caption" in event.channel_context and "1009" in event.channel_context
+    assert "1001" not in event.channel_context
+    rows[0].attachments[0].read.assert_not_awaited()
+    rows[-1].attachments[0].read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled,authorized,allowed", [
+    (False, True, True), (True, None, True), (True, False, True), (True, True, False),
+])
+async def test_history_reference_does_not_require_a_download(adapter, monkeypatch, enabled, authorized, allowed):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    if enabled:
+        adapter.config.extra["history_media"] = True
+    adapter._authorization_check = lambda *_: authorized
+    adapter._is_allowed_user = lambda *args, **kwargs: allowed
+    bot = adapter._client.user
+    att = SimpleNamespace(id=777, size=4, content_type="image/png", read=AsyncMock(return_value=b"data"))
+    row = make_history_message(author=SimpleNamespace(id=42, display_name="Jezza", bot=False),
+                               msg_id=6, content="", attachments=[att])
+    message = make_message(channel=FakeHistoryChannel([row], channel_id=321),
+                           content=f"<@{bot.id}>", mentions=[bot])
+    await adapter._handle_message(message)
+    att.read.assert_not_awaited()
+    event = adapter.handle_message.await_args.args[0]
+    assert "[Jezza] (message 6, attachments: 777)" in event.channel_context
+    assert not event.media_urls
+
+
+@pytest.mark.asyncio
+async def test_history_does_not_repeat_replied_to_attachment(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    adapter.config.extra["history_media"] = True
+    adapter._authorization_check = lambda *_: True
+    adapter._is_allowed_user = lambda *args, **kwargs: True
+    bot = adapter._client.user
+    sender = SimpleNamespace(id=42, display_name="Jezza", bot=False)
+    image = SimpleNamespace(id=777, content_type="image/png", size=4, read=AsyncMock(return_value=b"data"))
+    row = make_history_message(author=sender, msg_id=6, content="", attachments=[image])
+    message = make_message(channel=FakeHistoryChannel([row], channel_id=321),
+                           content=f"<@{bot.id}> compare", mentions=[bot])
+    message.reference = SimpleNamespace(message_id=row.id, resolved=row)
+    monkeypatch.setattr(discord_platform, "cache_image_from_bytes_async", AsyncMock(return_value="shot.png"))
+    await adapter._handle_message(message)
+    image.read.assert_awaited_once()
+    assert adapter.handle_message.await_args.args[0].media_urls == ["shot.png"]
+
+
+@pytest.mark.asyncio
 async def test_fetch_channel_context_stops_at_self_message_and_reverses_to_chronological_order(adapter, monkeypatch):
     monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")
     adapter.config.extra["history_backfill_limit"] = 10

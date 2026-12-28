@@ -145,3 +145,37 @@ async def test_exact_branch_retry_returns_the_receipt_without_discovery(owner):
     assert discovered == [first['branched_session_id']]
     assert await client.rpc('session.mutate', **_branch(sid, payload)) == first
     assert discovered == [first['branched_session_id']], 'an exact retry must not rediscover'
+
+
+@pytest.mark.asyncio
+async def test_create_starts_editor_servers_off_the_loop_and_once_per_request(owner, monkeypatch, tmp_path):
+    """``session.create`` with slow editor servers: other chats keep running, and an overlapping retry of
+    the request waits for its one session (#155773)."""
+    import threading
+    from gateway import session_local_mcp
+    build, discovered, editor = owner
+    _authority, client, _sid = await build()
+    loop_thread, discover = threading.get_ident(), session_local_mcp.rebind_editor_mcp
+    entered, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def slow(*args):
+        assert threading.get_ident() != loop_thread, 'the editor servers start on the event loop'
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(30)
+        return discover(*args)
+    monkeypatch.setattr(session_local_mcp, 'rebind_editor_mcp', slow)
+    request = dict(request_id='slow', source='acp', cwd=str(tmp_path), model='frozen', toolsets=[], editor=editor)
+    creates = [asyncio.create_task(client.rpc('session.create', **request)) for _ in range(2)]
+    try:
+        await asyncio.wait({asyncio.ensure_future(entered.wait()), *creates}, return_when=asyncio.FIRST_COMPLETED)
+        assert entered.is_set(), [task.result() for task in creates if task.done()]
+        # Another chat opens while the servers are still starting.
+        other = await client.rpc('session.create', request_id='other', source='acp', cwd=str(tmp_path),
+                                 model='frozen', toolsets=[])
+        assert isinstance(other, dict) and not any(task.done() for task in creates)
+    finally:
+        release.set()
+    first, retry = await asyncio.gather(*creates)
+    assert first['session_id'] == retry['session_id'] != other['session_id']
+    assert discovered == [first['session_id']], 'the retry must not start the servers again'

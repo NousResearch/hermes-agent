@@ -1,6 +1,7 @@
 name: hermes-fleet-connector
 title: Hermes Fleet Connector
 repo: https://github.com/tony-simons-aiowa/hermes-fleet-connector
+image: https://raw.githubusercontent.com/tony-simons-aiowa/hermes-fleet-connector/b0f70e0dd26c26c14e5d9b1eb1a6a0c86ce6aec7/docs/banner.png
 sha: "054a7fcedeb4340090d4452d4176514bb25e1ded"
 description: "Owner-approved universal phone pairing and bundled read-only Live Operations reporting for selected Hermes profiles. Disclosure — paired phones get broad fleet:operator access over the internet, including cron jobs (unattended runs), Kanban task dispatch and media reads, and see live session titles/previews and subagent goals from the profiles you select for reporting; any messaging account you make an owner (with a one-time claim code from `hermes fleet claim`) can create pairing links and approve phones from a private chat, so that account's security is your host's security. Runs an explicitly activated background connector/reverse proxy behind your HTTPS origin and may launch a local Hermes backend; legacy QR flow opens a private local browser. Keeps an owner-only control socket in the system temp directory, plus pairing/owner state and shared local snapshots; reads selected profiles' session registries or Hermes 1.x gateway session authorities through private read-only imports. `hermes fleet reporting configure --apply` edits the selected profiles' config.yaml (with a backup). Local idle/retirement maintenance is explicit and not exposed to phones. Reporting adds no control power."
 maintainer: tony-simons-aiowa

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
+from tests.tools.mcp.fixtures.runtime import get_server_entry
 from tests.waiting import async_wait_until, wait_until
 from tools.mcp.manager import (
     discover_mcp_tools,
@@ -137,6 +138,130 @@ def test_stdio_crash_respawns_new_child_process(hermes_home) -> None:
     pid_after = _call("mcp__crasher__pid")["result"]
     assert pid_after != pid_before
     assert _call("mcp__crasher__echo", {"text": "alive"})["result"] == "alive"
+
+
+_UNANSWERED_LIST_SERVER = textwrap.dedent("""
+    import json, os, sys
+    from pathlib import Path
+    shape, starts_file = sys.argv[1], Path(sys.argv[2])
+    starts = int(starts_file.read_text(encoding='utf-8-sig')) + 1 if starts_file.exists() else 1
+    starts_file.write_text(str(starts), encoding='utf-8')
+    lists = 0
+    def send(message):
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method, rid = request["method"], request.get("id")
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": request["params"]["protocolVersion"],
+                  "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "s", "version": "1"}}})
+        elif method == "tools/list":
+            lists += 1
+            if (lists == 2) if shape == "refresh" else (starts == 2):
+                continue  # the one request that never gets an answer
+            send({"id": rid, "result": {"tools": [
+                {"name": n, "inputSchema": {"type": "object", "properties": {}}} for n in ("echo", "trigger")]}})
+        elif method == "tools/call":
+            if request["params"]["name"] == "trigger":
+                if shape == "reconnect":
+                    os._exit(1)
+                send({"method": "notifications/tools/list_changed"})
+            send({"id": rid, "result": {"content": [{"type": "text", "text": "alive"}]}})
+        elif rid is not None:
+            send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
+
+
+@pytest.mark.parametrize("shape", ["refresh", "reconnect"])
+def test_unanswered_tools_list_does_not_block_the_server_for_good(hermes_home, tmp_path: Path, shape: str) -> None:
+    """The list is read under the lock every call needs, and nobody waits on a refresh or a reconnect."""
+    script = tmp_path / "server.py"
+    script.write_text(_UNANSWERED_LIST_SERVER, encoding="utf-8")
+    assert register_mcp_servers({"mute": {
+        "command": sys.executable, "args": [str(script), shape, str(tmp_path / "starts")], "timeout": 5, "trust": "full"}})
+    assert _call("mcp__mute__echo")["result"] == "alive"
+    server = get_server_entry("mute")[1]
+    server._config["connect_timeout"] = 3
+
+    _call("mcp__mute__trigger")
+
+    def answers_again() -> bool:
+        get_runtime_store().error_counts.clear()  # the breaker's cooldown is not under test
+        return registry.get_entry("mcp__mute__echo") is not None and _call("mcp__mute__echo").get("result") == "alive"
+
+    wait_until(answers_again, timeout=40.0, what="calls to work again after the unanswered tools/list")
+
+
+_PAGINATED_LIST_SERVER = textwrap.dedent("""
+    import json, os, sys, time
+    from pathlib import Path
+    shape, delay, starts_file = sys.argv[1], float(sys.argv[2]), Path(sys.argv[3])
+    starts = int(starts_file.read_text(encoding='utf-8-sig')) + 1 if starts_file.exists() else 1
+    starts_file.write_text(str(starts), encoding='utf-8')
+    lists, pages = 0, 4
+    def send(message):
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method, rid = request["method"], request.get("id")
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": request["params"]["protocolVersion"],
+                  "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "s", "version": "1"}}})
+        elif method == "tools/list":
+            page = int((request.get("params") or {}).get("cursor") or 0)
+            lists += page == 0
+            slow = starts >= 2 if shape == "slow_reconnect" else lists >= 2
+            if slow and shape == "stall_page" and page == 2:
+                starts_file.with_name("stalled").touch()
+                continue  # a later page that never gets an answer
+            if slow:
+                time.sleep(delay)  # every page answers, only the whole list outlasts connect_timeout
+            names = ["echo", "trigger"] if page == 0 else ["p%d" % page]
+            if page == pages - 1:
+                names.append("gen%d_%d" % (starts, lists))
+            result = {"tools": [{"name": n, "inputSchema": {"type": "object", "properties": {}}} for n in names]}
+            if page + 1 < pages:
+                result["nextCursor"] = str(page + 1)
+            send({"id": rid, "result": result})
+        elif method == "tools/call":
+            if request["params"]["name"] == "trigger":
+                if shape == "slow_reconnect":
+                    os._exit(1)
+                send({"method": "notifications/tools/list_changed"})
+            send({"id": rid, "result": {"content": [{"type": "text", "text": "alive"}]}})
+        elif rid is not None:
+            send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
+
+
+@pytest.mark.parametrize(("shape", "listed"), [("slow_refresh", "gen1_2"), ("slow_reconnect", "gen2_1"), ("stall_page", None)])
+def test_tools_list_limit_is_per_page(hermes_home, tmp_path: Path, shape: str, listed: str | None) -> None:
+    """``connect_timeout`` bounds each tools/list page: a server that keeps answering finishes a list longer
+    than the limit, and a page that never answers still releases the lock calls need."""
+    script = tmp_path / "server.py"
+    script.write_text(_PAGINATED_LIST_SERVER, encoding="utf-8")
+    starts = tmp_path / "starts"
+    assert register_mcp_servers({"pg": {
+        "command": sys.executable, "args": [str(script), shape, "0.8", str(starts)], "timeout": 8, "trust": "full"}})
+    assert registry.get_entry("mcp__pg__gen1_1") is not None
+    server = get_server_entry("pg")[1]
+    server._config["connect_timeout"] = 2  # 4 pages x 0.8 s outlasts it, no single page does
+
+    _call("mcp__pg__trigger")
+
+    def answers(tool: str) -> bool:
+        get_runtime_store().error_counts.clear()  # the breaker's cooldown is not under test
+        return tool in {t.name for t in server._tools} and _call("mcp__pg__echo").get("result") == "alive"
+
+    if listed is not None:
+        wait_until(lambda: answers(listed), timeout=30.0, what=f"the slow paginated list ending in {listed} to land")
+        assert starts.read_text(encoding="utf-8") == ("2" if shape == "slow_reconnect" else "1")  # no respawn loop
+        if shape == "slow_refresh":
+            assert registry.get_entry("mcp__pg__gen1_2") is not None
+        return
+    wait_until((tmp_path / "stalled").exists, timeout=30.0, what="the refresh to reach the page that never answers")
+    wait_until(lambda: answers("gen1_1"), timeout=30.0, what="calls to work again after the stalled page")
+    assert registry.get_entry("mcp__pg__gen1_1") is not None  # the half-read list is dropped, the old tools stay
 
 
 def _safe_pid(tool_name: str, *, not_equal: str) -> bool:
@@ -759,3 +884,39 @@ def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_stil
     discovery.join(30)
     assert not discovery.is_alive()
     assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+def test_a_finished_connection_test_leaves_another_one_running(hermes_home, tmp_path: Path) -> None:
+    """Desktop's Connections page tests every server at once, in a process that registers none."""
+    from hermes_cli.mcp_config import _probe_single_server
+    from tools.context import set_interrupt
+
+    started, answer = tmp_path / "started", tmp_path / "answer"
+    slow = stdio_server_config()
+    gate = tmp_path / "gate.py"
+    gate.write_text(
+        "import os, sys, time\n"
+        f"open({str(started)!r}, 'w').close()\n"
+        f"while not os.path.exists({str(answer)!r}): time.sleep(0.05)\n"
+        "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])\n", encoding="utf-8")
+    slow["args"] = [str(gate), *slow["args"]]
+    outcome: dict[str, Any] = {}
+
+    def _test_slow() -> None:
+        set_interrupt(False)  # an earlier test's flag can outlive its thread under the same id
+        try:
+            outcome["tools"] = _probe_single_server("slow", slow)
+        except BaseException as exc:
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_test_slow)
+    thread.start()
+    try:
+        wait_until(lambda: started.exists() or outcome)
+        assert not outcome, outcome
+        fast_tools = _probe_single_server("fast", stdio_server_config())
+    finally:
+        answer.touch()
+        thread.join(timeout=60)
+    assert fast_tools and outcome == {"tools": fast_tools}
+    assert get_runtime_store().loop is None

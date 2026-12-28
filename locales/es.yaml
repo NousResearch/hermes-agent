@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} terminada — {title}{handoff}"
       review_requested: "👀 {head} lista para revisión — {title}{handoff}"
+      missing_files: "⚠️ No se adjuntó, no existe ese archivo en el espacio de trabajo de la tarea: {files}"
       changes_default_reason: "los comentarios del revisor requieren cambios"
       reviewer_suffix: " — revisor @{reviewer}"
       implementer_suffix: " → implementador @{implementer}"
@@ -803,6 +804,7 @@ gateway:
     previous_turn_cleanup: "⚠️ Tu mensaje no se procesó (el turno anterior aún se estaba limpiando). Envíalo de nuevo."
     unexpected_silence: "⚠️ El modelo devolvió solo un marcador de silencio para un mensaje que necesitaba respuesta. Inténtalo de nuevo o reformúlalo."
     empty_response_model_label: "El modelo"
+    empty_response_final: "{model} no produjo una respuesta final, ni siquiera tras los reintentos. Envía `continue` para intentarlo de nuevo, o cambia de modelo con /model."
     hint_auth: " Tu inicio de sesión en el servicio del modelo de IA expiró o la clave de API es incorrecta. Usa /login aquí o ejecuta `{relogin}` en el host."
     hint_quota: " Se agotó tu saldo o cuota del servicio del modelo de IA. Recárgalo en el sitio web del servicio o usa /model para cambiar de modelo."
     hint_overloaded: " El servicio del modelo de IA está sobrecargado temporalmente. Espera un momento y luego usa /retry."
@@ -2469,6 +2471,15 @@ cli:
     bell_context: "aclaración"
     label: "Aclarar"
     timed_out_locked_answers: "(la aclaración expiró tras {timeout}s — se devolvieron las respuestas fijadas)"
+  mcp_sign_in:
+    question: "¿Seguir usando tu sesión anterior en {name}?"
+    still_in_use: "Tu sesión anterior en {name} sigue en uso."
+    how_to_sign_out: "Para cerrar sesión, ejecuta `{command}`."
+    signed_out: "Sesión cerrada en {name}."
+    sign_out_failed: "No se pudo cerrar sesión en {name}: {error}"
+    cancelled: "se canceló el inicio de sesión"
+    all_still_in_use: "Siguen usando la sesión anterior: {names}."
+    still_saved: "Tu sesión anterior en {name} sigue guardada."
   connect:
     bell_context: "configuración de conexión"
     cannot_restart: "Esta conexión no se puede iniciar de nuevo. Cancela y vuelve a pedírselo al agente."

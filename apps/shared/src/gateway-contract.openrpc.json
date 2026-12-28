@@ -1393,6 +1393,24 @@
       }
     },
     {
+      "name": "groups.peer.reachable",
+      "summary": "Operator only: which saved machines this home can seat a room member from, without waking one.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerReachableParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerReachableResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.register",
       "summary": "Register and probe one scoped peer route on the room home.",
       "params": [
@@ -1425,6 +1443,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsPeerRevokeResult"
+        }
+      }
+    },
+    {
+      "name": "groups.peer.seat",
+      "summary": "Operator only: the home itself invites and registers a peer member over a machine it has saved.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerSeatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerRegisterResult"
         }
       }
     },
@@ -1569,6 +1605,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsStopResult"
+        }
+      }
+    },
+    {
+      "name": "groups.workspace.set",
+      "summary": "Forward a working directory change to the gateway that owns the group chat.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalRoomWorkspaceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalRoomWorkspaceResult"
         }
       }
     },
@@ -10392,8 +10446,28 @@
             "type": "string"
           },
           "target_url": {
-            "title": "Target Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Url"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           },
           "target_profile": {
             "title": "Target Profile",
@@ -10412,7 +10486,6 @@
         "required": [
           "room_id",
           "member_id",
-          "target_url",
           "target_profile",
           "grant",
           "catalog"
@@ -10819,7 +10892,8 @@
                 "items": {
                   "enum": [
                     "steer",
-                    "replace"
+                    "replace",
+                    "send_next"
                   ],
                   "type": "string"
                 },
@@ -11764,6 +11838,56 @@
         "title": "CanonicalRoomCreateParams",
         "type": "object"
       },
+      "CanonicalRoomWorkspaceParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "event_id",
+          "cwd"
+        ],
+        "title": "CanonicalRoomWorkspaceParams",
+        "type": "object"
+      },
+      "CanonicalRoomWorkspaceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace": {
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "CanonicalRoomWorkspaceResult",
+        "type": "object"
+      },
       "CanonicalSessionHandle": {
         "additionalProperties": false,
         "properties": {
@@ -12492,6 +12616,30 @@
             ],
             "default": null,
             "title": "Pinned"
+          },
+          "unread": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unread"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           }
         },
         "required": [
@@ -13471,6 +13619,11 @@
               }
             ],
             "default": null
+          },
+          "hud_origin": {
+            "default": false,
+            "title": "Hud Origin",
+            "type": "boolean"
           },
           "display_kind": {
             "anyOf": [
@@ -14864,7 +15017,7 @@
       },
       "CompletePathParams": {
         "additionalProperties": false,
-        "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against.",
+        "description": "``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` /\n``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its\n``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -14913,6 +15066,30 @@
             ],
             "default": null,
             "title": "Session Id"
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Draft"
+          },
+          "cwd_explicit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd Explicit"
           }
         },
         "title": "CompletePathParams",
@@ -15042,7 +15219,7 @@
       },
       "CompressionSummary": {
         "additionalProperties": true,
-        "description": "``agent.compaction.manual_compression_feedback.summarize_manual_compression``.",
+        "description": "``agent.compaction.ui.display.summarize_manual_compression``.",
         "properties": {
           "noop": {
             "default": false,
@@ -18045,6 +18222,19 @@
             },
             "title": "Connectors",
             "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "const": "NEEDS_NOUS_AUTH",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
           }
         },
         "required": [
@@ -22080,6 +22270,18 @@
             "default": null,
             "title": "Reply Surface"
           },
+          "hud_origin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hud Origin"
+          },
           "observe_computer": {
             "anyOf": [
               {
@@ -23437,6 +23639,61 @@
         "title": "GroupsPeerInviteResult",
         "type": "object"
       },
+      "GroupsPeerReachableParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "connection_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Connection Ids",
+            "type": "array"
+          },
+          "profiles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          }
+        },
+        "required": [
+          "connection_ids"
+        ],
+        "title": "GroupsPeerReachableParams",
+        "type": "object"
+      },
+      "GroupsPeerReachableResult": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/PeerMachine"
+        },
+        "description": "One row per requested connection id.",
+        "title": "GroupsPeerReachableResult",
+        "type": "object"
+      },
       "GroupsPeerRegisterParams": {
         "additionalProperties": false,
         "properties": {
@@ -23461,8 +23718,28 @@
             "type": "string"
           },
           "target_url": {
-            "title": "Target Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Url"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           },
           "target_profile": {
             "title": "Target Profile",
@@ -23505,7 +23782,6 @@
         "required": [
           "room_id",
           "member_id",
-          "target_url",
           "target_profile",
           "grant",
           "catalog"
@@ -23583,6 +23859,42 @@
           }
         },
         "title": "GroupsPeerRevokeResult",
+        "type": "object"
+      },
+      "GroupsPeerSeatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "member_id",
+          "connection_id"
+        ],
+        "title": "GroupsPeerSeatParams",
         "type": "object"
       },
       "GroupsPromoteParams": {
@@ -24106,6 +24418,18 @@
               }
             ],
             "default": null
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace"
           },
           "change_events": {
             "anyOf": [
@@ -28011,6 +28335,18 @@
             ],
             "default": null,
             "title": "Unsaved"
+          },
+          "runtime_footer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runtime Footer"
           }
         },
         "title": "MessageCompletePayload",
@@ -30209,6 +30545,53 @@
         "title": "PdfPage",
         "type": "object"
       },
+      "PeerMachine": {
+        "additionalProperties": false,
+        "description": "``ready``: every wanted profile can be seated now, else the first ``reason`` why not.",
+        "properties": {
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "installation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installation Id"
+          },
+          "catalogs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RoomLinkCatalog"
+            },
+            "title": "Catalogs",
+            "type": "object"
+          }
+        },
+        "required": [
+          "ready",
+          "catalogs"
+        ],
+        "title": "PeerMachine",
+        "type": "object"
+      },
       "PeerRouteStatus": {
         "additionalProperties": false,
         "properties": {
@@ -30223,6 +30606,54 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Since"
+          },
+          "queued": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queued"
           }
         },
         "required": [
@@ -34063,6 +34494,30 @@
             "default": null,
             "title": "Allow Shortcut"
           },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "vault": {
             "anyOf": [
               {
@@ -34200,6 +34655,56 @@
           "text"
         ],
         "title": "PreviewRestartProgressPayload",
+        "type": "object"
+      },
+      "PreviewTabRequestParams": {
+        "additionalProperties": false,
+        "description": "``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and\n``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim``\nchanges nothing: of the windows showing the group chat, the first to answer it gets the real request.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "open",
+              "close",
+              "claim"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          },
+          "cwd": {
+            "default": "",
+            "title": "Cwd",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "action",
+          "room_id",
+          "profile"
+        ],
+        "title": "PreviewTabRequestParams",
         "type": "object"
       },
       "PreviewVaultOperation": {
@@ -34690,7 +35195,7 @@
       },
       "ProfileCanonicalSession": {
         "additionalProperties": false,
-        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip.",
+        "description": "The profile's \"Bot Chat\" registry row; ``resolved_id`` is the live compression tip and\n``earlier_ids`` every other id the chat was stored under (absent on older gateways).",
         "properties": {
           "id": {
             "title": "Id",
@@ -34755,6 +35260,14 @@
             ],
             "default": null,
             "title": "Live Message Count"
+          },
+          "earlier_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Earlier Ids",
+            "type": "array"
           }
         },
         "required": [
@@ -37072,6 +37585,18 @@
             "default": null,
             "title": "Unread"
           },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
+          },
           "archived": {
             "anyOf": [
               {
@@ -37182,6 +37707,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "is_running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Is Running"
           }
         },
         "required": [
@@ -38772,6 +39309,18 @@
             "default": null,
             "title": "Voice Context"
           },
+          "hud_origin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hud Origin"
+          },
           "voice_turn": {
             "anyOf": [
               {
@@ -39641,6 +40190,30 @@
             ],
             "default": null,
             "title": "Count"
+          },
+          "room_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Room Id"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
           }
         },
         "required": [
@@ -40375,6 +40948,251 @@
           }
         },
         "title": "RollbackDiffResult",
+        "type": "object"
+      },
+      "RollbackFileHistoryParams": {
+        "additionalProperties": false,
+        "description": "``path``: absolute under the session's cwd, or relative to it. ``hash``: a full hash from\n``versions``, to also read that version.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hash"
+          }
+        },
+        "required": [
+          "session_id",
+          "path"
+        ],
+        "title": "RollbackFileHistoryParams",
+        "type": "object"
+      },
+      "RollbackFileHistoryResult": {
+        "additionalProperties": false,
+        "description": "``gateway/session_file_versions.py::file_history``. ``versions`` are newest first; ``current_hash``\nis the sha256 of the file on disk (``\"\"`` when checkpoints are off) and ``matches`` the newest\nversion with those bytes. A later checkpoint can rename every hash, so reload after a restore.",
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/RollbackFileVersion"
+            },
+            "title": "Versions",
+            "type": "array"
+          },
+          "current_hash": {
+            "title": "Current Hash",
+            "type": "string"
+          },
+          "matches": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Matches"
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollbackFilePreview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "enabled",
+          "versions",
+          "current_hash"
+        ],
+        "title": "RollbackFileHistoryResult",
+        "type": "object"
+      },
+      "RollbackFilePreview": {
+        "additionalProperties": false,
+        "description": "The selected version: ``text`` (with ``diff``, unified, current -> selected; empty when equal) or\n``image`` (a png/jpeg/gif/webp data URL). ``unavailable`` says why there is neither, or, beside\n``text``, why there is no ``diff``. Nothing is ever cut short.",
+        "properties": {
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Image"
+          },
+          "diff": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Diff"
+          },
+          "unavailable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unavailable"
+          }
+        },
+        "title": "RollbackFilePreview",
+        "type": "object"
+      },
+      "RollbackFileRestoreParams": {
+        "additionalProperties": false,
+        "description": "``hash`` and ``current_hash`` as ``rollback.file_history`` returned them.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "current_hash": {
+            "title": "Current Hash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "path",
+          "hash",
+          "current_hash"
+        ],
+        "title": "RollbackFileRestoreParams",
+        "type": "object"
+      },
+      "RollbackFileRestoreResult": {
+        "additionalProperties": false,
+        "description": "``ok: false`` carries the reason. The file is only replaced once its current content is proven to\nbe in a checkpoint.",
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "RollbackFileRestoreResult",
+        "type": "object"
+      },
+      "RollbackFileVersion": {
+        "additionalProperties": false,
+        "description": "One retained content of the file, named by the first checkpoint that holds it.",
+        "properties": {
+          "hash": {
+            "title": "Hash",
+            "type": "string"
+          },
+          "timestamp": {
+            "title": "Timestamp",
+            "type": "number"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hash",
+          "timestamp",
+          "reason"
+        ],
+        "title": "RollbackFileVersion",
         "type": "object"
       },
       "RollbackListParams": {
@@ -43237,7 +44055,7 @@
       },
       "SessionContextBreakdownResult": {
         "additionalProperties": false,
-        "description": "``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
+        "description": "``agent.compaction.ui.display.compute_session_context_breakdown`` (empty categories before the agent builds)\nplus the per-file context manifest (empty until the agent exists).",
         "properties": {
           "categories": {
             "items": {
@@ -44959,7 +45777,7 @@
       },
       "SessionListRow": {
         "additionalProperties": false,
-        "description": "``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a\ncompression lineage to its tip.",
+        "description": "``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a\ncompression lineage to its tip.",
         "properties": {
           "id": {
             "title": "Id",
@@ -45013,6 +45831,23 @@
             "default": "",
             "title": "Source",
             "type": "string"
+          },
+          "unread": {
+            "default": false,
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           },
           "_lineage_root_id": {
             "anyOf": [
@@ -53783,7 +54618,7 @@
       },
       "Usage": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``.",
+        "description": "``tui_gateway/server.py::_get_usage`` + ``agent/compaction/ui/display.py::context_usage_fields``.",
         "properties": {
           "model": {
             "default": "",
@@ -57538,6 +58373,24 @@
       }
     },
     {
+      "name": "groups.peer.reachable",
+      "summary": "Operator only: which saved machines this home can seat a room member from.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerReachableParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerReachableResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.register",
       "summary": "Bind a target grant to the room's pinned peer member after a live scoped probe.",
       "params": [
@@ -57574,6 +58427,24 @@
       }
     },
     {
+      "name": "groups.peer.seat",
+      "summary": "Operator only: seat a peer member over a machine in this home's saved gateway list.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerSeatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerRegisterResult"
+        }
+      }
+    },
+    {
       "name": "groups.retry",
       "summary": "",
       "params": [
@@ -57588,6 +58459,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsRetryResult"
+        }
+      }
+    },
+    {
+      "name": "groups.workspace.set",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalRoomWorkspaceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalRoomWorkspaceResult"
         }
       }
     },
@@ -57826,6 +58715,24 @@
       }
     },
     {
+      "name": "prompt.send_queued_next",
+      "summary": "Run a still-queued admission next, alone, ahead of the rest of the FIFO, and interrupt the turn running now. It also resumes a queue a Stop held. An admission that already started answers its receipt and interrupts nothing. Refusals: admission_started (it already settled), unsupported_control, not_found.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSteerQueuedParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AdmissionStatus"
+        }
+      }
+    },
+    {
       "name": "prompt.steer_queued",
       "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
@@ -57858,6 +58765,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalSubmitResult"
+        }
+      }
+    },
+    {
+      "name": "rollback.file_history",
+      "summary": "One file's retained checkpoint versions, and with a hash that version's content and diff.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RollbackFileHistoryParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RollbackFileHistoryResult"
+        }
+      }
+    },
+    {
+      "name": "rollback.file_restore",
+      "summary": "Replace one file with a checkpoint version, unless it changed since current_hash was read.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RollbackFileRestoreParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RollbackFileRestoreResult"
         }
       }
     },
@@ -58467,6 +59410,24 @@
           "name": "params",
           "schema": {
             "$ref": "#/components/schemas/ReadRangeRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ValueResult"
+        }
+      }
+    },
+    {
+      "name": "preview.tab",
+      "summary": "Open or close a preview tab in the window showing the member's group chat (JSON text answer).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PreviewTabRequestParams"
           }
         }
       ],

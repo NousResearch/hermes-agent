@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { translateNow } from '@/i18n'
+import { subscribeRuntimeI18nLocale } from '@/i18n/runtime'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
 
@@ -98,6 +99,8 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
   // that rule, and a per-tab border stacked a second translucent line over it.
   const edge = vertical ? (side === 'right' ? 'border-l' : 'border-r') : undefined
   const middle = middleClickHandlers(onClose)
+  // Subscribed: a background tab does not draw again on its own when the language changes.
+  const closeLabel = React.useSyncExternalStore(subscribeRuntimeI18nLocale, () => translateNow('common.close'))
 
   return (
     <div
@@ -208,7 +211,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
           data-slot="pane-tab-close"
         >
           <button
-            aria-label={translateNow('common.close')}
+            aria-label={closeLabel}
             className="grid w-(--pane-tab-close-width) cursor-pointer place-items-center bg-transparent text-(--ui-text-tertiary) outline-none hover:text-foreground"
             onClick={event => {
               event.preventDefault()

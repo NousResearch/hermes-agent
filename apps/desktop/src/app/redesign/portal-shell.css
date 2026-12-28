@@ -1331,7 +1331,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 
   /* The icon is the first of TWO children; a tab without one has only its label. */
-  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:']):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
+  & [data-slot='pane-tab'][data-closeable]:not([data-tree-tab^='preview-tile:'], [data-clipped]):is(:hover, :focus-visible) > .pane-tab-content > span:first-child:not(:last-child) {
     opacity: 0;
   }
 
@@ -1385,6 +1385,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
   pointer-events: auto;
+}
+
+/* A tab the strip cuts off keeps its close button to itself: the button could be most of what shows,
+   so a click meant to open the tab closed it. The press lands on the tab, which scrolls into view. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-clipped] [data-slot='pane-tab-close'] {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-clipped] > .pane-tab-content {
+  mask-image: none;
 }
 
 /* Default (Simple) mode quiet in-flow top strip above the chat scroller so the 32px right-sidebar
@@ -1829,6 +1839,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   overscroll-behavior: contain;
 }
 
+/* The sheet's live pane body (keep-alive-panes.tsx) sits outside it and is anchored to a slot inside it.
+   Only a fixed box can anchor to a slot in a fixed sheet: an absolute one collapses to its content. */
+:root[data-shell='portal'] [data-pane-host][data-pane-overlay] {
+  position: fixed;
+  z-index: var(--portal-layer-sheet);
+}
+
 :root[data-shell='portal'] [data-narrow-overlay-side='left'] {
   inset-inline-start: var(--portal-rail-width);
 }
@@ -1966,16 +1983,16 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   position: fixed;
   inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
     env(safe-area-inset-left, 0px);
+  /* Sized by its insets: the root's 100% height (styles.css) would win over the bottom one and run
+     the composer past the bottom of the screen by the top inset. */
+  height: auto;
   contain: layout;
 }
 
 /* Under resizes-content browsers with an open software keyboard, #root stays without
-   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. The root's
-   100% height (styles.css) would otherwise win over its bottom inset and run it past the keyboard by
-   the top inset, so only this state sizes it from its insets. */
+   [data-browser-viewport]; it ends at the keyboard, with no home-indicator gap above it. */
 html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-area][data-virtual-keyboard='open']
   #root:not([data-browser-viewport]) {
-  height: auto;
   inset-block-end: 0;
 }
 

@@ -9,7 +9,6 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $sidebarShowAllSessions } from '@/store/layout'
-import type { AgentProfileRoute } from '@/store/profile'
 import { fetchProjectSessions, projectProfile } from '@/store/projects'
 import {
   $removedSessionIds,
@@ -32,7 +31,7 @@ import {
 } from '../chrome'
 import { shellOwnsPress } from '../reorderable-list'
 
-import { ownedNewSessionHandlers } from './gateway-project-rows'
+import { type NewSessionOwner, ownedNewSessionHandlers } from './gateway-project-rows'
 import {
   expandedProjectSessions,
   latestProjectSessions,
@@ -91,7 +90,7 @@ interface ProjectOverviewRowProps {
   project: SidebarProjectTree
   onEnter?: (id: string) => void
   /** `owner` is set for a project another gateway owns: the session starts there. */
-  onNewSession?: (path: null | string, owner?: AgentProfileRoute) => void
+  onNewSession?: (path: null | string, owner?: NewSessionOwner) => void
   /** Drag the project's "+" onto a chat zone: create a new session pinned to
    *  this project's cwd, placed exactly where it's dropped. */
   onNewSessionSplit?: NewSessionSplitHandler

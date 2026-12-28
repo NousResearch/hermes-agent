@@ -17,6 +17,7 @@
  *    and the future seam for per-plugin capability grants.
  *  - `ui.*` — the design language, so plugin UI looks native by default.
  */
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { computed, type ReadableAtom } from 'nanostores'
 
 import { capabilityScoped, getApiRequestConnection } from '@/api/client'
@@ -37,6 +38,7 @@ import {
   $workspaceMode,
   $workspaceOwnerKey,
   setWorkspaceScope as publishWorkspaceScope,
+  setWorkspaceOwnerChats,
   setWorkspaceOwnerLabel,
   type WorkspaceNewSessionTarget
 } from '@/components/pane-shell/workspace-scope'
@@ -98,6 +100,7 @@ import {
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
 import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
+import { publishWorkspaceAgent } from '@/store/workspace-agent'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -715,7 +718,9 @@ export const host = {
     const registryPayload = await bridge.list()
     const rows = Array.isArray(registryPayload?.connections) ? registryPayload.connections : []
 
-    return rows.map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
+    return rows
+      .filter(connection => !isAgentToolsOnlyConnection(connection))
+      .map(connection => ({ ...connection, primary: connection.id === registryPayload.primary }))
   },
 
   /** The union agent roster across every registered connection: one row per
@@ -1124,6 +1129,15 @@ export const host = {
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
+  /** Say which agent New chat starts while the workspace in pane `paneId`
+   *  (`plugin-workspace:<id>`) is the conversation in front: the button, the
+   *  shortcut and the command palette. Publish it from the mounted view, only
+   *  while the view is on screen, and call the returned function to withdraw
+   *  it. With nothing published, New chat follows the chat viewed last.
+   *  Feature-detect on older desktops
+   *  (`typeof host.publishWorkspaceAgent === 'function'`). */
+  publishWorkspaceAgent,
+
   /** Toggle the Portal Overview side-panel tab (fronts Overview if closed, behind another tab, or
    *  switching from another split pane; hides the panel only when Overview is already active for
    *  `targetPaneId`). */
@@ -1133,6 +1147,10 @@ export const host = {
    *  chat's STORED title is an identity the backend resolves by name; this is
    *  the caption shown for it. Feature-detect on older desktops. */
   setWorkspaceOwnerLabel,
+
+  /** Every stored id of a workspace owner's own chat, so its tab keeps the owner's name under any of
+   *  them. Feature-detect on older desktops. */
+  setWorkspaceOwnerChats,
 
   /** Switch the visible main-pane workspace without unregistering retained panes. */
   setWorkspaceScope: (
@@ -1865,6 +1883,8 @@ export {
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
 export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
+/** Reports a mounted view of a gateway-run group chat, so its bots' preview requests find this window. */
+export { trackRoomView } from '@/store/room-views'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
  *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
  *  resolves its owner through this scope (or the roster's `canonical_session`),

@@ -23,8 +23,9 @@ import { channelPublicBase } from './channel-protocol'
 import type { StagedMsixResult, StageMsixProgress } from './msix-stage'
 import { applyPackagedHandoff } from './packaged-handoff'
 import type { RelaunchRegistration } from './relaunch'
+import { runningWorkRefusal } from './running-work'
 
-import type { UpdaterApplyResultWire, UpdaterStatusWire } from './index'
+import type { UpdaterApplyOptions, UpdaterApplyResultWire, UpdaterStatusWire } from './index'
 
 export interface StagedMsixHandoff {
   stagedPackageFullName?: string
@@ -53,6 +54,8 @@ export interface AppInstallerStrategyDeps {
     descriptorUrl: string,
     onProgress: (progress: StageMsixProgress) => void
   ) => Promise<StagedMsixResult | null>
+  /** What the gateways running from this package are doing; Windows waits for them to exit. */
+  activeWork?: () => Promise<readonly unknown[]>
   /** Graceful backend teardown before the package swap. */
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
@@ -114,6 +117,9 @@ interface PreparedMsix {
   descriptorFile: string
 }
 
+/** apply() is called right after asking what is running. After longer than this, ask again even without a download. */
+const WORK_ANSWER_HOLDS_MS = 2_000
+
 export class AppInstallerStrategy {
   readonly mechanism = 'app-installer' as const
   readonly canPrestage: boolean
@@ -127,6 +133,10 @@ export class AppInstallerStrategy {
 
   preparedVersion(): string | undefined {
     return this.prepared?.version
+  }
+
+  async activeWork(): Promise<readonly unknown[]> {
+    return (await this.deps.activeWork?.()) ?? []
   }
 
   private async resolveAppInstallerUrl(): Promise<string | null> {
@@ -293,7 +303,20 @@ export class AppInstallerStrategy {
     }
   }
 
-  async apply(): Promise<UpdaterApplyResultWire> {
+  /** Work can start during a download, which can take minutes. The backend still runs, and nothing has changed yet. */
+  private async askAgain(due: boolean, opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire | null> {
+    const refusal = due ? await runningWorkRefusal(this, opts?.confirmActiveWork === true) : null
+
+    if (refusal) {
+      this.deps.emitUpdateProgress({ stage: 'activeWork', message: '', percent: null })
+    }
+
+    return refusal
+  }
+
+  async apply(opts?: UpdaterApplyOptions): Promise<UpdaterApplyResultWire> {
+    const asked = performance.now()
+    let downloading = this.preparing !== null
     const feed = this.deps.feed
 
     if (this.preparing) {
@@ -340,6 +363,7 @@ export class AppInstallerStrategy {
       async (stop: () => Promise<void>): Promise<UpdaterApplyResultWire> => {
         let file: string
         let prefetchedFile: string | undefined
+        let downloaded: PreparedMsix | null = null
 
         if (this.prepared && !this.deps.feed && this.deps.readDescriptorVersion) {
           const live = await this.readLiveFeed(appinstallerUrl).catch((): null => null)
@@ -357,6 +381,7 @@ export class AppInstallerStrategy {
             fallbackInstallerFile: file
           }
         } else {
+          downloading = true
           file = prefetchedFile ?? (await this.serializeDescriptor(() => this.deps.installer.prepare(appinstallerUrl)))
           await this.deps.feed?.verifyPrepared(file)
 
@@ -377,8 +402,22 @@ export class AppInstallerStrategy {
 
             if (staged?.stagedFullName) {
               stagedHandoff = { stagedPackageFullName: staged.stagedFullName, fallbackInstallerFile: file }
+              downloaded = {
+                version: staged.version || staged.stagedFullName,
+                stagedFullName: staged.stagedFullName,
+                descriptorFile: file
+              }
             }
           }
+
+        }
+
+        const refusal = await this.askAgain(downloading || performance.now() - asked > WORK_ANSWER_HOLDS_MS, opts)
+
+        if (refusal) {
+          this.prepared ??= downloaded
+
+          return refusal
         }
 
         this.deps.emitUpdateProgress({

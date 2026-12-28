@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from tools.computer_use import program
+from tools.computer_use.atspi_page import Page
 
 
 @dataclass(frozen=True)
@@ -23,6 +24,9 @@ class Notebook:
     target: dict[str, int] | None = None
     elements: list[dict[str, Any]] = field(default_factory=list)
     windows: list[dict[str, Any]] = field(default_factory=list)
+    observed: bool = False  # shot() or a live read filled ``windows``; any other capture did not
+    hidden: dict[str, Any] | None = None  # the bound window's row when ``windows`` lacks it (minimized, say)
+    page: Page | None = None  # what the captured browser window showed, where that can be told
     dialog: Dialog | None = None
     _runtime: program.Runtime | None = None
 
@@ -42,6 +46,9 @@ class Notebook:
         self.target = None
         self.elements = []
         self.windows = []
+        self.observed = False
+        self.hidden = None
+        self.page = None
 
     def close(self) -> None:
         self.reset_worker()
@@ -60,6 +67,12 @@ def lookup(windows, target):
     if not target:
         return None
     return next((w for w in windows if (w["pid"], w["window_id"]) == (target["pid"], target["window_id"])), None)
+
+
+def established(book, target):
+    """The bound window's row where code may read it anew before its input. Such a read takes in whatever page is there,
+    so after a capture outside ``shot()`` it needs a known page: an equal title does not prove it is the same one."""
+    return lookup(book.windows, target) if book.observed or book.page else None
 
 
 def binding(backend):

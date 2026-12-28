@@ -13,13 +13,16 @@ import { ExpandableBlock } from '@/components/chat/expandable-block'
 import { highlightScope, SHIKI_THEME } from '@/components/chat/shiki-config'
 import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 import { CopyButton } from '@/components/ui/copy-button'
-import { useSeenOnce } from '@/hooks/use-seen-once'
+import { SEEN_ROOT_SELECTOR, useSeenOnce } from '@/hooks/use-seen-once'
 import { useI18n } from '@/i18n'
+import { isChunkLoadError } from '@/lib/chunk-load-error'
 import { hostHas } from '@/lib/host-capabilities'
 import { isLikelyProseCodeBlock } from '@/lib/markdown-code'
+import { isWebKitEngine } from '@/lib/platform'
+import { cn } from '@/lib/utils'
 
 import type { CachedShikiBlockProps } from './shiki-block'
-import { isChunkLoadError, ShikiChunkBoundary } from './shiki-chunk-boundary'
+import { ShikiChunkBoundary } from './shiki-chunk-boundary'
 import { PlainShiki } from './shiki-plain'
 export { SHIKI_THEME } from '@/components/chat/shiki-config'
 
@@ -101,19 +104,16 @@ export const LazyShiki: FC<CachedShikiBlockProps> = ({ language, code, theme }) 
 
 /**
  * A fence this far outside the viewport still counts as about to be read, so
- * its highlight is ready by the time it scrolls in. Measured against the chat
- * scroll container (the observer root), not the window: that container clips
+ * its highlight is ready by the time it scrolls in. Measured against the
+ * enclosing scroll container (the observer root), not the window: that container clips
  * its overflow, so a viewport-rooted margin would be cut down to the fence's
  * 0px-visible slice and prefetch nothing.
  */
 const HIGHLIGHT_ROOT_MARGIN = '300px 0px'
 
-/** The scrolling transcript pane every chat fence lives inside. */
-const THREAD_VIEWPORT_SELECTOR = '[data-slot="aui_thread-viewport"]'
-
 /**
  * Keeps a fence as plain `<pre><code>` until it approaches the visible part of
- * the transcript, then mounts the lazy highlighter chunk. Mounting a
+ * the transcript or file preview, then mounts the lazy highlighter chunk. Mounting a
  * transcript used to tokenize every code block in it — a code-heavy reply
  * with 40 fences meant 40 highlight passes on the main thread before the
  * reader had scrolled past the first screen. The placeholder has the
@@ -139,7 +139,7 @@ export const ViewportShiki: FC<CachedShikiBlockProps> = ({ language, code, theme
   const cached = warm || highlightCache.has(cacheKey)
   const seen = useSeenOnce(containerRef, !cached, {
     rootMargin: HIGHLIGHT_ROOT_MARGIN,
-    rootSelector: THREAD_VIEWPORT_SELECTOR
+    rootSelector: SEEN_ROOT_SELECTOR
   })
 
   if (!cached && !seen) {
@@ -201,7 +201,8 @@ const PlainCode: FC<{ code: string }> = ({ code }) => {
     <>
       {chunks.map((chunk, index) => (
         <code
-          className="block whitespace-pre [content-visibility:auto]"
+          // See TurnRow (thread/list.tsx) for WebKit.
+          className={cn('block whitespace-pre', !isWebKitEngine() && '[content-visibility:auto]')}
           key={index}
           style={{ containIntrinsicSize: `auto ${chunk.lines * EST_LINE_PX}px` }}
         >

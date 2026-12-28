@@ -173,6 +173,24 @@ def test_paste_whose_reads_continue_past_the_quiet_window_never_submits(clock):
     assert _submitted(shell) == []
 
 
+def test_paste_split_right_before_a_line_break_never_submits(clock):
+    """Reads that open with the line break (a split between the text and its newline) arrive later than
+    the rapid window: with the next line queued behind it that Enter is pasted, and one alone in an
+    unfinished paste waits for the quiet window instead of sending half of it."""
+    shell, buf, loop, app = _rig(clock)
+    buf.insert_text("one")
+    clock.advance(RAPID_INPUT_ENTER_WINDOW_S * 2)
+    _enter(shell, app, more_keys_in_read=True)    # the read is "\rtwo"
+    buf.insert_text("two")
+    clock.advance(RAPID_INPUT_ENTER_WINDOW_S * 2)
+    _enter(shell, app, more_keys_in_read=False)   # a read of only "\r"
+    clock.advance(RAPID_INPUT_ENTER_WINDOW_S * 2)
+    buf.insert_text("three")
+    loop.run_scheduled()
+    assert buf.text == "one\ntwo\nthree"
+    assert _submitted(shell) == []
+
+
 class _StallingSelector(selectors.DefaultSelector):
     """One select() returns no events after the loop stalled past its deadline, as CPython does
     when a signal handler interrupts the wait and the deadline has passed by the time it returns."""

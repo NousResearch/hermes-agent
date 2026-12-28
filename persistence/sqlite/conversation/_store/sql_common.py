@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
@@ -204,16 +205,21 @@ def _sql_in_window(expr: str) -> str:
     return f"(SELECT _win.v FROM (SELECT {expr} AS v) _win WHERE _win.v {_SQL_IN_WINDOW})"
 
 
+def _sql_last_message_at(session_id_expr: str = "s.id") -> str:
+    """Newest trusted message stamp, independent of maintenance heartbeats."""
+    # Pinned for the same reason as _sql_preview_raw (#119403).
+    return (f"(SELECT MAX(_act_m.timestamp) FROM messages _act_m INDEXED BY idx_messages_session"
+            f" WHERE _act_m.session_id = {session_id_expr}"
+            f" AND _act_m.timestamp {_SQL_IN_WINDOW})")
+
+
 def _sql_freshest_of(activity: str, session_id_expr: str, started: str) -> str:
     """Freshest of *activity* and the latest message timestamp for *session_id_expr*, else *started*.
     Heartbeats are rate-limited (~60s) so ``last_activity_at`` can lag a newer message; never use it alone.
     Cells outside the ``coerce_epoch`` window (garbage doubles salvaged from a damaged page, TEXT) are
     skipped, fallback included, or one bad row pins the session's recency to ``5e+246`` (#91536); a
     session with no trusted cell at all is NULL."""
-    # Pinned for the same reason as _sql_preview_raw (#119403).
-    msg_max = (f"(SELECT MAX(_act_m.timestamp) FROM messages _act_m INDEXED BY idx_messages_session"
-        f" WHERE _act_m.session_id = {session_id_expr}"
-        f" AND _act_m.timestamp {_SQL_IN_WINDOW})")
+    msg_max = _sql_last_message_at(session_id_expr)
     return (f"COALESCE((SELECT MAX(_act_v.v) FROM (SELECT {activity} AS v UNION ALL SELECT {msg_max}) _act_v"
         f" WHERE _act_v.v {_SQL_IN_WINDOW}), {_sql_in_window(started)})")
 
@@ -335,5 +341,5 @@ def absent_optional_columns(holder, table: str) -> frozenset[str]:
     reconciled its store on open and lacks none."""
     if not holder.read_only:
         return frozenset()
-    live = {row[0] for row in holder._read_all("SELECT name FROM pragma_table_info(?)", (table,))}
-    return READER_OPTIONAL_COLUMNS.get(table, frozenset()) - live
+    live = holder._read_one("SELECT json_group_array(name) FROM pragma_table_info(?)", (table,))[0]
+    return READER_OPTIONAL_COLUMNS.get(table, frozenset()) - set(json.loads(live))

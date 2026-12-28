@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from approval import notify_lease
 from hermes_cli import backend_retirement
+from home_retirement import in_use_while
 from hermes_constants import get_hermes_home, hermes_home_key
 from persistence import AuthorityRefusal
 from persistence.authority.coordination import (
@@ -139,7 +140,7 @@ _LIVE_STATES = {"running", "stalling", "finalizing"}
 _ACTIVE_STATES = ("running", "stalling")
 # Routing origin persisted at dispatch so a restart-recovered completion can
 # reconstruct a full SessionSource (scope_id drives relay tenant egress).
-_ROUTING_KEYS = ("scope_id", "user_id", "user_name")
+_ROUTING_KEYS = ("scope_id", "user_id", "user_name", "private_to")
 # Structured stall metadata — additive, present only on stall finalizations.
 _STALL_META_KEYS = ("stalled_after_quiet_seconds", "stall_threshold_seconds", "stall_phase", "stall_grace_seconds")
 # Private stall bookkeeping on the record -> public field in list_async_delegations().
@@ -180,7 +181,9 @@ def _capture_routing_origin() -> dict[str, Any]:
     Best-effort: empty values are omitted."""
     try:
         from gateway.session_context import get_session_env
-        return {k: v for k in _ROUTING_KEYS if (v := get_session_env(f"HERMES_SESSION_{k.upper()}", ""))}
+        from gateway.session_private_reply import private_asker  # health: allow PLC0415 -- as the import above: agent code loads without a gateway
+        origin = {k: get_session_env(f"HERMES_SESSION_{k.upper()}", "") for k in _ROUTING_KEYS[:-1]}
+        return {k: v for k, v in {**origin, "private_to": private_asker()}.items() if v}
     except Exception:
         return {}
 
@@ -981,6 +984,10 @@ def active_count(*, home: Optional[Path] = None) -> int:
     with _records_lock:
         return sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES
                    and (key is None or r.get("_home") == key))
+
+
+# A dispatched unit can still build its next child after the agent that asked for it is gone.
+in_use_while(lambda home_key: active_count(home=Path(home_key)) > 0)
 
 
 def active_task_count() -> int:

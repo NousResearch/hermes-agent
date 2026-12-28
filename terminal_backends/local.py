@@ -42,7 +42,8 @@ from terminal_backends.local_env_policy import (
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+    DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_git_repo_location_env, strip_profile_gate_env,
+    strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
@@ -51,6 +52,7 @@ from terminal_backends.environment_session_env import (
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
+from pm.lookup import one_store_lookup
 
 
 _IS_WINDOWS = platform.system() == "Windows"
@@ -408,7 +410,7 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
 def _sanitize_subprocess_env(base_env: dict | None, extra_env: dict | None = None) -> dict:
     """Filter Hermes-managed secrets from a subprocess environment (background/PTY
     spawn path, search workers, computer-use driver, user-script runners)."""
-    return _scrubbed_env([(base_env or {}, False), (extra_env or {}, True)],
+    return _scrubbed_env([(strip_git_repo_location_env(dict(base_env or {})), False), (extra_env or {}, True)],
                          _plugin_terminal_env_strip_keys(), lambda p: p)
 
 
@@ -800,6 +802,12 @@ def _user_tools_first(existing_path: str) -> str:
     return os.pathsep.join([*bash_dirs, *rest]) if bash_dirs else path
 
 
+def _terminal_path(existing_path: str) -> str:
+    """The PATH of one terminal command, completed and with the user's tools first, from one look at the tool store."""
+    with one_store_lookup():
+        return _user_tools_first(_append_missing_sane_path_entries(existing_path))
+
+
 # POSIX-sh-family shells that understand spawn_local's ``[shell, "-lic", "set +m; …"]``
 # invocation; fish, csh/tcsh, nushell, elvish, xonsh would error, so _find_shell
 # falls back to bash for them.
@@ -991,9 +999,9 @@ def _make_run_env(env: dict) -> dict:
     from agent.session_client_env import toolchain_environ
     base = routed_terminal_base()
     run_env = _scrubbed_env(
-        [(dict(toolchain_environ(base) | env), True)],
+        [(strip_git_repo_location_env(dict(toolchain_environ(base))) | env, True)],
         _plugin_terminal_env_strip_keys(),
-        lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
+        _terminal_path,
     )
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
     # apps the agent launches from the terminal open on the Bot Screen the user is watching, not
@@ -1162,6 +1170,25 @@ def _snapshot_descendants(pid: int) -> list:
         return []
 
 
+def _signal_group_frozen(pgid, sig) -> None:
+    """``killpg(pgid, sig)``, with the group stopped around it on macOS. macOS signals a
+    group's members one by one, so a killed foreground child can wake its waiting shell
+    before the shell is signalled, and the shell runs the next command of ``a; b`` during
+    cancellation. Stopped, every member holds ``sig`` pending and takes it on SIGCONT before
+    running another instruction. Linux signals the group under one lock and skips this.
+    The stop is best-effort: a failure there must never block the signal itself."""
+    darwin = sys.platform == "darwin"
+    if darwin:
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGSTOP)  # windows-footgun: ok — darwin only
+    try:
+        os.killpg(pgid, sig)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+    finally:
+        if darwin:
+            with contextlib.suppress(OSError):
+                os.killpg(pgid, signal.SIGCONT)  # windows-footgun: ok — darwin only
+
+
 def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
     """Phase 1 of POSIX group teardown: snapshot descendants and send SIGTERM without waiting.
     Returns a pending token when the group needs a TERM grace wait + SIGKILL escalation, or
@@ -1181,7 +1208,7 @@ def _start_posix_group_term(proc) -> _PendingPosixGroupKill | None:
         _sweep_escaped_descendants(descendants, pgid)
         return None
     try:
-        os.killpg(pgid, signal.SIGTERM)  # windows-footgun: ok — POSIX only (see _IS_WINDOWS gate in caller)
+        _signal_group_frozen(pgid, signal.SIGTERM)
     except ProcessLookupError:
         _sweep_escaped_descendants(descendants, pgid)
         return None

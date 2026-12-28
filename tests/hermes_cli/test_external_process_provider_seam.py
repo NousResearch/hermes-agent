@@ -397,3 +397,282 @@ def test_least_used_spreads_fresh_runtimes_and_overlapping_picks_both_count(fake
     after = {row["id"]: row.get("request_count", 0) for row in read_credential_pool("acme-acp")}
     assert len(set(keys)) == 2
     assert sum(after.values()) - sum(before.values()) == 2
+
+
+def test_a_model_scoped_plan_window_blocks_only_that_model_on_external_process_logins(fake_cli):
+    """A model-family 429 (``subscription_window=seven_day_opus``) on an external-process login cools only
+    that model: other models keep using the primary login, requests for the cooled model move to a sibling,
+    and when every login is cooled on that model the refusal reports a cooldown (not signed-out)."""
+    import time
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE, AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins()
+    reset = time.time() + 3600
+    pool = load_pool("acme-acp")
+    rotated = pool.mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert rotated is not None and rotated.id == "home01"
+
+    assert resolve_runtime_provider(requested="acme", target_model="model-b")["api_key"] == "acme-login:/logins/work"
+    assert resolve_runtime_provider(requested="acme", target_model="model-a")["api_key"] == "acme-login:/logins/home"
+
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="home01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert resolve_runtime_provider(requested="acme", target_model="model-b")["api_key"] == "acme-login:/logins/work"
+    with pytest.raises(AuthError) as limited:
+        resolve_runtime_provider(requested="acme", target_model="model-a")
+    assert limited.value.code == MODEL_RATE_LIMITED_CODE and not limited.value.relogin_required
+    assert "cooling down" in str(limited.value) and "model-a" in str(limited.value)
+
+    # Control: an account-wide plan window (five_hour / seven_day) still benches the whole login across models.
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="model-b", failure_reason="rate_limit",
+        error_context={"subscription_window": "five_hour", "reset_at": reset},
+    )
+    assert resolve_runtime_provider(requested="acme", target_model="model-c")["api_key"] == "acme-login:/logins/home"
+
+
+def test_auxiliary_clients_honor_per_model_cooldowns_on_external_process_logins(fake_cli):
+    """When the main login is cooled on one model only, a side task for a healthy sibling model stays on
+    the main login, while a side task for the cooled model moves to an uncooled login (or returns None
+    for fallback once every login is cooled on that model)."""
+    import time
+
+    from agent.auxiliary_client import _get_cached_client, resolve_provider_client
+    from agent.credential_pool import load_pool
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    _two_logins("round_robin")
+    runtime = resolve_runtime_provider(requested="acme", target_model="model-b")
+    assert runtime["api_key"] == "acme-login:/logins/work"
+    main = {key: runtime[key] for key in ("provider", "base_url", "api_key", "api_mode")} | {"model": "model-b"}
+
+    reset = time.time() + 3600
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+
+    healthy_client, _ = _get_cached_client("acme-acp", model="model-b", main_runtime=main, task="title_generation")
+    cooled_client, _ = _get_cached_client("acme-acp", model="model-a", main_runtime=main, task="title_generation")
+    assert healthy_client is not None and healthy_client[1]["api_key"] == "acme-login:/logins/work"
+    assert cooled_client is not None and cooled_client[1]["api_key"] == "acme-login:/logins/home"
+
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="home01", model="model-a", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert resolve_provider_client("acme-acp", model="model-a", main_runtime=main) == (None, None)
+    still_ok, _ = resolve_provider_client("acme-acp", model="model-b", main_runtime=main)
+    assert still_ok is not None and still_ok[1]["api_key"] == "acme-login:/logins/work"
+
+
+def test_auxiliary_cache_uses_effective_fallback_model_when_model_is_omitted(fake_cli, monkeypatch):
+    """When an auxiliary call omits ``model``, cache keying, pool peeking and external-process
+    credential resolution must all consult the same effective aux model (provider default aux
+    model, else live/configured main model), never a conservative model-less hint."""
+    import time
+
+    import hermes_yaml as yaml
+    from agent.auxiliary_client import _get_cached_client, shutdown_cached_clients
+    from agent.credential_pool import load_pool
+    from hermes_constants import get_hermes_home
+    from providers import get_provider_profile
+
+    shutdown_cached_clients()
+    try:
+        (get_hermes_home() / "config.yaml").write_text(
+            yaml.safe_dump({"model": {"provider": "acme-acp", "default": "model-b"}})
+        )
+        _two_logins()
+        reset = time.time() + 3600
+        # Cooling work for an unrelated model must not cause a model-less cache hint to name home
+        # while building work, which would later mask a real cooldown on the effective model-b.
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=429, credential_id="work01", model="model-c", failure_reason="rate_limit",
+            error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+        )
+        first, first_model = _get_cached_client("acme-acp", task="title_generation")
+        assert first is not None and first[1]["api_key"] == "acme-login:/logins/work"
+        assert first_model == "model-b"
+
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=429, credential_id="work01", model="model-b", failure_reason="rate_limit",
+            error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+        )
+        second, second_model = _get_cached_client("acme-acp", task="title_generation")
+        assert second is not None and second[1]["api_key"] == "acme-login:/logins/home"
+        assert second_model == "model-b"
+
+        # Provider default_aux_model takes precedence over main_runtime["model"] in resolution, so
+        # cache keying must track that default aux model rather than main_runtime["model"].
+        profile = get_provider_profile("acme-acp")
+        assert profile is not None
+        monkeypatch.setattr(profile, "default_aux_model", "aux-default")
+        main = {"provider": "acme-acp", "base_url": "acp://acme", "api_key": "acme-login:/logins/work",
+                "api_mode": "chat_completions", "model": "model-b"}
+        aux_first, aux_first_model = _get_cached_client("acme-acp", main_runtime=main, task="title_generation")
+        assert aux_first is not None and aux_first[1]["api_key"] == "acme-login:/logins/work"
+        assert aux_first_model == "aux-default"
+
+        load_pool("acme-acp").mark_exhausted_and_rotate(
+            status_code=429, credential_id="work01", model="aux-default", failure_reason="rate_limit",
+            error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+        )
+        aux_second, aux_second_model = _get_cached_client("acme-acp", main_runtime=main, task="title_generation")
+        assert aux_second is not None and aux_second[1]["api_key"] == "acme-login:/logins/home"
+        assert aux_second_model == "aux-default"
+    finally:
+        shutdown_cached_clients()
+
+
+def test_external_process_model_cooldowns_share_provider_normalized_model_id(fake_cli, monkeypatch):
+    """Provider-normalized model aliases (``ProviderProfile.normalize_model_id``) must match
+    between benching and main runtime selection in both directions."""
+    import time
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE, AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("acme-acp")
+    assert profile is not None
+    monkeypatch.setattr(
+        profile, "normalize_model_id",
+        lambda model, *, api_key="": "canonical-model" if model == "alias-model" else None,
+    )
+    _two_logins()
+    reset = time.time() + 3600
+
+    # Bench canonical spelling (as recovery does from normalized agent.model), resolve with alias.
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="work01", model="canonical-model", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    assert resolve_runtime_provider(requested="acme", target_model="alias-model")["api_key"] == "acme-login:/logins/home"
+    assert resolve_runtime_provider(requested="acme", target_model="other-model")["api_key"] == "acme-login:/logins/work"
+
+    # Bench alias spelling on the remaining login, resolve with either spelling -> rate-limited.
+    load_pool("acme-acp").mark_exhausted_and_rotate(
+        status_code=429, credential_id="home01", model="alias-model", failure_reason="rate_limit",
+        error_context={"subscription_window": "seven_day_opus", "reset_at": reset},
+    )
+    for spelling in ("canonical-model", "alias-model"):
+        with pytest.raises(AuthError) as limited:
+            resolve_runtime_provider(requested="acme", target_model=spelling)
+        assert limited.value.code == MODEL_RATE_LIMITED_CODE and not limited.value.relogin_required
+        assert "canonical-model" in str(limited.value)
+
+
+def test_legacy_alias_persisted_model_cooldowns_canonicalize_on_read_and_merge(fake_cli, monkeypatch):
+    """Pre-fix persisted rows carrying raw alias cooldown keys must block canonical lookups
+    and collapse into one canonical key (keeping the later reset and its kind) on merge."""
+    import time
+
+    from agent.credential_pool import load_pool
+    from agent.credential_pool_errors import COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_WINDOW
+    from agent.credential_pool_model_cooldowns import (
+        is_entitlement_bench, merge_row_model_cooldowns, model_cooldown_until,
+    )
+    from hermes_cli.auth import read_credential_pool, write_credential_pool
+    from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE, AuthError
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("acme-acp")
+    assert profile is not None
+    monkeypatch.setattr(
+        profile, "normalize_model_id",
+        lambda model, *, api_key="": "canonical-model" if model == "alias-model" else None,
+    )
+    _two_logins()
+    now = time.time()
+    window_reset = now + 3600
+    later_reset = now + 7200
+
+    # Simulate a pre-fix persisted row carrying an unnormalized alias key directly in auth.json
+    # (bypassing write_credential_pool so the read path sees the raw legacy key untouched).
+    from hermes_cli.auth import _load_auth_store, _save_auth_store
+
+    def _write_raw_cooldowns(updates: dict[str, tuple[dict[str, float], dict[str, str]]]) -> None:
+        store = _load_auth_store()
+        for row in store.get("credential_pool", {}).get("acme-acp", []):
+            if row.get("id") in updates:
+                row["model_cooldowns"], row["model_cooldown_kinds"] = updates[row["id"]]
+        _save_auth_store(store)
+
+    _write_raw_cooldowns({"work01": ({"alias-model": window_reset}, {"alias-model": COOLDOWN_KIND_WINDOW})})
+    assert next(r for r in read_credential_pool("acme-acp") if r["id"] == "work01")["model_cooldowns"] == {"alias-model": window_reset}
+
+    # Canonical lookup sees the raw alias-keyed cooldown on disk and routes to healthy home01.
+    assert resolve_runtime_provider(requested="acme", target_model="canonical-model")["api_key"] == "acme-login:/logins/home"
+    assert resolve_runtime_provider(requested="acme", target_model="other-model")["api_key"] == "acme-login:/logins/work"
+
+    # Cross-snapshot merge collapses alias + canonical keys onto one canonical key, keeping the later reset's kind.
+    disk_entitlement = {
+        "id": "work01", "access_token": "acme-login:/logins/work",
+        "model_cooldowns": {"alias-model": later_reset},
+        "model_cooldown_kinds": {"alias-model": COOLDOWN_KIND_ENTITLEMENT},
+    }
+    mem_window = {
+        "id": "work01", "access_token": "acme-login:/logins/work",
+        "model_cooldowns": {"canonical-model": window_reset},
+        "model_cooldown_kinds": {"canonical-model": COOLDOWN_KIND_WINDOW},
+    }
+    merged_ent, reauthed = merge_row_model_cooldowns(mem_window, disk_entitlement, provider="acme-acp")
+    assert not reauthed
+    assert merged_ent["model_cooldowns"] == {"canonical-model": later_reset}
+    assert merged_ent["model_cooldown_kinds"] == {"canonical-model": COOLDOWN_KIND_ENTITLEMENT}
+
+    disk_older = {
+        "id": "work01", "access_token": "acme-login:/logins/work",
+        "model_cooldowns": {"alias-model": window_reset},
+        "model_cooldown_kinds": {"alias-model": COOLDOWN_KIND_ENTITLEMENT},
+    }
+    mem_newer = {
+        "id": "work01", "access_token": "acme-login:/logins/work",
+        "model_cooldowns": {"canonical-model": later_reset},
+        "model_cooldown_kinds": {"canonical-model": COOLDOWN_KIND_WINDOW},
+    }
+    merged_win, _ = merge_row_model_cooldowns(mem_newer, disk_older, provider="acme-acp")
+    assert merged_win["model_cooldowns"] == {"canonical-model": later_reset}
+    assert merged_win["model_cooldown_kinds"] == {"canonical-model": COOLDOWN_KIND_WINDOW}
+
+    # Both logins cooled via legacy alias-keyed rate-limit windows -> canonical request reports rate-limited.
+    _write_raw_cooldowns({
+        "work01": ({"alias-model": window_reset}, {"alias-model": COOLDOWN_KIND_WINDOW}),
+        "home01": ({"alias-model": window_reset}, {"alias-model": COOLDOWN_KIND_WINDOW}),
+    })
+    with pytest.raises(AuthError) as limited:
+        resolve_runtime_provider(requested="acme", target_model="canonical-model")
+    assert limited.value.code == MODEL_RATE_LIMITED_CODE and not limited.value.relogin_required
+    assert "canonical-model" in str(limited.value)
+
+    # Legacy alias-keyed entitlement bench on disk is recognized under the canonical name
+    # and does not block model-less callers.
+    _write_raw_cooldowns({
+        "work01": ({"alias-model": later_reset}, {"alias-model": COOLDOWN_KIND_ENTITLEMENT}),
+    })
+    work_entry = next(e for e in load_pool("acme-acp").entries() if e.id == "work01")
+    assert model_cooldown_until(work_entry, "canonical-model") == later_reset
+    assert is_entitlement_bench(work_entry, "canonical-model", later_reset, now)
+    assert model_cooldown_until(work_entry, None) is None
+
+    # Persisting a canonical write over a legacy alias-keyed disk row collapses the split on disk too.
+    rows = read_credential_pool("acme-acp")
+    for row in rows:
+        if row["id"] == "work01":
+            row["model_cooldowns"] = {"canonical-model": window_reset}
+            row["model_cooldown_kinds"] = {"canonical-model": COOLDOWN_KIND_WINDOW}
+    write_credential_pool("acme-acp", rows)
+    persisted_work = next(r for r in read_credential_pool("acme-acp") if r["id"] == "work01")
+    assert persisted_work["model_cooldowns"] == {"canonical-model": later_reset}
+    assert persisted_work["model_cooldown_kinds"] == {"canonical-model": COOLDOWN_KIND_ENTITLEMENT}

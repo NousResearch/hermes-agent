@@ -94,7 +94,7 @@ def entry_pool_key(entry: dict[str, Any], provider: str, base_url: str, model: O
         for pool_key in custom_provider_pool_key_candidates(base_url, entry.get("provider_key") or entry.get("name") or provider):
             try:
                 pool = entry_scoped_pool(load_pool(pool_key), pool_key, entry, base_url)
-                row = (runtime_row(pool, main_key) or pool.select(model=model)) if pool is not None and pool.has_credentials() else None
+                row = (runtime_row(pool, main_key, model=model) or pool.select(model=model)) if pool is not None and pool.has_credentials() else None
             except Exception:  # one unreadable pool must not hide the next candidate's
                 logger.debug("Custom pool %s unreadable", pool_key, exc_info=True)
                 continue
@@ -117,3 +117,38 @@ def fast_catalog_provider(runtime: dict[str, Any], main_provider: str) -> str:
     # registry name would read that provider's catalog and send its fast model to this entry's URL.
     key = str(found[1].get("provider_key") or "") if owns else ""
     return key if key and not is_known_auth_provider(key) else main_provider
+
+
+def effective_aux_model(
+    provider: str,
+    model: Optional[str],
+    *,
+    main_runtime: Optional[dict[str, Any]] = None,
+    is_vision: bool = False,
+    task: Optional[str] = None,
+) -> Optional[str]:
+    """Concrete model an auxiliary call will send, shared by cache key, pool peek, and build."""
+    from agent.auxiliary_client import (
+        _get_aux_model_for_provider, _main_route_target, _normalize_aux_provider, _normalize_main_runtime,
+        _read_main_model_for_aux, _resolve_moa_aggregator,
+    )
+
+    norm_provider = _normalize_aux_provider(provider)
+    if norm_provider == "moa":
+        agg_provider, agg_model = _resolve_moa_aggregator(model)
+        if agg_provider and agg_model:
+            norm_provider = _normalize_aux_provider(agg_provider)
+            model = agg_model
+    if model:
+        return model
+    runtime = _normalize_main_runtime(main_runtime)
+    if norm_provider == "auto":
+        _, auto_model, _, _, _ = _main_route_target(runtime, task)
+        return auto_model or None
+    if norm_provider == "nous" and is_vision:
+        return None
+    main_model = str(runtime.get("model") or "").strip()
+    if main_model and str(runtime.get("provider") or "").strip().lower() == "moa":
+        _, agg_model = _resolve_moa_aggregator(main_model)
+        main_model = agg_model or ""
+    return _get_aux_model_for_provider(norm_provider) or main_model or _read_main_model_for_aux() or None

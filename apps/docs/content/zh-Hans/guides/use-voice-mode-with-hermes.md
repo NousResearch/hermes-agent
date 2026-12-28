@@ -442,14 +442,18 @@ stt:
 
 当本地转录对你的口音或语言组合不够准时，这是最好的免费选项。
 
-### 说话时的实时文字（Desktop）
+### 听写时的实时字幕（Desktop）
 
-Desktop 会在你说话时显示文字。对本地 Whisper，它通过大约每 0.7 秒重新转录你已说的内容来实现（仅消耗 CPU，约为最终转录的 4–8 倍）。如果机器负载太高或预览跳动，可以关掉——到达 agent 的文字不变：
+这是让 Desktop 听写有「实时感」的核心功能：**说话时，你说的每一个字都会作为字幕实时出现在语音控件上方（麦克风波形旁边的浅色斜体文字）——免费、离线、不需要 API key，默认开启。** 本地 Whisper 通过大约每 0.7 秒重新转录你已说的内容来实现（仅消耗 CPU，约为最终转录的 4–8 倍）。这些实时字幕和 agent 最终收到的文字是同一份内容，只是更早显示；停止说话后照常提交完整转录。
+
+如果机器负载太高或字幕跳动，可以关掉实时预览——到达 agent 的文字不变：
 
 ```yaml
 voice:
   streaming_stt: off       # "auto"（默认）| "on" | "off"
 ```
+
+有实时通道的 provider（`openai`、`xai`、`elevenlabs`、streaming 插件）可以流式输出字幕，而不是反复重转录：设置 `stt.streaming: true`（或 `voice.streaming_stt: on`）。本地 Whisper 和 Groq 的最终转录仍走文件路径——录完一段停止说话后再转录——对普通输入框听写完全够用。
 
 有实时通道的 provider（`openai`、`xai`、`elevenlabs`、streaming 插件）可以流式转录听写，而不是反复重转录：设置 `stt.streaming: true`（或 `voice.streaming_stt: on`）。本地 Whisper 和 Groq 仍走文件路径——录完一段停止说话后再转录——对普通输入框听写完全够用。
 

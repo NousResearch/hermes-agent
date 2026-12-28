@@ -453,16 +453,18 @@ stt:
 
 This is the best free option when local transcription is not accurate enough for your accent or your mix of languages.
 
-### Live words while you speak (Desktop)
+### Real-time subtitles while you dictate (Desktop)
 
-The Desktop shows your words as you speak them. For local Whisper it does this by re-transcribing what you have said so far about every 0.7 s (CPU only, roughly 4-8x the CPU of the final transcription). If the machine works too hard or the preview feels jumpy, turn it off — the transcript that reaches the agent is unchanged:
+This is the feature that makes Desktop dictation feel live: **while you speak, your words appear on screen as subtitles in muted italics above the voice controls, next to the mic waveform — free, offline, no API key, and on by default.** For local Whisper it is produced by re-transcribing what you have said so far about every 0.7 s (CPU only, roughly 4-8x the CPU of the final transcription). The live text is the same text the agent receives; it just appears early. The final transcript is submitted when you stop speaking, exactly as before.
+
+If the machine works too hard or the subtitles feel jumpy, turn the live preview off — the transcript that reaches the agent is unchanged:
 
 ```yaml
 voice:
   streaming_stt: off       # "auto" (default) | "on" | "off"
 ```
 
-Providers with a live wire (`openai`, `xai`, `elevenlabs`, streaming plugins) can stream dictation instead of re-transcribing: set `stt.streaming: true` (or `voice.streaming_stt: on`). Local Whisper and Groq keep using the file path — a recorded clip is transcribed when you stop — which is fine for normal composer dictation.
+Providers with a live wire (`openai`, `xai`, `elevenlabs`, streaming plugins) can stream the subtitles instead of re-transcribing: set `stt.streaming: true` (or `voice.streaming_stt: on`). Local Whisper and Groq keep using the file path for the final transcript — a recorded clip is transcribed when you stop — which is fine for normal composer dictation.
 
 ### Troubleshooting
 

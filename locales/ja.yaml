@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} 完了 — {title}{handoff}"
       review_requested: "👀 {head} レビュー待ち — {title}{handoff}"
+      missing_files: "⚠️ 添付できませんでした。タスクのワークスペースにファイルがありません: {files}"
       changes_default_reason: "レビュアーのフィードバックにより変更が必要です"
       reviewer_suffix: " — レビュアー @{reviewer}"
       implementer_suffix: " → 実装者 @{implementer}"
@@ -803,6 +804,7 @@ gateway:
     previous_turn_cleanup: "⚠️ あなたのメッセージは処理されませんでした (前のターンの後処理がまだ進行中でした)。もう一度送信してください。"
     unexpected_silence: "⚠️ 返答が必要なメッセージに対して、モデルは沈黙マーカーのみを返しました。もう一度試すか、言い換えてください。"
     empty_response_model_label: "モデル"
+    empty_response_final: "{model} は再試行後も最終回答を生成しませんでした。`continue` を送信して再試行するか、/model でモデルを切り替えてください。"
     hint_auth: " AI モデルサービスへのサインインが期限切れか、API キーが誤っています。ここで /login を使うか、ホストで `{relogin}` を実行してください。"
     hint_quota: " AI モデルサービスの残高または割り当てを使い切りました。サービスのウェブサイトでチャージするか、/model でモデルを切り替えてください。"
     hint_overloaded: " AI モデルサービスが一時的に過負荷状態です。少し待ってから /retry を使ってください。"
@@ -2469,6 +2471,15 @@ cli:
     bell_context: "確認"
     label: "確認"
     timed_out_locked_answers: "（確認は {timeout} 秒でタイムアウトしました — 確定済みの回答を返しました）"
+  mcp_sign_in:
+    question: "{name} への以前のサインインを引き続き使用しますか？"
+    still_in_use: "{name} への以前のサインインを引き続き使用しています。"
+    how_to_sign_out: "サインアウトするには `{command}` を実行してください。"
+    signed_out: "{name} からサインアウトしました。"
+    sign_out_failed: "{name} からサインアウトできませんでした: {error}"
+    cancelled: "サインインがキャンセルされました"
+    all_still_in_use: "以前のサインインを引き続き使用中: {names}。"
+    still_saved: "{name} への以前のサインインは保存されたままです。"
   connect:
     bell_context: "接続のセットアップ"
     cannot_restart: "この接続は再開できません。キャンセルして、エージェントにもう一度依頼してください。"

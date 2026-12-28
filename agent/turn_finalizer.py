@@ -21,7 +21,7 @@ from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
-from agent.review_signals import build_review_signals, skill_review_due
+from agent.review_signals import build_review_signals, restart_skill_review_count, skill_review_due
 from agent.served_model import result_model_fields
 
 # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
@@ -906,19 +906,22 @@ def finalize_turn(
     end_voice_turn_route(agent)
 
     if _should_review_skills and not interrupted:
-        agent._iters_since_skill = 0
+        restart_skill_review_count(agent)
 
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
         review_skills=_should_review_skills, vetoed=vetoed,
     )
+    from agent.title_generator import settle_title_from_answer
+    settle_title_from_answer(
+        agent, final_response, stopped=interrupted or failed or vetoed or _exit_failure is not None)
 
     # compression.prepare_ahead (default on): near the trigger, write the next compaction summary
     # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a
     # stopped one: Stop cancels the turn's pending pass and must not start a fresh summary request. ``stopped``
     # covers a Stop that landed after the loop, during cleanup, whose flags the settle step just cleared.
-    from agent.compaction.prepared_compaction import maybe_prepare
+    from agent.compaction.modes.prepared import maybe_prepare
     if not vetoed and not interrupted and not stopped:
         maybe_prepare(agent, messages, origin="turn-end")
 

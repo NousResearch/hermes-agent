@@ -25,6 +25,7 @@ export interface AppInstallerClientDeps {
   resourcesPath: string
   appVersion: string
   log: (message: string) => void
+  activeWork?: AppInstallerStrategyDeps['activeWork']
   teardownBundledBackend: () => void | Promise<void>
   restoreBundledBackend: () => Promise<void>
   emitUpdateProgress: AppInstallerStrategyDeps['emitUpdateProgress']
@@ -85,6 +86,7 @@ export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?
             onProgress,
             log: deps.log
           }),
+    activeWork: deps.activeWork,
     teardownBundledBackend: deps.teardownBundledBackend,
     restoreBundledBackend: deps.restoreBundledBackend,
     emitUpdateProgress: deps.emitUpdateProgress,

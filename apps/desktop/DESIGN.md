@@ -1585,8 +1585,9 @@ The desktop updater's dialog (`updates-overlay.tsx`, shared with classic) takes 
 language in the redesign only while it pitches or installs an update (E2 18677:29477, E3
 18677:29591, `updates-portal-views.tsx`): the column's width, the title and line, the update's real
 notes (or changelog) as numbered rows, Update now and Maybe later, the release notes link; while
-installing, each updater stage reached as a row, done or under way, over the real progress. Every
-other view of the dialog is classic's.
+installing, each updater stage reached as a row, done or under way, over the real progress. A Windows
+app update stops once to list the running work that will keep Hermes closed (`$updateRunningWork`) in the
+same notice a backend update uses, in both looks. Every other view of the dialog is classic's.
 
 The **first-time splash** ("Welcome to Hermes", Figma "Prod - Desktop" › Onboarding 18695:17147) is
 the second splash, for a new install (the verdict the rename splash records as `not_applicable`). It
@@ -1816,7 +1817,8 @@ ordinary minimize/close behavior is retained rather than hiding an unreachable a
 Glass defaults to **29% Tint, Sidebar only** in both light and dark appearances.
 Fade defaults to zero so the content column and text stay opaque. Native frost
 keeps its platform/appearance defaults. Explicitly saved settings take precedence;
-changing defaults must not overwrite a user's existing choices. The shared
+changing defaults must not overwrite a user's existing choices. Where the OS has no
+glass material (Windows before 11 22H2) the untouched window is solid. The shared
 `apps/shared/src/translucency.ts` resolver owns these defaults for both the
 renderer and Electron's first window paint.
 

@@ -13,7 +13,7 @@ Sections, in dependency order:
 * **Attempt ownership**: the per-attempt snapshot and the generation guards that keep a detached late attempt from
   clobbering its successor's state.
 * **Window**: the head/middle/tail boundaries that compress() and the opt-in prepared-compaction pass
-  (agent/compaction/prepared_compaction.py) both plan, and the splice of a prepared summary into that window
+  (agent/compaction/modes/prepared.py) both plan, and the splice of a prepared summary into that window
   (:class:`CompactionWindowMixin`).
 """
 
@@ -43,7 +43,7 @@ from agent.compaction._feasibility import (
 # budget helpers' runtime (model metadata, redaction, the transcript rules, persistence) must not ride along.
 
 if TYPE_CHECKING:
-    from agent.compaction.prepared_compaction import PreparedCompaction, PreparedSummary
+    from agent.compaction.modes.prepared import PreparedCompaction, PreparedSummary
     from agent.context_compressor import ContextCompressor
 
 logger = logging.getLogger(__name__)
@@ -983,7 +983,7 @@ def _restore_compressor_attempt_state(
             and durable_cooldown_authoritative is not False
             and (durable_cooldown_authoritative is True or not bool(snapshot.get("_cooldown_persist_failed", False)))
         ):
-            from agent.compaction.conversation_compression_store import _rollback_durable_cooldown
+            from agent.compaction.persistence.store import _rollback_durable_cooldown
 
             _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
         for name, value in restored.items():
@@ -1058,7 +1058,7 @@ class CompactionWindowMixin:
         _align_boundary_backward: Any
         _find_tail_cut_by_tokens: Any
         _find_last_user_message_idx: Any
-        _prune_old_tool_results: Any
+        _prune_outside_protected_head: Any
         _drop_blank_echoes: Any
         _demote_stale_tail_tools: Any
         _strip_context_summary_handoff_message: Any
@@ -1188,8 +1188,9 @@ class CompactionWindowMixin:
         ``working`` is a pruned copy without blank echoes; the boundaries index into it. Write-free: the
         prune only decides where the window ends. The summarizer reads the window's ORIGINAL rows
         (:func:`summary_view`), and archiving happens once, after a summary exists (:meth:`_commit_window`)."""
-        working, pruned_count = self._prune_old_tool_results(
+        working, pruned_count = self._prune_outside_protected_head(
             messages, protect_tail_count=self.protect_last_n, protect_tail_tokens=self.tail_token_budget,
+            allow_oversized_head=False,
         )
         plan = self._drop_blank_echoes(working)
         compress_start, compress_end = self._compress_window(plan)
@@ -1231,9 +1232,9 @@ class CompactionWindowMixin:
         prior-tail content: its own archive list stays on that stored row, which the sweep still reads, so
         lists never re-stack. An unstored handoff (no session store) is the list's only copy, so it carries over."""
         from agent.context_compressor import _DB_PERSISTED_MARKER
-        from tools.results import archive_list_for_summary, pruned_archive_refs
+        from tools.results import archive_list_for_summary, ordered_pruned_archive_refs
 
-        named = pruned_archive_refs(
+        named = ordered_pruned_archive_refs(  # transcript order: the list cap keeps the newest
             row for idx, msg in enumerate(messages)
             if (row := msg if idx not in scan.summary_indices
                 or not (msg.get(_DB_PERSISTED_MARKER) or isinstance(msg.get("_row_id"), int))
@@ -1310,7 +1311,7 @@ class CompactionWindowMixin:
     def _forget_prepared_summary(self) -> None:
         """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
         touched here: a /resume or /branch switch also resets, after saving the chat it leaves
-        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        (``modes.prepared.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
         if self.prepared_compaction is not None:
             self.prepared_compaction.discard("user reset", "user_reset")
 
@@ -1322,7 +1323,7 @@ class CompactionWindowMixin:
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""
-        from agent.compaction.prepared_compaction import adopt
+        from agent.compaction.modes.prepared import adopt
 
         adopt(self, prepared)
         return prepared.summary

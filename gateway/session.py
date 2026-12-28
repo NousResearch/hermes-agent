@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, transport_profile_of
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, replace_source, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -106,6 +106,9 @@ class SessionSource:
     # The adapter declares this chat's session shared by every participant even though the
     # sender id is kept (Telegram observe mode: commands keep user_id for slash access checks).
     shared_session: bool = False
+    # Wire-INVISIBLE: ``shared_session`` is the adapter's cautious guess for this message (a member
+    # lookup failed), not a fact about the chat, so it is never saved on a route.
+    shared_session_assumed: bool = field(default=False, repr=False, compare=False)
     # Wire-INVISIBLE trust signal (never in to_dict/from_dict, so a peer cannot forge it): came
     # over the authenticated relay WebSocket. ``platform`` is the UNDERLYING platform, not
     # ``relay``, so authz must key upstream trust off THIS flag.
@@ -166,7 +169,7 @@ class SessionSource:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionSource":
-        plain = {
+        plain: dict[str, Any] = {
             name: data.get(name)
             for name in cls._ALWAYS_FIELDS[1:] + cls._OPTIONAL_PRE_SCOPE + cls._OPTIONAL_POST_SCOPE + cls._OPTIONAL_TAIL
             if name != "chat_type"
@@ -1093,6 +1096,9 @@ class SessionStore(
         only ``_entries`` / ``_loaded`` mutations."""
         session_key = self._generate_session_key(source)
         now = _now()
+        # Everything below saves *source*; a guess would outlive the message it was made for.
+        if source.shared_session_assumed:
+            source = replace_source(source, shared_session=False, shared_session_assumed=False)
         if not force_new:
             self._adopt_legacy_slack_entry(source, session_key)
 
@@ -1217,6 +1223,13 @@ class SessionStore(
                 # inbound turn on this very route fills it.
                 if touch_activity and entry.origin is None:
                     entry.origin = source
+                # A "dm" key says nothing about how many people share the chat: only the adapter's flag
+                # does, and it can arrive after the route was saved (an adapter that starts to set it,
+                # a direct room that grew). Turns rebuilt from the origin must see it too. A new object,
+                # or the comparison below misses the change and the route is not saved.
+                elif (touch_activity and (origin := entry.origin) is not None and source.chat_type == "dm"
+                      and source.shared_session and not origin.shared_session):
+                    entry.origin = replace_source(origin, shared_session=True)
                 decision.entry = entry
                 decision.needs_save = touch_activity or healed
                 decision.metadata_only_save = touch_activity and not healed

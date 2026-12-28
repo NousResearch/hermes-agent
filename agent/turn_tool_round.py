@@ -50,7 +50,7 @@ class ToolRoundVerdict:
 def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: Any) -> None:
     """Start prepare-ahead unless this turn's convergence guard has paused elective compaction."""
     if not turn_compaction_guard.paused:
-        from agent.compaction.prepared_compaction import maybe_prepare
+        from agent.compaction.modes.prepared import maybe_prepare
         maybe_prepare(agent, messages, origin="tool-batch")
 
 
@@ -172,6 +172,8 @@ def run_tool_round(
     # projection: emit interim commentary after the DB append.
     if not duplicate_previous_interim:
         agent._emit_interim_assistant_message(assistant_msg)
+    from agent.title_generator import note_title_progress
+    note_title_progress(agent, messages, assistant_msg)
 
     # Flush open streaming boxes before tools so early content doesn't wrap tool feed
     # lines. Display callback only — TTS (_stream_callback) must NOT receive None (EOS).

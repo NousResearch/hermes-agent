@@ -29,7 +29,7 @@ workflow wins. Fix this file in the same PR.
 pull_request / push main
  ├─ ci.yaml  (CI)  ── detect ──┬─ tests.yml ─────────────── (e2e jobs: release/dispatch only)
  │                             ├─ tests-os.yml ──────────── windows-install-update-e2e.yml
- │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml
+ │                             ├─ lint.yml, js-tests.yml, rust-tests.yml, catalog-tests.yml, plugin-catalog-ci.yml
  │                             ├─ remote-backends.yml, bootstrap-installer.yml, docs-site-checks.yml
  │                             ├─ e2e-desktop-core.yml (full: release/dispatch; deflake: PRs touching core specs)
  │                             ├─ e2e-desktop-update.yml (release/dispatch only)
@@ -39,7 +39,7 @@ pull_request / push main
  │                                                   (+ the CI timing report steps)
  ├─ docker.yml   (own run; build/test, push :main on main)
  ├─ nix.yml      (own run; nix flake check)
- └─ path-filtered: pm-bundle, termux-verify, plugin-catalog-ci, sandbox-image, windows-bundle-sdk,
+ └─ path-filtered: pm-bundle, termux-verify, sandbox-image, windows-bundle-sdk,
                     codeql-canaries
 
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
@@ -232,6 +232,7 @@ Then a gate step in `ci.yaml` rewrites the result:
 | `frontend` | `ui-tui/`, `web/`, `apps/` (except `apps/docs/`), `tests-js/`, root pnpm manifests (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`), the WhatsApp bridge, JS under `scripts/build/` |
 | `rust` | `.rs`, Cargo files, bootstrap-installer crate paths |
 | `catalog` | `plugin-catalog/*.yaml`, `contributors/emails/` (a diff with only these runs catalog tests **instead of** the Python suite) |
+| `plugin_catalog` | any file under `plugin-catalog/` |
 | `site` | the Fumadocs docs app (`apps/docs/`), the legacy `website/` model-catalog copy, `skills/`, `optional-skills/` |
 | `bootstrap` | `install.sh` and its pin fragments and stamp |
 | `desktop_updater` | `scripts/desktop-update/` and its Windows hand-off tests |
@@ -271,6 +272,9 @@ of every suite that reads it.
 | JS & TS checks | `js-tests.yml` | `frontend` | no frontend change |
 | Rust tests | `rust-tests.yml` | `rust` | no Rust change |
 | Catalog tests | `catalog-tests.yml` | `catalog` | no catalog data change |
+| Plugin Catalog CI | `plugin-catalog-ci.yml` | `plugin_catalog` | no file under `plugin-catalog/` changed |
+| ↳ `structural` (schema of the whole directory) | | always inside `plugin-catalog-ci.yml` | |
+| ↳ `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`) | | PR; its steps skip when no entry file changed. See [When a plugin's repository is down](#when-a-plugins-repository-is-down) | push, dispatch, release |
 | Remote terminal backends | `remote-backends.yml` | `remote_backends` | no backend change |
 | Bootstrap installer | `bootstrap-installer.yml` | `bootstrap` | no installer change |
 | Desktop core E2E | `e2e-desktop-core.yml` | `e2e_desktop_core` (release or dispatch) or `desktop_core_deflake` (PR touching 1–6 core specs) | PRs with no eligible specs, more than 6 specs or 300+ changed files; pushes to `main` |
@@ -310,8 +314,8 @@ ones. OSV runs on a weekly schedule.
 - **Regular mode (PR / push / dispatch without `release`):** any non-success
   that is not an allowed skip fails the gate. Skips are allowed, except for
   the lane-bound consumers `tests`, `tests-os`, `e2e-desktop-core`,
-  `e2e-desktop-update`, `remote-backends` and `catalog-tests`: when `detect`
-  selected their lane, they must succeed.
+  `e2e-desktop-update`, `remote-backends`, `catalog-tests` and
+  `plugin-catalog-ci`: when `detect` selected their lane, they must succeed.
 - **Cancelled duplicate (PR runs, `--allow-superseded`):** GitHub can deliver
   one push as two `pull_request` runs (seen when the push also dismisses a
   stale review). The per-PR concurrency group cancels the older copy, and
@@ -333,6 +337,15 @@ ones. OSV runs on a weekly schedule.
 Branch protection requires only this check. The `(v2)` suffix is deliberate.
 When a new job joins the required set, bump the version here and in the
 `protect-main` ruleset together, so old greens on open PRs stop counting.
+
+### When a plugin's repository is down
+
+`pinned-source-validate` clones each changed entry from its author's repository,
+so an outage there turns the required check red. It tries a clone up to three
+times, ten seconds apart; a clone that reaches its ten-minute limit is not tried
+again. If it still fails with `clone failed for <repo>`, wait for the repository
+to come back and use **Re-run failed jobs** on the CI run. If it does not come
+back, take that entry out of the PR. Deleting an entry clones nothing.
 
 ### Release mode (`inputs.release == true`)
 
@@ -376,7 +389,6 @@ branch protection.
 | `pm-bundle.yml`, **PM Bundle** | `pull_request` on `pm/**` (not `*.md`), `scripts/bundles/**`, the Windows build deps, `uv.lock`, `pyproject.toml`, itself; `workflow_dispatch`; `workflow_call` (stable) | Stages and smoke-tests `hermes pm bundle` on linux-x64, linux-arm64, darwin-arm64, win32-x64, win32-arm64. There is no Intel macOS leg. | `gh workflow run pm-bundle.yml [-f ref=<sha>]` |
 | `desktop-deps-warm.yml`, **Desktop dependency cache warm** | every 6 h `schedule`; `push: main` on the dependency locks, the Windows build deps, `scripts/bundles/desktop_toolchain.py`, the desktop cache transport, itself; `workflow_dispatch` | Upstream `main` only. Prepares win32-arm64 dependencies for the `desktop` producer (release runner label) and `payload-test` (pm-bundle's) and saves the exact keys those legs restore, so a release never compiles native sdists (obstore, cryptography) or re-uploads the snapshot. | `gh workflow run desktop-deps-warm.yml` |
 | `termux-verify.yml`, **Termux verification** | `push: main` / `pull_request` on `scripts/termux/**`, `pm/**` (not `*.md`), `tests/scripts/test_termux*`, itself; `workflow_dispatch`; `workflow_call` (stable) | `contracts` and `tui` always run. `r2-provisioned` is skipped on PRs. `native-runtime` (arm64) runs only when R2 secrets exist or `release: true`. A release run fails loudly without R2. | `gh workflow run termux-verify.yml` |
-| `plugin-catalog-ci.yml`, **Plugin Catalog CI** | `pull_request` on `plugin-catalog/**` | `structural` (schema) and `pinned-source-validate` (the pinned SHA is reachable and the plugin passes `hermes plugins validate`; inner steps skip when no entry file changed). | none |
 | `sandbox-image.yml`, **Sandbox desktop image** | `pull_request` on its Dockerfile and smoke script; `workflow_run` of a successful Stable Release; weekly `schedule`; `workflow_dispatch` (`publish`) | `build`+smoke on the upstream repo only. `publish`/`merge` (push `nousresearch/hermes-sandbox:desktop`, plus `:v<version>-desktop` after a stable release) on those three, a dispatch only with `publish=true`; publishing builds skip the layer cache to pick up base and apt fixes. The weekly run rolls `:desktop` from main's Dockerfile, so a Dockerfile change reaches users within a week. Never on `main` pushes. | `gh workflow run sandbox-image.yml -f publish=true` |
 | `windows-bundle-sdk.yml`, **Windows bundle SDK** | `pull_request` on the Windows bundle and signing scripts plus their tests; `workflow_dispatch` | Runs the real Windows SDK downloader on cold Windows runners. | `gh workflow run windows-bundle-sdk.yml --ref <branch>` |
 | `codeql-canaries.yml`, **CodeQL canaries** | `pull_request` on `.github/codeql/**`, `codeql.yml`, itself, `scripts/ci/check_codeql_canaries.py` and `scripts/ci/codeql_alert_drift.py`; weekly `schedule`; `workflow_dispatch` | Calls `codeql.yml` with `canaries: true`: one full scan with the detection canaries in `.github/codeql/canaries` included, fails if any case gives the wrong result, uploads nothing. Also compares the alert counts with main's last scan (advisory). | `gh workflow run codeql-canaries.yml` |
@@ -388,7 +400,7 @@ branch protection.
 | Workflow | Trigger | What it does / skip conditions |
 |---|---|---|
 | `ci-review-comment.yml`, **CI review comment** | `workflow_run` of `CI`, `types: [in_progress]` | Polls the CI run and the sibling Docker run for up to ~50 min. Keeps one live review comment on the PR up to date. Always runs scripts from the default branch. **Skips** non-PR runs and PRs from forks. A first-time contributor's run starts it only after a maintainer approves it, because `in_progress` fires then. One poller per head repo+branch; a newer CI run cancels the old poller. |
-| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers, changes the `name`, `repo` or `subdir` of one that had such a tier, sets or changes `default`, changes `platforms`, `requires_hermes` or `category` on an entry with `default` on, takes a plugin off `removed.yaml`, touches a catalog YAML file whose path is not all lower case, or leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys, without an approval from teknium1 or unsupportedpastels; also when an entry, `removed.yaml` or the full file list cannot be read. Success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
+| `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto, off or between those tiers, deletes one that had such a tier, renames its file or changes its `name`, `repo` or `subdir`, sets or changes `default`, changes `platforms`, `requires_hermes` or `category` on an entry with `default` on, takes a plugin off `removed.yaml`, touches a catalog YAML file whose path is not all lower case, or leaves an entry carrying `reviewed_scan_findings` changed beyond its display-only keys, without an approval from teknium1 or unsupportedpastels; also when an entry, `removed.yaml` or the full file list cannot be read. Success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
 | `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview <full head SHA>` builds that PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
@@ -881,7 +893,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `live-providers.yml` | Live provider canaries | tags `v*`, dispatch | none |
 | `nix.yml` | Nix flake check | PR, main, call | stable |
 | `osv-scanner.yml` | OSV-Scanner | cron Mon 09:00, dispatch | none |
-| `plugin-catalog-ci.yml` | Plugin Catalog CI | PR (paths) | none |
+| `plugin-catalog-ci.yml` | Plugin Catalog CI | R | ci |
 | `plugin-catalog-review-relay.yml` | Plugin catalog review relay | PR, PR review | none |
 | `plugin-catalog-trusted-tier.yml` | Plugin catalog trusted tier | workflow_run(review relay) | none |
 | `pm-bundle.yml` | PM Bundle | PR (paths), dispatch, call | stable |

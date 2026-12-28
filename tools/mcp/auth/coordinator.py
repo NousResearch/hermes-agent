@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import http.client
 import json
 import logging
 import re
+import tempfile
 import threading
 import time
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +24,7 @@ import anyio
 
 from agent.redaction.cut import hidden_head
 from hermes_cli.version_info import hermes_user_agent
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home, secure_parent_dir
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
 from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
@@ -45,6 +48,8 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 # A set-aside grant is re-checked this long before its access token expires: the check runs before the
 # request waits for the context lock, and the token may expire while it waits.
 _SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
+# Longest a token endpoint's Retry-After is honored: a bogus one must not disable refresh for a day.
+_MAX_REFRESH_WAIT_SECONDS = 3600.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -79,6 +84,39 @@ def interactive_login() -> Generator[None, None, None]:
     challenges; one seam, so no surface can drift back to waiting for a 401 (#89412)."""
     with force_interactive_oauth(), request_authorization():
         yield
+
+
+@contextmanager
+def staged_sign_in(server_name: str) -> Generator[Callable[[], None], None, None]:
+    """Run a browser sign-in beside the stored one, and yield the call that replaces it.
+
+    Inside the block this server's OAuth state is a private, empty directory, so the attempt registers a
+    new client and never presents the old grant. The stored sign-in stays in use, here and in every
+    process sharing the files, until ``publish()`` runs. An attempt that fails, times out, is cancelled or
+    never starts leaves it as it was, including a refresh that happened meanwhile."""
+    home = get_hermes_home()
+    stored = HermesTokenStorage(server_name, hermes_home=home)
+    # Beside the token files: the same credential guards apply, and publishing is a rename.
+    token_dir = mkdir_under_hermes_home(_get_token_dir(home))
+    secure_parent_dir(stored._tokens_path())
+    with tempfile.TemporaryDirectory(prefix=".sign-in-", dir=token_dir, ignore_cleanup_errors=True) as staged_home:
+        staged = HermesTokenStorage(server_name, hermes_home=staged_home)
+        stored.seed_sign_in(staged)
+
+        def publish() -> None:
+            fence = asyncio.run(_auth_storage.acquire_refresh_fence(stored._tokens_path()))
+            try:
+                stored.adopt_sign_in(staged)
+            finally:
+                _auth_storage.release_refresh_fence(fence)
+            get_manager().evict(server_name, hermes_home=home)
+
+        token = _auth_storage._staged_home.set(Path(staged_home))
+        try:
+            yield publish
+        finally:
+            _auth_storage._staged_home.reset(token)
+            get_manager().evict(server_name, hermes_home=staged_home)
 
 
 def _default_auth_request_user_agent() -> str:
@@ -124,6 +162,23 @@ def _with_discovery_context(exc: Exception, failures: list[str]):
     failure, since the 404 on the guessed ``/register`` URL is only its consequence (#113771)."""
     return type(exc)(f"{_DISCOVERY_CONTEXT_LEAD} ({'; '.join(failures)}); dynamic client registration "
                      f"then fell back to a guessed endpoint on the MCP host and failed: {exc}")
+
+
+def _plain_registration_error(message: str) -> str:
+    """*message* with an HTML error page replaced by what it says and what to check. The SDK appends the
+    whole response body, so a server that answers with a web page put its markup in the terminal. The
+    status keeps its standard phrase: ``humanize_oauth_registration_error`` reads 403 and 404 by it."""
+    from agent.api_error_summary import html_page_title  # health: allow PLC0415 -- only a failed registration needs it
+    title = html_page_title(message)
+    if title is None:
+        return message
+    lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"
+    status = re.search(r"\b[1-5]\d\d\b", lead)
+    phrase = http.client.responses.get(int(status[0]), "") if status else ""
+    titled = f' titled "{title[:120]}"' if title else ""
+    return (f"{lead} {phrase}".strip() + f". The server sent a web page{titled} instead of registering Hermes. "
+            "Check the server URL. If the server needs an API key, set it under `headers`. If it needs a "
+            "pre-registered client, set `oauth.client_id`.")
 
 
 class _RefreshCompletedByPeer(Exception):
@@ -501,6 +556,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
+        # The refresh token the token endpoint answered 429/5xx for, and the monotonic time before which
+        # it is not presented again.
+        self._hermes_refresh_wait: tuple[str | None, float] = (None, 0.0)
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
         self._hermes_challenge_scope: str | None = None
         self._hermes_server_name = server_name
@@ -920,6 +978,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         aborted) by one task, and async_auth_flow cannot interleave two
         refreshes inside one process.
         """
+        waiting, until = self._hermes_refresh_wait
+        if (waiting == getattr(self.context.current_tokens, "refresh_token", None) and time.monotonic() < until
+                and await self._hermes_rotated_candidate() is None):  # another grant on disk does not wait
+            raise ConnectionError("MCP OAuth refresh deferred until the retry deadline")
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
         try:
@@ -1077,6 +1139,17 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     "Recovered a peer-rotated refresh token instead of clearing the session"
                 )
                 return True
+            if response.status_code == 429 or 500 <= response.status_code <= 599:
+                from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
+
+                delay = parse_retry_after_seconds(response.headers)
+                self._hermes_refresh_wait = (  # 0 also means a negative or past value
+                    getattr(self.context.current_tokens, "refresh_token", None),
+                    time.monotonic() + min(delay or 1.0, _MAX_REFRESH_WAIT_SECONDS))
+                # False would make the SDK send an anonymous resource request and enter full
+                # authorization; an auth error would park the server until a new sign-in.
+                raise ConnectionError(
+                    f"MCP OAuth refresh temporarily unavailable (HTTP {response.status_code})")
             self.context.clear_tokens()
             return False
         from httpx import HTTPError
@@ -1121,7 +1194,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # context rather than taking a token argument, so the candidate has
         # to be installed to be tested; a losing probe must leave the context
         # exactly as it found it.
-        previous_tokens = self.context.current_tokens
+        previous_tokens, previous_expiry = self.context.current_tokens, self.context.token_expiry_time
         if (
             self._hermes_install_disk_pair(candidate)
             and self._hermes_live_ttl()
@@ -1129,8 +1202,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         ):
             return True
         self.context.current_tokens = previous_tokens
-        if previous_tokens is not None:
-            self.context.update_token_expiry(previous_tokens)
+        self.context.token_expiry_time = previous_expiry
         return False
 
 
@@ -1322,6 +1394,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     except _RefreshCompletedByPeer:
                         break
                     except OAuthRegistrationError as exc:
+                        # In place: connect-error formatting prints the whole exception chain.
+                        exc.args = (_plain_registration_error(str(exc)),)
                         if discovery_failures and self.context.oauth_metadata is None:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise
@@ -1439,9 +1513,7 @@ class MCPOAuthManager:
 
     @staticmethod
     def _key(server_name: str, hermes_home: str | Path | None = None) -> tuple[str, str]:
-        from hermes_constants import get_hermes_home
-        home = Path(hermes_home) if hermes_home is not None else get_hermes_home()
-        return (str(home.expanduser().resolve(strict=False)), server_name)
+        return (str(_auth_storage.oauth_home(hermes_home).expanduser().resolve(strict=False)), server_name)
 
     def _build_provider(self, server_name: str, entry: _ProviderEntry, home_key: str) -> Optional[Any]:
         if _HERMES_PROVIDER_CLS is None:
@@ -1470,12 +1542,6 @@ class MCPOAuthManager:
         remove_oauth_tokens(server_name, hermes_home=hermes_home)
         logger.info("MCP OAuth '%s': evicted from cache and removed from disk", server_name)
         return entry
-
-    def restore_entry(self, server_name: str, entry: _ProviderEntry | None, *, hermes_home: str | Path | None = None) -> None:
-        if entry is None:
-            return
-        with self._entries_lock:
-            self._entries.setdefault(self._key(server_name, hermes_home), entry)
 
     def evict(self, server_name: str, *, hermes_home: str | Path | None = None) -> _ProviderEntry | None:
         with self._entries_lock:

@@ -77,6 +77,7 @@ import { useThreadBottomFollow } from './use-thread-bottom-follow'
 import { hasInlineEditor, isScrollbarThumbDragging, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
+import { useTurnStartBackfill } from './use-turn-start-backfill'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
 import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
 
@@ -1749,11 +1750,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     structuralSignature
   ])
 
-  // Prepend an older page while preserving the on-screen position. The user is
-  // scrolled up (reading history) so the stick-to-bottom lock is escaped and
-  // won't fight this manual restore. Spend the already-materialized DOM page
-  // first; only when that is exhausted pull more messages out of the session
-  // store (#55191).
+  useTurnStartBackfill({ expandWindow, groups, growWindow, isHistorical, paneVisible, olderAvailable, sessionKey, structure: structuralSignature, tick: restoreGrowTick, windowRequestRef })
+
+  // Prepend an older page while preserving the on-screen position: the reader is scrolled up, so the
+  // stick-to-bottom lock won't fight it. Spend the materialized DOM page before the session store (#55191).
   const showEarlier = useCallback(() => {
     const action = resolveShowEarlierAction(hiddenCount, olderAvailable)
 

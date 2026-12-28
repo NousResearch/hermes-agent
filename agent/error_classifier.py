@@ -1163,6 +1163,9 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
     ssl = _first_match(msg, ((_SSL_CERT_VERIFY_PATTERNS, _V_SSL_CERT), (_SSL_TRANSIENT_PATTERNS, _V_TIMEOUT)))
     if ssl is not None:
         return ssl
+    # The vendor SDKs raise the cert failure as the CAUSE of a bare "Connection error.".
+    if is_cert_verify_failure(c.error):
+        return _V_SSL_CERT
     # Disconnect + large session → probable overflow rejection, not a hiccup.
     if any(p in msg for p in _SERVER_DISCONNECT_PATTERNS) and not c.status_code:
         # Reasoning models: far more likely the gateway idle-killed a long
@@ -1237,7 +1240,11 @@ def classify_api_error(
         anonymous=is_anonymous_request(provider, api_key), rate_limit_error=rate_limit_error,
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
-    extra = _shape_context(c, verdict, hooked=stage in (_plugin_verdict, _profile_verdict))
+    hooked = stage in (_plugin_verdict, _profile_verdict)
+    if verdict["reason"] in _REPLAY_ONLY_REASONS and _header_forbids_retry(c.headers):
+        # The header forbids replay, but a provider's hook still owns fallback and context.
+        verdict = {**verdict, "reason": _R.server_error, "retryable": False} if hooked else _V_SERVER_REFUSED_RETRY
+    extra = _shape_context(c, verdict, hooked=hooked)
     if extra:
         verdict = {**verdict, "error_context": {**(verdict.get("error_context") or {}), **extra}}
     message = _extract_message(error, body)
@@ -1643,20 +1650,14 @@ def _classify_image_tool_422(c: _Ctx) -> Verdict:
 
 # A self-hosted proxy that cannot reach its upstream relays the TCP connect failure with a
 # *client*-auth status. Observed verbatim from a LiteLLM proxy whose deployment was down:
-#   401 {"error": {"message": "Authentication Error, All connection attempts failed",
-#                  "type": "auth_error", "code": "401"}}
-# The credential was never evaluated here, but the 401 status handler looks only at the status,
-# so this reads as a rejected credential: the key gets rotated/benched and the caller is told to
-# sign in again, while the same outage reported as a plain connect error retries.
-# A genuine bad credential from the SAME proxy is worded differently ("Invalid proxy server
-# token passed", "No api key passed in.", "Malformed API Key passed in."), so the wording below
-# is narrow on purpose: it is the only evidence that the refusal is a route failure. Socket-level
-# connect wording only — the broad _CONNECTION_MESSAGE_PATTERNS family includes DNS and
-# "fetch failed" wording a credential refusal can legitimately echo.
+#   401 {"error": {"message": "Authentication Error, All connection attempts failed", ...}}
+# The key was never evaluated, yet a status-only reading rotates it and says "sign in again". The
+# same proxy words a bad key differently ("No api key passed in."), so socket-level wording only (plus
+# Envoy's "upstream connect error"); _CONNECTION_MESSAGE_PATTERNS has DNS wording a refusal can echo.
 _CONNECT_REFUSAL_PATTERNS = (
     "all connection attempts failed", "connection refused", "connectionrefused", "econnrefused",
     "connection aborted", "connection reset by peer", "no route to host",
-    "network is unreachable", "network unreachable",
+    "network is unreachable", "network unreachable", "upstream connect error",
 )
 # A bare "unable/failed to connect" is also how a credential refusal can read ("unable to connect
 # with the supplied credentials", "failed to connect your account"), so the generic verb counts only
@@ -1672,29 +1673,35 @@ def _is_connect_flavored_refusal(msg: str) -> bool:
     return any(p in msg for p in _CONNECT_REFUSAL_PATTERNS) or bool(_CONNECT_TO_UPSTREAM_RE.search(msg))
 
 
-# Connection wording inside a 401 means the proxy never reached its upstream, so the credential
-# was never judged: retrying is right, rotating/benching on a blip would not be.
+# An auth edge relaying its OWN upstream failure inside a 401 never judged the credential either.
+# openai-codex under load: `401: authentication failed (status=503): {"error":"Too many concurrent
+# requests"}`; the same login succeeds seconds later. The wrapped status picks the verdict; revoked/
+# invalid-key wording beside the wrapper keeps the auth reading.
+_WRAPPED_STATUS_RE = re.compile(
+    r"\b(?:authentication failed|failed to authenticate)\s*\(\s*(?:http\s+)?(?:status\s*[:=]\s*)?(429|5\d\d)\s*\)")
+_WRAPPED_STATUS_VERDICTS = {"429": _V_RATE_LIMIT, "503": _V_OVERLOADED, "529": _V_OVERLOADED,
+                            "504": _V_TIMEOUT, "522": _V_TIMEOUT, "524": _V_TIMEOUT}
+_CREDENTIAL_VERDICT_WORDS = ("revoked", "invalid api key", "invalid_api_key", "invalid token", "expired", "deactivated")
+
+
 def _status_401(c: _Ctx) -> Verdict:
     if _is_connect_flavored_refusal(c.msg):
-        # No credential rotation and no bench: the key was never tested. ``timeout`` is retryable
-        # and in turn_recovery._TRANSPORT_FAILURE_REASONS, so the loop backs off on the jittered
-        # ladder and defers to the fallback chain like any transport failure. ``status_code``
-        # stays 401 on the ClassifiedError, so credential_auth_recovery (which backs off only on
-        # Nous 401s) still refuses to bench this route's pool entry.
-        logger.info(
-            "401 with connect wording from %s is a relayed upstream connection failure, not an "
-            "auth refusal — classifying as timeout (retryable)",
-            c.provider_slug or c.base_url or "provider",
-        )
+        # Never tested, so no rotation and no bench: ``timeout`` takes the transport retry ladder and
+        # defers to the fallback chain (credential_auth_recovery.key_was_judged skips the refresh).
+        logger.info("401 with connect wording from %s is a relayed upstream connection failure, "
+                    "not an auth refusal — classifying as timeout (retryable)", c.provider_slug or c.base_url or "provider")
         return _V_TIMEOUT
-    return _V_AUTH_ROTATE
+    if any(w in c.msg for w in _CREDENTIAL_VERDICT_WORDS):
+        return _V_AUTH_ROTATE
+    wrapped = _WRAPPED_STATUS_RE.search(c.msg)
+    if wrapped:
+        return _WRAPPED_STATUS_VERDICTS.get(wrapped.group(1), _V_SERVER_ERROR)
+    return _V_OVERLOADED if "too many concurrent requests" in c.msg else _V_AUTH_ROTATE
 
 
-# 401 not retryable on its own: rotation/refresh run before the retryability check, then the
-# client-error abort path (fallback first) is correct — EXCEPT when the body's wording names a
-# TCP connect failure (see ``_status_401``): that is a proxy that could not reach its upstream,
-# and it takes the transport retry ladder instead. 408 is retry-safe (RFC 9110 §15.5.9; proxies
-# emit it when generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
+# 401 not retryable on its own (rotation/refresh run first, then the client-error abort path) EXCEPT
+# the never-judged shapes in ``_status_401``. 408 is retry-safe (RFC 9110 §15.5.9; proxies emit it when
+# generation outruns the read window). Unlisted 4xx → format_error, 5xx → server_error.
 _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     400: _classify_400, 401: _status_401,
     402: lambda c: _classify_402(c.msg, dict, c.code if _is_nous_route(c) else "", c.body),
@@ -1867,6 +1874,12 @@ def _body_message_candidates(body: dict) -> Iterator[Any]:
     yield detail.get("message") if isinstance(detail, dict) else detail if isinstance(detail, str) else None
 
 
+def is_cert_verify_failure(error: Exception) -> bool:
+    """True when ``error`` or its cause chain is a failed TLS certificate check."""
+    return _from_cause_chain(
+        error, lambda exc: any(p in str(exc).lower() for p in _SSL_CERT_VERIFY_PATTERNS) or None, False)
+
+
 def _body_of(exc: Any) -> Optional[dict]:
     body = getattr(exc, "body", None)
     if isinstance(body, dict):
@@ -1882,6 +1895,22 @@ def _body_of(exc: Any) -> Optional[dict]:
 def _headers_of(exc: Any) -> Any:
     headers = getattr(getattr(exc, "response", None), "headers", None)
     return headers if headers and hasattr(headers, "get") else None
+
+
+# Verdicts whose only recovery is replaying the identical request, which ``x-should-retry: false`` rules out
+# (the SDKs honour it, but our loop sets their ``max_retries=0``). Other verdicts change the next request.
+_REPLAY_ONLY_REASONS = frozenset({_R.overloaded, _R.server_error, _R.timeout, _R.unknown})
+# Not ``overloaded``: the loop backs off on ``RETRYABLE_CLIENT_REASONS`` even when ``retryable`` is False.
+_V_SERVER_REFUSED_RETRY = _v(_R.server_error, **_ABORT_FALLBACK)
+
+
+def _header_forbids_retry(headers: Any) -> bool:
+    return bool(headers) and str(headers.get("x-should-retry") or "").strip().lower() == "false"
+
+
+def server_forbids_retry(error: Exception) -> bool:
+    """True when the response behind ``error`` (or its cause chain) carries ``x-should-retry: false``."""
+    return _header_forbids_retry(_from_cause_chain(error, _headers_of, None))
 
 
 def _status_code_from_body(body: Any) -> Optional[int]:

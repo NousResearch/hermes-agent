@@ -6,6 +6,7 @@ import re
 from contextlib import contextmanager
 from functools import partial
 from itertools import takewhile
+from session_rules.typed_ask import typed_ask_view
 from session_rules.turns import (
     HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, _MERGED_SUMMARY_DELIMITER, describe_skill_invocation, flatten_message_text,
     project_compaction_message_for_display, steer_display_text, steer_marker_text, user_originated_turn_view,
@@ -110,9 +111,9 @@ def _steer_without_marker(content, display_kind) -> bool:
         flatten_message_text(_decode_content(content))) is None
 
 
-def _prompt_text(content, display_kind, summary, display_metadata, api_content=None):
+def _prompt_text(content, display_kind, summary, display_metadata, api_content=None, *, for_display=False):
     """What the user wrote in a stored user row, ``""`` when it is no human prompt. ``api_content``: also read the
-    words of a steer row that holds them only there."""
+    words of a steer row that holds them only there. Only timeline previews use the stamped image ask."""
     message = project_compaction_message_for_display({
         "role": "user", "content": _decode_content(content),
         "display_kind": display_kind, "_compressed_summary": bool(summary),
@@ -123,6 +124,8 @@ def _prompt_text(content, display_kind, summary, display_metadata, api_content=N
     content = message.get("content")
     if display_kind == STEER_DISPLAY_KIND:  # the user's words, not the marker wrapping them
         content = steer_display_text({"content": content, "api_content": api_content})
+    elif for_display:
+        content = (typed_ask_view(message) or message).get("content")
     if isinstance(content, list):
         content = " ".join(
             part if isinstance(part, str) else part.get("text", "")
@@ -140,7 +143,7 @@ def _prompt_text(content, display_kind, summary, display_metadata, api_content=N
 
 
 def _prompt_preview(db, content, display_kind, summary, display_metadata):
-    text = " ".join(_prompt_text(content, display_kind, summary, display_metadata).split())
+    text = " ".join(_prompt_text(content, display_kind, summary, display_metadata, for_display=True).split())
     return text if len(text) <= 120 else text[:119].rstrip() + "…"
 
 
@@ -250,10 +253,10 @@ def _lineage_read(db, session_id, read):
     snapshot). With a pooled reader every statement shares ONE read snapshot. Without one (the web routes'
     read-only store) nothing can be pinned, since a nested read takes the store's lock again, so each read
     is its own: the display list is still one transaction, and the jump page checks its own rows."""
-    if len(_resume_lineage_ids(db, session_id)) < 2:
+    if len(_resume_lineage_ids(db, session_id, display=True)) < 2:
         return None
     with db.transcript_read_snapshot():
-        lineage = _resume_lineage_ids(db, session_id)
+        lineage = _resume_lineage_ids(db, session_id, display=True)
         return (read(lineage),) if len(lineage) > 1 else None
 
 

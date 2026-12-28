@@ -121,6 +121,32 @@ def socket_peer_uid(sock: socket.socket) -> int | None:
     return uid.value
 
 
+def login_session_uid(pid: int) -> int | None:
+    """The OS user who logged in to the session process *pid* runs in, or None when unknown (Linux only).
+
+    ``su`` and ``sudo`` change the user but not the login: the kernel keeps its uid."""
+    if sys.platform != "linux" or pid <= 0:
+        return None
+    try:
+        uid = int(Path(f"/proc/{pid}/loginuid").read_text(encoding="ascii"))
+    except (OSError, ValueError):
+        return None
+    return uid if uid != 0xFFFFFFFF else None  # "not set"
+
+
+def socket_peer_login_uid(sock: socket.socket) -> int | None:
+    """:func:`login_session_uid` of the process on the other end of a connected AF_UNIX socket, which the
+    kernel names (SO_PEERCRED), not the peer itself."""
+    if sys.platform != "linux":
+        return None
+    import struct
+    try:
+        pid = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+    except OSError:
+        return None
+    return login_session_uid(pid)
+
+
 def connect_private(home: Path, timeout: float) -> socket.socket:
     """Connected control socket for *home* whose listener runs as this user (caller closes it).
     The path is validated by lstat first, but connect() follows a symlink swapped in afterwards,

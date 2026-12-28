@@ -24,6 +24,7 @@ from tools import skill_revocation
 from tools.skills_guard import ScanResult, content_hash
 from tools.skills_hub_github import GitHubAuth
 from tools.skills_hub_search import unsearched_source_notice
+from tools.skills_tool_plugin import MAX_NAME_LENGTH
 from tools.skills_hub_models import (
     SkillBundle, SkillSource, _normalize_lock_install_path, _validate_bundle_rel_path,
     _validate_install_parent_path, _validate_skill_name, with_frontmatter_name,
@@ -332,6 +333,8 @@ def give_bundle_name(bundle: SkillBundle, name: str) -> None:
     """Install *bundle* under the *name* the user picked: its folder, its lock entry and the ``name:`` it is
     loaded and listed by. ``upstream_hash`` marks the lock entry as named by the user and keeps the published
     content's hash, which update checks and the revoked list compare; ``content_hash`` stays the disk's."""
+    if len(name) > MAX_NAME_LENGTH:  # skills_list cuts a longer one, and the cut name does not load
+        raise ValueError(f"The name is {len(name)} characters long; the limit is {MAX_NAME_LENGTH}. Choose a shorter --name.")
     upstream_hash = bundle_content_hash(bundle)
     skill_md = bundle.files.get("SKILL.md", "")
     if isinstance(skill_md, bytes):

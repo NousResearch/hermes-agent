@@ -121,7 +121,8 @@ def test_given_name_is_the_one_the_loader_reads_from_broken_yaml(hub_dirs, monke
     assert [parse_frontmatter(p.read_text())[0]["name"] for p in iter_skill_index_files(skills, "SKILL.md")] == loaded_as
 
 
-@pytest.mark.parametrize("given", ["BAD NAME", "on"])  # "on" would be read back as a boolean, not a name
+# "on" would be read back as a boolean, not a name; the skill list cuts a name after 64 characters.
+@pytest.mark.parametrize("given", ["BAD NAME", "on", "a" * 65])
 def test_unusable_given_name_is_refused_instead_of_ignored(hub_dirs, monkeypatch, given):
     skills, _ = hub_dirs
     monkeypatch.setattr(hub, "_guarded_http_get", lambda url, **kw: SimpleNamespace(status_code=200, text=_review("a")))

@@ -3606,8 +3606,7 @@ def _refresh_vertex_credentials() -> bool:
     """Mirrors run_agent's Vertex refresh; the cache key ignores the rotating bearer, so
     without the eviction that follows, a ~1h-expired aux Vertex client 401s forever."""
     from agent.vertex_adapter import get_vertex_config
-    token, base_url = get_vertex_config()
-    return bool(isinstance(token, str) and token.strip() and isinstance(base_url, str) and base_url.strip())
+    return all(isinstance(part, str) and part.strip() for part in get_vertex_config(force_refresh=True))
 
 
 # Each refresher returns True when a usable credential exists; the caller then evicts cached clients.
@@ -3642,14 +3641,15 @@ def _auth_refresh_provider_for_route(
     resolved_provider: Optional[str], client_base_url: str, effective_provider: str = "",
 ) -> str:
     """Provider whose short-lived credentials should be refreshed; auto-routed calls keep
-    ``resolved_provider == "auto"``, so infer the backend from the client's base URL."""
-    normalized = _normalize_aux_provider(resolved_provider)
+    ``resolved_provider == "auto"``, so infer the backend from the client's base URL (Vertex from its
+    label: an express-mode API key is served from the same host)."""
+    normalized, effective = map(_normalize_aux_provider, (resolved_provider, effective_provider))
     if normalized and normalized != "auto":
         return normalized
-    host_provider = _provider_for_host(client_base_url, _AUTH_REFRESH_PROVIDER_BY_HOST)
+    host_provider = effective if effective == "vertex" else _provider_for_host(client_base_url, _AUTH_REFRESH_PROVIDER_BY_HOST)
     # The auto client already knows it runs on the host's API-key sibling (``xai`` on api.x.ai):
     # an XAI_API_KEY 401 must not spend a stale ``xai-oauth`` grant's refresh and switch routes.
-    if host_provider and host_provider == f"{_normalize_aux_provider(effective_provider)}-oauth":
+    if host_provider and host_provider == f"{effective}-oauth":
         return normalized
     return host_provider or normalized
 

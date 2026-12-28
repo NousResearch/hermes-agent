@@ -127,6 +127,28 @@ def test_rejected_fresh_token_is_reminted_for_main_client(vertex_adapter, monkey
     assert len(refreshed) == 1  # ordinary resolution still reuses a fresh token
 
 
+@pytest.mark.parametrize("route", ["vertex", "auto"])
+def test_rejected_fresh_token_is_reminted_for_helper_models(vertex_adapter, monkeypatch, route):
+    """A helper model (compression, titles) on Vertex, chosen explicitly or inherited from the main model."""
+    from agent import auxiliary_client as aux
+
+    _token, base_url = vertex_adapter.get_vertex_config(region="us-central1")
+    creds = next(iter(vertex_adapter._creds_cache.values()))[0]
+    creds.token = "rejected-but-not-expired"
+    monkeypatch.setattr(creds, "refresh", lambda request: setattr(creds, "token", "replacement-token"))
+
+    provider = aux._auth_refresh_provider_for_route(route, base_url, "vertex")
+    assert aux._refresh_provider_credentials(provider) is True
+    assert vertex_adapter.get_vertex_credentials()[0] == "replacement-token"
+
+
+def test_express_key_on_the_vertex_host_never_spends_the_service_account():
+    from agent.auxiliary_client import _auth_refresh_provider_for_route
+    from agent.gemini_urls import VERTEX_EXPRESS_BASE_URL
+
+    assert _auth_refresh_provider_for_route("auto", VERTEX_EXPRESS_BASE_URL, "gemini") == "auto"
+
+
 @pytest.mark.parametrize("failure", ["raise", "empty"])
 def test_failed_forced_refresh_does_not_adopt_credentials(vertex_adapter, monkeypatch, failure):
     from agent.client_lifecycle import ClientLifecycleMixin

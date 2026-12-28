@@ -596,13 +596,16 @@ export function actInPageCore(
 
   if (action.kind === 'type') {
     const text = action.text ?? ''
-    let acted = 'typed into ' + describe(el)
+    const name = describe(el)
+    let acted = 'typed into ' + name
 
     const editable = el.isContentEditable || (el.getAttribute('contenteditable') ?? 'false') !== 'false'
 
-    el.focus()
-
+    // Each branch focuses for itself: a dropdown first settles what may be said
+    // about it, since the page can react to the focus.
     if (editable) {
+      el.focus()
+
       // contenteditable rich-text editors (Lexical, ProseMirror, Draft —
       // used by DeepSeek, ChatZhipu, Kimi) ignore plain DOM writes because
       // their internal model never sees a `beforeinput`/`insertText`
@@ -619,6 +622,8 @@ export function actInPageCore(
         el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true }))
       }
     } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      el.focus()
+
       // Assign through the prototype's setter: React (and anything else that
       // tracks the DOM value) shadows `value` with its own accessor and ignores
       // an input event whose value it thinks it already wrote, so a plain
@@ -638,8 +643,10 @@ export function actInPageCore(
         return fail(picked.error)
       }
 
-      acted = 'chose "' + picked.label + '" in ' + describe(el)
+      acted = 'chose ' + picked.chosen + ' in ' + name
     } else {
+      el.focus()
+
       return fail(describe(el) + ' is not a text field.')
     }
 

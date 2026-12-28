@@ -1899,7 +1899,7 @@ def test_unsupported_inline_image_subtype_downgrades_to_text_for_anthropic(monke
 def test_inline_image_media_type_follows_the_bytes_for_anthropic():
     """Anthropic checks ``media_type`` against the payload's magic bytes, so a JPEG screenshot embedded
     as ``data:image/png`` (a caller's mime hint passed through unchanged) 400s the request on every
-    replay. The block is labeled by what the bytes are, even over an unsupported label; bytes Anthropic
+    replay. The block is labeled by what the bytes are; an unsupported label keeps its placeholder; bytes Anthropic
     cannot take become the same text placeholder as an unsupported label; unrecognised or non-base64
     payloads keep their label without failing the conversion."""
     import base64
@@ -1923,10 +1923,10 @@ def test_inline_image_media_type_follows_the_bytes_for_anthropic():
     tool_result = next(b for m in result if isinstance(m["content"], list)
                        for b in m["content"] if b.get("type") == "tool_result")
     blocks = tool_result["content"][1:]
-    assert [b["type"] for b in blocks] == ["image", "image", "image", "text", "image", "image"]
+    assert [b["type"] for b in blocks] == ["image", "image", "text", "text", "image", "image"]
     assert blocks[0]["source"] == {"type": "base64", "media_type": "image/jpeg", "data": jpeg}
-    assert blocks[1]["source"]["media_type"] == blocks[2]["source"]["media_type"] == "image/png"
-    assert "image/bmp" in blocks[3]["text"]
+    assert blocks[1]["source"]["media_type"] == "image/png"
+    assert "image/bmp" in blocks[2]["text"] and "image/bmp" in blocks[3]["text"]
     assert blocks[4]["source"]["media_type"] == blocks[5]["source"]["media_type"] == "image/png"
 
 

@@ -853,3 +853,14 @@ def test_readers_split_rows_on_the_physical_newline_only(ledger_env, sep):
     ok, msg = skill_ledger.rollback_entry(entry_id)
     assert ok, msg
     assert target.read_bytes() == b"before"
+
+
+def test_a_nul_damaged_row_does_not_hide_the_others(ledger_env):
+    from tools import skill_ledger
+
+    entry_id = skill_ledger.append_entry("write_file", "my-skill", before=[], after=[], evidence={})
+    with skill_ledger.ledger_path().open("ab") as fh:
+        fh.write(b"\0" * 5 + b"\n")
+    assert [r["id"] for r in skill_ledger.list_entries()] == [entry_id]
+    skill_ledger.compact_ledger()
+    skill_ledger.gc_blobs()

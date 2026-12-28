@@ -448,7 +448,7 @@ def _compact_ledger_locked() -> tuple[int, int, int]:
         if not line.strip():
             continue
         try:
-            row = json.loads(line)
+            row = json.loads(line.decode("utf-8"))  # str: bytes would let a NUL-damaged row pass for UTF-32
         except json.JSONDecodeError:
             lines.append(line)
             continue
@@ -486,7 +486,7 @@ def _gc_blobs_locked() -> tuple[int, int]:
         if not line.strip():
             continue
         try:
-            row = json.loads(line)
+            row = json.loads(line.decode("utf-8"))  # str: bytes would let a NUL-damaged row pass for UTF-32
         except json.JSONDecodeError:
             row = None
         if not isinstance(row, dict):
@@ -559,7 +559,7 @@ def list_entries(skill: Optional[str] = None, limit: Optional[int] = None) -> li
     rows: list[dict[str, Any]] = []
     for line in _ledger_rows(raw):
         with suppress(json.JSONDecodeError):
-            row = json.loads(line) if line.strip() else None
+            row = json.loads(line.decode("utf-8")) if line.strip() else None
             if isinstance(row, dict) and (not skill or row.get("skill") == skill):
                 rows.append(row)
     rows.reverse()

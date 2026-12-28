@@ -78,7 +78,8 @@ def set_room_workspace(
         raise AuthorityRefusal("runtime_coordination_required")
     state = _local_authority(store, placement, room_id)
     room_id, event_id = state["room_id"], hosted_rooms._event_id(event_id)
-    if any((member.get("target") or {}).get("kind") == "peer" for member in state["members"]):
+    # Members on this machine work in the folder; one on another machine keeps its own.
+    if all((member.get("target") or {}).get("kind") == "peer" for member in state["members"]):
         raise AuthorityRefusal("invalid_params", field="cwd")
     if not isinstance(cwd, str) or "\x00" in cwd:
         raise AuthorityRefusal("invalid_params", field="cwd")

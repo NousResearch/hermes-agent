@@ -45,11 +45,11 @@ interface RoomState {
   change_events?: boolean
 }
 
-// A path on one gateway has no meaning for peers on another machine.
-// Older gateways without a method list must never receive this mutation.
+// The folder is on the group chat's own machine: members there work in it, a member on another
+// machine keeps its own. An older gateway does not list the method.
 const supportsRoomWorkspace = (methods: GroupMethods, state: RoomState | null) =>
   methods?.has('groups.workspace.set') && state?.driver_status &&
-  !state.room.members?.some(member => member.target?.kind === 'peer')
+  Boolean(state.room.members?.some(member => member.target?.kind !== 'peer'))
 
 const sameGroupPayload = (payload: Record<string, unknown>, text: string, attachments: Attachment[], thread?: string) =>
   payload.text === text && JSON.stringify(payload.attachments ?? []) === JSON.stringify(attachments) &&
@@ -892,8 +892,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const workspaceBusy = [roomBusy, driver?.blocked, !restored, journalError, pending, readError].some(Boolean)
   const changeWorkspace = async (cwd: string) => {
-    // A native picker may resolve after a tab switch, a reconnect, or a new turn.
-    if (!alive.current || !visible || workspaceBusy || !supportsRoomWorkspace(methods, state)) {return}
+    // The menu locks while the group chat is busy; a turn that starts under an open picker is refused by the owner.
+    if (!alive.current || !supportsRoomWorkspace(methods, state)) {return}
 
     await mutate(async () => {
       const result = await canonicalGroupRequest<{ workspace: string }>(binding, 'groups.workspace.set', {

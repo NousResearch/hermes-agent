@@ -4,8 +4,7 @@ import { useI18n } from '@/i18n'
 import { selectDesktopPaths } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
 import { notifyError } from '@/store/notifications'
-import type { OverviewContribution } from '@/store/overview-contributions'
-import { $focusedGroupWorkspace, $groupChatInFront } from '@/store/workspace-focus'
+import type { GroupWorkspace } from '@/store/overview-contributions'
 
 import type { StatusbarMenuItem } from '../statusbar-controls'
 
@@ -13,27 +12,8 @@ interface FocusedTarget {
   focusedOnOtherGateway: boolean
   focusedRuntimeId: null | string
   primaryFocused: boolean
-  room?: OverviewContribution
-}
-
-/** A picker can outlive its tab, and polling republishes the same room while it is open. */
-export async function changeRoomWorkspace(room: OverviewContribution, cwd: string): Promise<void> {
-  const current = $focusedGroupWorkspace.get()
-  const target = current?.workspace
-
-  if (
-    !target ||
-    target.busy ||
-    current.key !== room.key ||
-    current.paneId !== room.paneId ||
-    target.cwd !== room.workspace?.cwd ||
-    target.connectionId !== room.workspace.connectionId ||
-    target.profile !== room.workspace.profile
-  ) {
-    return
-  }
-
-  await target.change(cwd)
+  groupChatInFront: boolean
+  room?: GroupWorkspace
 }
 
 /**
@@ -49,7 +29,7 @@ export function useChangeWorkspaceItem(
   changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>,
   currentCwd: string,
   busy: boolean,
-  { focusedOnOtherGateway, focusedRuntimeId, primaryFocused, room }: FocusedTarget
+  { focusedOnOtherGateway, focusedRuntimeId, groupChatInFront, primaryFocused, room }: FocusedTarget
 ): StatusbarMenuItem {
   const { t } = useI18n()
   const title = t.rightSidebar.changeCwdTitle
@@ -62,19 +42,14 @@ export function useChangeWorkspaceItem(
       multiple: false,
       title
     }
+
     try {
-      const owner = room?.workspace
-      const [dir] = await (owner
-        ? selectDesktopPaths(options, { owner: { connectionId: owner.connectionId, profile: owner.profile } })
+      const [dir] = await (room
+        ? selectDesktopPaths(options, { owner: { connectionId: room.connectionId, profile: room.profile } })
         : selectDesktopPaths(options))
 
-      if (!dir) {
-        return
-      }
-      if (room) {
-        await changeRoomWorkspace(room, dir)
-      } else if (!$groupChatInFront.get()) {
-        await changeSessionCwd(dir, targetId ?? undefined)
+      if (dir) {
+        await (room ? room.change(dir) : changeSessionCwd(dir, targetId ?? undefined))
       }
     } catch (error) {
       notifyError(error, t.desktop.cwdChangeFailed)
@@ -84,12 +59,12 @@ export function useChangeWorkspaceItem(
   return useMemo(
     () => ({
       disabled: busy,
-      hidden: !room && (targetId === null || focusedOnOtherGateway),
+      hidden: !groupChatInFront && (targetId === null || focusedOnOtherGateway),
       id: 'change-workspace-path',
       label: title,
       onSelect: () => void changeWorkspace(),
       title: currentCwd ? displayPath(currentCwd) : undefined
     }),
-    [busy, changeWorkspace, currentCwd, focusedOnOtherGateway, room, targetId, title]
+    [busy, changeWorkspace, currentCwd, focusedOnOtherGateway, groupChatInFront, targetId, title]
   )
 }

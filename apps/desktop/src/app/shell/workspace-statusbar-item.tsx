@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
-import { changeRoomWorkspace, useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
+import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
 import type { StatusbarItem, StatusbarMenuItem } from '@/app/shell/statusbar-controls'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
@@ -75,22 +75,24 @@ export function useWorkspaceStatusbarItem({
   const projectTree = useStore($projectTree)
   const groupChatInFront = useStore($groupChatInFront)
   const room = useStore($focusedGroupWorkspace)
-  const owner = room?.workspace
-  const currentCwd = owner?.cwd ?? sessionCwd
-  const busy = owner?.busy ?? sessionBusy
-  const homeLabel = owner ? t.sidebar.noWorkspace : t.sidebar.projects.home
+  // Everything the menu shows and changes is the group chat's own while one is in front, never the
+  // private chat's behind it (#175841). No room folder yet (loading, an older gateway): locked.
+  const currentCwd = groupChatInFront ? (room?.cwd ?? '') : sessionCwd
+  const busy = groupChatInFront ? (room?.busy ?? true) : sessionBusy
+  const homeLabel = groupChatInFront ? t.sidebar.noWorkspace : t.sidebar.projects.home
 
   const isHome = !currentCwd
-  const projectName = isHome || owner ? '' : projectNameForCwd(currentCwd)
-  const activeProjectId = isHome || owner ? null : projectIdForCwd(currentCwd)
+  const projectName = isHome || groupChatInFront ? '' : projectNameForCwd(currentCwd)
+  const activeProjectId = isHome || groupChatInFront ? null : projectIdForCwd(currentCwd)
 
   const targetId = primaryFocused ? undefined : focusedRuntimeId || null
-  const canChangeWorkspace = owner ? true : targetId !== null && !focusedOnOtherGateway
-  const localReveal = owner ? shouldOfferLocalReveal(owner.connectionId) : !focusedWorkspaceRemote && offerLocalReveal
+  const canChangeWorkspace = groupChatInFront ? Boolean(room) : targetId !== null && !focusedOnOtherGateway
+  const localReveal = room ? shouldOfferLocalReveal(room.connectionId) : !focusedWorkspaceRemote && offerLocalReveal
 
   const changeWorkspaceItem = useChangeWorkspaceItem(changeSessionCwd, currentCwd, busy, {
     focusedOnOtherGateway,
     focusedRuntimeId,
+    groupChatInFront,
     primaryFocused,
     room
   })
@@ -111,11 +113,6 @@ export function useWorkspaceStatusbarItem({
   }, [])
 
   return useMemo<StatusbarItem>(() => {
-    // A room without a loaded, supported owner must never inherit a private chat (#175841).
-    if (groupChatInFront && !owner) {
-      return { hidden: true, id: 'workspace-cwd' }
-    }
-
     const homeItem: StatusbarMenuItem = {
       checked: isHome,
       disabled: busy,
@@ -126,7 +123,7 @@ export function useWorkspaceStatusbarItem({
         ? undefined
         : () => {
             if (room) {
-              void changeRoomWorkspace(room, '')
+              void room.change('')
             } else {
               requestStartHomeSession({ openTab: true })
             }
@@ -148,7 +145,8 @@ export function useWorkspaceStatusbarItem({
           ? undefined
           : () => {
               if (room) {
-                void changeRoomWorkspace(room, projectCwd)
+                void room.change(projectCwd)
+
                 return
               }
 
@@ -163,13 +161,14 @@ export function useWorkspaceStatusbarItem({
     }
 
     // The chat's own project is always listed, with its checkmark, even past the first eight.
-    const available = owner
+    const available = room
       ? pickableProjects.filter(
           ({ project }) =>
-            (project.connectionId || getProjectTreeConnectionId() || 'local') === owner.connectionId &&
-            (!project.profile || project.profile === owner.profile)
+            (project.connectionId || getProjectTreeConnectionId() || 'local') === room.connectionId &&
+            (!project.profile || project.profile === room.profile)
         )
       : pickableProjects
+
     const listed = available.filter(
       ({ cwd, project }, i) =>
         i < MAX_LISTED_PROJECTS || (!isHome && (room ? isSamePath(cwd, currentCwd) : project.id === activeProjectId))
@@ -217,7 +216,7 @@ export function useWorkspaceStatusbarItem({
                   title: displayPath(currentCwd)
                 }
               ]),
-          ...(!room
+          ...(!groupChatInFront
             ? [
                 {
                   id: 'reveal-workspace-sidebar',
@@ -234,14 +233,14 @@ export function useWorkspaceStatusbarItem({
       id: 'workspace-cwd',
       // Prefer the named project; fall back to the cwd leaf, or Home when folderless.
       label: isHome ? homeLabel : projectName || pathLeaf(currentCwd),
-      menuItems: room
+      menuItems: groupChatInFront
         ? [
             changeWorkspaceItem,
             ...projectItems,
             ...(isHome ? [] : markSectionStart([...pathActions.slice(1), homeItem]))
           ]
         : [homeItem, ...projectItems, ...markSectionStart(pathActions)],
-      onMenuOpenChange: room ? undefined : handleMenuOpenChange,
+      onMenuOpenChange: handleMenuOpenChange,
       title: isHome ? homeLabel : displayPath(currentCwd),
       toggleLabel: copy.toggleWorkspace,
       variant: 'menu'
@@ -263,7 +262,6 @@ export function useWorkspaceStatusbarItem({
     homeLabel,
     isHome,
     localReveal,
-    owner,
     pickableProjects,
     projectName,
     room,

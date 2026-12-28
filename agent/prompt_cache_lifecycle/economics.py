@@ -37,6 +37,35 @@ def _per_token(rate: Optional[Decimal]) -> float:
     return float(rate) / 1_000_000 if rate is not None else 0.0
 
 
+@dataclass(frozen=True)
+class PrefixAtRisk:
+    """The prompt a route change re-reads without its cache (providers key caches per model)."""
+
+    tokens: int
+    rewrite_usd: Optional[Decimal]  # None: the target route publishes no rate to price it with
+
+
+def prefix_at_risk(last_prompt_tokens: int, pricing: Any = None) -> Optional[PrefixAtRisk]:
+    """Read-only estimate of what the first request on a new route re-reads uncached.
+
+    ``last_prompt_tokens`` is the last request's measured prompt (the compressor's
+    ``last_prompt_tokens``: a compaction clears it until the next real usage, so a rewritten
+    transcript never shows the old size). ``pricing`` is the TARGET route's ``PricingEntry``-shaped
+    entry: the re-read is written to that route's cache, so it is priced at the cache-write rate,
+    else the input rate. A catalog-less or included route (``source == "none"``) prices nothing.
+    None below :data:`MIN_CACHEABLE_PREFIX_TOKENS`: no cache entry exists to lose. Pure; sends nothing.
+    """
+    tokens = int(last_prompt_tokens or 0)
+    if tokens < MIN_CACHEABLE_PREFIX_TOKENS:
+        return None
+    rate = None
+    if pricing is not None and getattr(pricing, "source", "none") != "none":
+        rate = getattr(pricing, "cache_write_cost_per_million", None)
+        if rate is None:
+            rate = getattr(pricing, "input_cost_per_million", None)
+    return PrefixAtRisk(tokens=tokens, rewrite_usd=None if rate is None else Decimal(rate) * tokens / 1_000_000)
+
+
 def evaluate_economics(
     pricing: Any, cached_tokens: int, uncached_tokens: int = 0, *,
     spent_usd: float = 0.0, observed_warm_usd: float = 0.0, output_tokens: int = 1,

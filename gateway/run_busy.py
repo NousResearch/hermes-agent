@@ -1367,7 +1367,7 @@ class GatewayBusySessionMixin:
 
     # busy_handler key (hermes_cli/commands.py CommandDef) → mid-run variant ``_busy_<key>_command``.
     _BUSY_SPECIAL_HANDLERS: dict[str, str] = {
-        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "goal", "loop", "moa")
+        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "goal", "loop", "moa", "model")
     }
 
     async def _dispatch_busy_slash_command(self, event: MessageEvent, cmd_def, quick_key: str, source):
@@ -1385,10 +1385,6 @@ class GatewayBusySessionMixin:
         enqueue, /model's custom reject text). 2. 3. See #5057, #6252, #10370.
         """
         kind, target = self._busy_slash_route(cmd_def)
-        if kind == "reject" and cmd_def.name == "model":
-            from hermes_cli.codex_runtime_switch import runtime_flag_args
-            if runtime_flag_args(event.get_command_args() or "") is not None:  # /model --runtime: its own reject text
-                target = self._BUSY_REJECT_TEXT["codex-runtime"]
         if kind == "special":
             return await getattr(self, target)(event, quick_key, source)
         if kind == "plain":
@@ -1495,6 +1491,21 @@ class GatewayBusySessionMixin:
             internal=event.internal, timestamp=event.timestamp,
             edit_revision=event.edit_revision,  # an edited /queue is its own input (admission id)
         )
+
+    async def _busy_model_command(self, event: MessageEvent, quick_key: str, source):
+        """``/model`` mid-run is resolved and validated now and lands at the next turn: the commit
+        never swaps the running agent (``_commit_model_switch_locked``), so the reply in flight keeps
+        its route. ``--once`` (its restore is armed by the turn it applies to) and ``--runtime`` refuse."""
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        from hermes_cli.model_switch import parse_model_switch_args
+        args = event.get_command_args() or ""
+        if runtime_flag_args(args) is not None:
+            return t(self._BUSY_REJECT_TEXT["codex-runtime"])  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if parse_model_switch_args(args.strip()).is_once:
+            return t(self._BUSY_REJECT_TEXT["model"])  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        await _busy_accepted()
+        async with self._async_profile_scope_for_source(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return await self._handle_model_command(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     async def _busy_moa_command(self, event: MessageEvent, quick_key: str, source):
         from gateway.session_moa_turn import queue_busy_moa

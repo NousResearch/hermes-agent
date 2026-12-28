@@ -416,6 +416,60 @@ it('clicking the confirmation backdrop keeps editing instead of discarding', asy
   await waitFor(() => expect(window.document.activeElement).toBe(title))
 })
 
+/**
+ * QA F-2: in a real browser the mousedown on the dialog's overlay blurs the
+ * focused control *before* Radix's deferred `pointerDownOutside` calls
+ * `requestDismiss`, so `document.activeElement` is already `<body>` when the
+ * opener is captured. jsdom's `fireEvent.pointerDown` does not blur, so blur
+ * explicitly to reproduce the real sequence.
+ */
+async function openConfirmViaBackdropAfterBlur() {
+  const dialog = await openNewTask()
+  const title = titleField(dialog)
+
+  fireEvent.change(title, { target: { value: 'abc' } })
+  title.focus()
+  expect(window.document.activeElement).toBe(title)
+
+  title.blur()
+  expect(window.document.activeElement).toBe(window.document.body)
+
+  await dismiss('backdrop')
+
+  const alert = await screen.findByRole('alertdialog', { name: en.discardTitle })
+  const keep = within(alert).getByRole('button', { name: en.keepEditing })
+
+  await waitFor(() => expect(window.document.activeElement).toBe(keep))
+
+  return { alert, dialog, title }
+}
+
+describe('backdrop-triggered confirmation falls back to Title when the input already blurred (F-2)', () => {
+  it('Keep editing restores focus to the Title input instead of <body>', async () => {
+    await renderPage()
+    const { alert, dialog, title } = await openConfirmViaBackdropAfterBlur()
+
+    fireEvent.click(within(alert).getByRole('button', { name: en.keepEditing }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(screen.getByRole('dialog', { name: en.newTaskIn('Triage') })).toBe(dialog)
+    expect(title.value).toBe('abc')
+    await waitFor(() => expect(window.document.activeElement).toBe(title))
+  })
+
+  it('Escape inside the confirmation restores focus to the Title input instead of <body>', async () => {
+    await renderPage()
+    const { dialog, title } = await openConfirmViaBackdropAfterBlur()
+
+    fireEvent.keyDown(window.document, { key: 'Escape' })
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    expect(screen.getByRole('dialog', { name: en.newTaskIn('Triage') })).toBe(dialog)
+    expect(title.value).toBe('abc')
+    await waitFor(() => expect(window.document.activeElement).toBe(title))
+  })
+})
+
 // AC-6, AC-12
 it('Escape inside the confirmation closes only it and reopens on the next Escape', async () => {
   await renderPage()

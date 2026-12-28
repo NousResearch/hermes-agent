@@ -598,6 +598,19 @@ function ParentField({
   )
 }
 
+/**
+ * `document.activeElement` when it is a real control, else null. `<body>` and
+ * `<html>` are never a usable opener: a real pointerdown on a dialog's overlay
+ * blurs the focused control before Radix's deferred `pointerDownOutside` fires
+ * `requestDismiss`, leaving the body as activeElement — focusing it is a no-op
+ * and would swallow the Title fallback.
+ */
+function usableOpener(element: Element | null): HTMLElement | null {
+  return element instanceof HTMLElement && element !== document.body && element !== document.documentElement
+    ? element
+    : null
+}
+
 function NewTaskDialog({
   onClose,
   parents,
@@ -646,7 +659,8 @@ function NewTaskDialog({
   const titleRef = useRef<HTMLInputElement>(null)
   const keepEditingRef = useRef<HTMLButtonElement>(null)
   // The control that held focus when the confirmation opened, so Keep editing
-  // / Escape give it straight back (Title when it is gone).
+  // / Escape give it straight back (Title when it is gone or was already
+  // blurred by the overlay click that triggered the confirmation).
   const openerRef = useRef<HTMLElement | null>(null)
   // Set while a discard closes both dialogs, so the confirmation's own
   // close-autofocus does not pull focus back into the unmounting form.
@@ -727,7 +741,7 @@ function NewTaskDialog({
     }
 
     discardRef.current = false
-    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    openerRef.current = usableOpener(document.activeElement)
     setConfirmOpen(true)
   }
 
@@ -961,7 +975,7 @@ function NewTaskDialog({
                   return
                 }
 
-                const opener = openerRef.current
+                const opener = usableOpener(openerRef.current)
 
                 if (opener?.isConnected) {
                   opener.focus({ preventScroll: true })

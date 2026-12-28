@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 
 from agent.compaction.context_accounting import capture_usage_anchor
+from agent.compaction.context_compressor import ContextCompressor
 from gateway.config import GatewayConfig
 from gateway.run import GatewayRunner
 from gateway.session_authority import initialize_session_authority
@@ -21,11 +22,14 @@ from tests.fixtures.storage_seed import seed_messages
 from tests.waiting import async_wait_until
 
 PRICED = 64_000
-# In memory again, but its first call has not returned: no prompt count of its own yet.
-IDLE_AGENT = SimpleNamespace(
-    model="fake-model", provider="custom", base_url="", api_key="", session_api_calls=0, session_total_tokens=0,
-    context_compressor=SimpleNamespace(last_prompt_tokens=0, context_length=200_000, threshold_tokens=160_000,
-                                       threshold_percent=0.8, compression_count=0))
+
+
+def _idle_agent():
+    """In memory again, but its first call has not returned: no prompt count of its own yet."""
+    return SimpleNamespace(
+        model="fake-model", provider="custom", base_url="", api_key="", session_api_calls=0, session_total_tokens=0,
+        context_compressor=ContextCompressor(
+            model="fake-model", threshold_percent=0.8, config_context_length=200_000, quiet_mode=True))
 
 
 def _exchange(i):
@@ -37,8 +41,10 @@ def _exchange(i):
 
 
 @pytest_asyncio.fixture
-async def reopened(tmp_path, monkeypatch):
-    """``(runner, sid, call)`` for a two-exchange chat priced at ``PRICED``, closed by its viewer and reopened."""
+async def reopened(tmp_path, monkeypatch, request):
+    """``(runner, sid, call)`` for a two-exchange chat priced at ``PRICED``, closed by its viewer and reopened.
+    With a parameter, the chat also holds the bookkeeping row a chat app's first turn stores and the model never sees."""
+    first_turn_meta = [{"role": "session_meta", "content": ""}] if getattr(request, "param", False) else []
     (tmp_path / "config.yaml").write_text(
         'model: {default: fake-model, provider: custom, base_url: "http://127.0.0.1:9/v1", context_length: 200000}\n',
         encoding="utf-8")
@@ -56,9 +62,11 @@ async def reopened(tmp_path, monkeypatch):
 
     created = await call("session.create", request_id="chat", source="desktop", cwd=str(tmp_path))
     sid = created["session_id"]
-    seed_messages(db, sid, *_exchange(0), *_exchange(1))
+    seed_messages(db, sid, *_exchange(0), *first_turn_meta, *_exchange(1))
     # What a finished turn leaves behind: the priced request on the row, its prompt count on the routing entry.
-    history = runner.session_store.load_transcript(sid)
+    stored = runner.session_store.load_transcript(sid)
+    history = [m for m in stored if m["role"] != "session_meta"]
+    assert len(stored) - len(history) == len(first_turn_meta)
     db.sessions.patch_model_config(sid, {
         USAGE_ANCHOR_MODEL_CONFIG_KEY: capture_usage_anchor(PRICED, 0, history[:-1])})
     runner.session_store.update_session(authority.sessions[sid].route, last_prompt_tokens=PRICED)
@@ -70,9 +78,11 @@ async def reopened(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent", [None, IDLE_AGENT], ids=["no_agent", "agent_without_a_call"])
-async def test_reopened_chat_shows_the_stored_count(reopened, monkeypatch, agent):
+@pytest.mark.parametrize("reopened", [False, True], indirect=True, ids=["local", "chat_app"])
+@pytest.mark.parametrize("idle", [False, True], ids=["no_agent", "agent_without_a_call"])
+async def test_reopened_chat_shows_the_stored_count(reopened, monkeypatch, idle):
     _runner, sid, call = reopened
+    agent = _idle_agent() if idle else None
     monkeypatch.setattr(GatewayRunner, "_cached_agent_for", lambda self, key, **_kw: agent)
     for command in ("context", "usage", "status"):
         output = (await call("slash.exec", session_id=sid, command=command))["output"]

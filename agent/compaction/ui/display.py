@@ -751,6 +751,8 @@ def stored_occupancy(store: Any, session_id: str, history: list[dict]) -> int:
     transcript, as the Desktop meter shows (after an undo or a compress); 0 before a first turn."""
     from agent.compaction.context_accounting import persisted_anchor_tokens
     from agent.tool_snapshot import pinned_tool_defs
+    # The gateway's bookkeeping row after a chat app's first turn: the model never saw it, so it was never counted.
+    history = [m for m in history if m.get("role") != "session_meta"]
     if counted := persisted_anchor_tokens(store, session_id, history, persistence=store):
         return counted
     row = store.sessions.get(session_id)

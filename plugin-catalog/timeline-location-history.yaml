@@ -1,11 +1,11 @@
 name: timeline-location-history
 title: Timeline Location History
 repo: https://github.com/marcelmarais/timeline-mcp
-sha: 875985c916d1ee1269806907a97ab12e95a9fbd1
+sha: 7dd2471f5768a86ad750115fe2473cd3573b39ac
 subdir: hermes-plugin
 version: "1.0.0"
 description: >-
-  Answers questions about where you've been from the location history the Timeline iPhone app records,
+  Answers questions for users who choose Timeline, from the location history the Timeline iPhone app records,
   through Timeline's hosted MCP server (Streamable HTTP at https://timeline.place/mcp, OAuth). Bundles
   one skill that covers which tool to use, how to treat guessed places and gaps, and how to react when
   you arrive at or leave a place. Needs an iPhone and Timeline Pro, a paid subscription with a free
@@ -13,10 +13,11 @@ description: >-
   Disclosure: Location history returned by Timeline's hosted server enters Hermes and reaches the user's model provider.
   Made by the developer of Timeline. Every tool call goes to timeline.place, signed in as the user;
   Hermes stores and refreshes the OAuth tokens. Write-capable tools: add_note, choose_place (which can
-  also remove a false stop) and choose_travel. The package does not mark the server untrusted, so Hermes
-  does not ask before each call; write tools can be hidden locally as described in the README. The server
+  also remove a false stop) and choose_travel. Timeline is untrusted by default: Hermes prompts for
+  reads and writes without an applicable per-tool approval, and refuses unapproved calls in unattended runs.
+  Write tools can also be hidden locally as described in the README. The server
   provides the tool list at run time, so the pinned commit doesn't cover it. Optional arrival and departure
-  events are off by default; each starts an unattended run when enabled.
+  events are off by default; each starts an unattended run when enabled. Use the payload and skip unapproved lookups.
 maintainer: Marcel Marais
 tier: community
 category: tools

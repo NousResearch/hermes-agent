@@ -881,6 +881,17 @@ class LineAdapter(BasePlatformAdapter):
         msg = {"type": "video", "originalContentUrl": self._serve_file(path), "previewImageUrl": preview_url}
         return await self._send_messages(chat_id, [msg])
 
+    async def send_document(
+        self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
+        reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
+        """LINE has no file message, so a video or image asked for as a file still goes out natively."""
+        kind = (mimetypes.guess_type(file_path)[0] or "").partition("/")[0]
+        if kind == "video":
+            return await self.send_video(chat_id, file_path, metadata=metadata)
+        if kind == "image":
+            return await self.send_image_file(chat_id, file_path, caption, metadata=metadata)
+        return await super().send_document(chat_id, file_path, caption, file_name, reply_to, metadata=metadata)
+
     async def _send_messages(
         self, chat_id: str, messages: list[dict[str, Any]], *, force_push: bool = False, text: bool = False
     ) -> SendResult:

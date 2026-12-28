@@ -131,8 +131,9 @@ class GatewayBackgroundMixin:
 
             preview = prompt[:60] + ("..." if len(prompt) > 60 else "")
             header = t("gateway.background.complete_header", preview=preview)
-            images, media_files, text_content = [], [], ""
+            images, media_files, text_content, force_document = [], [], "", False
             if response:
+                force_document = "[[as_document]]" in response  # read before extract_media strips it
                 media_files, response = adapter.extract_media(response)
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
                 from gateway.platforms.docker_media_paths import stage_docker_media
@@ -163,7 +164,8 @@ class GatewayBackgroundMixin:
                         )
                     else:
                         sender, key = (
-                            (adapter.send_video, "video_path") if _ext in _VIDEO_EXTS
+                            (adapter.send_document, "file_path") if force_document
+                            else (adapter.send_video, "video_path") if _ext in _VIDEO_EXTS
                             else (adapter.send_image_file, "image_path") if _ext in _IMAGE_EXTS
                             else (adapter.send_document, "file_path")
                         )

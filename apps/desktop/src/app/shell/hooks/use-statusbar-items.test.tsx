@@ -80,6 +80,7 @@ vi.mock('@/store/session-focus', async () => {
       paneId === 'workspace' ||
       Boolean(paneId?.startsWith(TILE_PANE_PREFIX) || paneId?.startsWith('plugin-workspace:')),
     TILE_PANE_PREFIX,
+    $frontContentPane: $focusedTreePaneId,
     $lastApprovalContentPane: $focusedTreePaneId,
     $focusedTreePaneId,
     $focusedSessionIsTile: computed($focusedTreePaneId, active => Boolean(active?.startsWith(TILE_PANE_PREFIX))),

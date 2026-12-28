@@ -99,6 +99,7 @@ import {
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
 import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
+import { publishWorkspaceAgent } from '@/store/workspace-agent'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -1126,6 +1127,15 @@ export const host = {
    *  (`typeof host.openWorkspace === 'function'`) and keep an in-panel
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
+
+  /** Say which agent New chat starts while the workspace in pane `paneId`
+   *  (`plugin-workspace:<id>`) is the conversation in front: the button, the
+   *  shortcut and the command palette. Publish it from the mounted view, only
+   *  while the view is on screen, and call the returned function to withdraw
+   *  it. With nothing published, New chat follows the chat viewed last.
+   *  Feature-detect on older desktops
+   *  (`typeof host.publishWorkspaceAgent === 'function'`). */
+  publishWorkspaceAgent,
 
   /** Toggle the Portal Overview side-panel tab (fronts Overview if closed, behind another tab, or
    *  switching from another split pane; hides the panel only when Overview is already active for

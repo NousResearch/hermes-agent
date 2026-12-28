@@ -28207,6 +28207,18 @@
             ],
             "default": null,
             "title": "Unsaved"
+          },
+          "runtime_footer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runtime Footer"
           }
         },
         "title": "MessageCompletePayload",

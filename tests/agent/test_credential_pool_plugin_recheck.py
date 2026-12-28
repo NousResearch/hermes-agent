@@ -20,6 +20,7 @@ from agent.acp_client import ACPClient
 from agent.credential_pool import load_pool
 from hermes_cli.auth_constants import AuthError
 from providers import ExternalProcess, ModelProvider
+from tests.waiting import async_wait_until
 
 PROVIDER = "test-recheck-logins"
 CLI = ModelProvider(PROVIDER, ExternalProcess("synthetic-cli", client=lambda **options: ACPClient(base_url="acp://fake")))
@@ -131,8 +132,7 @@ def test_a_lookup_on_the_event_loop_never_waits_for_the_check(profile, tmp_path,
             pool_plugin.external_process_login(PROVIDER, mode="select")
         assert not release.is_set()
         release.set()
-        while not checkers or checkers[0].is_alive():
-            await asyncio.sleep(0.01)
+        await async_wait_until(lambda: checkers and not checkers[0].is_alive(), timeout=10)
         return pool_plugin.external_process_login(PROVIDER, mode="select").api_key
 
     assert asyncio.run(asyncio.wait_for(handler(), 20)) == f"dir:{tmp_path}"

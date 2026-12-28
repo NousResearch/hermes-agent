@@ -26,6 +26,8 @@ _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
 _NONLOCAL_UNREADABLE = frozenset({'diff'})
 # Session commands refused on a viewer (they run where the session's turns run): on a
 # messaging-owned session the refusal names the chat that can run them.
+# Reads a viewer runs on a messaging-owned session against the route's existing entry.
+_ROUTE_ENTRY_READS = frozenset({'status', 'context', 'usage'})
 _OWNING_CHAT_COMMANDS = frozenset({'new', 'stop', 'compress', 'retry', 'undo', 'model', 'branch',
                                    'queue', 'steer', 'resume'})
 _CONTROL_COMMANDS = frozenset({'title'})
@@ -508,7 +510,8 @@ def _skill_lookup_workspace(authority, session_id, live):
 
 
 def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
-    """Authorize the session source, then refuse unsupported or nonlocal writes.
+    """Authorize the session source, then refuse unsupported or nonlocal writes; True for this
+    runtime's local session, None for an admitted read on a nonlocal one.
 
     Wrong-profile LOCAL fails closed first. History mounts stay read-only. Globally refused
     and unknown commands keep their own hints. A real write or interactive skill on a
@@ -525,7 +528,7 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         raise read_only()  # no policy or agent to run even a read command against
     if local is True:  # this runtime's own local session: main's admission, unchanged
         _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
-        return
+        return True
     if live.source is None or live.source.platform == Platform.LOCAL:
         raise AuthorityRefusal('permission_denied')
     write_form = _read_command_write_form(canonical, arg, verdict)
@@ -540,7 +543,6 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         if skill is None:
             raise AuthorityRefusal('unsupported_command')
         refuse_unless_local_command(connection.authority.runner, live.source, command=skill)
-        return
     # /diff reads the session's checkout, and a nonlocal session binds none: the gateway's own
     # TERMINAL_CWD would answer with another repository's diff.
     if local is None and (verdict != 'read' or canonical in _NONLOCAL_UNREADABLE) and (
@@ -548,6 +550,15 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         refuse_unless_local_command(
             connection.authority.runner, live.source,
             command=_nonlocal_command_label(canonical, arg, write_form))
+    return None
+
+
+async def _viewer_route_entry(runner, live):
+    """The messaging route's existing entry for a viewer's read, never created, reset or touched."""
+    entry = await runner.async_session_store.lookup_by_session_key(live.route)
+    if entry is None:
+        raise AuthorityRefusal('not_found', field='session_id')
+    return entry
 
 
 def _nonlocal_command_label(canonical, arg, write_form):
@@ -641,7 +652,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
+    local = _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
+    pinned = await _viewer_route_entry(authority.runner, live) if (
+        local is None and canonical in _ROUTE_ENTRY_READS) else None
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.
@@ -674,8 +687,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
     runner = authority.runner
     prompt = None
     # Use the registry's existing busy contract, not a local approximation.
+    from gateway.slash_commands_status import pinned_session_entry
     with (_profile_runtime_scope(home), _session_workspace(runner, live.source), capture() as sink,
-          _accepting(before)):
+          _accepting(before), pinned_session_entry(pinned)):
         if authority._handle(ref).execution_state != 'idle':
             output = await runner._dispatch_busy_slash_command(event, definition, live.route, live.source)
         elif canonical in _PROMPT_COMMANDS:

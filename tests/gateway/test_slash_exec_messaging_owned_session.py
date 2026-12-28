@@ -377,3 +377,33 @@ async def test_refused_session_commands_on_an_api_session_keep_the_plain_refusal
     assert error.get('message') == 'unsupported_command', reply
     assert (error.get('data') or {}).get('field') != 'session_source', reply
     assert 'runs in the' not in ((error.get('data') or {}).get('detail') or ''), reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['status', 'context', 'usage'])
+async def test_a_viewer_read_leaves_a_suspended_messaging_session_suspended_and_untouched(owner, command):
+    from datetime import datetime, timedelta
+    ref = _telegram(owner, chat_id='suspended-chat')
+    route = owner.authority.sessions[ref.session_id].route
+    store = owner.runner.session_store
+    entry = store.lookup_by_session_key(route)
+    stamp = datetime.now() - timedelta(days=3)
+    entry.suspended, entry.updated_at = True, stamp
+    session_id = entry.session_id
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
+    assert reply['result'].get('output'), reply
+    after = store.lookup_by_session_key(route)
+    assert (after.session_id, after.suspended, after.updated_at) == (session_id, True, stamp)
+    assert owner.adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_read_of_a_route_with_no_entry_is_refused_not_created(owner):
+    ref = _telegram(owner, chat_id='vanished-chat')
+    route = owner.authority.sessions[ref.session_id].route
+    store = owner.runner.session_store
+    with store._lock:
+        store._entries.pop(route)
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command='status')
+    assert reply.get('error', {}).get('message') == 'not_found', reply
+    assert store.lookup_by_session_key(route) is None

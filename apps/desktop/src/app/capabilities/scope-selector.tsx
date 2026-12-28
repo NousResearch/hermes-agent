@@ -161,14 +161,18 @@ export function useCapabilityScope({
     if (multiConnection && rosterData?.agents?.length) {
       const activeId = activeGatewayConnectionId() ?? 'local'
 
-      return rosterData.agents.map((agent: DesktopRosterAgent) => ({
-        key: `${agent.connectionId}::${agent.profile}`,
-        label:
-          agent.connectionId === activeId
-            ? `${agent.profile} — ${agent.connectionLabel} (current)`
-            : `${agent.profile} — ${agent.connectionLabel}`,
-        value: `${agent.connectionId}::${agent.profile}`
-      }))
+      return rosterData.agents.map((agent: DesktopRosterAgent) => {
+        const name = agent.profileMetadata?.title?.trim() || agent.profile
+
+        return {
+          key: `${agent.connectionId}::${agent.profile}`,
+          label:
+            agent.connectionId === activeId
+              ? `${name} — ${agent.connectionLabel} (current)`
+              : `${name} — ${agent.connectionLabel}`,
+          value: `${agent.connectionId}::${agent.profile}`
+        }
+      })
     }
 
     return (profilesData?.profiles ?? []).map(p => ({

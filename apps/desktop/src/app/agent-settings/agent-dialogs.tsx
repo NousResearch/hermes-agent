@@ -163,7 +163,8 @@ export function AgentDialog({ target, onClose, onRenamed }: AgentDialogProps) {
   return target.kind === 'rename' ? (
     <RenameProfileDialog
       currentName={owner.profile}
-      displayName={profileLabel(profile)}
+      // The name this dialog rewrites, never the bot title that masks it.
+      displayName={profileLabel({ ...profile, bot_title: undefined })}
       isDefault={profile.is_default}
       onClose={onClose}
       onRenamed={async name => {

@@ -32,7 +32,7 @@ import {
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
-import { profileLabel } from '@/store/profile'
+import { $profiles, profileLabel } from '@/store/profile'
 import { $recordsIaMetrics } from '@/store/shell-policy'
 
 type CatalogCopy = ReturnType<typeof useI18n>['t']['assistant']['catalogInstall']
@@ -132,6 +132,7 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
   // One row already answered: dismissing skips only the rest and never undoes that install.
   const anyResolved = rows.some(target => target.catalog.resolved)
   const profile = rows[0]?.catalog.targetProfile
+  const profiles = useStore($profiles)
 
   // A plugin card is the offer. The effect re-runs when the consent gate resolves after mount, so a
   // card drawn before the answer still counts; the module's per-session latch keeps a remount from
@@ -176,7 +177,7 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
         ) : null}
         {profile ? (
           <span className={cn(CAPTION, 'text-(--ui-text-tertiary)')}>
-            {t.assistant.catalogInstall.targetProfile(profileLabel({ name: profile }))}
+            {t.assistant.catalogInstall.targetProfile(profileLabel(profiles.find(row => row.name === profile) ?? { name: profile }))}
           </span>
         ) : null}
       </div>

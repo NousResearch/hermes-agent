@@ -63,6 +63,12 @@ _SHORT_CONVERSATION_MESSAGES = 80
 _ANSWERED_SHARE = 0.5  # of the interval
 
 
+def _user_followed_up(messages: list[dict[str, Any]]) -> bool:
+    from agent.compaction.row_kinds import is_real_user_message  # health: allow PLC0415 -- import cycle
+
+    return sum(1 for message in messages if is_real_user_message(message)) > 1
+
+
 def skill_review_due(agent: Any, messages: list[dict[str, Any]]) -> bool:
     """The skill-review trigger. A short conversation is reviewed as soon as a turn shows something worth
     learning (``learnable_evidence``), after half an interval once the user has followed up (a correction to an
@@ -74,7 +80,7 @@ def skill_review_due(agent: Any, messages: list[dict[str, Any]]) -> bool:
     short = len(messages) <= _SHORT_CONVERSATION_MESSAGES
     if iterations >= interval * (1 if short else _QUIET_INTERVAL_FACTOR):
         return True
-    if short and iterations >= interval * _ANSWERED_SHARE and sum(m.get("role") == "user" for m in messages) > 1:
+    if short and iterations >= interval * _ANSWERED_SHARE and _user_followed_up(messages):
         return True
     return (short or iterations >= interval) and bool(learnable_evidence(messages, code_writes=short))
 

@@ -22,6 +22,8 @@ def _call(tool, result='{"output": "ok", "exit_code": 0}', **args):
 WRITE = _call("write_file", '{"success": true}', path="updates/van.md", content="x")
 FAILED = _call("terminal", '{"output": "E21", "exit_code": 2}', command="push a")
 CODEX_WRITE = _call("apply_patch", "apply_patch status=completed, 1 change(s)", changes=[{"kind": "update", "path": "/w/notes.md"}])
+CODEX_FAILED_PATCH = _call("apply_patch", "apply_patch status=failed, 1 change(s)", changes=[{"kind": "update", "path": "/w/a.md"}])
+READ = _call("terminal", '{"exit_code": 0, "output": "x"}', command="cat config.yaml 2>/dev/null; sed -n '1,9p' app.py")
 CODEX_FAILED = _call("exec_command", '{"exit_code": 1, "output": "E21"}', command="push a")
 
 
@@ -36,6 +38,10 @@ CODEX_FAILED = _call("exec_command", '{"exit_code": 1, "output": "E21"}', comman
     ([_user(), *CODEX_WRITE, _user(), *_call("patch", patch="*** Begin Patch\n*** Update File: /w/notes.md\n@@\n-a\n+b\n*** End Patch")], ("redo",)),
     ([_user(), *CODEX_FAILED, *CODEX_FAILED, *_call("exec_command", command="push b")], ("recovery",)),
     ([_user(), *_call("mcp.hermes-tools.skill_view", '{"success": true}', name="push"), *CODEX_FAILED], ("skill_trouble",)),
+    ([_user(), *CODEX_FAILED_PATCH, *CODEX_FAILED_PATCH, *CODEX_WRITE], ("recovery",)),
+    # Reading a file twice is not writing it, and a row Hermes inserted does not start a new turn.
+    ([_user(), *READ, _user(), *READ], ()),
+    ([_user(), *CODEX_WRITE, {**_user(), "_todo_snapshot_synthetic": True}, *CODEX_WRITE], ()),
     # Ordinary follow-ups: another file, reading the same one, a single slip, a redo in an EARLIER turn.
     ([_user(), *WRITE, _user(), *_call("write_file", '{"success": true}', path="updates/door.md", content="x")], ()),
     ([_user(), *WRITE, _user(), *_call("terminal", command="wc -w updates/van.md")], ()),

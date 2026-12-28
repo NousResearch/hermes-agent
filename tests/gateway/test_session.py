@@ -786,6 +786,28 @@ class TestSlackWorkspaceSessionKeys:
         assert session_row(store.persistence, "legacy-dm-session")["session_key"] == "agent:main:slack:dm:D123"
         assert second.session_id != "legacy-dm-session"
 
+    @pytest.mark.parametrize(("recorded_scope", "adopted"), [(None, False), ("T_BETA", True)])
+    def test_a_legacy_dm_row_written_after_a_lookup_found_none_needs_a_named_workspace(
+            self, tmp_path, recorded_scope, adopted):
+        def dm(scope):
+            return SessionSource(
+                platform=Platform.SLACK, chat_id="D123", chat_type="dm", user_id="U123", scope_id=scope)
+
+        store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+        # Given one workspace whose lookup of the old key found nothing, and a row written under it later
+        store.get_or_create_session(dm("T_ALPHA"))
+        peer = dict(user_id="U123", session_key="agent:main:slack:dm:D123", chat_id="D123", chat_type="dm")
+        seed_session(store.persistence, "later-dm-session", "slack", **peer)
+        store.persistence.routing.record_session_peer(
+            "later-dm-session", source="slack", origin_json=json.dumps(dm(recorded_scope).to_dict()), **peer)
+        store.append_to_transcript("later-dm-session", {"role": "user", "content": "later context"})
+
+        # When another workspace with the same DM id writes
+        other = store.get_or_create_session(dm("T_BETA"))
+
+        # Then it gets that row only if the row names it
+        assert (other.session_id == "later-dm-session") is adopted
+
 
 class TestWhatsAppIdentifierPublicHelpers:
     """Contract tests for the public WhatsApp identifier helpers.

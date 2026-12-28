@@ -165,20 +165,36 @@ class SessionRecoveryMixin(SessionStoreHost):
             return None
         return self._generate_session_key(source, replace(source, scope_id=None, guild_id=None))
 
-    def _claim_legacy_slack_key(self, legacy_key: Optional[str]) -> bool:
-        """Atomically reserve one ambiguous legacy Slack key for migration."""
+    def _claim_legacy_slack_key(self, legacy_key: Optional[str], *, names_workspace: bool = False) -> bool:
+        """Atomically reserve one ambiguous legacy Slack key for migration. After a lookup that found no
+        row, only one that names its workspace (*names_workspace*) can still be claimed: a later row
+        without one was not left from before the upgrade, and any workspace could take it."""
         if not legacy_key:
             return False
         with self._lazy("_legacy_slack_claim_lock", threading.Lock):
             claimed = self._lazy("_claimed_legacy_slack_keys", set)
-            if legacy_key in claimed:
+            if legacy_key in claimed or (
+                    not names_workspace and legacy_key in self._lazy("_missed_legacy_slack_keys", set)):
                 return False
             claimed.add(legacy_key)
             return True
 
+    def _note_missed_legacy_slack_key(self, legacy_key: str) -> None:
+        with self._lazy("_legacy_slack_claim_lock", threading.Lock):
+            self._lazy("_missed_legacy_slack_keys", set).add(legacy_key)
+
     @staticmethod
+    def _recorded_workspace(recovered: dict[str, Any]) -> Optional[str]:
+        """The Slack workspace a durable row's origin names; None when it names none or cannot be read."""
+        try:
+            origin = json.loads(recovered.get("origin_json") or "")
+        except (TypeError, ValueError):
+            return None
+        return origin.get("scope_id", origin.get("guild_id")) if isinstance(origin, dict) else None
+
+    @classmethod
     def _recovered_row_matches_source_scope(
-        recovered: dict[str, Any], source: SessionSource
+        cls, recovered: dict[str, Any], source: SessionSource
     ) -> bool:
         """Reject recovered rows whose origin belongs to another workspace: a workspace-scoped Slack
         lookup adopts a row only if its origin_json names the same scope_id; rows without a
@@ -186,16 +202,9 @@ class SessionRecoveryMixin(SessionStoreHost):
         A DM row that records no workspace stays adoptable, as in ``_adopt_legacy_slack_entry``."""
         if source.platform != Platform.SLACK or not source.scope_id:
             return True
-        scope_less_ok = source.chat_type == "dm"
-        try:
-            origin = json.loads(recovered.get("origin_json") or "")
-        except (TypeError, ValueError):
-            return scope_less_ok
-        if not isinstance(origin, dict):
-            return scope_less_ok
-        origin_scope = origin.get("scope_id", origin.get("guild_id"))
+        origin_scope = cls._recorded_workspace(recovered)
         if origin_scope is None:
-            return scope_less_ok
+            return source.chat_type == "dm"
         return origin_scope == source.scope_id
 
     def _create_entry_from_recovered_row(
@@ -348,6 +357,8 @@ class SessionRecoveryMixin(SessionStoreHost):
                 session_key=legacy_key, source=source, allow_peer_fallback=False,
                 raise_on_lookup_error=raise_on_lookup_error)
             migrated_legacy = bool(recovered)
+            if not recovered:
+                self._note_missed_legacy_slack_key(legacy_key)
         if not isinstance(recovered, dict):
             return None, False
         if not self._recovered_row_matches_source_scope(recovered, source):
@@ -358,8 +369,9 @@ class SessionRecoveryMixin(SessionStoreHost):
                 "Gateway session DB recovery ignored %s for %s because the row belongs to a "
                 "different profile", recovered.get("session_key"), session_key)
             return None, False
-        # Claimed only now: a missing or refused row must stay available to the workspace that owns it.
-        if migrated_legacy and not self._claim_legacy_slack_key(legacy_key):
+        # Claimed only now: a refused row must stay available to the workspace that owns it.
+        if migrated_legacy and not self._claim_legacy_slack_key(
+                legacy_key, names_workspace=self._recorded_workspace(recovered) is not None):
             return None, False
         entry = self._create_entry_from_recovered_row(
             row=recovered, session_key=session_key, source=source, now=now)
@@ -450,7 +462,7 @@ class SessionRecoveryMixin(SessionStoreHost):
                     adopt = origin_scope == source.scope_id
                 else:
                     adopt = source.chat_type == "dm"
-                if adopt and self._claim_legacy_slack_key(legacy_key):
+                if adopt and self._claim_legacy_slack_key(legacy_key, names_workspace=origin_scope is not None):
                     migrated = legacy_entry
                     # Drops the legacy key's revision too: a fast save still running for it is superseded.
                     self._state.drop_routes_locked([legacy_key])

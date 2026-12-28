@@ -8,7 +8,8 @@ export const jaSessionCommands = {
   retryUnsupported: '/retry: メディアや不明なコンテンツを含むターンは再試行できません',
   busy: (command: string) =>
     `セッションが使用中です — Hermes はまだ応答中です。先に現在の応答を停止してから（停止ボタン、またはターミナルでは Ctrl+C）/${command} を実行してください。`,
-  titleSet: (title: string, queued: boolean) => `セッションのタイトルを設定しました: ${title}${queued ? '（セッションの初期化後に反映）' : ''}`,
+  titleSet: (title: string, queued: boolean) =>
+    `セッションのタイトルを設定しました: ${title}${queued ? '（セッションの初期化後に反映）' : ''}`,
   titleCleared: 'セッションのタイトルを消去しました。',
   busyCompressing: (command: string) =>
     `セッションが使用中です — /compress を実行中です。完了したら /${command} を実行してください。`,
@@ -23,5 +24,6 @@ export const jaSessionCommands = {
   queueEditKeptTitle: 'キュー内のメッセージは変更されていません',
   queueEditKept: '編集を保存する前に開始されたか、拒否されました。編集したテキストは入力欄にあります。',
   queueEditUnconfirmedTitle: '編集を確認できません',
-  queueEditUnconfirmed: 'Hermes は編集を確認できませんでした。もう一度保存すると同じ編集を再試行します。二重にキューに入ることはありません。'
+  queueEditUnconfirmed:
+    'Hermes は編集を確認できませんでした。もう一度保存すると同じ編集を再試行します。二重にキューに入ることはありません。'
 }

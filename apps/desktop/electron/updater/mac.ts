@@ -12,6 +12,7 @@ import {
 
 import { applyPackagedHandoff } from './packaged-handoff'
 import { consumePendingRelaunch, writePendingRelaunch } from './relaunch'
+import { UpdateFailure } from './update-failure'
 
 import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
 
@@ -221,7 +222,7 @@ export class MacStrategy implements UpdaterStrategy {
           const outcome = await this.prepareRelease(true)
 
           if (outcome.kind === 'read-only') {
-            throw new Error(outcome.reason)
+            throw new UpdateFailure('read_only_location', outcome.reason)
           }
 
           if (outcome.kind === 'up-to-date') {

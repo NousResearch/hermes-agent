@@ -724,13 +724,14 @@ class GatewayGoalsMixin:
     @staticmethod
     def _slash_tick_source(source: Any, route: dict) -> Any:
         """The source a slash-command tick runs its command as. The session's origin is whoever opened the
-        chat, so on its own a person's loop in a chat a bot opened would lack the permission, and a bot's
-        loop in a person's chat would have the person's. A bot's loop runs as that bot, any other as a person
-        (under the origin's user id, whoever set it)."""
+        chat, so on its own a loop would have the opener's permissions, not those of whoever set it. A loop
+        with no saved setter (route-less, or no user id) runs under the origin's user id, as a person."""
         from gateway.session_identity import replace_source
-        if route.get("is_bot"):
-            return replace_source(source, is_bot=True, user_id=route.get("user_id"), user_name=route.get("user_name"))
-        return replace_source(source, is_bot=False) if getattr(source, "is_bot", False) else source
+        setter, is_bot = route.get("user_id"), bool(route.get("is_bot"))
+        if not (setter or is_bot) or setter == source.user_id:
+            return source if getattr(source, "is_bot", False) == is_bot else replace_source(source, is_bot=is_bot)
+        # The alternate id is the opener's, so it goes too.
+        return replace_source(source, is_bot=is_bot, user_id=setter, user_name=route.get("user_name"), user_id_alt=None)
 
     def _loop_tick_event(self, source: Any, wakeup: str, claim: Optional[str], sid: str, quiet: bool) -> Any:
         """The adapter-path tick turn: internal, carrying its claim token, and heartbeat-quiet when asked.

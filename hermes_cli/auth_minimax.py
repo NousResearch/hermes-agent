@@ -19,6 +19,7 @@ from hermes_cli.auth_constants import (
     AuthError, MINIMAX_OAUTH_GRANT_TYPE, MINIMAX_OAUTH_REFRESH_SKEW_SECONDS, MINIMAX_OAUTH_SCOPE,
     _FORM_JSON_HEADERS, _minimax_err, httpx,
 )
+from hermes_cli.auth_codex import probe_atomic_write
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -247,7 +248,7 @@ def _refresh_minimax_oauth_state(
         state: dict[str, Any], *, timeout_seconds: float = 15.0, force: bool = False,
         source_path: Optional[Path] = None) -> dict[str, Any]:
     """Refresh MiniMax OAuth access token if close to expiry (or forced); saved to *source_path*, where it was read."""
-    from hermes_cli.auth import _minimax_save_auth_state
+    from hermes_cli.auth import _auth_file_path, _minimax_save_auth_state
     if not state.get("refresh_token"):
         raise _minimax_err("MiniMax OAuth state has no refresh_token; please re-login.", "no_refresh_token", relogin=True)
     try:
@@ -257,6 +258,7 @@ def _refresh_minimax_oauth_state(
     if not force and (expires_at - time.time()) > MINIMAX_OAUTH_REFRESH_SKEW_SECONDS:
         return state
 
+    probe_atomic_write(source_path or _auth_file_path(), 4096)  # never spend a token it can't save
     with httpx.Client(timeout=httpx.Timeout(timeout_seconds), follow_redirects=True) as client:
         response = _minimax_post_form(
             client,

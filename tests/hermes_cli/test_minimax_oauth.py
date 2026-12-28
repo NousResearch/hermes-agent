@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import hashlib
 import json
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -735,6 +737,27 @@ def test_a_refresh_is_saved_where_the_grant_was_read_even_if_a_later_lookup_miss
     assert _token_in(profiles[0]) == "tok-r2"
     assert _saved_minimax(root)["refresh_token"] == "r2"
     assert _saved_minimax(profiles[0]) == {}
+
+
+def test_a_refresh_that_cannot_be_saved_does_not_spend_the_token(shared_minimax_grant, monkeypatch):
+    """No room for the new pair in the root: the refresh fails before the request, so the login still
+    works once the store can be written again."""
+    root, profiles, portal = shared_minimax_grant
+    mkstemp = tempfile.mkstemp
+
+    def _root_is_full(*args, **kwargs):
+        if Path(kwargs.get("dir") or "") == root:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return mkstemp(*args, **kwargs)
+
+    with monkeypatch.context() as full:
+        full.setattr(tempfile, "mkstemp", _root_is_full)
+        with pytest.raises(OSError, match="No space left"):
+            _token_in(profiles[0])
+
+    assert portal.refresh_calls == []
+    assert _saved_minimax(profiles[0]) == {}
+    assert _token_in(profiles[0]) == "tok-r2"
 
 
 def test_a_dead_shared_grant_is_cleared_in_the_root(shared_minimax_grant):

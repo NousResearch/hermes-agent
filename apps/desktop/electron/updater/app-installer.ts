@@ -120,6 +120,8 @@ export class AppInstallerStrategy {
   private prepared: PreparedMsix | null = null
   private preparing: Promise<{ version: string } | null> | null = null
   private descriptorChain: Promise<void> = Promise.resolve()
+  private applying = false
+  private lastPrepareProgress: StageMsixProgress | null = null
 
   constructor(private readonly deps: AppInstallerStrategyDeps) {
     this.canPrestage = Boolean(deps.stagePackage && !deps.feed)
@@ -236,7 +238,7 @@ export class AppInstallerStrategy {
   }
 
   async prepare(): Promise<{ version: string } | null> {
-    if (!this.canPrestage || !this.deps.stagePackage) {
+    if (this.applying || !this.canPrestage || !this.deps.stagePackage) {
       return null
     }
 
@@ -264,7 +266,14 @@ export class AppInstallerStrategy {
       }
 
       this.prepared = null
-      const staged = await stagePackage(file, appinstallerUrl, () => undefined)
+      this.lastPrepareProgress = null
+      const staged = await stagePackage(file, appinstallerUrl, progress => {
+        this.lastPrepareProgress = progress
+
+        if (this.applying) {
+          this.deps.emitUpdateProgress(progress)
+        }
+      })
 
       if (staged?.alreadyCurrent) {
         this.prepared = null
@@ -289,14 +298,32 @@ export class AppInstallerStrategy {
     } finally {
       if (this.preparing === run) {
         this.preparing = null
+        this.lastPrepareProgress = null
       }
     }
   }
 
   async apply(): Promise<UpdaterApplyResultWire> {
+    this.applying = true
+
+    try {
+      return await this.runApply()
+    } finally {
+      this.applying = false
+    }
+  }
+
+  private async runApply(): Promise<UpdaterApplyResultWire> {
     const feed = this.deps.feed
 
     if (this.preparing) {
+      this.deps.emitUpdateProgress(
+        this.lastPrepareProgress ?? {
+          stage: 'fetch',
+          message: 'Downloading the Hermes update.',
+          percent: null
+        }
+      )
       await this.preparing.catch(() => null)
     }
 

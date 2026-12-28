@@ -246,6 +246,57 @@ describe('AppImage strategy', () => {
     expect(throwing.strategy.preparedVersion()).toBeUndefined()
     expect(throwing.events).toEqual(['check', 'download', 'check'])
   })
+
+  it('replays and forwards live download progress when apply() joins an in-flight prepare()', async () => {
+    const { deps, emitter, strategy } = fixture()
+    let releaseDownload!: () => void
+    let markDownloadStarted!: () => void
+    const downloadStarted = new Promise<void>(resolve => {
+      markDownloadStarted = resolve
+    })
+    let listenerCountAtStart = 0
+
+    vi.mocked(deps.updater.downloadUpdate).mockImplementationOnce(async () => {
+      listenerCountAtStart = emitter.listenerCount('download-progress')
+      markDownloadStarted()
+      await new Promise<void>(resolve => {
+        releaseDownload = resolve
+      })
+
+      return ['/cache/Hermes-0.99.1.AppImage']
+    })
+
+    const preparing = strategy.prepare()
+    await downloadStarted
+
+    expect(listenerCountAtStart).toBe(1)
+
+    emitter.emit('download-progress', { percent: 41 })
+    expect(deps.emitProgress).not.toHaveBeenCalled()
+
+    const applying = strategy.apply()
+    await Promise.resolve()
+
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'fetch',
+      message: 'Downloading the Hermes update.',
+      percent: 41
+    })
+
+    emitter.emit('download-progress', { percent: 88 })
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'fetch',
+      message: 'Downloading the Hermes update.',
+      percent: 88
+    })
+
+    releaseDownload()
+    await preparing
+    const result = await applying
+
+    expect(result).toMatchObject({ ok: true, handedOff: true })
+    expect(emitter.listenerCount('download-progress')).toBe(0)
+  })
 })
 
 describe('appImageReplaceable', () => {

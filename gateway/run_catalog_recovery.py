@@ -3,9 +3,9 @@
 Before READY a home waits for that download only when it may have a plugin that is not bundled and its own copy
 of the catalog is missing or due: the copy carries the recall list, and a recalled plugin must be refused
 before it loads. The download starts beside the rest of the start (:func:`begin_catalog_download`), so it is
-often done by then. All homes together wait at most :data:`_RECALL_WAIT_SECS`: on a slower link their plugins
-load under the recalls already saved, and a plugin the download turns out to recall is unloaded when it lands
-(:func:`_unload_recalled`). Every other home is checked against the catalog already on disk and is owed one look at
+often done by then. All homes together wait at most :data:`_RECALL_WAIT_SECS`. A plugin that loaded before the
+published recalls were here (on a slower link, or in the launch home, whose plugins load with its config) is
+checked against them after READY, and unloaded if recalled (:func:`_unload_recalled`). Every other home is checked against the catalog already on disk and is owed one look at
 the published one after READY (:func:`start_owed_catalog_look`), which may list a platform plugin newer than
 both; a platform that look installs is started live by the platform reconcile.
 
@@ -42,7 +42,7 @@ class _Start:
         self._owed: list[Path] | None = []
         self._downloading: threading.Thread | None = None
         self._wait_until = 0.0
-        self.loaded_under: dict[Path, list] = {}  # homes that went on without the download: the recalls they had
+        self.recheck: set[Path] = set()  # homes with a plugin that may have loaded before the recalls were current
 
     def downloaded(self) -> bool:
         """Blocking. Whether the download (begun here by the first caller) ended, well or not, within the one
@@ -114,12 +114,10 @@ def _may_have_plugins(home: Path) -> bool:
 
 def _refresh_recalls(home: Path, start: _Start) -> None:
     """Bring the bound *home*'s recall list up to date before its plugins load. A copy still valid is kept;
-    a missing or due one waits for the start's download, and past that wait the saved recalls stand until
-    :func:`_unload_recalled`. A home that may not fetch, or has only bundled plugins, waits for nothing."""
+    a missing or due one waits for the start's download, and past that wait the saved recalls stand. Whether
+    its plugins loaded first is not known here: :func:`_unload_recalled` looks. A home that may not fetch, or has only bundled plugins, waits for nothing."""
     from hermes_cli.default_plugins import fetch_allowed
-    from hermes_cli.plugin_catalog import (
-        cached_removed_entries, fetch_live_catalog, live_cache_signature, live_fetch_recently_failed,
-    )
+    from hermes_cli.plugin_catalog import fetch_live_catalog, live_cache_signature, live_fetch_recently_failed
     try:
         installed = _may_have_plugins(home)
     except Exception:  # health: allow BLE001 -- unsure means wait
@@ -127,8 +125,8 @@ def _refresh_recalls(home: Path, start: _Start) -> None:
         installed = True
     if not installed or not fetch_allowed(home):
         return
+    start.recheck.add(home)
     if live_cache_signature() is None and not live_fetch_recently_failed() and not start.downloaded():
-        start.loaded_under.setdefault(home, cached_removed_entries())
         return
     fetch_live_catalog()
 
@@ -189,22 +187,35 @@ def recover_secondary(home: Path, *, starting: bool) -> list[str]:
         return recover_left_core_in(home, hydrate_secrets=False)
 
 
+def _runs_recalled(plugin: Any) -> bool:
+    """Whether *plugin* runs in the bound home although the catalog recalls it. One refused at load does not."""
+    from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
+    manifest = plugin.manifest
+    if manifest.source == "bundled" or not plugin.enabled or plugin.error:
+        return False
+    if installed_plugin_removal(manifest.name, manifest.path) is None:
+        return False
+    if manifest.kind != "model-provider":
+        return True
+    from providers import plugin_load_error  # providers/ loads (and refuses) these, not the plugin manager
+    return not plugin_load_error(Path(manifest.path or manifest.name).name)
+
+
 def _unload_recalled(runner: Any, loop: asyncio.AbstractEventLoop, start: _Start) -> None:
-    """Blocking. For each home whose plugins loaded before the download ended: when it recalls one of them,
-    reload that home's plugins, which unloads them all and refuses the recalled one as any start does."""
+    """Blocking. For each home that may have loaded a plugin before the published recalls were here: when one it
+    runs is recalled, reload that home's plugins, which unloads them all and refuses the recalled one as any
+    start does."""
     from gateway.run import _profile_runtime_scope
     from gateway.run_plugin_rewire import reload_plugins_verb
-    from hermes_cli.plugin_catalog import fetch_live_catalog, share_catalog_download
+    from hermes_cli.plugin_catalog import fetch_live_catalog, live_cache_signature, share_catalog_download
     from hermes_cli.plugins import get_plugin_manager
-    from hermes_cli.plugins_cmd_catalog import installed_plugin_removal
-    for home, known in list(start.loaded_under.items()):
+    for home in sorted(start.recheck):
         try:
             with share_catalog_download(start.download), _profile_runtime_scope(home, hydrate_secrets=False):
-                fetch_live_catalog()
-                manifests = [plugin.manifest for plugin in list(get_plugin_manager()._plugins.values())]
-                recalled = [manifest.name for manifest in manifests if manifest.source != "bundled"
-                            and (removal := installed_plugin_removal(manifest.name, manifest.path)) is not None
-                            and removal not in known]
+                if live_cache_signature() is None:
+                    fetch_live_catalog()
+                recalled = [plugin.manifest.name for plugin in list(get_plugin_manager()._plugins.values())
+                            if _runs_recalled(plugin)]
             if recalled:
                 logger.warning("Unloading plugin(s) the catalog recalled in %s: %s", home, ", ".join(recalled))
                 reload_plugins_verb(runner, loop)({"home": str(home)})
@@ -270,9 +281,9 @@ async def _look_after_ready(runner: Any, start: _Start, owed: list[Path]) -> Non
 
 
 def start_owed_catalog_look(runner: Any) -> None:
-    """Once READY: schedule the look (none when no home is owed one or loaded early, as with ``--sessions-only``)."""
+    """Once READY: schedule the look (none when no home is owed one or has plugins to recheck, as with ``--sessions-only``)."""
     global _start
     start, _start = _start, None
-    if start is not None and ((owed := start.take()) or start.loaded_under):
+    if start is not None and ((owed := start.take()) or start.recheck):
         runner._gateway_catalog_look = asyncio.get_running_loop().create_task(
             _look_after_ready(runner, start, owed), name="gateway-catalog-look")

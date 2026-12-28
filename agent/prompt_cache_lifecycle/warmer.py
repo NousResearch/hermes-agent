@@ -4,7 +4,6 @@ warming, the first-miss stop), the cache-edge claim, and the agent-facing seams.
 from __future__ import annotations
 
 import contextvars
-import copy
 import logging
 import threading
 import time
@@ -13,6 +12,7 @@ from collections import OrderedDict
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Optional
 
+from agent.frozen_value import copy_value
 from agent.prompt_cache_lifecycle.economics import (
     CacheWarmingDecision,
     evaluate_economics,
@@ -374,11 +374,12 @@ class PromptCacheWarmer:
             return "MoA requests are not replayable"
         if getattr(agent, "_interrupt_requested", False):
             return "turn interrupted"
-        if api_mode == "anthropic_messages" and not has_cache_markers(api_kwargs):
+        marked = has_cache_markers(api_kwargs)
+        if api_mode == "anthropic_messages" and not marked:
             return "request carries no cache markers"
         if not is_replayable(api_kwargs):
             return "request cannot be replayed safely (budget thinking)"
-        self._marked = has_cache_markers(api_kwargs)
+        self._marked = marked
         return None
 
     def _in_flight_refusal(self) -> Optional[str]:
@@ -442,7 +443,7 @@ class PromptCacheWarmer:
         consumes the spent budget (the stretch compacts once; an attempt that commits nothing is not
         retried; at a release the live run is cancelled, so no keep-alive goes out after it) and
         ``"offload"`` marks the stretch offloaded. The owner runs that action (compact through the
-        normal pipeline, offload through ``turn_proactive_prune.offload_cold_history``); nothing is
+        normal pipeline, offload through ``agent.compaction.stubs.offload_cold_history``); nothing is
         sent after either until the next user message."""
         with self._lock:
             action = self.edge_decision(releasing=releasing, now=now).action
@@ -1076,7 +1077,7 @@ class PromptCacheWarmer:
         kwargs = {k: v for k, v in api_kwargs.items() if k not in ("stream", "_moa_prepared_request")}
         for key in ("system", "tools", "messages", "thinking", "tool_choice", "metadata", "extra_body"):
             if key in kwargs:
-                kwargs[key] = copy.deepcopy(kwargs[key])
+                kwargs[key] = copy_value(kwargs[key])
         return kwargs
 
     def _prefix(self) -> str:

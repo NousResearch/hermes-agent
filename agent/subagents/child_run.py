@@ -13,7 +13,7 @@ import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from agent.turn_failure_copy import is_max_iteration_handoff
@@ -117,7 +117,11 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     if not isinstance(route, dict):
         return None
     from agent.fast_mode import service_tier_word
+    from hermes_cli.reasoning_persistent import is_persistent
     reasoning = getattr(child, "reasoning_config", None)
+    if isinstance(reasoning, dict) and reasoning.get("enabled", True) and is_persistent(reasoning.get("effort")):
+        # The profile's ordinary effort can change between the request and this report.
+        reasoning = getattr(child, "_wire_reasoning_config", None)
     effort = None
     if isinstance(reasoning, dict):
         effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"

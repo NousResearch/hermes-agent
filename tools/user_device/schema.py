@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping, Optional
 
+from hermes_cli.machine_facts import os_name
 from tools.registry import registry
 
-from tools.user_device.descriptor import DEVICE_TOOL_NAMES, agent_host_summary, agent_user_device, device_tool_names
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES, agent_user_device, device_tool_names
 from tools.user_device.machines import agent_machines, machine_target
 
 
@@ -22,14 +23,14 @@ def device_property(
     *,
     agent_side: bool = True,
 ) -> dict:
-    agent = (f"\"agent\" (default): the machine you run on ({agent_host_summary()})" if agent_side else
+    agent = ("\"agent\" (default): the machine you run on" if agent_side else
              "\"agent\" (default) does not work for this tool here: the machine you run on has no computer-use driver")
     enum = ["agent"]
     parts = [f"Which computer to act on. {agent}."]
     if descriptor:
         enum.append("user")
         parts.append(
-            f"\"user\": the user's own computer ({descriptor.get('os_version') or descriptor.get('os')}, via the "
+            f"\"user\": the user's own computer ({os_name(str(descriptor.get('os') or ''))}, via the "
             "Hermes Desktop app; see \"User's computer\" in the system prompt).")
     for machine in machines:
         mid = str(machine["id"])

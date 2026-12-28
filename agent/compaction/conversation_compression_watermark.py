@@ -1,7 +1,7 @@
 """The held-row watermark cap and its lease-less staleness gate (#124102).
 
 Split out of :mod:`agent.conversation_compression` (FILE_LINES ratchet): the watermark math the
-in-place compaction commit, the proactive prune and micro-compaction share. The origin module
+in-place compaction commit and the proactive prune share. The origin module
 imports :func:`held_watermark` (the agent-bound wrapper) from here.
 """
 
@@ -42,7 +42,7 @@ def held_archive_watermark(
 
     *stale_raises*: the newest exact held row being inactive means another compaction already committed.
     Under the in-place lease that cannot overlap a live compaction, so the lease watermark is returned; a
-    lease-less caller (prune, micro-compaction) passes ``True`` and gets :class:`StaleHeldHistory` instead,
+    lease-less caller (prune) passes ``True`` and gets :class:`StaleHeldHistory` instead,
     because for it the fallback would publish a stale generation beside the winner. It also catches the
     generation change an id/activity check cannot see: an in-place prune rewrites a row's body under its
     own id, so ``stale_raises`` additionally compares each exact persisted held row against its stored

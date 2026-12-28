@@ -2,9 +2,10 @@ import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
+import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
-import { getProfiles } from '@/hermes'
+import { getPendingMemoryWrites, getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
@@ -26,6 +27,7 @@ import {
 } from '@/lib/desktop-slash-commands'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
+import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
@@ -36,6 +38,7 @@ import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { openPendingMemoryDialog } from '@/store/pending-memory'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -60,7 +63,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
-import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -1546,6 +1549,51 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Args are ignored, matching the TUI overlay behavior.
         journey: async () => {
           openMemoryGraph()
+        },
+        // `/memory pending` (and bare `/memory`) opens the write-approval
+        // review. The dialog's endpoint is newer than some supported runtimes,
+        // so the probe runs FIRST: a successful read paints instantly with no
+        // second fetch, a 404/405 means the backend has no review endpoint and
+        // the command falls back to the backend's own text output, and any
+        // other failure still opens the dialog (it reports its own error and
+        // retries there). Every other subcommand is unchanged on the backend.
+        memory: async ctx => {
+          const subcommand = ctx.arg.trim().toLowerCase()
+
+          if (subcommand && subcommand !== 'pending') {
+            await runExec(ctx)
+
+            return
+          }
+
+          const scope = profileScopeForSessionOwner(destination.owner)
+
+          // Freeze the owner BEFORE the probe: the dialog's later Approve/Discard
+          // must review the queue this command announced, even if a profile or
+          // connection activation lands while the probe is in flight.
+          const frozenScope = freezeCapabilityScope(scope)
+
+          // An ambient (unowned) probe also re-reads the ambient scope at each
+          // check: a switch during the round-trip means this response belongs to
+          // the OLD profile, so it must not open over the new one. An explicit
+          // owner is literal, so its key is stable and it always opens.
+          try {
+            const data = await getPendingMemoryWrites(frozenScope)
+
+            if (profileScopeKey(freezeCapabilityScope(scope)) === profileScopeKey(frozenScope)) {
+              openPendingMemoryDialog(frozenScope, data)
+            }
+          } catch (error) {
+            if (isMissingPendingMemoryEndpoint(error)) {
+              await runExec(ctx)
+
+              return
+            }
+
+            if (profileScopeKey(freezeCapabilityScope(scope)) === profileScopeKey(frozenScope)) {
+              openPendingMemoryDialog(frozenScope)
+            }
+          }
         },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),

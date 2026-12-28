@@ -1,10 +1,32 @@
 """Candidate selection for resumed sessions, including Relay fronted platforms."""
+import asyncio
 import logging
 from typing import Any, Optional
 
 from gateway.config import Platform
 
 logger = logging.getLogger("gateway.run")
+
+
+async def boot_owes_a_message(runner: Any) -> bool:
+    """Whether the start is about to message a chat: a /restart answer, a reply it still owes, a chat to resume,
+    a message queued while the platforms connected, or the state.db warning. Only such a start gives fresh
+    adapters a moment first. Read-only: a claim spends one of a reply's few attempts, so a start stopped during
+    that moment must not have claimed yet. Errs towards True: an extra second, never a lost thread."""
+    from gateway.delivery_ledger import ledger_enabled, pending_resume_sessions
+    from gateway.run import _restart_notification_pending
+    if (_restart_notification_pending() or getattr(runner, "_startup_restore_queue", None)
+            or getattr(runner, "_session_db_init_error", None)):
+        return True
+    try:
+        if await asyncio.to_thread(lambda: ledger_enabled() and bool(pending_resume_sessions())):
+            return True
+        store = runner.session_store
+        store._ensure_loaded()
+        with store._lock:
+            return any(entry.resume_pending and not entry.suspended for entry in store._entries.values())
+    except Exception:  # health: allow BLE001 -- the claim and resume_pending_candidates report the same failure next
+        return True
 
 
 def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) -> Optional[list]:

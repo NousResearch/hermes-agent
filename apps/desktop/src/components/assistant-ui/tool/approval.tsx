@@ -17,6 +17,7 @@ import {
 
 import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { useSessionView } from '@/app/chat/session-view'
+import { FileDiffPanel } from '@/components/chat/diff-lines'
 import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
 import { CardStack, type CardStackAction } from '@/components/ui/card-stack'
@@ -45,6 +46,7 @@ import {
   accessTarget,
   answerApproval,
   type ApprovalEffect,
+  type ApprovalFileDiff,
   type ApprovalJob,
   type ApprovalRequest,
   clearApprovalRequest,
@@ -685,7 +687,7 @@ interface TurnCardView {
 }
 
 // One card for the turn's own approvals; each kind supplies only its words and body.
-const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
+const TURN_CARD_VIEWS: Record<'command' | 'fileEdit' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
   command: (request, copy) => {
     const command = request.command.trim()
     const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
@@ -706,6 +708,16 @@ const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest,
       denyInMenu: true
     }
   },
+  // A write to a guarded file: `ApprovalFileChange` draws the change, so there is no text body.
+  fileEdit: (request, copy) => ({
+    ...TURN_CARD_VIEWS.command(request, copy),
+    icon: 'edit',
+    title: copy.fileEdit.title,
+    body: '',
+    deny: copy.deny,
+    primary: copy.allow,
+    alwaysPreview: request.fileDiff?.path ?? ''
+  }),
   // A new scheduled job (or a change to one): its description says what runs and when; its command is a placeholder.
   schedule: (request, copy) => ({
     icon: 'watch',
@@ -726,6 +738,30 @@ const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest,
     alwaysPreview: '',
     denyInMenu: false
   })
+}
+
+const turnCardKind = (request: ApprovalRequest): keyof typeof TURN_CARD_VIEWS =>
+  isScheduleApproval(request) ? 'schedule' : request.fileDiff ? 'fileEdit' : 'command'
+
+/** The file a card asks to write and what changes in it. Lines wrap: they are read, not skimmed. */
+function ApprovalFileChange({ change }: { change?: ApprovalFileDiff }) {
+  const { t } = useI18n()
+
+  return !change ? null : (
+    <div className="min-w-0 pt-1.5" data-slot="tool-approval-diff">
+      <p className="m-0 px-2.5 pb-1.5 font-mono text-xs text-(--ui-text-primary) [overflow-wrap:anywhere]">
+        {change.path}
+      </p>
+      <FileDiffPanel
+        className="mx-0 mb-0 max-h-80 [&_span.block]:min-w-0 [&_span.block]:whitespace-pre-wrap! [&_span.block]:[overflow-wrap:anywhere]"
+        diff={change.diff}
+        path={change.path}
+      />
+      {change.partial && (
+        <p className="m-0 px-2.5 pt-1.5 text-xs text-(--ui-text-secondary)">{t.assistant.approval.fileEdit.partial}</p>
+      )}
+    </div>
+  )
 }
 
 /** Which extra answers the backend offers; `allowPermanent: false` hides "Always allow". */
@@ -794,7 +830,7 @@ function useScheduleTicks(request: ApprovalRequest, jobs: ApprovalRequest['jobs'
 const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
-  const kind = isScheduleApproval(request) ? 'schedule' : 'command'
+  const kind = turnCardKind(request)
   const view = TURN_CARD_VIEWS[kind](request, copy)
   const { cardRef, rememberFocusOrigin, respond, submitting } = useApprovalResponder(request, stack)
   // "Always allow" persists to config.yaml permanently, so it goes through a confirm step rather
@@ -838,6 +874,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
         )}
       </div>
       <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />
+      <ApprovalFileChange change={request.fileDiff} />
       {view.body.length > 0 &&
         (view.code ? (
           <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">

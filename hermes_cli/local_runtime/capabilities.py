@@ -22,6 +22,10 @@ from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES as _LLAMACPP_ALIA
 ACCEPTED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg"})
 
 
+# The only provider names :func:`is_managed_provider` can accept.
+_MANAGED_ROUTE_NAMES = frozenset({*_LLAMACPP_ALIASES, "custom"})
+
+
 def is_managed_provider(provider: str, base_url: str = "") -> bool:
     """True when this provider/base_url pair points at the managed server. ``custom`` only counts
     when the base_url IS the managed endpoint — never claim someone else's custom server."""
@@ -39,6 +43,8 @@ def is_managed_provider(provider: str, base_url: str = "") -> bool:
 
 def _managed_entry(provider: str, base_url: str, model_id: str):
     """The catalog entry of a model this route serves from the managed server, else None."""
+    if (provider or "").strip().lower() not in _MANAGED_ROUTE_NAMES:
+        return None  # before the catalog scan: the model picker asks for every model of every provider
     from hermes_cli.local_runtime.catalog import entry_for_model
 
     entry = entry_for_model(model_id) if model_id else None

@@ -1,4 +1,4 @@
-"""The session activity rules the store applies when it stamps a session's activity: the description budget and the provenance vocabulary.
+"""The session activity rules: the description budget and provenance vocabulary the store stamps, and when a session counts as active.
 
 Standard library only.
 """
@@ -10,6 +10,14 @@ from typing import Optional
 
 
 ACTIVITY_DESCRIPTION_MAX = 120
+ACTIVE_WINDOW_S = 300
+
+
+def session_is_active(ended_at: object, last_active: object, now: float) -> bool:
+    """An open session seen within the last ``ACTIVE_WINDOW_S`` seconds. A running turn heartbeats at least once a
+    minute, so a session that is not active runs no turn, whatever clock a killed process left in its row."""
+    return (ended_at is None and isinstance(last_active, (int, float)) and not isinstance(last_active, bool)
+            and now - last_active < ACTIVE_WINDOW_S)
 
 
 class ActivityProvenance(str, Enum):

@@ -97,6 +97,7 @@ import type { ClientSessionState } from '../../types'
 import { type DispatchedSessionRpcOwner, dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
 import type { GatewayRequester } from '../types'
 
+import { attachReturnAndSessionBackstop } from './background-sync-return'
 import { useLiveWorkRoster } from './use-live-work-roster'
 import { useScopedSessionsChangeSync } from './use-scoped-sessions-change-sync'
 
@@ -847,10 +848,15 @@ const ACTIVE_MESSAGING_SESSION_BACKSTOP_INTERVAL_MS = 30_000
 // alarming (and clicking the row appeared to "fix" it by touching the live
 // session). This snapshot is small and already polled at 1.5s by the TUI.
 const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
-// With change events the snapshot re-pulls on every sessions.changed tick, so
-// the interval only covers the degraded-socket edge the stream can't replay
-// (see rehydrateLiveSessionStatuses) — 30s is plenty for that.
-const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 30_000
+// With change events the snapshot re-pulls on `sessions.changed` (leading-edge,
+// then coalesced during bursts), so the interval only covers the degraded-socket
+// edge the stream can't replay (see rehydrateLiveSessionStatuses) — matching
+// `CRON_BACKSTOP_INTERVAL_MS` instead of polling every 30 s while idle.
+export const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 5 * 60_000
+// Minimum gap between consecutive `sessions.changed`-triggered `session.active_list`
+// snapshots during bursts (e.g. many subagents flushing every 2 s). The first
+// tick still runs immediately; trailing ticks inside the gap collapse into one.
+export const LIVE_SESSION_STATUS_TICK_GAP_MS = 5_000
 // A typing burst keeps the composer's contentEditable input handling on the
 // same renderer main thread as the list refresh above (#95033): with a large
 // session store, one refresh pass can block keystroke echo long enough that
@@ -1295,6 +1301,11 @@ function visiblePoll(intervalMs: number, tick: () => void): () => void {
     tick()
   }
 
+  const runOnWake = () => {
+    lastRunAt = Date.now()
+    tick()
+  }
+
   let intervalId = window.setInterval(runOnInterval, batteryPollInterval(intervalMs, $onBattery.get()))
 
   const unsubscribeBattery = $onBattery.listen(onBattery => {
@@ -1304,9 +1315,11 @@ function visiblePoll(intervalMs: number, tick: () => void): () => void {
 
   document.addEventListener('visibilitychange', runOnReturn)
   window.addEventListener('focus', runOnReturn)
+  const unsubscribePower = window.hermesDesktop?.onPowerResume?.(runOnWake)
 
   return () => {
     unsubscribeBattery()
+    unsubscribePower?.()
     window.clearInterval(intervalId)
     document.removeEventListener('visibilitychange', runOnReturn)
     window.removeEventListener('focus', runOnReturn)
@@ -1485,6 +1498,21 @@ export function useBackgroundSync({
     void syncAllProfileAvatarsFromGateway({ connectionId: activeConnectionId, profile: activeGatewayProfile })
     void refreshSessions()
 
+    const detachReturn = attachReturnAndSessionBackstop({
+      activeConnectionId,
+      activeGatewayProfile,
+      isTypingBurstActive,
+      onWake: () => {
+        void refreshCurrentModel()
+        void refreshActiveProfile()
+        void refreshSessions()
+        void refreshProjects()
+        void refreshProjectTree()
+      },
+      refreshSessions,
+      remainingTypingQuietMs
+    })
+
     // A RELATIVE workspace cwd (config `terminal.cwd: .`) renders as "." in the
     // file tree header — resolve it to the backend's absolute path once.
     // Session runtime info still overrides later, and never while a session is
@@ -1500,6 +1528,8 @@ export function useBackgroundSync({
         })
         .catch(() => undefined)
     }
+
+    return detachReturn
   }, [activeConnectionId, activeGatewayProfile, gatewayState, refreshCurrentModel, refreshSessions, requestGateway])
 
   // Reconnect backstop (#94779): turns that finished while the socket was
@@ -1551,25 +1581,8 @@ export function useBackgroundSync({
 
     let lastRefreshAt = 0
 
-    const refreshOnReturn = (event?: Event) => {
-      // Each leg gates on its own signal: a window that is visible but never
-      // focused (another app in front, a secondary space, read without
-      // clicking) drops the visibility leg under a combined focused gate, and
-      // the focus leg it would wait for never arrives — the return refresh is
-      // lost for a window the user is reading.
-      const viewed = event?.type === 'visibilitychange' ? document.visibilityState === 'visible' : document.hasFocus()
-
-      if (!viewed) {
-        return
-      }
-
-      const now = Date.now()
-
-      if (now - lastRefreshAt < TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS) {
-        return
-      }
-
-      lastRefreshAt = now
+    const runTranscriptRefresh = () => {
+      lastRefreshAt = Date.now()
 
       // The main pane resolves only with a selected session; a workspace whose
       // pane shows just bot tiles has none, and the tile reconcile below still
@@ -1590,12 +1603,35 @@ export function useBackgroundSync({
       })
     }
 
+    const refreshOnReturn = (event?: Event) => {
+      // Each leg gates on its own signal: a window that is visible but never
+      // focused (another app in front, a secondary space, read without
+      // clicking) drops the visibility leg under a combined focused gate, and
+      // the focus leg it would wait for never arrives — the return refresh is
+      // lost for a window the user is reading.
+      const viewed = event?.type === 'visibilitychange' ? document.visibilityState === 'visible' : document.hasFocus()
+
+      if (!viewed) {
+        return
+      }
+
+      const now = Date.now()
+
+      if (now - lastRefreshAt < TRANSCRIPT_RETURN_REFRESH_MIN_GAP_MS) {
+        return
+      }
+
+      runTranscriptRefresh()
+    }
+
     document.addEventListener('visibilitychange', refreshOnReturn)
     window.addEventListener('focus', refreshOnReturn)
+    const unsubscribePower = window.hermesDesktop?.onPowerResume?.(runTranscriptRefresh)
 
     return () => {
       document.removeEventListener('visibilitychange', refreshOnReturn)
       window.removeEventListener('focus', refreshOnReturn)
+      unsubscribePower?.()
     }
   }, [
     activeIsMessaging,
@@ -1685,11 +1721,46 @@ export function useBackgroundSync({
       }
     }
 
+    let lastTickRefreshAt = -Infinity
+    let tickTimer: null | number = null
+
+    const scheduleTickRefresh = () => {
+      if (cancelled) {
+        return
+      }
+
+      const now = Date.now()
+      const since = now - lastTickRefreshAt
+
+      if (since >= LIVE_SESSION_STATUS_TICK_GAP_MS) {
+        if (tickTimer !== null) {
+          window.clearTimeout(tickTimer)
+          tickTimer = null
+        }
+
+        lastTickRefreshAt = now
+        void refreshLiveStatuses()
+
+        return
+      }
+
+      if (tickTimer === null) {
+        tickTimer = window.setTimeout(() => {
+          tickTimer = null
+
+          if (!cancelled) {
+            lastTickRefreshAt = Date.now()
+            void refreshLiveStatuses()
+          }
+        }, LIVE_SESSION_STATUS_TICK_GAP_MS - since)
+      }
+    }
+
     const unsubscribe = $sessionsChangeTick.listen(tick => {
       const notice = sessionsChangeNoticeForTick(tick)
 
       if (sessionsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
-        void refreshLiveStatuses()
+        scheduleTickRefresh()
       }
     })
 
@@ -1702,6 +1773,12 @@ export function useBackgroundSync({
 
     return () => {
       cancelled = true
+
+      if (tickTimer !== null) {
+        window.clearTimeout(tickTimer)
+        tickTimer = null
+      }
+
       unsubscribe()
       dispose()
     }

@@ -47,7 +47,7 @@ export function routeAfterEdit(
   }
 
   const remote = { ...config.remote }
-  const was = before?.url === after.url ? before : undefined
+  const was = before && isGatewayAt(before, after.url) ? before : undefined
   const newToken = holdsToken(after) && !(was && holdsToken(was) && sameJson(was.token, after.token))
   // A new token goes with the headers saved beside it, whatever the route had.
   const all = !was || newToken

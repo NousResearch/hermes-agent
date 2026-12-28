@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 
-import { type ConnectionRegistry, normalizeRegistry } from './connection-registry'
+import { type ConnectionRegistry, normalizeConnectionInput, normalizeRegistry } from './connection-registry'
 import { dialUrlRoute, followEditedGateway, routeAfterEdit, saveGatewayEdit } from './connection-route-follow'
 import { resolveDesktopRemoteRoute } from './desktop-remote-route'
 
@@ -163,6 +163,15 @@ it('a rename or a switch to sign-in keeps the working route', async () => {
     expect(state.config).toEqual(config)
     expect(row(state.registry!)).toEqual(entry)
   }
+})
+
+it('renaming a gateway stored with a trailing slash is still only a rename', async () => {
+  const { io, state } = disk()
+  const before = list({ url: `${URL}/` })
+  const renamed = normalizeConnectionInput({ ...row(before), label: 'Renamed' }, before)
+  expect([row(before).url, renamed.url]).toEqual([`${URL}/`, URL])
+  await saveGatewayEdit(renamed, before, io)
+  expect(state.config).toEqual(stale())
 })
 
 it('a failed list write restores the route', async () => {

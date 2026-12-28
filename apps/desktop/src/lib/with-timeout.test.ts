@@ -150,3 +150,13 @@ describe('withPausableTimeout', () => {
     }
   })
 })
+
+describe('a gateway re-auth from preload', () => {
+  it('rejects as an Error whose message callers can print, verdict kept', async () => {
+    const plain = { message: 'You are not signed in.', name: 'GatewayReauthRequiredError', needsOauthLogin: true }
+    const error = await withTimeout(Promise.reject(plain), 1_000, 'late').catch((reason: unknown) => reason)
+
+    expect(error).toBeInstanceOf(Error)
+    expect(error).toMatchObject({ message: 'You are not signed in.', needsOauthLogin: true })
+  })
+})

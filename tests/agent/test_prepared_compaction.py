@@ -1,4 +1,4 @@
-"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/prepared_compaction.py).
+"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/modes/prepared.py).
 
 Behaviour contracts, with the summariser stubbed at its model boundary:
 
@@ -6,8 +6,9 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 * a pass never changes the live transcript or compressor, and runs under the caller's profile scope;
 * one pass per compaction: the candidate splices at its own boundary and every message after it, however
   many, stays verbatim in the tail, wherever the fresh plan would cut;
-* in-place text rewrites (plugins, the no-LLM prune, blank-echo drop) keep the candidate; a changed message
-  structure, a rewound transcript, a moved head or another session's transcript never splices;
+* the no-LLM prune and the blank-echo drop keep the candidate; a user or assistant message edited in place
+  (even under its uid), a changed message structure, a rewound transcript, a moved head or another session's
+  transcript never splices;
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
   cannot publish (a same-session rebind keeps the candidate);
@@ -26,10 +27,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.modes.prepared import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -321,21 +322,6 @@ def test_a_fresh_cut_before_the_candidate_boundary_still_splices_and_the_boundar
     assert cc.prepared_compaction._entry is None
 
 
-def test_in_place_text_rewrite_of_summarised_messages_keeps_the_candidate():
-    """Plugins rewrite message text in place (redaction, pre-compaction notes): still the same messages."""
-    cc = _compressor()
-    msgs = _messages(30)
-    for i, msg in enumerate(msgs):
-        msg["message_uid"] = f"uid-{i}"
-    entry = _prepare(cc, msgs)
-    live = copy.deepcopy(msgs)
-    live[entry.compress_start + 1]["content"] = "rewritten by a plugin"
-    live[entry.compress_start + 2]["content"] = [{"type": "input_text", "text": "structured rewrite"}]
-    compressed = cc.compress(live, current_tokens=cc.threshold_tokens + 1)
-    assert [c["worker"] for c in cc.calls] == [True]
-    assert entry.summary in _summary_row(compressed)["content"]
-
-
 def _drop_pair_and_regrow(cc, live, start):
     # Caller-supplied history is never persisted, so no uid vouches for it; after regrowth the roles
     # still alternate and line up, but the summarized messages are not the same messages.
@@ -352,6 +338,10 @@ _PREFIX_CHANGES = {  # name -> (history persisted with uids?, change applied bef
     "message dropped": (True, _drop_and_reshape),
     # A rewind into the window that regrew the same shape: the rows are new messages.
     "rewound": (True, lambda cc, live, start: live[start + 1].update(message_uid="uid-after-rewind")),
+    # The uid names the row, not its text: the summary would describe what the message no longer says.
+    "edited under the same uid": (True, lambda cc, live, start: live[start + 1].update(content="rewritten in place")),
+    "structured edit under the same uid": (
+        True, lambda cc, live, start: live[start + 2].update(content=[{"type": "input_text", "text": "rewrite"}])),
     "pair dropped from history without uids": (False, _drop_pair_and_regrow),
     "head moved": (True, lambda cc, live, start: setattr(cc, "compression_count", 1)),  # head protection decays
     "other session": (True, lambda cc, live, start: setattr(cc, "_session_id", "S2")),
@@ -460,7 +450,8 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
 
 @pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
-    from agent import conversation_compression, sleep_clock
+    from agent import sleep_clock
+    from agent.compaction import conversation_compression
     from agent.compaction.persistence import locks
     from agent.compaction.persistence.locks import CompressionCommitFence, compression_call_clock, compression_deadline_scope
 
@@ -520,7 +511,8 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
     import importlib.util
     import sys
 
-    from agent import conversation_compression, sleep_clock
+    from agent import sleep_clock
+    from agent.compaction import conversation_compression
     from agent.compaction.persistence import locks as new_mod
     old_spec = importlib.util.spec_from_file_location(
         "agent.conversation_compression_deadline", new_mod.__file__,
@@ -538,7 +530,6 @@ def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, ho
         now, awake = 1000.0, 1000.0
         fake = SimpleNamespace(monotonic=lambda: now)
         monkeypatch.setattr(pc, "time", fake)
-        monkeypatch.setattr(pc, "CompressionClock", reloaded.CompressionClock)
         monkeypatch.setattr(conversation_compression, "time", fake)
         monkeypatch.setattr(conversation_compression, "CompressionClock", old_mod.CompressionClock)
         monkeypatch.setattr(reloaded, "time", fake)

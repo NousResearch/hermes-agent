@@ -21,7 +21,7 @@ _WITH_ROW_IDS = ConversationRequest(include_row_ids=True)
 
 def _shipped(**kw):
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
-        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=4, **kw)
+        return ContextCompressor(model="test", quiet_mode=True, protect_first_n=0, protect_last_n=4, **kw)
 
 
 def _warm_on():
@@ -318,7 +318,7 @@ def test_cold_credit_survives_a_rebuilt_compressor(tmp_path):
 
 
 def test_attempt_restore_keeps_the_cold_credit():
-    from agent.conversation_compression import _restore_prune_rearm_tokens
+    from agent.compaction.conversation_compression import _restore_prune_rearm_tokens
     c = _shipped()
     _restore_prune_rearm_tokens(c, {"_proactive_prune_rearm_tokens": 90_000, "_proactive_prune_cold_credit": 20_000})
     assert (c._proactive_prune_rearm_tokens, c._proactive_prune_cold_credit) == (90_000, 20_000)

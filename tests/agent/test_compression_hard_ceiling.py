@@ -14,8 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from openai import OpenAI
 
-from agent import auxiliary_client, conversation_compression
-from agent.conversation_compression import run_compress_context_with_progress_timeout
+from agent import auxiliary_client
+from agent.compaction import conversation_compression
+from agent.compaction.conversation_compression import run_compress_context_with_progress_timeout
 from agent.compaction.persistence.locks import compression_deadline_scope
 from tests.waiting import wait_until
 
@@ -137,8 +138,8 @@ def test_resolve_hard_ceiling_rejects_bool_nonfinite_and_overflow(bad_value):
 
 
 def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceiling(monkeypatch):
-    import agent.conversation_compression as cc
-    from agent.conversation_compression import run_compress_context_with_progress_timeout
+    import agent.compaction.conversation_compression as cc
+    from agent.compaction.conversation_compression import run_compress_context_with_progress_timeout
 
     captured = {}
     release = threading.Event()
@@ -174,7 +175,7 @@ def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceilin
 
 def test_hard_ceiling_still_enforced_when_idle_timeout_is_disabled(monkeypatch):
     import agent.compaction.turn.runtime_bridge as cf
-    import agent.conversation_compression as cc
+    import agent.compaction.conversation_compression as cc
     from agent import session_activity
     import agent.compaction.persistence.locks as ccd
     from types import SimpleNamespace

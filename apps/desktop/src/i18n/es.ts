@@ -1875,6 +1875,7 @@ export const esOverrides = {
       updateAllConfirmDesc:
         'Hermes se actualiza y reinicia en cada uno de estos. Los turnos en curso se detienen hasta que vuelva.',
       updateSkippedCloud: 'Administrado por Hermes Cloud',
+      updateSkippedRunningWork: 'Aún no se actualizó: todavía hay trabajo en curso aquí',
       updateSkippedTargetChanged: 'No actualizado: ahora apunta a una dirección distinta de la que confirmaste',
       updateUpToDate: 'Al día',
       updateAvailableShort: 'Actualización disponible',
@@ -2435,6 +2436,7 @@ export const esOverrides = {
     },
     providers: {
       connectAccount: 'Conectar una cuenta',
+      signInCheckFailed: 'No se pudo comprobar este inicio de sesión',
       haveApiKey: '¿Tienes una clave API?',
       intro:
         'Inicia sesión con una suscripción, sin copiar claves API. Hermes ejecuta el inicio de sesión del navegador por ti, aquí mismo en la app.',
@@ -4146,6 +4148,7 @@ export const esOverrides = {
     switchProfileFailed: profile => `No se pudo cambiar a ${profile}`,
     willSendTo: profile => `Se enviará a ${profile}`,
     placeholderStarting: 'Iniciando Hermes...',
+    placeholderPreparingPlugins: 'Preparando plugins tras actualizar (unos minutos)…',
     placeholderReconnecting: 'Reconectando con Hermes…',
     placeholderFollowUp: 'Enviar seguimiento',
     useSuggestion: 'Usar sugerencia',
@@ -4572,8 +4575,14 @@ export const esOverrides = {
       revertAll: 'Revertir todo',
       revertConfirm:
         '¿Descartar los cambios en este archivo y restaurarlo al estado comprometido? Esto no se puede deshacer.',
+      revertFolderConfirm:
+        'Toda esta carpeta es nueva. ¿Eliminarla con todo su contenido? Esto no se puede deshacer.',
       revertAllConfirm:
         '¿Descartar todos los cambios y restaurar archivos al estado comprometido? Esto no se puede deshacer.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Cambios que se descartan: ${count}${newFolders > 0 ? `, incluidas carpetas nuevas con todo su contenido: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Se muestran ${shown} de ${total} cambios. «Preparar todo», «Revertir todo» y «Hacer commit» también alcanzan a los que no se muestran.`,
       staged: 'Preparados',
       noChanges: 'Sin cambios',
       notRepo: 'No es un repositorio Git',
@@ -5653,6 +5662,11 @@ export const esOverrides = {
       errorRetryScheduledCancel: 'Cancelar',
       errorStartNewSession: 'Iniciar sesión nueva',
       errorSwitchProvider: 'Cambiar proveedor',
+      errorProviderMissing: {
+        title: 'Aún no hay ningún proveedor de IA conectado',
+        body: 'Conecta uno y vuelve a enviar el mensaje.',
+        action: 'Conectar un proveedor'
+      },
       errorConnectProvider: 'Usar otro proveedor',
       errorChooseModel: 'Elegir un modelo',
       errorCompressConversation: 'Comprimir conversación',
@@ -5831,7 +5845,8 @@ export const esOverrides = {
         ran: 'Ejecutó',
         running: 'Ejecutando',
         ranCode: 'Ejecutó código',
-        runningCode: 'Ejecutando código'
+        runningCode: 'Ejecutando código',
+        blocked: 'Bloqueado'
       },
       prefixes: {
         browser: 'Navegador',

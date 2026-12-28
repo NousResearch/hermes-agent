@@ -5,7 +5,9 @@ Split out of :mod:`hermes_cli.profiles` (its facade over the clone/export paths)
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 from pathlib import Path
 
 # The machine's saved-gateways list and its OAuth sign-ins (``hermes_cli.gateway_connections``), with
@@ -23,6 +25,18 @@ _EXPORT_REDACT_SUFFIXES = frozenset({
 # ``Path(".cursorrules").suffix`` is "" — name-match; ``*.env.example`` uses endswith; a hand-named
 # config copy (``config.yaml.bak-my-note``) holds config.yaml's secrets under a suffix of its own.
 _EXPORT_REDACT_NAMES = frozenset({".cursorrules"})
+
+
+def copy_unless_vanished(src, dst):
+    """``copytree`` copy function for a live profile: a file deleted after its directory was listed is
+    skipped, as one gone before it was listed is. SQLite drops ``cron/executions.db-wal`` whenever its last
+    connection closes, which failed the whole export (#170264)."""
+    try:
+        return shutil.copy2(src, dst)
+    except FileNotFoundError:
+        if os.path.lexists(src):
+            raise
+        return dst
 
 
 def _should_redact_export_file(path: Path) -> bool:

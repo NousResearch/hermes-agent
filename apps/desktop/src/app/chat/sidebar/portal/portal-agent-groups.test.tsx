@@ -1493,6 +1493,23 @@ it('HADESK-439: merges null and local into one device heading and keeps DOM node
   }
 })
 
+it('leaves a tool-only SSH machine out of the sidebar', () => {
+  $connectionsRegistry.set({
+    connections: [
+      { id: 'hass', kind: 'ssh', label: 'Hass', host: 'hass.lan', agentExec: true, agentToolsOnly: true },
+      { id: 'studio', kind: 'local', label: 'Studio' }
+    ],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 2
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio')])
+
+  expect(screen.queryByRole('group', { name: 'Hass' })).toBeNull()
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+})
+
 it('HADESK-439: gives distinct React keys to sibling rows sharing a targetProfile', () => {
   const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
   try {

@@ -1875,6 +1875,7 @@ export const deOverrides = {
       updateAllConfirmDesc:
         'Hermes wird auf jedem dieser Systeme aktualisiert und neu gestartet. Laufende Turns stoppen, bis es wieder da ist.',
       updateSkippedCloud: 'Wird von Hermes Cloud verwaltet',
+      updateSkippedRunningWork: 'Noch nicht aktualisiert: Hier läuft noch Arbeit',
       updateSkippedTargetChanged: 'Nicht aktualisiert: Die Verbindung zeigt jetzt auf eine andere Adresse als die bestätigte',
       updateUpToDate: 'Aktuell',
       updateAvailableShort: 'Update verfügbar',
@@ -2446,6 +2447,7 @@ export const deOverrides = {
     },
     providers: {
       connectAccount: 'Ein Konto verbinden',
+      signInCheckFailed: 'Diese Anmeldung konnte nicht geprüft werden',
       haveApiKey: 'Haben Sie stattdessen einen API-Key?',
       intro:
         'Melden Sie sich mit einem Abo an – kein API-Key zum Kopieren. Hermes übernimmt die Browser-Anmeldung für Sie, direkt hier in der App.',
@@ -4155,6 +4157,7 @@ export const deOverrides = {
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
     placeholderStarting: 'Hermes wird gestartet…',
+    placeholderPreparingPlugins: 'Plugins werden nach dem Update vorbereitet (Minuten)…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
     useSuggestion: 'Vorschlag übernehmen',
@@ -4581,8 +4584,14 @@ export const deOverrides = {
       revertAll: 'Alles zurücksetzen',
       revertConfirm:
         'Änderungen an dieser Datei verwerfen und sie in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      revertFolderConfirm:
+        'Dieser ganze Ordner ist neu. Mit seinem gesamten Inhalt löschen? Das kann nicht rückgängig gemacht werden.',
       revertAllConfirm:
         'Alle Änderungen verwerfen und alle Dateien in den committeten Zustand zurücksetzen? Das kann nicht rückgängig gemacht werden.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Verworfene Änderungen: ${count}${newFolders > 0 ? `, darunter neue Ordner samt Inhalt: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `${shown} von ${total} Änderungen werden angezeigt. „Alles stagen“, „Alles zurücksetzen“ und „Commit“ erfassen auch die übrigen.`,
       staged: 'Gestaged',
       noChanges: 'Keine Änderungen',
       notRepo: 'Kein git-Repository',
@@ -5670,6 +5679,11 @@ export const deOverrides = {
       errorRetryScheduledCancel: 'Abbrechen',
       errorStartNewSession: 'Neue Session starten',
       errorSwitchProvider: 'Anbieter wechseln',
+      errorProviderMissing: {
+        title: 'Noch kein KI-Anbieter verbunden',
+        body: 'Verbinden Sie einen Anbieter und senden Sie Ihre Nachricht dann erneut.',
+        action: 'Anbieter verbinden'
+      },
       errorConnectProvider: 'Anderen Anbieter verwenden',
       errorChooseModel: 'Modell wählen',
       errorCompressConversation: 'Gespräch komprimieren',
@@ -5848,7 +5862,8 @@ export const deOverrides = {
         ran: 'Ausgeführt',
         running: 'Läuft',
         ranCode: 'Code ausgeführt',
-        runningCode: 'Skriptet'
+        runningCode: 'Skriptet',
+        blocked: 'Blockiert'
       },
       prefixes: {
         browser: 'Browser',

@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.compaction import prepared_compaction as pc
+from agent.compaction.modes import prepared as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.compaction.prepared_compaction import (
+from agent.compaction.modes.prepared import (
     PreparedCompaction,
     PreparedSummary,
     _PendingPass,
@@ -397,19 +397,22 @@ def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_clo
         thread.join(timeout=5.0)
 
 
-@pytest.mark.parametrize(("warm", "read", "guard", "expect"), [
-    (True, 8000, "", True),
-    (True, 7875, "", True),  # exactly 75% of the projected 10,500 tokens
-    (True, 7874, "", False),
-    (False, 8000, "", False),
-    (True, None, "", False),
-    (True, 8000, "window", False),
-    (True, 8000, "checkpoint", False),
-    (True, 8000, "stop", False),
-    (True, 8000, "staged", False),
-    (True, 8000, "projection", False),
+@pytest.mark.parametrize(("warm", "read", "guard"), [
+    (True, 8000, ""),
+    (True, 7875, ""),  # exactly 75% of the projected 10,500 tokens
+    (True, 7874, ""),
+    (False, 8000, ""),
+    (True, None, ""),
+    (True, 8000, "window"),
+    (True, 8000, "checkpoint"),
+    (True, 8000, "stop"),
+    (True, 8000, "staged"),
+    (True, 8000, "projection"),
 ])
-def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, monkeypatch, warm, read, guard, expect):
+def test_tool_jump_compacts_inline_and_starts_no_background_pass(tmp_path, monkeypatch, warm, read, guard):
+    """A tool result jumped the request over the threshold. However warm the cache and however much of the
+    last prompt it read, sending the whole history while a fresh background pass runs is not admitted: the
+    turn compacts inline (unless local projection already absorbed the jump) and no pass starts."""
     agent, cc = _new_real_agent(tmp_path, monkeypatch, context_length=30000, threshold_tokens=10000)
     cc._session_id = agent.session_id = "jump"
     cc.last_prompt_tokens = 8200
@@ -420,12 +423,10 @@ def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, 
     msgs = _messages(36)
     if guard == "staged":
         agent._steer_undispatched_rows = [(1, msgs[-1], [])]
-    release = threading.Event()
     started = threading.Event()
 
     def generate(*args, **kwargs):
         started.set()
-        assert release.wait(5)
         return cc._with_summary_prefix("prepared jump")
 
     monkeypatch.setattr(cc, "_generate_summary", generate)
@@ -435,20 +436,17 @@ def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, 
                         lambda *_a, **_kw: list(msgs) if guard == "projection" else msgs)
     inline = MagicMock(return_value=(msgs, "sys"))
     agent._compress_context = inline
-    try:
-        verdict = compress_after_tool_results(
-            agent, messages=msgs, system_message="sys", user_message="run tool", active_system_prompt="sys",
-            conversation_history=list(msgs), compression_attempts=0, max_compression_attempts=3,
-            final_response=None, turn_exit_reason="", current_turn_user_idx=35,
-            effective_task_id="jump", turn_compaction_guard=TurnCompactionGuard(),
-        )
-        assert is_deferred_prepared_active(agent) is expect
-        assert inline.call_count == int(not expect and guard != "projection")
-        assert verdict.compression_attempts == inline.call_count
-        assert (started.wait(2) if expect else started.is_set()) is expect
-    finally:
-        release.set()
-        wait_until(lambda: cc.prepared_compaction._pending is None, what="jump worker cleanup")
+    verdict = compress_after_tool_results(
+        agent, messages=msgs, system_message="sys", user_message="run tool", active_system_prompt="sys",
+        conversation_history=list(msgs), compression_attempts=0, max_compression_attempts=3,
+        final_response=None, turn_exit_reason="", current_turn_user_idx=35,
+        effective_task_id="jump", turn_compaction_guard=TurnCompactionGuard(),
+    )
+    assert not is_deferred_prepared_active(agent)
+    assert inline.call_count == int(guard != "projection")
+    assert verdict.compression_attempts == inline.call_count
+    assert cc.prepared_compaction._pending is None
+    assert not started.is_set()
 
 
 def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch):

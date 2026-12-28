@@ -1838,6 +1838,7 @@ export interface GroupsStateResult {
   room: Room
   driver_status?: RoomDriverStatus | null
   context?: RoomContext | null
+  workspace?: string | null
   change_events?: boolean | null
 }
 /** ``HostedRoomService.status(room_id)``; ``pending_actions`` rows are the exact attempt (``hosted_room_service.attempt_action``: ``kind`` + ``member_id``/``task_id``/``execution_generation``) or the driver's approval action (``kind: approval`` + run/session/approval context), or a stalled room preparation's Retry (``task_id`` ``prepare:<room_id>``, ``member_id`` the members not woken). ``member_activity`` lists live tasks in admission order (absent from older gateways). ``last_error`` is this room's last preparation failure, null once one succeeds. */
@@ -2337,12 +2338,14 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
-/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
+/** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. ``draft`` marks an unsent chat: its ``cwd`` / ``cwd_explicit`` are the ones its ``session.create`` will carry, so both use one folder. */
 export interface CompletePathParams {
   profile?: string | null
   word?: string | null
   cwd?: string | null
   session_id?: string | null
+  draft?: boolean | null
+  cwd_explicit?: boolean | null
 }
 export interface CompletionItemsResult {
   items?: CompletionItem[]
@@ -2436,7 +2439,7 @@ export interface ProfileWorkerSession {
   title?: string
   last_active?: number
 }
-/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip. */
+/** The profile's "Bot Chat" registry row; ``resolved_id`` is the live compression tip and ``earlier_ids`` every other id the chat was stored under (absent on older gateways). */
 export interface ProfileCanonicalSession {
   id: string
   resolved_id: string
@@ -2447,6 +2450,7 @@ export interface ProfileCanonicalSession {
   last_active?: number
   message_count?: number
   live_message_count?: number | null
+  earlier_ids?: string[]
 }
 /** ``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the active profile, no bundled skills); ``mirror_credentials`` and ``share_auth`` default on (the bot page's defaults) so a headless bot has a provider. */
 export interface ProfilesCreateParams {
@@ -3086,6 +3090,7 @@ export interface ProjectTreeSession {
   parent_session_id?: string | null
   pinned?: boolean | null
   unread?: boolean | null
+  last_read_at?: number | null
   archived?: boolean | null
   actual_cost_usd?: number | null
   estimated_cost_usd?: number | null
@@ -3095,6 +3100,7 @@ export interface ProjectTreeSession {
   _lineage_ids?: string[] | null
   continuation_kind?: string | null
   profile?: string | null
+  is_running?: boolean | null
   [key: string]: unknown
 }
 export interface ProjectsProjectSessionsParams {
@@ -3868,7 +3874,7 @@ export interface SessionListParams {
 export interface SessionListResult {
   sessions: SessionListRow[]
 }
-/** ``methods_session._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
+/** ``methods_profiles._session_row_summary``; ``resolved_id`` only on a title lookup that followed a compression lineage to its tip. */
 export interface SessionListRow {
   id: string
   resolved_id?: string | null
@@ -3878,6 +3884,8 @@ export interface SessionListRow {
   message_count?: number
   live_message_count?: number | null
   source?: string
+  unread?: boolean
+  last_read_at?: number | null
   _lineage_root_id?: string | null
 }
 export interface SessionMostRecentParams {
@@ -5340,6 +5348,15 @@ export interface ListedProfileRoom {
   event?: RoomEvent | null
   profile: string
 }
+export interface CanonicalRoomWorkspaceParams {
+  profile?: string | null
+  room_id: string
+  event_id: string
+  cwd: string
+}
+export interface CanonicalRoomWorkspaceResult {
+  workspace: string
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -6059,6 +6076,8 @@ export interface CanonicalSessionListRow {
   workspace?: string | null
   last_active_at?: number | null
   pinned?: boolean | null
+  unread?: boolean | null
+  last_read_at?: number | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null
@@ -6564,6 +6583,18 @@ export interface ReadRangeRequestParams {
   session_id: string
   start?: number | null
   count?: number | null
+  room_id?: string | null
+  profile?: string | null
+}
+/** ``gateway/room_windows.py``: a group-chat member's ``desktop_preview`` open or close. ``cwd`` and ``profile`` are the member's own, for a relative path and for the machine its files are on. ``claim`` changes nothing: of the windows showing the group chat, the first to answer it gets the real request. */
+export interface PreviewTabRequestParams {
+  session_id: string
+  action: 'open' | 'close' | 'claim'
+  room_id: string
+  profile: string
+  cwd?: string
+  url?: string
+  label?: string
 }
 export interface EmptyRequestParams {
   session_id: string
@@ -6582,6 +6613,8 @@ export interface PreviewActRequestParams {
   amount?: number | null
   max?: number | null
   allow_shortcut?: boolean | null
+  room_id?: string | null
+  profile?: string | null
   vault?: PreviewVaultOperation | null
 }
 /** Internal vault transport, never arguments exposed to the model. */
@@ -7457,6 +7490,8 @@ export interface RpcMethods {
   'groups.state': { params: GroupsStateParams; result: GroupsStateResult }
   /** Durably cancel queued or running work for one hosted room. */
   'groups.stop': { params: GroupsStopParams; result: GroupsStopResult }
+  /** Forward a working directory change to the gateway that owns the group chat. */
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   /** Fail a not-yet-claimed handoff (client poll timeout); CAS against the watcher. */
   'handoff.fail': { params: HandoffFailParams; result: HandoffFailResult }
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
@@ -7925,6 +7960,7 @@ export const RPC_METHODS = [
   'groups.send',
   'groups.state',
   'groups.stop',
+  'groups.workspace.set',
   'handoff.fail',
   'handoff.request',
   'handoff.state',
@@ -8162,6 +8198,7 @@ export interface CanonicalRpcMethods {
   /** Operator only: seat a peer member over a machine in this home's saved gateway list. */
   'groups.peer.seat': { params: GroupsPeerSeatParams; result: GroupsPeerRegisterResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
@@ -8264,6 +8301,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.revoke',
   'groups.peer.seat',
   'groups.retry',
+  'groups.workspace.set',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
@@ -8336,6 +8374,8 @@ export interface ServerRequestMap {
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
   'preview.read': { params: ReadRangeRequestParams; result: ValueResult }
+  /** Open or close a preview tab in the window showing the member's group chat (JSON text answer). */
+  'preview.tab': { params: PreviewTabRequestParams; result: ValueResult }
   /** Masked value for a named env var (skills / setup flows). */
   secret: { params: SecretRequestParams; result: ValueResult }
   /** The onboarding chat's card for one beat; blocks setup_beat until answered (300 s). */
@@ -8371,6 +8411,7 @@ export const SERVER_REQUEST_METHODS = [
   'plugin.request',
   'preview.act',
   'preview.read',
+  'preview.tab',
   'secret',
   'setup_beat',
   'sudo',

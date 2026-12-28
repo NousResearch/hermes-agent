@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Literal, Optional, Sequence
 if TYPE_CHECKING:
     from agent import relay_runtime
     from agent.codex_responses_adapter import NativeReplayRoute
+    from agent.compaction.facts import CompactionEvent, CompactionOutcome, ContextSnapshot, OutcomeKind
 
 
 # Old paths a process that started before the update may have loaded each folded stateful module under.
@@ -684,7 +685,7 @@ def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages
     """The category list in display order and its estimated total."""
     from agent.codex_responses_adapter import native_responses_replay_items
     from agent.model_metadata import estimate_messages_tokens_rough
-    from agent.compaction.native_compaction import has_compaction_checkpoint
+    from session_rules.checkpoints import has_compaction_checkpoint
     # A checkpoint on disk need not survive the current request's issuer and model checks.
     # Project only the estimate: a usage anchor must still match the original priced prefix.
     if replay and any(has_compaction_checkpoint(m.get("codex_reasoning_items")) for m in messages):
@@ -738,6 +739,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     from agent.prompt_cache_clock import cache_window_payload
     from agent.prompt_cache_lifecycle.miss import miss_payload
     from agent.compaction.context_accounting import anchored_reading
+    from agent.compaction.route_plan import route_plan_for_agent
     from agent.system_prompt import build_system_prompt_parts
 
     parts = build_system_prompt_parts(agent)
@@ -753,7 +755,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     estimated_total = breakdown["estimated_total"]
 
     comp = getattr(agent, "context_compressor", None)
-    context_max = int(getattr(comp, "context_length", 0) or 0) if comp else 0
+    context_max = route_plan_for_agent(agent, compressor=comp).context_window if comp else 0
     # Usage-anchored figure (provider-exact tokens of a response + delta of what was
     # appended since) beats last_prompt_tokens (lags) and the heuristic. Prefer the
     # turn-base anchor: on reasoning models later same-turn responses inflate
@@ -1118,11 +1120,99 @@ def summarize_manual_compression(
     }
 
 
+# --- typed downstream facts ---------------------------------------------------------------------------
+# Surfaces format ``agent.compaction.facts`` values built here from the records above, never raw record keys
+# or status wording. A guard refusal waits for a later turn and an abort is a candidate the compressor chose
+# not to commit: neither is an error.
+
+_OUTCOME_KIND_BY_RECORD: dict[Any, OutcomeKind] = {
+    "committed": "committed", "blocked": "deferred", "skipped": "skipped", "aborted": "skipped",
+}
+# Failure classes a retry of the same request cannot fix.
+_FATAL_FAILURE_CLASSES = frozenset({"summary_auth_failure", "empty_transcript"})
+
+
+# Advice for a fatal failure class: retrying the same request cannot fix it, but the session is still usable.
+_FATAL_ADVICE = {
+    "summary_auth_failure": "Check the summary model's credentials, permissions and quota, then retry with /compress.",
+    "empty_transcript": "You can continue this conversation unchanged.",
+}
+
+
+def compaction_outcome_notice(outcome: CompactionOutcome) -> str:
+    """The one-line notice for ``outcome``, formatted from its live fields (the only notice source). Only a
+    ``failed_*`` outcome is framed as a failure; a token range appears only when both counts were measured."""
+    reason = f" ({outcome.reason})" if outcome.reason else ""
+    if outcome.kind == "committed":
+        if outcome.before_tokens is None or outcome.after_tokens is None:
+            return f"Compressed{reason}."
+        return f"Compressed{reason}: ~{outcome.before_tokens:,} → ~{outcome.after_tokens:,} tokens"
+    if outcome.kind == "deferred":
+        return f"Compression deferred{reason}: the conversation continues unchanged."
+    if outcome.kind == "skipped":
+        return f"Compression skipped{reason}: no messages were removed."
+    retry = "Run /compress to retry."
+    if outcome.kind == "failed_fatal":
+        retry = _FATAL_ADVICE.get(outcome.reason, "Run /new to start a fresh session.")
+    return f"⚠ Compression failed{reason}. No messages were dropped. {retry}"
+
+
+def _committed_reason(payload: dict[str, Any]) -> str:
+    """The best label a committed record has: its trigger, else its trigger class (an unlabelled automatic
+    attempt records ``trigger="unknown"``, ``trigger_class="auto"``), else nothing."""
+    for key in ("trigger", "trigger_class"):
+        value = payload.get(key)
+        if isinstance(value, str) and value and value != "unknown":
+            return value
+    return ""
+
+
+def compaction_outcome(payload: dict[str, Any]) -> CompactionOutcome:
+    """The typed outcome of one ``hermes.compaction`` record (``attempt_payload`` and siblings). A count the
+    record does not carry stays ``None``."""
+    from agent.compaction.facts import CompactionOutcome
+
+    failure = payload.get("failure_class")
+    failure = failure if isinstance(failure, str) and failure not in ("", "none") else ""
+    kind = _OUTCOME_KIND_BY_RECORD.get(payload.get("outcome")) or (
+        "failed_fatal" if failure in _FATAL_FAILURE_CLASSES else "failed_transient")
+    return CompactionOutcome.of(
+        kind, reason=_committed_reason(payload) if kind == "committed" else failure,
+        before_tokens=_int(payload.get("tokens_before")), after_tokens=_int(payload.get("tokens_after")),
+        compression_count=_int(payload.get("compression_count")),
+    )
+
+
+def compaction_event(outcome: CompactionOutcome, *, mode: str, timestamp: float) -> CompactionEvent:
+    """The terminal lifecycle edge that reports ``outcome``."""
+    from agent.compaction.facts import CompactionEvent
+
+    return CompactionEvent(outcome.event_kind, mode, outcome.reason, outcome.before_tokens, outcome.after_tokens,
+                           timestamp)
+
+
+def context_snapshot(compressor: Any) -> ContextSnapshot | None:
+    """The typed occupancy reading of ``compressor`` (the figures ``context_usage_fields`` shows, plus the
+    trigger threshold, compression count and engine name); ``None`` without a reading or a window."""
+    from agent.compaction.facts import ContextSnapshot
+
+    used = display_prompt_tokens(compressor)
+    window = _int(getattr(compressor, "context_length", 0)) or 0
+    if not used or window <= 0:
+        return None
+    return ContextSnapshot(
+        prompt_tokens=used, context_window=window,
+        threshold_tokens=_int(getattr(compressor, "threshold_tokens", 0)) or 0, usage_ratio=used / window,
+        compression_count=_int(getattr(compressor, "compression_count", 0)) or 0,
+        strategy=str(getattr(compressor, "name", "") or ""),
+    )
+
+
 # --- agent_init_compression_notice --------------------------------------------------------------------
 
 def offer_codex_native_compaction(agent: Any) -> None:
     """Old installers wrote false. Never guess whether the user chose it."""
-    from agent.compaction.native_compaction import is_codex_compaction_route
+    from agent.compaction.modes.native import is_codex_compaction_route
     from agent.oneshot_footprint import agent_is_oneshot
     from hermes_constants import get_hermes_home
 
@@ -1212,6 +1302,25 @@ def _record_codex_gpt55_autoraise_notice(autoraise: dict[str, Any]) -> None:
         marker.write_text(_codex_gpt55_autoraise_notice_state(autoraise), encoding="utf-8")
 
 
+def compaction_banner(agent: Any, *, configured_ratio: float = 0.5) -> str:
+    """The startup ``📊 Context limit`` line: window, trigger and strategy from the route plan the turn
+    runtime compacts by, so the banner never names a trigger preflight does not use."""
+    from agent.compaction.route_plan import route_plan_for_agent
+
+    cc = agent.context_compressor
+    plan = route_plan_for_agent(agent, compressor=cc)
+    if plan.strategy == "disabled":
+        return f"📊 Context limit: {plan.context_window:,} tokens (auto-compression disabled)"
+    # The active engine's own ratio: a plugin's differs from the configured one.
+    pct = getattr(cc, "threshold_percent", configured_ratio)
+    cap = getattr(cc, "threshold_tokens_cap", None)
+    # Name the cap only when it is what set the trigger; on small windows the ratio already sits below it.
+    eff_cap = getattr(cc, "_effective_threshold_cap", lambda _ctx: None)(plan.context_window)
+    cap_note = f" (capped at {cap:,} tokens)" if eff_cap is not None and plan.threshold_tokens == eff_cap else ""
+    return (f"📊 Context limit: {plan.context_window:,} tokens "
+            f"(compress at {int(pct * 100)}% = {plan.threshold_tokens:,}{cap_note})")
+
+
 def _emit_compression_summary(agent, cs):
     # Codex autoraise notice: once per profile/config state (persisted marker; the gateway
     # rebuilds the agent per message). The display gate hides the banner, not the autoraise.
@@ -1231,18 +1340,7 @@ def _emit_compression_summary(agent, cs):
         )
 
     if not agent.quiet_mode:
-        _cc = agent.context_compressor
-        if cs.enabled:
-            # The active engine's own threshold — a plugin's differs from cs.threshold.
-            _pct = getattr(_cc, "threshold_percent", cs.threshold)
-            _cap = getattr(_cc, "threshold_tokens_cap", None)
-            # Name the cap only when it is what set the trigger; on small windows the ratio already sits below it.
-            _eff_cap = getattr(_cc, "_effective_threshold_cap", lambda _ctx: None)(_cc.context_length)
-            _cap_binds = _eff_cap is not None and _cc.threshold_tokens == _eff_cap
-            _cap_note = f" (capped at {_cap:,} tokens)" if _cap_binds else ""
-            print(f"📊 Context limit: {_cc.context_length:,} tokens (compress at {int(_pct*100)}% = {_cc.threshold_tokens:,}{_cap_note})")
-        else:
-            print(f"📊 Context limit: {_cc.context_length:,} tokens (auto-compression disabled)")
+        print(compaction_banner(agent, configured_ratio=cs.threshold))
         # Gateway users get the same text via _compression_warning on turn 1.
         if _autoraise_notice:
             agent._safe_print(_autoraise_notice, diagnostic=True)

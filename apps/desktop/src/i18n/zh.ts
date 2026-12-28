@@ -210,7 +210,10 @@ export const zhOverrides = {
       desktopBootFailed: '桌面启动失败',
       gatewayConnectionLost: '与网关的连接已断开',
       gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
+      machineUpdating: machine => `${machine} 上的 Hermes 正在更新`,
+      machineUpdatingDetail: '更新完成后即可再次打开其中的对话。Hermes 会自动重新连接。',
       gatewaySignInRequired: '需要登录网关',
+      machineSignedOut: machine => `已从 ${machine} 退出登录`,
       ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
     },
     causes: {
@@ -1579,6 +1582,7 @@ export const zhOverrides = {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 吗？',
       updateAllConfirmDesc: 'Hermes 将在以下每一项上更新并重启。正在运行的轮次会停止，直到它恢复。',
       updateSkippedCloud: '由 Hermes Cloud 托管',
+      updateSkippedRunningWork: '尚未更新：这里仍有任务在运行',
       updateSkippedTargetChanged: '未更新：它现在指向的地址与你确认的不同',
       updateUpToDate: '已是最新',
       updateAvailableShort: '有可用更新',
@@ -2070,6 +2074,7 @@ export const zhOverrides = {
     },
     providers: {
       connectAccount: '连接账号',
+      signInCheckFailed: '无法检查此登录状态',
       haveApiKey: '改用 API 密钥？',
       intro: '使用订阅登录，无需复制 API 密钥。Hermes 会在应用中为你完成浏览器登录。',
       connected: '已连接',
@@ -3605,6 +3610,7 @@ export const zhOverrides = {
     switchProfileFailed: profile => `无法切换到 ${profile}`,
     willSendTo: profile => `将发送给 ${profile}`,
     placeholderStarting: '正在启动 Hermes…',
+    placeholderPreparingPlugins: '正在准备更新后的插件（需要几分钟）…',
     placeholderReconnecting: '正在重新连接 Hermes…',
     placeholderFollowUp: '发送后续消息',
     useSuggestion: '使用建议',
@@ -4023,7 +4029,12 @@ export const zhOverrides = {
       revert: '还原',
       revertAll: '全部还原',
       revertConfirm: '放弃对此文件的更改并将其恢复到已提交状态？此操作无法撤销。',
+      revertFolderConfirm: '整个文件夹都是新建的。要删除它及其全部内容吗？此操作无法撤销。',
       revertAllConfirm: '放弃所有更改并将文件恢复到已提交状态？此操作无法撤销。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `将放弃 ${count} 项更改${newFolders > 0 ? `，包括 ${newFolders} 个新文件夹及其全部内容` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `正在显示 ${total} 项更改中的 ${shown} 项。批量操作和提交也会涉及未显示的更改。`,
       staged: '已暂存',
       noChanges: '没有更改',
       notRepo: '不是 Git 仓库',
@@ -4964,6 +4975,11 @@ export const zhOverrides = {
       errorRetryScheduledCancel: '取消',
       errorStartNewSession: '开始新会话',
       errorSwitchProvider: '切换服务商',
+      errorProviderMissing: {
+        title: '尚未连接 AI 提供商',
+        body: '请先连接一个，然后重新发送消息。',
+        action: '连接提供商'
+      },
       errorConnectProvider: '使用其他服务商',
       errorSignInAgain: provider => `重新登录 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登录已过期或被撤销。请重新登录以继续聊天。`,
@@ -5125,7 +5141,8 @@ export const zhOverrides = {
         ran: '已运行',
         running: '正在运行',
         ranCode: '已运行代码',
-        runningCode: '正在编写脚本'
+        runningCode: '正在编写脚本',
+        blocked: '已阻止'
       },
       prefixes: {
         browser: '浏览器',

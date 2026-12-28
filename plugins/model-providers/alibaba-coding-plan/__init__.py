@@ -5,15 +5,21 @@ The CN profile checks its own key first and keeps the shared vars as ordered
 fallbacks so existing CN users configured with the shared key keep working.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+from agent.dashscope_errors import classify_dashscope_account_error
 from agent.reasoning_effort import dashscope_preserve_thinking_extras
 from providers import register_provider
 from providers.base import ProviderProfile
 
 
+@dataclass
 class DashScopeProfile(ProviderProfile):
     """DashScope compatible-mode: ask the server to keep replayed prior-turn reasoning."""
+
+    classify_api_error: Callable[..., Any] | None = classify_dashscope_account_error
 
     def build_api_kwargs_extras(self, *, model: str | None = None, **context: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         return dashscope_preserve_thinking_extras(model), {}

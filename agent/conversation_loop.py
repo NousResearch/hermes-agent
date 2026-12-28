@@ -520,7 +520,7 @@ def _is_nous_inference_route(provider: str, base_url: str) -> bool:
 
 
 def _billing_or_entitlement_message(
-    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False
+    *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, reported: str = ""
 ) -> str:
     if _is_nous_inference_route(provider, base_url):
         return _nous_entitlement_message(capability, billing=True)
@@ -561,7 +561,7 @@ def _billing_or_entitlement_message(
 
     # Provider-agnostic billing URL so every text surface shows the same actionable link.
     from agent.billing_links import format_provider_billing_guidance
-    return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model)
+    return format_provider_billing_guidance(provider=provider, base_url=base_url, model=model, reported=reported)
 
 
 def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:
@@ -646,11 +646,12 @@ def _billing_failure_result(
     """Structured terminal result for a billing-classified failure — the single construction
     point for the non-retryable abort and max-retries paths (#82154). A usage-window refusal
     reads as its one stop-line sentence instead of the generic "billing exhausted" text."""
+    from agent.billing_links import profile_billing_copy
     unverified = bool(getattr(classified, "billing_unverified", False))
     if guidance is None and not (tuple(usage_window) + ("",))[0]:  # a window refusal is its own message: no portal fetch
         guidance = _billing_or_entitlement_message(
             capability="model access", provider=provider, base_url=str(base_url), model=model,
-            unverified=unverified,
+            unverified=unverified, reported=profile_billing_copy(classified),
         )
     usage_window_message, usage_window_resets_at, usage_limit = (tuple(usage_window) + (None, None, None))[:3]
     final = usage_window_message or (
@@ -677,11 +678,11 @@ def _billing_failure_result(
 
 
 def _print_billing_or_entitlement_guidance(
-    agent, *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False
+    agent, *, capability: str, provider: str, base_url: str, model: str, unverified: bool = False, reported: str = ""
 ) -> bool:
     return _print_guidance(agent, _billing_or_entitlement_message(
         capability=capability, provider=provider, base_url=base_url, model=model,
-        unverified=unverified,
+        unverified=unverified, reported=reported,
     ))
 
 

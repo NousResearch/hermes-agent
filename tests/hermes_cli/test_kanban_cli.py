@@ -56,11 +56,22 @@ def kanban_home(tmp_path, monkeypatch):
     "boards new side --default-workdir {path}",
     "boards set-default-workdir default {path}",
     "daemon --force --pidfile {path}",
+    "dispatch",
+    "dispatch --dry-run",
+    "dispatch --max 3",
+    "reclaim {task}",
+    "reassign {task} other --reclaim",
+    "gc --log-retention-days 1",
+    "boards rm side --delete",
+    "boards remove side --del",
+    "boards delete side",
 ])
-def test_run_slash_without_host_paths_refuses_each_form_that_names_one(kanban_home, tmp_path, monkeypatch, form):
+def test_run_slash_without_host_paths_refuses_each_form_that_acts_on_the_host(kanban_home, tmp_path, monkeypatch, form):
     monkeypatch.chdir(tmp_path)
-    # A regression fails here at once instead of starting the real dispatcher loop.
-    monkeypatch.setitem(kc._HANDLERS, "daemon", lambda args: pytest.fail("the daemon started"))
+    # A regression fails here at once instead of starting the real dispatcher or a worker.
+    for verb in ("daemon", "dispatch"):
+        monkeypatch.setitem(kc._HANDLERS, verb, lambda args: pytest.fail("the dispatcher ran"))
+    kb.create_board("side")
     target = tmp_path / "host-file.txt"
     target.write_text("HOST-FILE-CONTENT", encoding="utf-8")
     with kbc.connect() as conn:
@@ -80,12 +91,15 @@ def test_run_slash_without_host_paths_refuses_each_form_that_names_one(kanban_ho
     "create t --workspace scratch",
     "create t --workspace worktree",
     "boards create side",
+    "boards rm spare",
+    "reassign {task} other",
     "boards set-default-workdir default",
     "list",
     "show {task}",
     "comment {task} hello",
 ])
 def test_run_slash_without_host_paths_keeps_the_board_verbs(kanban_home, form):
+    kb.create_board("spare")
     with kbc.connect() as conn:
         task = kb.create_task(conn, title="existing")
     out = kc.run_slash(form.format(task=task), host_paths=False)

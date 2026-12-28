@@ -236,9 +236,10 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
 
 
 def _host_path_form(args: argparse.Namespace) -> Optional[str]:
-    """The form of a parsed invocation that names a path on the machine running Hermes, or starts the
-    standalone dispatcher there, under its full spelling; None for every other form. Read from the
-    parsed arguments, so an abbreviated option (``--body-f``) is the same form."""
+    """The form of a parsed invocation that names a path on the machine running Hermes, runs the
+    dispatcher or stops a worker there, or deletes files for good, under its full spelling; None for
+    every other form. Read from the parsed arguments, so an abbreviated option (``--body-f``) is the
+    same form."""
     action = getattr(args, "kanban_action", None)
     if action == "boards":
         sub = getattr(args, "boards_action", None)
@@ -246,11 +247,16 @@ def _host_path_form(args: argparse.Namespace) -> Optional[str]:
             return f"boards {sub}"
         if sub == "set-default-workdir" and getattr(args, "path", None):
             return "boards set-default-workdir <path>"
+        if sub == "delete" or getattr(args, "delete", False):
+            return "boards rm --delete"
         if getattr(args, "default_workdir", None):
             return f"boards {sub} --default-workdir"
         return None
-    if action in {"daemon", "attach"}:
+    # ``dispatch --dry-run`` too: its reclaim phase stops workers and moves cards like a real pass.
+    if action in {"daemon", "attach", "dispatch", "reclaim", "gc"}:
         return action
+    if action == "reassign" and getattr(args, "reclaim", False):
+        return "reassign --reclaim"
     if action == "create":
         if getattr(args, "body_file", None) is not None:
             return "create --body-file"

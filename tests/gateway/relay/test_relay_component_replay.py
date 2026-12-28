@@ -33,11 +33,12 @@ async def test_replayed_component_commits_and_runs_once(tmp_path, monkeypatch, c
             url = f'ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/relay'
             async with _wired_relay(runner, connector, url) as (adapter, ws):
                 handled = asyncio.Queue()
-                original = adapter.handle_message
-                async def handle(event):
-                    await original(event)
+                original = adapter._transport._passthrough_handler
+                async def handle(*args):
+                    result = await original(*args)
                     await handled.put(None)
-                monkeypatch.setattr(adapter, 'handle_message', handle)
+                    return result
+                adapter._transport.set_passthrough_handler(handle)
                 for _ in range(2):
                     await ws.send(json.dumps({'type': 'passthrough_forward', 'forward': forward}) + '\n')
                     await asyncio.wait_for(handled.get(), 10)

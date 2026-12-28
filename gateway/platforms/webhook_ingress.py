@@ -153,7 +153,7 @@ async def admit_producer(adapter, event):
             if was_consumed(event):
                 return None
         hooks = [name for name in ('pre_gateway_dispatch', POST_ADMISSION_HOOK) if has_hook(name)]
-        if not webhook and not hooks:
+        if not webhook and not hooks and not event.delivery_id:
             # Keep one media capture on the idle path, but only if still idle after it.
             try:
                 _require_idle(authority.runner, event)
@@ -167,8 +167,9 @@ async def admit_producer(adapter, event):
         try:
             # An identical delivery (provider retry, relay re-send) overlapping this one waits here, then
             # rechecks the ledger: the retry check, the hooks and the commit run once per delivery.
-            async with _delivery_turn((authority.profile_id, principal, event.message_id)):
-                committed = payload, _committed(authority, principal, event.message_id), principal
+            delivery_id = event.delivery_id or event.message_id
+            async with _delivery_turn((authority.profile_id, principal, delivery_id)):
+                committed = payload, await asyncio.to_thread(_committed, authority, principal, delivery_id), principal
                 return await _admit_once(authority, event, webhook, hooks, committed)
         except (Exception, asyncio.CancelledError) as exc:
             # Refused after preparing (a command-shaped rewrite, a drain during the hooks, a conflict),
@@ -187,6 +188,10 @@ async def _admit_once(authority, event, webhook, hooks, committed):
         prior = await _webhook_retry(authority, event, *committed[:2])
         if prior is None:
             prior = _pre_upgrade_retry(authority, event, committed[0], committed[2])
+        if prior is not None:
+            return prior
+    elif event.delivery_id:
+        prior = await _relay_retry(authority, event, *committed)
         if prior is not None:
             return prior
     if not webhook and committed[1]:  # a relay re-send of a committed delivery: its row answers it
@@ -300,6 +305,38 @@ def _principal(source):
 def _committed(authority, principal, request_id):
     """The admissions of this delivery's identity in the FIFO."""
     return authority_store(authority).admissions.match(principal_id=principal, request_id=request_id)
+
+
+async def _relay_retry(authority, event, payload, rows, principal):
+    """A replay belongs to its original receipt even after /new or an automatic session reset.
+
+    Before the separate delivery id, forwarded interactions used their provider id as message_id.
+    Read that earlier receipt only when its complete original envelope still matches; never migrate
+    it or reserve a new session just to answer an unchanged retry across the upgrade.
+    """
+    from gateway.session_ingress_media import ingress_fingerprint
+    if not rows and event.source.message_id:
+        rows = await asyncio.to_thread(_committed, authority, principal, event.source.message_id)
+        if rows and 'delivery_id' not in rows[0].payload['native_text_v1']['event']:
+            payload = deepcopy(payload)
+            delivery = payload['native_text_v1']['event']
+            delivery.pop('delivery_id')
+            delivery['message_id'] = event.source.message_id
+        elif rows:
+            raise AuthorityRefusal('admission_conflict')
+    if not rows:
+        return None
+    if len(rows) != 1:
+        raise AuthorityRefusal('admission_conflict')
+    row = asdict(rows[0])
+    retained = row['payload']['native_text_v1']
+    same = (retained['ingress_sha256'] == ingress_fingerprint(payload, event.raw_message)
+            if 'ingress_sha256' in retained else row['payload'] == payload)
+    if not same:
+        raise AuthorityRefusal('admission_conflict')
+    event._gateway_accepted = True
+    return authority._receipt(row)
+
 
 async def _webhook_retry(authority, event, payload, rows):
     # One-shot finalization ends the route. Resolve an existing provider receipt

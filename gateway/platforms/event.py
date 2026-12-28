@@ -189,6 +189,10 @@ class MessageEvent:
     # (classic auto-TTS would talk over that summary) nor post it unless mirrored.
     voice_reply_consumed: bool = False
 
+    # Provider delivery identity when it is not a message/reply target (relay interactions).
+    # Admission persists this separately; never use it to address platform messages.
+    delivery_id: Optional[str] = None
+
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The

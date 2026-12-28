@@ -11,10 +11,14 @@ import asyncio
 import json
 import logging
 import re
+from typing import TYPE_CHECKING
 
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+
+if TYPE_CHECKING:
+    from gateway.relay.adapter import RelayAdapter
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +95,7 @@ class RelayDiscordInteractionMixin:
         self._evict_oldest(self._discord_chat_labels, self._DISCORD_LABELS_MAX)
         return self._discord_chat_labels[key]
 
-    async def _on_passthrough(self, forward, buffer_id=None) -> None:
+    async def _on_passthrough(self: RelayAdapter, forward, buffer_id=None) -> None:
         """Handle a connector-forwarded passthrough request. The connector answered the
         provider's latency-critical ACK at the edge, verified the signature and vaulted
         any shared-identity credential; the agent later acts via the token-less
@@ -101,7 +105,7 @@ class RelayDiscordInteractionMixin:
         try:
             platform = getattr(forward, "platform", "") or ""
             if platform == "discord":
-                event = self._discord_interaction_to_event(forward)
+                event = self._discord_interaction_to_event(forward, buffer_id)
                 if event is not None:
                     self._capture_ingress_scope(event)
                     # A prompt-token component press is consumed (same gate as _on_inbound).
@@ -110,16 +114,14 @@ class RelayDiscordInteractionMixin:
                     if not self._interaction_admitted(event):
                         logger.info("relay: Discord interaction from a sender not admitted here dropped")
                         return
-                    from datetime import UTC, datetime
-                    # Retries carry one provider identity and fingerprint, just like relayed text.
-                    event.message_id = event.source.message_id
-                    event.timestamp = datetime.fromtimestamp(0, UTC)
                     src = event.source
                     src.chat_name, src.chat_topic = await self._discord_chat_labels_for(
                         str(src.scope_id or ""), src.chat_id)
                     from gateway.session_ingress_context import relay_passthrough_event
                     with relay_passthrough_event(self._transport, forward, event):
-                        await self.handle_message(event)
+                        # The text lane alone observes admitted authors and chat labels. A forwarded
+                        # interaction passed its separate sender gate and only adopted those labels.
+                        await self._on_inbound(event, passthrough=True)
                     return
             logger.info(
                 "relay passthrough_forward dropped (no handler): platform=%s method=%s path=%s",
@@ -136,7 +138,7 @@ class RelayDiscordInteractionMixin:
         self._canonicalize(event.source)
         return interaction_admitted(event, runner_answer_policy(event.source).admin_user_ids)
 
-    def _discord_interaction_to_event(self, forward):
+    def _discord_interaction_to_event(self, forward, buffer_id=None):
         """Convert a forwarded Discord interaction body to a MessageEvent, or None for
         an unusable body (a PING is answered at the edge and never forwarded). The
         session source mirrors the connector's ``interactionSessionSource`` so the
@@ -210,6 +212,13 @@ class RelayDiscordInteractionMixin:
             profile=getattr(forward, "profile", None),
         )
         event = MessageEvent(text=text, message_type=message_type, source=source)
+        # The provider id survives a changed buffer entry; the buffer supplies identity for older
+        # forwards with no provider id. Neither is a platform message or a reply target.
+        if payload.get("id") or buffer_id:
+            event.delivery_id = json.dumps(
+                ["relay", "discord", getattr(forward, "bot_id", ""), source.profile, source.scope_id,
+                 "interaction" if payload.get("id") else "buffer", str(payload.get("id") or buffer_id)],
+                separators=(",", ":"))
         if itype == 3:
             # A component press whose custom_id is a Hermes prompt token
             # (hp1:<prompt_id>:<option_id>) becomes a STRUCTURED prompt answer;

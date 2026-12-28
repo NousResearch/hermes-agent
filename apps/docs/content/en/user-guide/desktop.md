@@ -843,7 +843,9 @@ There are two ways in, both under **Settings → Machines**.
 replaces the app's own backend instead of adding a saved connection. Enter the
 **Remote URL**; the app probes it and shows the matching control by itself (a
 **Sign in** / **Sign in with `<provider>`** button for a gated backend, or a
-**Session token** field), then **Test remote** and **Save and reconnect**.
+**Session token** field), then **Test remote** and **Save and reconnect**. If the
+machine accepts both, sign-in is shown first; choose **Use a session token
+instead** to paste a token.
 
 For a non-interactive setup, set **both** `HERMES_DESKTOP_REMOTE_URL` and `HERMES_DESKTOP_REMOTE_TOKEN` before launching the app. That pair connects with session-token auth and overrides the saved connection; the Machines panel shows an **env override** badge and its connection controls are read-only, so there is no in-app sign-in in this mode. Setting only the URL is an error.
 

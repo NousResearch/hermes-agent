@@ -149,7 +149,6 @@ async def test_failed_voice_reply_is_explained_once_per_failure_streak():
     assert adapter.play_tts.await_count == 1
 
 
-
 # #80386: Docker sets HERMES_WRITE_SAFE_ROOT to the home; auto-TTS output must land inside it.
 @pytest.mark.parametrize("home_inside_root", [True, False])
 def test_auto_tts_path_is_writable_under_write_safe_root(tmp_path, monkeypatch, home_inside_root):

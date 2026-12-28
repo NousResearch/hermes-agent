@@ -128,9 +128,7 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     const dismissed = new Set(cleared)
 
     return new Set(
-      currentTokens(states).flatMap(({ id, token }) =>
-        known.has(token) || dismissed.has(token) ? [] : [id]
-      )
+      currentTokens(states).flatMap(({ id, token }) => (known.has(token) || dismissed.has(token) ? [] : [id]))
     )
   })
 
@@ -163,7 +161,10 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     },
     markItemSeen: id => {
       const states = $states.get()
-      const token = announced(states, items.findIndex(item => item.id === id))
+      const token = announced(
+        states,
+        items.findIndex(item => item.id === id)
+      )
 
       if (token === null) {
         return
@@ -173,7 +174,10 @@ export function createNotificationTray<T extends TrayItemSource>(items: readonly
     },
     clear: id => {
       const states = $states.get()
-      const token = announced(states, items.findIndex(item => item.id === id))
+      const token = announced(
+        states,
+        items.findIndex(item => item.id === id)
+      )
 
       if (token === null) {
         return

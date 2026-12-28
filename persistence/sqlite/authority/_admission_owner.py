@@ -50,7 +50,7 @@ __all__ = [
     "webhook_ingress_payloads",
 ]
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("hermes_state")
 
 
 def _stored_payload(raw, admission_id=None):
@@ -388,16 +388,18 @@ def webhook_ingress_payloads(holder, chat_id):
     return [payload for payload in decoded if payload is not None]
 
 
-# Settled webhook ingress admissions whose session is still open.
+# Settled webhook ingress admissions whose session is still open. Only rows whose payload decodes: recovery
+# reads each id back through ``admissions.get``, so one row SQLite accepts and Python refuses (a NUL tail)
+# would otherwise stop every later recovery.
 def unfinalized_webhook_admissions(holder):
     rows = holder._read_all("""
-        SELECT a.admission_id FROM sessions AS s
+        SELECT a.admission_id, a.payload_json FROM sessions AS s
         JOIN session_admissions AS a ON a.target_session_id=s.id
         WHERE s.source='webhook' AND s.ended_at IS NULL
           AND a.status='terminal' AND a.generation IS NOT NULL
           AND """ + _valid("json_extract(a.payload_json, '$.native_text_v1.source.platform')='webhook'"
                           " AND json_extract(a.payload_json, '$.native_text_v1.automation') IS NULL", 'a.payload_json'))
-    return [row['admission_id'] for row in rows]
+    return [row['admission_id'] for row in rows if _stored_payload(row['payload_json'], row['admission_id']) is not None]
 
 
 # Which of the given admissions are settled: a terminal ledger row or a retired admission's record, 500 ids a read.

@@ -172,3 +172,30 @@ async def test_duplicate_request_finalizes_settled_webhook_without_reexecution()
         assert authority.persistence.sessions.get(row["target_session_id"]).end_reason == "webhook_complete"
         assert scheduled == []
         assert len(raw_holder(authority.persistence)._read_all("SELECT * FROM session_admissions")) == 1
+
+
+@pytest.mark.asyncio
+async def test_restart_finalizes_valid_webhook_past_a_corrupt_admission_row():
+    async with settled_before_finalizer() as (_client, _body, _headers, runner, authority, row):
+        from gateway.platforms.webhook_ingress import recover_webhook_finalizations
+        from gateway.session_authority import initialize_session_authority
+
+        sid = row["target_session_id"]
+        # SQLite reads text up to the NUL and judges this valid JSON; Python's decoder refuses the tail.
+        damaged = json.dumps(json.loads(row["payload_json"])) + "\x00tail"
+        raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
+            "INSERT INTO session_admissions(admission_id, request_id, principal_id, target_session_id, lineage_json,"
+            " payload_json, payload_digest, intent, status, generation) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            ("corrupt-admission", "corrupt-request", row["principal_id"], sid, "[]", damaged, "d", "queue",
+             "terminal", 1)))
+        restarted = await initialize_session_authority(
+            runner,
+            profile_id=authority.profile_id,
+            instance_id="replacement-owner",
+            persistence=authority.persistence,
+        )
+        restarted._schedule = lambda *_args: None
+
+        assert authority.persistence.admissions.unfinalized_webhook_admissions() == [row["admission_id"]]
+        assert await recover_webhook_finalizations(restarted) == {sid: "finalized"}
+        assert authority.persistence.sessions.get(sid).end_reason == "webhook_complete"

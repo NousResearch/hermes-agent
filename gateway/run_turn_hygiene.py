@@ -385,6 +385,25 @@ class GatewayTurnHygieneMixin:
         except Exception as _werr:
             logger.warning("Failed to deliver %s to user: %s", what, _werr)
 
+    def _hmwa_hygiene_local_emit(self, source, event_type: str, payload: dict) -> None:
+        """Publish a viewer frame to the canonical event stream of a local (Desktop/TUI) session.
+
+        The detached hygiene compressor has no turn of its own, so its status never reaches the live
+        viewer unless projected here — without this a multi-minute background compaction is invisible
+        in the chat and arriving messages get the deferred-compression notice instead (mirrors
+        ``gateway.run_goals._send_goal_status_notice``). Best effort: never fails the compressor.
+        """
+        if getattr(source, "platform", None) != Platform.LOCAL or not getattr(source, "chat_id", None):
+            return
+        try:
+            from gateway.session_authorities import active_authority
+            authority = active_authority(self)
+            live = authority.sessions.get(source.chat_id) if authority is not None else None
+            if live is not None:
+                live.event_stream.publish(source.chat_id, payload, event_type=event_type)
+        except Exception:
+            logger.debug("hygiene %s to local viewer failed", event_type, exc_info=True)
+
     async def _hmwa_hygiene_record_failure_cooldown(self, hs, session_key, session_id, reason):
         """Escalate the failure streak (off-loop) and persist the cooldown, when enabled."""
         from gateway.run import _hygiene_cooldown_for_failure, _record_hygiene_cooldown
@@ -785,6 +804,17 @@ class GatewayTurnHygieneMixin:
         from agent.conversation_compression import CompressionCommitFence
         _hyg_agent, _hyg_session_db = await self._hmwa_hygiene_build_agent(_hyg_model, _hyg_runtime, session_entry)
         attempt.agent = _hyg_agent
+        if getattr(source, "platform", None) == Platform.LOCAL:
+            # Forward the compressor's compaction lifecycle (compacting / heartbeat / compacted) to the
+            # session's own event stream, the same status.update kinds a live turn emits.
+            def _hyg_local_status(kind, text=None, _source=source, _gw=self):
+                from agent.conversation_compression import compaction_status_kind
+                raw = text if text is not None else kind
+                _gw._hmwa_hygiene_local_emit(
+                    _source, "status.update",
+                    {"kind": compaction_status_kind(kind, raw), "text": str(raw)},
+                )
+            _hyg_agent.status_callback = _hyg_local_status
         try:
             _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
             _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
@@ -829,6 +859,23 @@ class GatewayTurnHygieneMixin:
             # executor is outside self._executor's quiesce, so an untracked in-flight summary would let
             # stop() close/checkpoint state.db under its late write (mirrors run_codex_hygiene_compaction).
             self._track_deferred_agent_worker(attempt.future, _hyg_agent)
+            if getattr(source, "platform", None) == Platform.LOCAL:
+                # A visible banner while the background compaction runs, so nobody types into it and
+                # everyone sees when it is done. ttl is a crash fallback; the normal path clears it.
+                _hyg_notice_key = f"compaction.running.{source.chat_id}"
+                self._hmwa_hygiene_local_emit(source, "notification.show", {
+                    "text": t("gateway.compress.hygiene_running"),
+                    "level": "info", "kind": "ttl", "ttl_ms": 900000,
+                    "key": _hyg_notice_key, "id": _hyg_notice_key,
+                })
+
+                def _hyg_local_done(_fut, _gw=self, _source=source, _key=_hyg_notice_key):
+                    from agent.conversation_compression import COMPACTION_DONE_STATUS
+                    _gw._hmwa_hygiene_local_emit(_source, "notification.clear", {"key": _key})
+                    _gw._hmwa_hygiene_local_emit(_source, "status.update", {
+                        "kind": "ready", "text": COMPACTION_DONE_STATUS,
+                    })
+                attempt.future.add_done_callback(_hyg_local_done)
             attempt.wait_started = time.monotonic()
             try:
                 _compressed = await self._hmwa_hygiene_wait_for_summary(attempt, hs, session_entry)

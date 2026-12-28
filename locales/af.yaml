@@ -172,6 +172,7 @@ gateway:
     aborted: "⚠️ Kompressie gestaak ({error}). Geen boodskappe is laat val nie — die gesprek is onveranderd. Voer /compress uit om weer te probeer, /reset vir 'n skoon sessie, of kyk na jou auxiliary.compression-modelkonfigurasie."
     aux_failed: "ℹ️ Opgestelde saamperseringsmodel `{model}` het misluk ({error}). Herstel met jou hoofmodel — konteks is intakt — maar jy mag dalk `auxiliary.compression.model` in config.yaml wil nagaan."
     turnhold_deferred: "ℹ️ Kontekskompressie uitgestel — opsomming stroom nog. Gaan hierdie beurt sonder kompressie voort."
+    hygiene_running: "🗜️ Konteks word in die agtergrond saamgevat — nuwe boodskappe wag tot die opsomming klaar is."
     failed: "Saampersing het misluk: {error}"
     hygiene_timeout: "⚠️ Die verkorting van die gesprekgeskiedenis het te lank geneem, so ek het dit oorgeslaan en alles onveranderd gehou. Voer /compress uit om weer te probeer of /new om van voor te begin."
     hygiene_timeout_doctor_hint: " As dit aanhou gebeur, voer `hermes doctor` op die gasheer uit."

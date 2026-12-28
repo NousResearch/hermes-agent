@@ -172,6 +172,7 @@ gateway:
     aborted: "⚠️ 圧縮が中止されました ({error})。メッセージは削除されていません — 会話はそのままです。再試行するには /compress、新しいセッションを開始するには /reset を実行するか、auxiliary.compression モデル設定を確認してください。"
     aux_failed: "ℹ️ 構成された圧縮モデル `{model}` が失敗しました ({error})。メインモデルで復旧しました — コンテキストは無傷です — config.yaml の `auxiliary.compression.model` を確認するとよいでしょう。"
     turnhold_deferred: "ℹ️ コンテキスト圧縮を延期しました — 要約はまだストリーミング中です。このターンは圧縮せずに続行します。"
+    hygiene_running: "🗜️ バックグラウンドでコンテキストを圧縮中 — 要約が完了するまで新しいメッセージは待機します。"
     failed: "圧縮に失敗しました: {error}"
     hygiene_timeout: "⚠️ 会話履歴の短縮に時間がかかりすぎたためスキップし、すべてをそのまま保持しました。再試行するには /compress、新しく始めるには /new を実行してください。"
     hygiene_timeout_doctor_hint: " 繰り返し発生する場合は、ホストで `hermes doctor` を実行してください。"

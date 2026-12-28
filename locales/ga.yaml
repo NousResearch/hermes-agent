@@ -172,6 +172,7 @@ gateway:
     aborted: "⚠️ Cuireadh deireadh leis an dlúthú ({error}). Níor baineadh aon teachtaireacht — tá an comhrá gan athrú. Rith /compress chun é a thriail arís, /reset le haghaidh seisiún glan, nó seiceáil do chumraíocht samhla auxiliary.compression."
     aux_failed: "ℹ️ Theip ar an tsamhail dlúthúcháin chumraithe `{model}` ({error}). Aisghafa ag baint úsáide as do phríomhshamhail — tá an comhthéacs slán — ach b'fhéidir gur mhaith leat `auxiliary.compression.model` i config.yaml a sheiceáil."
     turnhold_deferred: "ℹ️ Cuireadh comhbhrú comhthéacs siar — tá an achoimre fós á sruthú. Ag leanúint ar aghaidh gan chomhbhrú don seal seo."
+    hygiene_running: "🗜️ Comhdhlúthú comhthéacs sa chúlra — fanann teachtaireachtaí nua go dtí go mbeidh an achoimre críochnaithe."
     failed: "Theip ar dhlúthú: {error}"
     hygiene_timeout: "⚠️ Thóg giorrú stair an chomhrá rófhada, mar sin d'fhág mé ar lár é agus choinnigh mé gach rud mar a bhí. Rith /compress chun iarracht eile a dhéanamh nó /new chun tosú as an nua."
     hygiene_timeout_doctor_hint: " Má leanann sé seo ar aghaidh, rith `hermes doctor` ar an óstach."

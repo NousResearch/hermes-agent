@@ -172,6 +172,7 @@ gateway:
     aborted: "⚠️ 압축이 중단되었습니다 ({error}). 메시지가 삭제되지 않았으며 대화는 그대로 유지됩니다. 다시 시도하려면 /compress를 실행하거나, 새 세션을 시작하려면 /reset을 사용하거나, auxiliary.compression 모델 설정을 확인하세요."
     aux_failed: "ℹ️ 구성된 압축 모델 `{model}`이(가) 실패했습니다 ({error}). 메인 모델로 복구되어 컨텍스트는 보존되었지만, config.yaml의 `auxiliary.compression.model` 설정을 확인하는 것이 좋습니다."
     turnhold_deferred: "ℹ️ 컨텍스트 압축이 연기되었습니다 — 요약이 아직 스트리밍 중입니다. 이번 턴은 압축 없이 계속합니다."
+    hygiene_running: "🗜️ 백그라운드에서 컨텍스트를 압축하는 중 — 요약이 끝날 때까지 새 메시지는 대기합니다."
     failed: "압축 실패: {error}"
     hygiene_timeout: "⚠️ 대화 기록 줄이기가 너무 오래 걸려서 건너뛰고 모두 그대로 두었어요. 다시 시도하려면 /compress, 새로 시작하려면 /new를 실행하세요."
     hygiene_timeout_doctor_hint: " 계속 반복되면 호스트에서 `hermes doctor`를 실행하세요."

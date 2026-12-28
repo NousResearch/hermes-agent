@@ -175,6 +175,7 @@ gateway:
     aborted: "⚠️ Tömörítés megszakítva ({error}). Egyetlen üzenet sem lett eldobva — a beszélgetés változatlan. Futtass /compress parancsot az újrapróbálkozáshoz, /reset egy új munkamenethez, vagy ellenőrizd az auxiliary.compression modell konfigurációt."
     aux_failed: "ℹ️ A beállított tömörítőmodell (`{model}`) hibát adott ({error}). A főmodellel helyreállítva — a kontextus érintetlen — de érdemes ellenőrizni az `auxiliary.compression.model` beállítást a config.yaml fájlban."
     turnhold_deferred: "ℹ️ A kontextustömörítés elhalasztva — az összefoglaló még streamel. Ebben a körben tömörítés nélkül folytatjuk."
+    hygiene_running: "🗜️ A kontextus összefoglalása a háttérben fut — az új üzenetek az összefoglaló elkészültéig várnak."
     failed: "Tömörítés sikertelen: {error}"
     hygiene_timeout: "⚠️ A beszélgetési előzmények rövidítése túl sokáig tartott, ezért kihagytam, és mindent változatlanul hagytam. Futtasd a /compress parancsot az újrapróbáláshoz, vagy a /new parancsot a tiszta kezdéshez."
     hygiene_timeout_doctor_hint: " Ha ez rendszeresen előfordul, futtasd a `hermes doctor` parancsot a gazdagépen."

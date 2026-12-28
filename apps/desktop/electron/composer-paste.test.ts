@@ -55,4 +55,16 @@ describe('writeComposerAttachment', () => {
     expect(path.dirname(path.dirname(saved))).toBe(path.join(userData, 'composer-files'))
     expect(fs.readFileSync(saved, 'utf8')).toBe('abc')
   })
+
+  it('caps overly long UTF-8 filenames while preserving the extension', async () => {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'composer-'))
+    scratch.push(userData)
+    const longName = `${'🎹'.repeat(80)}.mid`
+    const saved = await writeComposerAttachment(userData, Buffer.from('MThd'), longName)
+    const base = path.basename(saved)
+
+    expect(base.endsWith('.mid')).toBe(true)
+    expect(Buffer.byteLength(base, 'utf8')).toBeLessThanOrEqual(200)
+    expect(fs.readFileSync(saved, 'utf8')).toBe('MThd')
+  })
 })

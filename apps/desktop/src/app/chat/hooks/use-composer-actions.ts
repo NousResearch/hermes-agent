@@ -162,6 +162,15 @@ export async function stageDroppedFilePath(candidate: DroppedFile, clip: Buffere
     return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), clip.extension, file.name)
   }
 
+  // Nameless or extensionless virtual image drops (e.g. pasted/dragged PNG blobs in edit mode)
+  // need their MIME-inferred extension so the gateway's image upload endpoint accepts them.
+  if (isDroppedImage(file, '', candidate.isDirectory) && !isSendableImagePath(file.name)) {
+    const ext = blobExtension(file)
+    if (ext) {
+      return desktop.saveImageBuffer(new Uint8Array(await file.arrayBuffer()), ext, file.name)
+    }
+  }
+
   if (!desktop.saveAttachmentBuffer) {
     return ''
   }

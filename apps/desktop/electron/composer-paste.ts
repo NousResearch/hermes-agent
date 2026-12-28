@@ -31,11 +31,48 @@ export async function writeComposerPaste(hermesHome: string, text: string): Prom
   return filePath
 }
 
+const MAX_ATTACHMENT_NAME_BYTES = 200
+
+function trimUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) {
+    return text
+  }
+
+  let out = ''
+  let used = 0
+  for (const ch of text) {
+    const n = Buffer.byteLength(ch, 'utf8')
+    if (used + n > maxBytes) {
+      break
+    }
+
+    out += ch
+    used += n
+  }
+
+  return out
+}
+
+function capAttachmentFilename(name: string): string {
+  if (Buffer.byteLength(name, 'utf8') <= MAX_ATTACHMENT_NAME_BYTES) {
+    return name
+  }
+
+  const dot = name.lastIndexOf('.')
+  const ext = dot > 0 ? name.slice(dot) : ''
+  const keepExt = ext && Buffer.byteLength(ext, 'utf8') <= 32 ? ext : ''
+  const stemBudget = Math.max(1, MAX_ATTACHMENT_NAME_BYTES - Buffer.byteLength(keepExt, 'utf8'))
+  const stem = trimUtf8Bytes(keepExt ? name.slice(0, dot) : name, stemBudget).replace(/[. ]+$/, '') || 'attachment'
+
+  return `${stem}${keepExt}`
+}
+
 /** A private directory per drop preserves the basename even when two files share it. */
 export async function writeComposerAttachment(userData: string, data: Buffer, name: unknown): Promise<string> {
   const base = typeof name === 'string' ? path.win32.basename(name) : ''
   const leaf = base.replace(/[<>:"|?*\p{Cc}]/gu, '_').replace(/(?<![. ])[. ]+$/, '') || 'attachment'
-  const filename = WIN_RESERVED_RE.test(leaf.split('.', 1)[0]!.trimEnd()) ? `_${leaf}` : leaf
+  const guarded = WIN_RESERVED_RE.test(leaf.split('.', 1)[0]!.trimEnd()) ? `_${leaf}` : leaf
+  const filename = capAttachmentFilename(guarded)
   const root = path.join(userData, 'composer-files')
   await fs.promises.mkdir(root, { recursive: true })
   const dir = await fs.promises.mkdtemp(path.join(root, 'drop-'))

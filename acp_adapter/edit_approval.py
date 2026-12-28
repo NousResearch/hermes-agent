@@ -233,7 +233,7 @@ def _names_on_the_way(path: Path) -> set[Path]:
             real, names = way[-1][0] / part, {name / part for name in way[-1][1]}
             try:
                 target = os.readlink(real)
-            except OSError:  # not a link, or not on this computer
+            except (OSError, ValueError):  # not a link, or not on this computer; ValueError: a OneDrive placeholder on Windows
                 way.append((real, names))
                 continue
             # The system gives up after 40 links too. Links back to their own folder can double the names each time.

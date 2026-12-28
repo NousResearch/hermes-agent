@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import tempfile
 import threading
 from pathlib import Path
@@ -327,6 +328,37 @@ def test_every_name_on_a_chain_of_links_counts(home, tmp_path, path, asks, polic
     path = path.format(tmp=tmp_path) if "{" in path else f"{tmp_path}/{path}"
     proposal = EditProposal("write_file", str(checkout / "gitconfig"), None, "x", {"path": path, "content": "x"})
     assert should_auto_approve_edit(proposal, policy, str(home)) is not asks
+
+
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+def test_a_folder_windows_cannot_read_as_a_link_is_an_ordinary_folder(home, monkeypatch, policy):
+    """A OneDrive placeholder is a reparse point but no link: ``os.readlink`` raises ``ValueError`` for it."""
+    checkout, readlink = home / "proj", os.readlink
+
+    def placeholder(path, **kwargs):
+        if Path(path) == checkout:
+            raise ValueError("not a symbolic link")
+        return readlink(path, **kwargs)
+
+    (checkout / "gitconfig").write_text("")
+    _symlink(home / ".gitconfig", checkout / "gitconfig")
+    _symlink(checkout / "cfg", home / ".gitconfig")
+    monkeypatch.setattr(os, "readlink", placeholder)
+    asked = []
+
+    def requester(proposal):
+        if should_auto_approve_edit(proposal, policy, str(home)):
+            return True
+        asked.append(proposal.arguments["path"])
+        return False
+
+    set_edit_approval_requester(requester)
+    paths = [str(checkout / name) for name in ("app.py", ".env", "cfg")]
+    for path in paths:
+        handle_function_call("write_file", {"path": path, "content": "x\n"})
+    assert (checkout / "app.py").read_text() == "x\n"
+    assert asked == paths[1:]  # the parts below the placeholder are still followed
+    assert not (checkout / ".env").exists() and (checkout / "gitconfig").read_text() == ""
 
 
 @pytest.mark.platforms("posix")

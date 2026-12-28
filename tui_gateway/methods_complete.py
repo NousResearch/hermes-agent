@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     _err: Callable[..., dict]
     _resolve_model: Callable[[], str]
     _model_picker_context: Callable[..., Any]
+    _name_key: Callable[[str], str]
 
 _registry = HandlerRegistry()
 method = _registry.method

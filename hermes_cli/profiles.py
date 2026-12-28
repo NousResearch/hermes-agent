@@ -22,7 +22,7 @@ from hermes_cli.archive_safe import (
 from hermes_cli import config_backend as _config_backend, projects_db
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
-from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
+from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, release_held_by_this_process, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
     scrub_export_secrets as _scrub_export_secrets)
@@ -48,8 +48,8 @@ _PROFILE_DIRS = ["memories", "sessions", "skills", "skins", "logs", "plans", "wo
 # Files copied during --clone (if they exist in the source).
 _CLONE_CONFIG_FILES = ["config.yaml", ".env", "SOUL.md"]
 # Subdirectory files copied during --clone: memory files are part of the agent's curated
-# identity, as important as SOUL.md for continuity.
-_CLONE_SUBDIR_FILES = ["memories/MEMORY.md", "memories/USER.md"]
+# identity, as important as SOUL.md for continuity. The saved revoked skills list guards the copied skills.
+_CLONE_SUBDIR_FILES = ["memories/MEMORY.md", "memories/USER.md", "cache/revoked-skills.json"]
 
 # Runtime files stripped after --clone-all. A post-copy step rather than an ignore filter
 # because they are created dynamically and may be absent at copy time.
@@ -1757,14 +1757,7 @@ def delete_profile(name: str, yes: bool = False) -> Path:
         if _closed:
             print(f"✓ Released {_closed} session database connection(s) held by this process")
 
-    # The Desktop serve process routes its agent/errors logs for every profile through one
-    # QueueListener. On Windows those ConcurrentRotatingFileHandler instances retain their
-    # ``.__*.lock`` files until explicitly closed, so rmtree otherwise fails with WinError 32.
-    with contextlib.suppress(Exception):
-        from hermes_logging import release_profile_log_handlers
-        _released_logs = release_profile_log_handlers(profile_dir)
-        if _released_logs:
-            print(f"✓ Released {_released_logs} profile log handler(s) held by this process")
+    release_held_by_this_process(profile_dir)
 
     # 3. Remove wrapper script
     if wrapper_path and remove_wrapper_script(canon):

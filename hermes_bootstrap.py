@@ -16,6 +16,7 @@ here may pull in a Hermes package that a project-local directory could shadow.
 from __future__ import annotations
 from typing import Any
 
+import contextlib
 import errno
 import importlib.abc
 import importlib.util
@@ -392,6 +393,75 @@ def suppress_platform_ver_console() -> None:
         pass  # hardening only — never break an entry point
 
 
+_WINDOWS_VERSION_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+_WINDOWS_MACHINE_ENV_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+_WMI_ARCHITECTURE = {"x86": "0", "AMD64": "9", "ARM64": "12"}
+
+
+def _os_answers(windows: Any, registry: dict) -> dict[str, str]:
+    """The WMI ``OS`` fields from ``sys.getwindowsversion()`` and the registry's version key.
+
+    The registry names the installed build. ``windows`` can be behind it: a program without a compatibility
+    manifest sees an old version, and kernel32.dll keeps its number through feature updates.
+    """
+    seen = [tuple(windows[:3]), tuple(windows.platform_version or ())]
+    with contextlib.suppress(KeyError, ValueError):  # before Windows 10 there is no major number
+        seen.append((int(registry["CurrentMajorVersionNumber"]), int(registry["CurrentMinorVersionNumber"]),
+                     int(registry["CurrentBuildNumber"])))
+    return {"Version": ".".join(map(str, max(seen))),
+            "ProductType": str(windows.product_type),
+            "BuildType": registry.get("CurrentType") or "Multiprocessor Free",
+            "ServicePackMajorVersion": str(windows.service_pack_major),
+            "ServicePackMinorVersion": str(windows.service_pack_minor)}
+
+
+def _registry_values(path: str, *names: str) -> dict:
+    winreg: Any = importlib.import_module("winreg")
+    found = {}
+    # The 64-bit view: the copy a 32-bit program sees can miss a feature update.
+    access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+    with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, access) as key:
+        for name in names:
+            with contextlib.suppress(FileNotFoundError):
+                found[name] = winreg.QueryValueEx(key, name)[0]
+    return found
+
+
+def _platform_answer(table: str, *keys: str) -> tuple:
+    """What ``platform`` asks WMI, from calls that stay inside this process and import nothing of Hermes."""
+    if table == "CPU" and keys == ("Architecture",):
+        # The computer's own processor, also for an x64 or 32-bit Python on ARM.
+        machine = _registry_values(_WINDOWS_MACHINE_ENV_KEY, "PROCESSOR_ARCHITECTURE")["PROCESSOR_ARCHITECTURE"]
+        return (_WMI_ARCHITECTURE[machine],)
+    if table != "OS":
+        raise OSError(f"{table} {keys} needs WMI")
+    windows: Any = getattr(sys, "getwindowsversion")()  # noqa: B009 -- typed for Windows only
+    answers = _os_answers(windows, _registry_values(_WINDOWS_VERSION_KEY, "CurrentMajorVersionNumber",
+                                                    "CurrentMinorVersionNumber", "CurrentBuildNumber", "CurrentType"))
+    return tuple(answers[key] for key in keys)
+
+
+def answer_platform_without_wmi() -> None:
+    """Keep ``platform.uname()`` and everything built on it off WMI on Windows (#177122).
+
+    Since Python 3.12 ``platform.system()``, ``machine()`` and ``win32_ver()`` ask the WMI service, which takes
+    seconds on a computer where it is damaged, in every process. Libraries ask too (truststore at import), so
+    this is done once here. A question not answered here raises ``OSError``: ``platform``'s own fallback.
+    """
+    if not _IS_WINDOWS:
+        return
+    import platform
+
+    if hasattr(platform, "_wmi_query"):
+        def _without_wmi(table, *keys):
+            try:
+                return _platform_answer(table, *keys)
+            except Exception as exc:
+                raise OSError("not supported") from exc
+
+        platform._wmi_query = _without_wmi
+
+
 def _glibc_frees_environ() -> bool:
     """True on glibc < 2.41, whose ``setenv`` of a NEW name reallocs the ``environ`` array
     and frees the old one (2.41+ never frees it, so a concurrent ``getenv`` stays safe)."""
@@ -591,6 +661,7 @@ enable_windows_vt()
 
 disable_cwd_executable_search()
 suppress_platform_ver_console()
+answer_platform_without_wmi()
 install_never_free_environ()
 
 # Every entry point imports this module before its dependency graph.

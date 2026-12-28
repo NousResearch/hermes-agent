@@ -48,6 +48,8 @@ export interface QueuedPromptEntry {
   /** The queued-row verbs the owner serves for a server row (`steer`, `replace`); none from an
    *  owner that predates them. Projected from the pending snapshot, never set locally. */
   serverControls?: string[]
+  /** The owner queued this itself (a background-process result, a plugin or bot wake): not the user's words. */
+  automatic?: boolean
   text: string
   /** What the queue panel and the sent bubble show, when it differs from the
    *  text the agent receives. A queued `/skill` invocation carries the whole

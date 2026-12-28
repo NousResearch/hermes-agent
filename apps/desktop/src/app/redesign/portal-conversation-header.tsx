@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
-import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
+import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
@@ -51,7 +51,6 @@ import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import { $widthClass } from './breakpoints'
-import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
@@ -75,26 +74,6 @@ export function usePortalConversation(paneId: string) {
   const page = useStore($workspaceIsPage)
 
   return portal && isConversationPane(paneId) && (paneId !== 'workspace' || !page)
-}
-
-function shouldShowCompactWorkspacePageNav(opts: {
-  active: string
-  compact: boolean
-  minimized?: boolean
-  page: boolean
-  pageHasNavToggle: boolean
-  pathname: string
-  portal: boolean
-}): boolean {
-  return (
-    opts.portal &&
-    opts.compact &&
-    !opts.minimized &&
-    opts.active === 'workspace' &&
-    opts.page &&
-    !isOverlayView(appViewForPath(opts.pathname)) &&
-    !opts.pageHasNavToggle
-  )
 }
 
 /** Close the split, not its conversations. Resolve both groups at click time: a stale
@@ -230,7 +209,6 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const compact = useStore($widthClass) === 'compact'
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
-  const pageHasNavToggle = useStore($pageHasNavToggle)
   const conversationZones = useStore($portalConversationZones)
   useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
@@ -326,29 +304,15 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   }
 
   if (zoneKind === 'page') {
-    if (
-      shouldShowCompactWorkspacePageNav({
-        active: options.active,
-        compact,
-        minimized: node.minimized,
-        page,
-        pageHasNavToggle,
-        pathname,
-        portal
-      })
-    ) {
-      return {
-        conversationBar: false,
-        conversationHeader: null,
-        headerLeading: <PortalCompactPageNavToggle />,
-        stripless: true,
-        stripVisible: strip
-      }
-    }
+    // The compact page's one navigation row: a 48px row above the page's own header, opening the
+    // global navigation sheet. Every workspace page gets it, whether or not the page scrolls its
+    // own title (HADESK-999).
+    const compactPage = portal && compact && !node.minimized && !isOverlayView(appViewForPath(pathname))
 
     return {
       conversationBar: false,
       conversationHeader: null,
+      headerLeading: compactPage ? <CompactNavRow /> : null,
       stripless: true,
       stripVisible: strip
     }
@@ -412,6 +376,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const hostId = simpleChatChipHostId(groupId)
+  const compact = useStore($widthClass) === 'compact'
   // Stable, so React attaches it once per mount: the chip docks here for as long as the band is up.
   const publishHost = useCallback(
     (host: HTMLDivElement | null) => (host ? publishSimpleChatChipHost(hostId, host) : undefined),
@@ -424,13 +389,16 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
 
   return (
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
+      {/* Compact leads with the one navigation button, before the chat identity chip
+          (HADESK-999); wider windows keep the chats-only control after the chip. */}
+      {compact && <PortalCompactChatsButton />}
       <div
         className="portal-simple-chip-host [-webkit-app-region:no-drag]"
         data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
         id={hostId}
         ref={publishHost}
       />
-      <PortalChatsToggle variant="simple" />
+      {!compact && <PortalChatsToggle variant="simple" />}
       <PortalSimplePanelToggle />
     </div>
   )
@@ -498,65 +466,33 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
   )
 }
 
-/** Leading left menu trigger for Engineer mode at compact (<640px) widths, replacing the trailing
- *  sidebar button so mobile chat headers follow [Menu] · [Title/tabs] · [Tools] (HADESK-367). */
-function PortalCompactNavToggle({ paneId }: { paneId: string }) {
-  const { pathname } = useLocation()
+/** The chat's compact navigation button, wired to the combined navigation + chats drawer. */
+function PortalCompactChatsButton() {
   const { t } = useI18n()
   const { left } = useSidebarEdges()
+
+  return (
+    <CompactNavButton
+      label={left.open ? t.simplifiedAgents.hideChats : t.simplifiedAgents.showChats}
+      onToggle={left.toggle}
+      open={left.open}
+    />
+  )
+}
+
+/** The chat's compact navigation trigger: the same button every surface uses, wired to the chat's
+ *  combined navigation + chats drawer (HADESK-367, HADESK-999). */
+function PortalCompactNavToggle({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
   }
 
-  const label = left.open ? t.simplifiedAgents.hideChats : t.simplifiedAgents.showChats
-
   return (
     <div className="portal-chat-bar-leading" data-slot="portal-chat-bar-leading">
-      <Tip label={label} placement="toolbar">
-        <Button
-          aria-expanded={Boolean(left.open)}
-          aria-label={label}
-          className="portal-chrome-button"
-          data-slot="portal-compact-nav-toggle"
-          onClick={() => left.toggle()}
-          onPointerDown={event => event.stopPropagation()}
-          size="icon-titlebar"
-          type="button"
-          variant="ghost"
-        >
-          <TitlebarIcon name="menu" />
-        </Button>
-      </Tip>
-    </div>
-  )
-}
-
-/** Leading left menu trigger for compact (<640px) full workspace pages without PageStickyBar
- *  (e.g. /kanban, GH #163341), opening the global navigation sheet so phone users are never stranded. */
-function PortalCompactPageNavToggle() {
-  const { t } = useI18n()
-  const navOpen = useStore($openSheet) === 'nav'
-  const label = navOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar
-
-  return (
-    <div className="portal-chat-bar-leading" data-slot="portal-chat-bar-leading">
-      <Tip label={label} placement="toolbar">
-        <Button
-          aria-expanded={navOpen}
-          aria-label={label}
-          className="portal-chrome-button"
-          data-slot="portal-workspace-page-nav-toggle"
-          onClick={() => toggleShellSheet('nav')}
-          onPointerDown={event => event.stopPropagation()}
-          size="icon-titlebar"
-          type="button"
-          variant="ghost"
-        >
-          <TitlebarIcon name="menu" />
-        </Button>
-      </Tip>
+      <PortalCompactChatsButton />
     </div>
   )
 }
@@ -576,7 +512,7 @@ export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' |
   const open = narrow ? overlayPanes.has(CHAT_SIDEBAR_PANE_ID) : sidebarOpen
   const label = open ? t.simplifiedAgents.hideChats : t.simplifiedAgents.showChats
 
-  if (variant === 'chrome' && compact) {
+  if (compact) {
     return null
   }
 

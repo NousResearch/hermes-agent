@@ -93,8 +93,6 @@ class _StubAgent:
     def _safe_print(self, *a, **k):
         pass
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return False

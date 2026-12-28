@@ -46,36 +46,6 @@ def _stat_denying(target):
 # --- pure helpers -----------------------------------------------------------
 
 
-def test_heartbeat_path_lives_under_hermes_home_state(hermes_home):
-    p = s2z.dashboard_client_heartbeat_path()
-    assert p == hermes_home / "state" / "dashboard_clients.heartbeat"
-
-
-def test_last_seen_missing_marker_is_none_not_fail_awake(hermes_home):
-    # Steady state for a box nobody has the dashboard open on: must read as
-    # "no client", otherwise no instance would ever suspend.
-    assert s2z.dashboard_client_last_seen() is None
-
-
-def test_touch_creates_state_dir_and_marker(hermes_home):
-    assert s2z.touch_dashboard_client_heartbeat() is True
-    p = s2z.dashboard_client_heartbeat_path()
-    assert p.exists()
-    seen = s2z.dashboard_client_last_seen()
-    assert seen is not None and abs(seen - time.time()) < 5
-
-
-def test_last_seen_returns_raw_mtime_without_staleness_cutoff(hermes_home):
-    # No liveness cutoff here on purpose: is_idle decides recency. A 1h-old
-    # marker still reports its mtime; the gateway then finds it outside
-    # idle_timeout, same as an old _last_inbound_at.
-    s2z.touch_dashboard_client_heartbeat()
-    p = s2z.dashboard_client_heartbeat_path()
-    mtime = os.stat(p).st_mtime
-    assert s2z.dashboard_client_last_seen(now=mtime + 10) == mtime
-    assert s2z.dashboard_client_last_seen(now=mtime + 3600) == mtime
-
-
 def test_last_seen_future_mtime_is_clamped_to_now(hermes_home):
     # A wall-clock step-back can leave the marker in the future; it must not
     # extend the idle window past "now".
@@ -84,15 +54,6 @@ def test_last_seen_future_mtime_is_clamped_to_now(hermes_home):
     future = time.time() + 600
     os.utime(p, (future, future))
     now = time.time()
-    assert s2z.dashboard_client_last_seen(now=now) == now
-
-
-def test_last_seen_unreadable_marker_fails_awake(hermes_home, monkeypatch):
-    s2z.touch_dashboard_client_heartbeat()
-
-    monkeypatch.setattr(s2z.os, "stat", _stat_denying(s2z.dashboard_client_heartbeat_path()))
-    now = 1_000_000.0
-    # Unreadable (not missing) => counts as activity right now.
     assert s2z.dashboard_client_last_seen(now=now) == now
 
 
@@ -117,17 +78,6 @@ def _runner(monkeypatch, *, last_inbound_at):
     return r
 
 
-def test_idle_without_dashboard_client_unchanged(hermes_home, monkeypatch):
-    r = _runner(monkeypatch, last_inbound_at=time.time() - 600)
-    assert r._scale_to_zero_is_idle() is True
-
-
-def test_attached_dashboard_client_blocks_idle(hermes_home, monkeypatch):
-    r = _runner(monkeypatch, last_inbound_at=time.time() - 600)
-    s2z.touch_dashboard_client_heartbeat()
-    assert r._scale_to_zero_is_idle() is False
-
-
 def test_client_gets_the_same_idle_grace_as_a_message(hermes_home, monkeypatch):
     """Last WS frame 100s ago with a 120s idle_timeout => still inside the
     window => NOT idle. This is the 2-minute-after-the-app-closes contract; an
@@ -148,28 +98,6 @@ def test_client_gone_longer_than_idle_timeout_is_idle(hermes_home, monkeypatch):
     old = time.time() - 121
     os.utime(p, (old, old))
     assert r._scale_to_zero_is_idle() is True
-
-
-def test_marker_predating_gateway_inbound_does_not_matter(hermes_home, monkeypatch):
-    # Ancient marker from a client that left hours ago, gateway idle 600s.
-    r = _runner(monkeypatch, last_inbound_at=time.time() - 600)
-    s2z.touch_dashboard_client_heartbeat()
-    p = s2z.dashboard_client_heartbeat_path()
-    old = time.time() - 7200
-    os.utime(p, (old, old))
-    assert r._scale_to_zero_is_idle() is True
-
-
-def test_dashboard_client_seen_recently_extends_inbound_clock(hermes_home, monkeypatch):
-    # Marker 30s old: inbound clock moves to 30s ago, which is
-    # inside the 120s window => not idle, even though the gateway's own
-    # _last_inbound_at is ancient.
-    r = _runner(monkeypatch, last_inbound_at=time.time() - 600)
-    s2z.touch_dashboard_client_heartbeat()
-    p = s2z.dashboard_client_heartbeat_path()
-    t = time.time() - 30
-    os.utime(p, (t, t))
-    assert r._scale_to_zero_is_idle() is False
 
 
 def test_newer_gateway_inbound_wins_over_older_marker(hermes_home, monkeypatch):

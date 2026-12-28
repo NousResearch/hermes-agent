@@ -108,7 +108,7 @@ export function GatewayModeSection({ mode, disabled, onSelect }: GatewayModeSect
     ssh: { description: g.sshDesc, hint: g.sshTrustHint, icon: Terminal, title: g.sshTitle }
   }
 
-  const render = (id: GatewayMode) => (
+  const render = (id: GatewayMode) => id === 'local' && window.hermesDesktop?.remoteOnlyBackend ? null : (
     <ModeCard
       {...cards[id]}
       active={mode === id}

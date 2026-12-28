@@ -51,6 +51,9 @@ logger = logging.getLogger(__name__)
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
 
+# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
+SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
+
 
 def _is_store_file(path: Path) -> bool:
     """Whether *path* names a file the storage backend owns, as given or once resolved."""
@@ -686,6 +689,30 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
 
 
+def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
+    start = 2 if parts and parts[0] == "profiles" else 0
+    home = parts[start:]
+    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
+        return parts[:start]
+    return None
+
+
+class ResultRestore:
+    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.restored: set[Path] = set()
+
+    def keep_existing(self, parts: tuple[str, ...]) -> bool:
+        home = result_home(parts)
+        if home is None:
+            return False
+        db = self.root.joinpath(*home, "state.db")
+        return db not in self.restored and db.exists()
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -718,6 +745,9 @@ def _extract_member_atomically(
     *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
+
+    Saved tool results are not flushed one by one: a home holds them by the hundred thousand, a flush
+    each turns their restore into most of an hour, and the archive still has them.
 
     ``open(target, "wb")`` truncates the user's existing file to zero *before*
     any replacement bytes exist.  A Ctrl-C, an ENOSPC, a corrupt member, or a
@@ -783,7 +813,8 @@ def _extract_member_atomically(
                 with zf.open(member) as src:
                     shutil.copyfileobj(src, dst)
             dst.flush()
-            os.fsync(dst.fileno())
+            if target.parent.name not in SAVED_TOOL_RESULTS or target.parent.parent.name != "cache":
+                os.fsync(dst.fileno())
         if before := _before_member_publish.get():
             before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))

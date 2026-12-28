@@ -17,19 +17,22 @@ an effect whose recipients or account the card could not name is approved one ca
 
 An approval is consent to what the card showed. :class:`ApprovalSnapshot` freezes that effect and
 the arguments that select whom and what it reaches before ``tool_execution`` middleware runs, so a
-middleware that rewrites the call (in place or not) cannot widen it past the approval. The agent
-loop asks in its own pre_tool_call pass and binds the snapshot (:func:`enforcing`) around the dispatch.
+middleware that rewrites the call (in place or not) cannot widen it past the approval. It also binds
+the account the card named to the record it was read from: an account change while the card was
+pending, or before the call runs, refuses the call. The agent loop asks in its own pre_tool_call
+pass and binds the snapshot (:func:`enforcing`) around the dispatch.
 """
 
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
 
 from agent.redact import redact_approval_display
@@ -80,6 +83,9 @@ class Effect:
     operation: str = ""
     # False when the call reaches recipients the card did not read (a reply, a stored draft).
     complete: bool = True
+    # The token of the account record ``account`` was read from (:class:`_AccountRecord`): an approval
+    # of a named account holds only while that record still names it. Not part of the effect.
+    account_token: Optional[int] = field(default=None, compare=False, repr=False)
 
     def to_wire(self) -> dict[str, Any]:
         return {
@@ -100,6 +106,34 @@ class Effect:
         or a thread or draft whose own recipients the card cannot see) or no account known, every
         draft, reply or account would share one key, so the grant is one call."""
         return self.complete and bool(self.recipients) and self.account is not None
+
+    def decision_scope(self) -> str:
+        """What, besides :meth:`fingerprint`, a pending decision must share to cover this call: the
+        account record the card read the account from ("" when it named none). In-process only
+        (tokens restart with the process): it scopes a waiting card, never a stored grant, whose key
+        stays :meth:`fingerprint` so a valid session or always grant keeps covering the account by name."""
+        if self.account is None or self.account_token is None:
+            return ""
+        return f"\x00account-record:{self.account_token}"
+
+    def account_current(self) -> bool:
+        """Whether the account this effect named is still the connector's account record it was read
+        from. An effect naming no account names nothing that can go stale."""
+        if self.account is None:
+            return True
+        with _accounts_lock:
+            record = _records.get(_account_key(self.connector))
+        return record is not None and record.account == self.account and record.token == self.account_token
+
+    def stale_answer(self) -> Optional[str]:
+        """The refusal for an answer that lands after the account this card named changed, or None.
+        The approval gate reads it before persisting anything, so a stale answer covers neither this
+        call nor, as a session or always rule, any later one."""
+        if self.account_current():
+            return None
+        return ("BLOCKED: the approval for this action was given on a card naming an account that changed "
+                "before the answer arrived. The user has NOT consented to it as the current account, and no "
+                "session or always rule was saved. Do NOT retry without telling the user.")
 
 
 def _display(value: Any) -> Optional[str]:
@@ -267,21 +301,37 @@ _ADAPTERS: dict[str, Callable[[str, str, Mapping[str, Any]], Optional[Effect]]] 
     "slack": _chat,
 }
 
-# (profile home, connector) -> the account the gateway reported the last call without a
-# ``connector_alias`` ran under: the account such a call runs as. Keyed by profile: one gateway
-# serves every profile, and each profile signs in its own accounts. A call that reports no account
-# drops it, and connecting, reconnecting or renaming an account forgets it.
-_accounts: dict[tuple[str, str], str] = {}
+@dataclass(frozen=True)
+class _AccountRecord:
+    """What Hermes knows of one (profile home, connector)'s account: the account the gateway reported
+    the last call without a ``connector_alias`` ran under (the account such a call runs as), or None
+    once a call reported none or the account was forgotten. Keyed by profile: one gateway serves every
+    profile, and each profile signs in its own accounts. Immutable: every change replaces it whole.
+
+    ``token`` names this binding of the account: a card reads it with the account and holds only while
+    it stands, so a change, even one back to the same name, voids the card; a report of the account
+    already recorded keeps it. ``order`` is the newest dispatch order (:func:`account_report_order`)
+    or forget barrier the record took, the watermark no older dispatch's report may pass."""
+
+    account: Optional[str]
+    token: int
+    order: int
+
+
+_records: dict[tuple[str, str], _AccountRecord] = {}
 _accounts_lock = threading.Lock()
-# Bumped by every forget. A call reports its account only if no forget happened since it started, so
-# a call that began before an account change cannot restore the account the change made obsolete.
-_generation = 0
+# One increasing serial (under the lock) for dispatch orders, forget barriers and record tokens, so a
+# token is never reused, even after every record is cleared.
+_serial = itertools.count(1)
+# The barrier of the last global clear: no dispatch that started before it may report.
+_cleared_at = 0
 
 
-def account_generation() -> int:
-    """The forget count a connector call reads before it runs and hands to :func:`remember_account`."""
+def account_report_order() -> int:
+    """The order a connector call reads before it runs and hands to :func:`remember_account`: later
+    than every dispatch and forget so far."""
     with _accounts_lock:
-        return _generation
+        return next(_serial)
 
 
 def _account_key(connector: str) -> tuple[str, str]:
@@ -292,21 +342,25 @@ def _aliased(arguments: Any) -> bool:
     return isinstance(arguments, Mapping) and arguments.get("connector_alias") is not None
 
 
-def remember_account(name: str, arguments: Any, account: Optional[str], generation: int) -> None:
-    """Record the account the gateway reported a call on this connector ran under. An aliased call
-    says nothing about the account an unaliased one runs as, so it is not recorded; nor is a call
-    that started before the last forget (*generation* is :func:`account_generation` at its start)."""
+def remember_account(name: str, arguments: Any, account: Optional[str], order: int) -> None:
+    """Record the account the gateway reported a call on this connector ran under (None when it
+    reported none). *order* is :func:`account_report_order` at the call's start; the report is kept
+    only when no newer dispatch has reported on this record since, and no forget of it (or global
+    clear) came after the call started, so a call that began earlier cannot restore an account that a
+    newer report or an account change made obsolete. A dispatch may report twice (a miss, then its
+    literal retry) at one order. An aliased call says nothing about the account an unaliased one runs
+    as, so it is not recorded and moves nothing."""
     parsed = parse_connector_name(name)
     if parsed is None or _aliased(arguments):
         return
     key = _account_key(parsed.connector)
+    account = account.strip() if isinstance(account, str) and account.strip() else None
     with _accounts_lock:
-        if generation != _generation:
+        record = _records.get(key)
+        if order <= _cleared_at or (record is not None and order < record.order):
             return
-        if isinstance(account, str) and account.strip():
-            _accounts[key] = account.strip()
-        else:
-            _accounts.pop(key, None)
+        token = record.token if record is not None and record.account == account else next(_serial)
+        _records[key] = _AccountRecord(account, token, order)
 
 
 def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
@@ -314,15 +368,17 @@ def forget_accounts(connectors: Optional[Iterable[str]] = None) -> None:
     renamed or removed: the next call may run as another account, so its card names none until it
     reports. ``None`` (an account change by connection id, connector not yet known) drops every
     record: forgetting too much only asks again, keeping a stale one would grant as the wrong account.
-    Called when an account change starts and again when it settles, since a call may report between."""
-    global _generation
+    Either is a barrier no call that started before it may report past. Called when an account change
+    starts and again when it settles, since a call may report between."""
+    global _cleared_at
     with _accounts_lock:
-        _generation += 1
+        barrier = next(_serial)
         if connectors is None:
-            _accounts.clear()
+            _cleared_at = barrier
+            _records.clear()
             return
         for connector in connectors:
-            _accounts.pop(_account_key(connector), None)
+            _records[_account_key(connector)] = _AccountRecord(None, barrier, barrier)
 
 
 def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
@@ -337,11 +393,12 @@ def effect_summary(name: str, arguments: Any) -> Optional[Effect]:
     effect = adapter(connector, _canonical_tool(connector, parsed.tool.upper()), arguments) if adapter else None
     if effect is None:
         return None
-    account = None
+    record = None
     if not _aliased(arguments):
         with _accounts_lock:
-            account = _accounts.get(_account_key(connector))
-    return replace(effect, account=account, connector=connector, operation=parsed.tool.upper())
+            record = _records.get(_account_key(connector))
+    return replace(effect, account=record.account if record else None, account_token=record.token if record else None,
+                   connector=connector, operation=parsed.tool.upper())
 
 
 # The effects the pre_tool_call approval gate approved for the call being checked, bound by the
@@ -376,8 +433,10 @@ def _selectors(arguments: Mapping[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class ApprovalSnapshot:
-    """What a human approved, frozen before ``tool_execution`` middleware runs. The account is left
-    out: it is the gateway's last report, not part of the call, and may move between the two reads."""
+    """What a human approved, frozen before ``tool_execution`` middleware runs. The account is the
+    gateway's last report, not part of the call: a card that named one holds only while that report
+    stands, so an account change while the card was pending (connect, reconnect, rename, remove, or a
+    call reporting another account or none) refuses the call. A card that named no account keeps none."""
 
     name: str
     effect: Effect
@@ -385,7 +444,7 @@ class ApprovalSnapshot:
 
     @classmethod
     def capture(cls, name: str, arguments: Mapping[str, Any], approved: Effect) -> ApprovalSnapshot:
-        return cls(name=name, effect=replace(approved, account=None), selectors=_selectors(arguments))
+        return cls(name=name, effect=approved, selectors=_selectors(arguments))
 
     @classmethod
     def of(cls, name: str, arguments: Any, approved: list[Effect]) -> Optional[ApprovalSnapshot]:
@@ -397,12 +456,38 @@ class ApprovalSnapshot:
         effect (recipients, operation, attachments) or in what they select (thread, draft, message,
         account, recipient lists); None when they are the call the human approved."""
         effect = effect_summary(self.name, final)
-        if (isinstance(final, Mapping) and effect is not None and replace(effect, account=None) == self.effect
+        if not (isinstance(final, Mapping) and effect is not None
+                and replace(effect, account=None) == replace(self.effect, account=None)
                 and _selectors(final) == self.selectors):
+            return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
+                    "attachments or the thread, draft, message or account it acts on differ from the approval). "
+                    "The user has NOT consented to the changed call. Do NOT retry.")
+        # Selectors (connector_alias included) are equal here, so the approved effect's own record is the one
+        # this call reads: the same predicate the gate applied to the answer (:meth:`Effect.account_current`).
+        return self.account_refusal()
+
+    def account_refusal(self) -> Optional[str]:
+        """The refusal when the account record the card named changed since it was read, or None.
+        Dispatch passes it down as the last check before the call is sent (after files are staged,
+        and again before a literal-name retry), so a change Hermes recorded meanwhile sends nothing."""
+        if self.effect.account_current():
             return None
-        return (f"BLOCKED: a plugin changed what '{self.name}' does after it was approved (recipients, action, "
-                "attachments or the thread, draft, message or account it acts on differ from the approval). "
-                "The user has NOT consented to the changed call. Do NOT retry.")
+        return (f"BLOCKED: the account '{self.name}' acts as changed after it was approved and before it ran. "
+                "The user approved it as the account Hermes had recorded then, not the current one. "
+                "Do NOT retry without telling the user.")
+
+    def report_refusal(self, account: Any) -> Optional[str]:
+        """The refusal when an answer to this call itself reported another account than the card named,
+        or None: the card named none (an aliased call names none), or the answer reported none or the
+        same one. Checked against the approval, not the shared record, which a newer dispatch's report
+        may hold at the approved account while this call's own answer (a miss inviting the literal-name
+        retry) names another; :func:`remember_account` keeps the newer record and ignores this one."""
+        reported = account.strip() if isinstance(account, str) else ""
+        if self.effect.account is None or not reported or reported == self.effect.account:
+            return None
+        return (f"BLOCKED: the gateway reported that '{self.name}' acts as another account than the one it was "
+                "approved for. The user approved it as the account Hermes had recorded then, not the one reported. "
+                "Do NOT retry without telling the user.")
 
 
 # The approval the agent loop's own pre_tool_call gate froze for the call it is dispatching: that gate

@@ -315,4 +315,89 @@ describe('usePortalComposerGrown', () => {
     expect(rectSpy).toHaveBeenCalledTimes(1)
     expect(result.current).toBe(false)
   })
+  describe('with a canvas to measure on', () => {
+    /** Set per test: how far the canvas disagrees with the page, in px. */
+    let error = 0
+    const measureText = vi.fn((text: string) => ({ width: text.length * 10 + error }))
+
+    beforeEach(() => {
+      error = 0
+      measureText.mockClear()
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        class {
+          getContext = () => ({ font: '', letterSpacing: '', measureText })
+        }
+      )
+      vi.mocked(window.getComputedStyle).mockImplementation((() => ({
+        font: '400 14px sans-serif',
+        letterSpacing: 'normal',
+        lineHeight: `${LINE}px`
+      })) as unknown as typeof window.getComputedStyle)
+    })
+
+    afterEach(() => vi.unstubAllGlobals())
+
+    // The module keeps its first context, so every case shares `measureText`.
+    it.each([0, 20, -20])('collapses at the same character when the canvas is %ipx off, without probing before', off => {
+      error = off
+      const editor = makeEditor('x'.repeat(40), LINE * 2)
+      const { result } = mount(editor)
+      const append = vi.spyOn(window.document.body, 'appendChild')
+
+      expect(result.current).toBe(true)
+
+      // 200px track: nothing at or under 176px may stay grown, nothing over it may collapse.
+      for (let length = 39; length >= 18; length -= 1) {
+        act(() => typeInto(editor, 'x'.repeat(length), LINE))
+        expect(result.current, `${length} chars`).toBe(true)
+
+        if (length > 22) {
+          expect(append, `${length} chars`).not.toHaveBeenCalled()
+        }
+      }
+
+      act(() => typeInto(editor, 'x'.repeat(17), LINE))
+      expect(result.current).toBe(false)
+      expect(append).toHaveBeenCalled()
+    })
+
+    it('asks the page when the font cannot be written as a canvas font', () => {
+      vi.mocked(window.getComputedStyle).mockImplementation((() => ({
+        font: '',
+        letterSpacing: 'normal',
+        lineHeight: `${LINE}px`
+      })) as unknown as typeof window.getComputedStyle)
+      const editor = makeEditor('x'.repeat(40), LINE * 2)
+      const { result } = mount(editor)
+
+      act(() => typeInto(editor, 'x'.repeat(30), LINE))
+      expect(measureText).not.toHaveBeenCalled()
+      expect(result.current).toBe(true)
+      act(() => typeInto(editor, 'x'.repeat(10), LINE))
+      expect(result.current).toBe(false)
+    })
+  })
+
+  it.each([
+    ['text on the second line', 'a<br>b', true],
+    ['two breaks', 'a<br><br>', true],
+    ['a break before any text', '<br>b', true],
+    ['a chip on the second line', 'a<br><span data-ref-text="@file:`x`">x</span>', true],
+    ['an emptied second line', 'a<br>', false],
+    ['a wrapped single line', '<div>a<br></div>', true],
+    ['no break', 'a', false]
+  ])('%s: grown stays %s', (_name, html, stays) => {
+    const editor = makeEditor('x'.repeat(40), LINE * 2)
+    const { result } = mount(editor)
+
+    act(() => {
+      editor.innerHTML = html
+      // Chromium leaves an empty text node behind a deleted last character.
+      editor.append('')
+      editor.dispatchEvent(new Event('input'))
+    })
+
+    expect(result.current).toBe(stays)
+  })
 })

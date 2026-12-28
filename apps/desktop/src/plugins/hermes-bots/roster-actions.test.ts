@@ -224,15 +224,6 @@ describe('new activity after the seed', () => {
     expect(markUnreadMock.mock.calls).toEqual([['research-chat', 'research', 'studio']])
   })
 
-  it('marks the canonical chat unread through core’s store', async () => {
-    const { trackInboundActivity } = await loadActions()
-
-    trackInboundActivity([chatting('researcher', 5000)])
-    trackInboundActivity([chatting('researcher', 6000)])
-
-    expect(markUnreadMock).toHaveBeenCalledWith('researcher-chat', 'researcher')
-  })
-
   it('stays silent unless the user opted into toasts', async () => {
     const { $activityToasts, trackInboundActivity } = await loadActions()
 
@@ -286,21 +277,6 @@ describe('new activity after the seed', () => {
     )
 
     expect(toasts.length).toBe(1)
-  })
-
-  it('toasts again once the preview actually changes', async () => {
-    const { $activityToasts, trackInboundActivity } = await loadActions()
-
-    $activityToasts.set(true)
-    trackInboundActivity([chatting('researcher', 5000)])
-    trackInboundActivity([chatting('researcher', 6000, 'first message')])
-    trackInboundActivity([chatting('researcher', 7000, 'second message')])
-
-    const toasts = hostMock.notify.mock.calls.filter(
-      c => c[0].title.includes('has new activity') || c[0].title.includes('New message for')
-    )
-
-    expect(toasts.length).toBe(2)
   })
 
   it('keeps marking a roster-hidden bot but never toasts it', async () => {

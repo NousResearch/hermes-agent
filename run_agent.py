@@ -91,7 +91,9 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 from agent.iteration_budget import IterationBudget
 from hermes_cli.env_loader import load_hermes_dotenv
-from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
+import home_retirement
+from hermes_cli.mem_trim import note_agent_building
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
 _hermes_home = get_hermes_home()  # read by agent_init via _ra()._hermes_home
 _loaded_env_paths = load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
@@ -118,12 +120,13 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
-from agent.compression_facade import CompressionFacadeMixin
+from agent.compaction.turn.runtime_bridge import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
+from agent.turn_surface_tools import TurnSurfaceToolsMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
-from agent.session_activity import ActivityProvenance
+from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
 from agent.message_sanitization import (
     deterministic_call_id as _codex_deterministic_call_id,
@@ -187,6 +190,8 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
     engine = getattr(agent, "context_compressor", None)
     if engine:
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
+        from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
+        _quietly(lambda: reset_engine_compaction_session(engine))
 
 
 def _pool_may_recover_from_rate_limit(pool) -> bool:
@@ -217,8 +222,11 @@ class AIAgent(
     ClientLifecycleMixin, StreamDeliveryMixin, StatusOutputMixin, ApiRequestHooksMixin, ApiErrorSummaryMixin,
     InterruptControlMixin, TurnExplainersMixin, ActivityTrackingMixin, RateLimitCreditsMixin,
     SessionPersistenceMixin, CompressionFacadeMixin, TurnFacadeMixin, VisionMessagePrepMixin, ReasoningParamsMixin,
+    TurnSurfaceToolsMixin,
 ):
     """AI Agent with tool calling capabilities."""
+
+    _pre_agent_fallback: bool = False
 
     _TOOL_CALL_ARGUMENTS_CORRUPTION_MARKER = (
         "[hermes-agent: tool call arguments were corrupted in this session and "
@@ -283,6 +291,8 @@ class AIAgent(
     ):
         """Forwarder — see ``agent.agent_init.init_agent`` (same keyword parameters, minus ``tool_delay``)."""
         init_kwargs = {k: v for k, v in locals().items() if k not in ("self", "tool_delay")}
+        note_agent_building()
+        home_retirement.agent_started(self)
         if session_db is None and persistence is not None and not persistence.read_only:
             # A writer's storage interface handle passed alone is the agent's store as well.
             init_kwargs["session_db"] = persistence
@@ -341,9 +351,13 @@ class AIAgent(
                 profile_for_session = None
             # Carry the gateway routing identity: when the gateway SessionStore degraded to JSONL (corrupt
             # state.db) this lazy create is the ONLY durable write, and an identity-less row is unrecoverable.
+            # Read the session's own model and system prompt through session_runtime_view so a lazy
+            # retry mid-voice-turn never stamps the temporary voice route's identity onto the row.
+            from agent.voice_turn_route import session_runtime_view
+            view = session_runtime_view(self)
             row = dict(
-                session_id=self.session_id, source=source, model=self.model,
-                model_config=self._session_row_model_config(), system_prompt=self._cached_system_prompt,
+                session_id=self.session_id, source=source, model=view.model,
+                model_config=self._session_row_model_config(), system_prompt=view._cached_system_prompt,
                 user_id=getattr(self, "_user_id", None), session_key=getattr(self, "_gateway_session_key", None),
                 chat_id=getattr(self, "_chat_id", None), chat_type=getattr(self, "_chat_type", None),
                 thread_id=getattr(self, "_thread_id", None),
@@ -369,6 +383,8 @@ class AIAgent(
                     else:
                         self._session_db.patch_session_model_config(self.session_id, patch)
             self._session_db_created = True
+            # The turn's first heartbeat found no row to stamp; let the next one write its clock now.
+            reset_session_activity_persist_window(self)
         except Exception as e:
             # Transient failure (e.g. SQLite lock): _session_db_created stays False so the next turn retries.
             logger.warning("Session DB creation failed (will retry next turn): %s", e)
@@ -387,6 +403,12 @@ class AIAgent(
             _call_engine_hook(engine, "on_session_end", old_session_id, previous_messages)
         if reset_engine:
             _call_engine_hook(engine, "on_session_reset")
+            # Host-owned: a plugin's on_session_reset need not know the compaction wait the host armed.
+            from agent.turn_usage import discard_pending_compaction_verdict
+            discard_pending_compaction_verdict(engine)
+            # Host-owned too: the engine's CompactionSession latches and any stated-window clamp.
+            from agent.compaction.turn.runtime_bridge import reset_engine_compaction_session
+            reset_engine_compaction_session(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)
         target_session_id = new_session_id or getattr(self, "session_id", "") or ""
@@ -410,8 +432,10 @@ class AIAgent(
         full transition lifecycle instead of a bare reset.
         """
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
+        from agent.turn_usage import flush_pending_moa_usage
 
-        with session_totals_lock(self):  # a keep-alive in flight adds to these under the same lock
+        flush_pending_moa_usage(self, session_id=old_session_id)
+        with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
             for counter in (
                 "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
@@ -429,6 +453,8 @@ class AIAgent(
         # Session boundary: the usage anchor describes the OLD transcript; fall back to full estimation.
         self._usage_anchor = None
         self._turn_base_usage_anchor = None
+        # Both hold the old transcript's own text and media: an idle agent must not keep them in memory.
+        self._current_response_anchor = self._media_digests = None
         # The workspace snapshot is pinned per session (agent/system_prompt.py::_coding_parts); a
         # /new, /resume or /branch on the same agent must re-snapshot at its own session start.
         self._frozen_workspace_snapshot = None
@@ -574,12 +600,13 @@ class AIAgent(
 
     def _resolved_api_call_stale_timeout_base(self) -> tuple[float, bool]:
         """Base non-stream stale timeout: per-model ``stale_timeout_seconds`` > provider-wide >
-        ``HERMES_API_CALL_STALE_TIMEOUT`` > reasoning floor > 90s.
+        ``HERMES_API_CALL_STALE_TIMEOUT`` > the larger of the provider profile's default and the reasoning floor > 90s.
 
         Returns ``(seconds, uses_implicit_default)``; the implicit flag lets callers auto-disable the detector
         for local endpoints only when the user configured nothing.
         """
-        cfg = get_provider_stale_timeout(self.provider, self.model)
+        provider, model = self.provider, self.model
+        cfg = get_provider_stale_timeout(provider, model)
         if cfg is not None:
             return cfg, False
         env_timeout = os.getenv("HERMES_API_CALL_STALE_TIMEOUT")
@@ -588,9 +615,9 @@ class AIAgent(
         # Reasoning-model floor (cloud gateways idle-kill mid-think); not "implicit" so the local-endpoint
         # short-circuit does not disable stale detection here.
         from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
-        reasoning_floor = get_reasoning_stale_timeout_floor(self.model)
-        if reasoning_floor is not None:
-            return reasoning_floor, False
+        floors = (get_provider_default_stale_timeout(provider), get_reasoning_stale_timeout_floor(model))
+        if known := [floor for floor in floors if floor is not None]:
+            return max(known), False
         return 90.0, True
 
     def _compute_non_stream_stale_timeout(self, api_payload: Any) -> float:
@@ -987,9 +1014,10 @@ class AIAgent(
         _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
-        from agent.prepared_compaction import release_for_agent
+        from agent.compaction.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
+        home_retirement.agent_ended(self)
 
     def _release_token_memo(self, messages) -> None:
         # History and prompt pieces can be estimated before a turn is bound. The
@@ -1007,7 +1035,7 @@ class AIAgent(
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
-        from agent.prepared_compaction import release_for_agent
+        from agent.compaction.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")
@@ -1023,6 +1051,7 @@ class AIAgent(
         from agent.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
         _quietly(self._finalize_owned_session_row)
+        home_retirement.agent_ended(self)
 
     # -- close()/release_clients() phases -------------------------------------------------------------
 
@@ -1052,6 +1081,8 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
+            from agent.moa_accounting import retire_moa_facade
+            retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
 
@@ -1406,7 +1437,7 @@ class AIAgent(
             from hermes_cli.mem_trim import trim_memory
             trim_memory(reason="large tool result")
 
-    def _dispatch_delegate_task(self, function_args: dict) -> str:
+    def _dispatch_delegate_task(self, function_args: dict, request_id: Optional[str] = None) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
         from tools.delegate_task_tool import _strip_model_hidden_task_fields
         from agent.subagents.spawn import delegate_task as _delegate_task
@@ -1421,6 +1452,7 @@ class AIAgent(
             background=not (getattr(self, "_delegate_depth", 0) > 0), images=function_args.get("images"),
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
+            request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

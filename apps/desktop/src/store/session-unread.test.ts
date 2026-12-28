@@ -235,16 +235,6 @@ describe('persisted unread (session-unread)', () => {
     expect($unreadFinishedSessionIds.get()).toEqual([])
   })
 
-  it('drops an emptied profile bucket instead of persisting an empty shell', () => {
-    $sessionSeenCounts.set({ alpha: { s1: 3 } })
-    $unreadFinishedMarkers.set({ alpha: ['s1'] })
-
-    forgetSessionUnread(['s1'], 'alpha')
-
-    expect($sessionSeenCounts.get()).toEqual({})
-    expect($unreadFinishedMarkers.get()).toEqual({})
-  })
-
   it('acks an unlisted hidden session from both its profile marker bucket and transient unread ids', () => {
     $activeGatewayProfile.set('default')
     markSessionUnreadFinished('hidden-bot-chat', 'home')

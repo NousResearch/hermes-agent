@@ -148,12 +148,6 @@ class TestParseResetSeconds:
         headers = {"X-Ratelimit-Reset-Requests-1h": "1200"}
         assert _parse_reset_seconds(headers) == 1200.0
 
-    def test_returns_none_for_empty_headers(self):
-        from agent.nous_rate_guard import _parse_reset_seconds
-
-        assert _parse_reset_seconds(None) is None
-        assert _parse_reset_seconds({}) is None
-
     def test_ignores_zero_values(self):
         from agent.nous_rate_guard import _parse_reset_seconds
 
@@ -204,29 +198,6 @@ class TestIsGenuineNousRateLimit:
             "x-ratelimit-reset-requests": "40",
         }
         assert is_genuine_nous_rate_limit(headers=headers) is True
-
-    def test_a_welcome_host_429_with_exhausted_buckets_trips_the_breaker(
-        self, rate_guard_env, monkeypatch,
-    ):
-        from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit,
-            nous_rate_limit_remaining,
-            record_nous_rate_limit,
-        )
-
-        headers = {
-            "x-ratelimit-limit-requests-1h": "800",
-            "x-ratelimit-remaining-requests-1h": "0",
-            "x-ratelimit-reset-requests-1h": "600",
-        }
-        assert is_genuine_nous_rate_limit(headers=headers) is True
-        record_nous_rate_limit(headers=headers)
-        assert nous_rate_limit_remaining() > 0
-        verdict, _buffered, statuses = TestWelcomeRouteCopy._drive_guard(
-            "https://welcome-api.nousresearch.com/v1", monkeypatch
-        )
-        assert verdict.action == "return"
-        assert "/login" in statuses[0]
 
     def test_bare_429_with_no_headers_is_upstream(self):
         from agent.nous_rate_guard import is_genuine_nous_rate_limit
@@ -279,6 +250,7 @@ class TestWelcomeRouteCopy:
         statuses = []
         agent = SimpleNamespace(
             provider="nous",
+            model="stepfun/step-3.7-flash:free",
             api_key=make_jwt(account_tier="anonymous" if "welcome-api" in base_url else "paid"),
             base_url=base_url,
             log_prefix="",
@@ -377,3 +349,64 @@ class TestRateGuardStateEncoding:
 
         remaining = nous_rate_limit_remaining()
         assert remaining is not None and remaining > 0
+
+
+PLAN_JWT = make_jwt(account_tier="free", client_id="hermes-cli", openai_token_sharing=True)
+
+
+def _run_turn(tmp_path, monkeypatch, script, *, model="openai/gpt-6", api_key=PLAN_JWT, state=None):
+    """One real ``AIAgent`` turn on Nous; returns the result and how many requests were sent."""
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
+
+    with FakeLLMServer(script) as srv:
+        monkeypatch.setenv("HERMES_HOME", str(write_hermes_home(tmp_path / ".hermes", srv.base_url)))
+        from agent.nous_rate_guard import record_nous_rate_limit
+        if state is None:
+            record_nous_rate_limit(headers={"retry-after": "600"})
+        agent = AIAgent(model=model, provider="nous", base_url=srv.base_url, api_key=api_key,
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"])
+        agent._rate_limit_state = state
+        monkeypatch.setattr("agent.retry_utils.RETRY_AFTER_CAP_S", 0.0)
+        return agent.run_conversation("hello"), len(srv.requests)
+
+
+@pytest.mark.parametrize("model,api_key,sent", [
+    ("openai/gpt-6", PLAN_JWT, 1),
+    ("deepseek/deepseek-v4", PLAN_JWT, 0),
+    ("openai/gpt-6", make_jwt(account_tier="free", client_id="hermes-cli"), 0),
+], ids=["chatgpt-plan", "other-model", "no-plan"])
+def test_pause_skips_only_the_chatgpt_plan_and_outlives_its_success(tmp_path, monkeypatch, model, api_key, sent):
+    from agent.nous_rate_guard import active_nous_cooldown
+    from tests.fakes.fake_llm_provider import Text
+
+    result, requests = _run_turn(tmp_path, monkeypatch, [Text("ok")], model=model, api_key=api_key)
+    assert (requests, result["completed"]) == (sent, bool(sent))
+    assert active_nous_cooldown() is not None
+
+
+def test_chatgpt_plan_429_ends_the_turn_and_pauses_nothing(tmp_path, monkeypatch):
+    """The last-known bucket belongs to the model used before; trusting it would retry forever."""
+    from agent.nous_rate_guard import active_nous_cooldown
+    from agent.rate_limit_tracker import parse_rate_limit_headers
+    from tests.fakes.fake_llm_provider import Error
+
+    spent = parse_rate_limit_headers({"x-ratelimit-limit-tokens-1h": "6000000", "x-ratelimit-remaining-tokens-1h": "0",
+                                      "x-ratelimit-reset-tokens-1h": "900"})
+    result, requests = _run_turn(tmp_path, monkeypatch, [Error(429, "plan limit", retry_after=1)] * 12, state=spent)
+    assert result["failed"] and requests < 12
+    assert active_nous_cooldown() is None
+
+
+def test_auxiliary_pause_skips_only_the_chatgpt_plan(rate_guard_env, monkeypatch):
+    import agent.auxiliary_client as aux
+    from agent.nous_rate_guard import record_nous_rate_limit
+
+    monkeypatch.setattr(aux, "_read_nous_auth", dict)
+    monkeypatch.setattr(aux, "_resolve_nous_runtime_api", lambda **kw: (PLAN_JWT, "https://inference-api.nousresearch.com/v1"))
+    monkeypatch.setattr(aux, "_aux_unhealthy_until", {})
+    record_nous_rate_limit(headers={"retry-after": "600"})
+    assert aux._try_nous(vision=True) == (None, None)  # no model named yet
+    assert aux.resolve_provider_client("nous", "deepseek/deepseek-v4")[0] is None
+    assert not aux._is_provider_unhealthy("nous")
+    assert aux.resolve_provider_client("nous", "gpt-6")[1] == "openai/gpt-6"

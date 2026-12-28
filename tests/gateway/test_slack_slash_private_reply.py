@@ -457,57 +457,6 @@ class TestSlashOwnerScope:
         assert wire.out == [("public", "goal reply")]
 
     @pytest.mark.asyncio
-    async def test_a_turn_the_session_drain_runs_never_uses_an_earlier_slashs_lane(self, adapter, monkeypatch):
-        """Two members' /queue turns in one shared session run in the session authority's one drain
-        task, which the first command's admission created: the second turn's in-turn text (an
-        interim or progress message) never goes to the first invocation's private lane. Its own
-        lane or the channel (as on main) are both fine here."""
-        from gateway.config import GatewayConfig, Platform
-        from gateway.run import GatewayRunner
-        from gateway.session_authority import initialize_session_authority
-        from gateway.session_ingress import executing_admission
-        from persistence_assembly import close_stores_under
-        from tests.waiting import async_wait_until
-
-        monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1,U2")
-        wire = _SlashWire(adapter, monkeypatch)
-        config = GatewayConfig()
-        config.group_sessions_per_user = adapter.config.extra["group_sessions_per_user"] = False
-        runner = GatewayRunner(config)
-        runner.adapters = {Platform.SLACK: adapter}
-        handle, gates = runner._handle_message, {"A": asyncio.Event(), "B": asyncio.Event()}
-
-        async def turn(event):  # only the turn the drain executes is stood in for
-            if not executing_admission.get():
-                return await handle(event)
-            await adapter.send("C1", f"working on {event.text}", metadata={"slack_team_id": "T1"})
-            await gates[event.text].wait()
-            return f"answer {event.text}"
-        runner._handle_message = turn
-        authority = await initialize_session_authority(runner, profile_id="default", instance_id="drain")
-        runner._wire_adapter_handlers(adapter)
-
-        def status(text):
-            return next((row.status for sid in authority.sessions for row in authority.persistence.admissions.list(
-                session_id=sid, pending_only=False) if row.payload.get("text") == text), None)
-        try:
-            await wire.slash("/queue A", user="U1")
-            await async_wait_until(lambda: status("A") == "started", what="A runs")
-            second = asyncio.create_task(wire.slash("/queue B", user="U2"))  # Slack runs each slash in its own task
-            await async_wait_until(lambda: status("B") == "queued", what="B waits behind A")
-            gates["A"].set()
-            await async_wait_until(lambda: status("B") == "started", what="the same drain runs B")
-            gates["B"].set()
-            await second
-            await wire.settle()
-        finally:
-            for gate in gates.values():
-                gate.set()
-            close_stores_under(authority.persistence.scope.profile_dir)
-        assert [lane for lane in wire.out if lane[-1] == "working on B"] in (
-            [("url", "queue B", "working on B")], [("public", "working on B")])
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("row", ["two-members", "same-user", "plain-message", "cancelled"])
     async def test_each_row_the_session_drain_runs_uses_its_own_lane(self, adapter, monkeypatch, row):
         """The session authority's one drain runs every queued row of a shared session: each queued
@@ -677,8 +626,8 @@ class TestSlashOwnerScope:
     @pytest.mark.parametrize("path", ["run", "cancelled"])
     async def test_a_row_ended_before_its_entry_is_recorded_keeps_none(self, adapter, monkeypatch, path):
         """The write is held between the real SQLite commit of B's row and the recording of its
-        invocation data; meanwhile the drain runs B to the end (its text and answer go to the
-        channel, never another invocation's lane), or B is cancelled while queued. The late
+        invocation data; meanwhile the drain runs B to the end (its text and answer go to its own
+        sender, never the channel or another invocation's lane), or B is cancelled while queued. The late
         recording is dropped: nothing of B is kept, and no id is left behind for it."""
         import threading
         from gateway.session_contract import SessionActor, SessionRef
@@ -718,7 +667,7 @@ class TestSlashOwnerScope:
                 await asyncio.gather(second, return_exceptions=True)
             _close(authority, gates)
         assert [lane for lane in wire.out if lane[-1] in ("working on B", "answer B")] == {
-            "run": [("public", "working on B"), ("public", "answer B")], "cancelled": []}[path]
+            "run": [("ephemeral", "U2", "working on B"), ("ephemeral", "U2", "answer B")], "cancelled": []}[path]
         assert authority.admission_raw == {}
         assert (authority._raw_publishing, authority._raw_taken) == (0, set())
 
@@ -1798,3 +1747,51 @@ class TestSlashInBandTurnRecovery:
             chat_id="C1", chat_type="group", user_id="U1", scope_id="T1"))
         event._reply_private = True
         assert reply_is_private(adapter, replace(event)) and reply_is_private(adapter, replace(event, text="x"))
+
+
+@pytest.mark.asyncio
+async def test_a_private_reply_stays_private_across_the_restart(adapter, monkeypatch):
+    """Its response_url lives in this process: the turn is answered here, never by the next gateway in public."""
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.run_runtime import recover_profile_native_sessions, settle_gateway_runtime
+    from gateway.session_authority import initialize_session_authority
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1")
+    ran = []
+
+    async def gateway(name, slack):
+        runner = GatewayRunner(GatewayConfig())
+        slack.gateway_runner, runner.adapters = runner, {Platform.SLACK: slack}
+        authority = await initialize_session_authority(runner, profile_id="default", instance_id=name)
+        runner._wire_adapter_handlers(slack)
+
+        async def turn(event, *_args):
+            ran.append(name)
+            return "ANSWER"
+        monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+        return runner, authority
+    runner, authority = await gateway("owner", adapter)
+    wire, stamp = _SlashWire(adapter, monkeypatch), authority._stamp_claim
+
+    def stop_begins(ref, live, row):
+        row = stamp(ref, live, row)
+        runner._draining = runner._draining or bool(row)
+        return row
+    monkeypatch.setattr(authority, "_stamp_claim", stop_begins)
+    await adapter._handle_slash_command({
+        "command": "/plan", "text": "write a launch plan", "user_id": "U1", "channel_id": "C1", "team_id": "T1",
+        "response_url": "https://hooks.slack.test/private"})
+    await wire.settle()
+    before, wire.out = wire.out, []
+    await settle_gateway_runtime(runner)
+
+    after = SlackAdapter(adapter.config)
+    after._app, after._team_clients = adapter._app, adapter._team_clients
+    after._bot_user_id, after._running = "U_BOT", True
+    successor, owner = await gateway("successor", after)
+    await recover_profile_native_sessions(successor, owner)
+    await _wait(lambda: all(row.status == "terminal" for sid in owner.sessions for row in
+                            owner.persistence.admissions.list(session_id=sid, pending_only=False)), "the queue to rest")
+    await settle_gateway_runtime(successor)
+    assert (wire.out, ran) == ([], [])
+    assert {lane for lane, *_ in before} == {"url"} and "not accepting new work" in before[-1][-1]

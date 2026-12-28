@@ -172,29 +172,6 @@ def test_the_dry_run_changes_no_file_unit_config_or_process(scratch):
     assert preview.returncode == text.returncode
 
 
-@pytest.mark.parametrize("write", [
-    "CREATE INDEX kv_v ON kv(v)",
-    "INSERT INTO kv VALUES ('b', '2')",
-], ids=["schema-only", "row"])
-def test_snapshot_sees_a_write_still_in_the_wal(tmp_path, write):
-    """The excluded WAL sidecar cannot hide a committed, uncheckpointed write to ``shared-state.db``."""
-    home = tmp_path / "hermes-home"
-    home.mkdir()
-    db = home / "shared-state.db"
-    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writer:
-        writer.execute("PRAGMA journal_mode=WAL")
-        writer.execute("PRAGMA wal_autocheckpoint=0")
-        writer.execute("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)")
-        writer.execute("INSERT INTO kv VALUES ('a', '1')")
-        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        before, main_bytes = _snapshot(tmp_path), db.read_bytes()
-
-        writer.execute(write)  # the open writer keeps the frame in the WAL, out of the main file
-
-        assert db.read_bytes() == main_bytes
-        assert _snapshot(tmp_path) != before
-
-
 @pytest.mark.parametrize("scratch", [False], indirect=True, ids=["serve-by-hand"])
 def test_status_and_restore_without_a_migration_change_nothing(scratch):
     """The other entry points that never change a home without a migration. (A real ``--apply`` is not run

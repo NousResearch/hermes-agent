@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Optional
 
+from home_retirement import per_home
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
     CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
@@ -41,7 +42,6 @@ try:  # plugin tool discovery (user/project/pip plugins)
     # wait, and the gateway lazy-imports this module from inside the asyncio event loop on the first user
     # message — freezing Discord/Telegram heartbeats for up to 120s whenever any configured MCP server was
     # slow or unreachable (#16856). - gateway/run.py            -> start_gateway() uses run_in_executor -
-    # acp_adapter/server.py     -> asyncio.to_thread on session init
     from hermes_cli.plugins import discover_plugins
     discover_plugins()
 except Exception as e:
@@ -67,13 +67,13 @@ _last_resolved_tool_names: list[str] = []
 # the earliest check_fn verdict it was filtered on (registry.check_fn_verdict_window):
 # a hit never re-runs the checks, so without that expiry an MCP server that dropped
 # and reconnected without re-registering would stay hidden for the life of the process.
-_tool_defs_cache: dict[tuple, list[dict[str, Any]]] = {}
-
-
-_tool_defs_expiry: dict[tuple, float] = {}  # cache key -> time.monotonic() deadline
-
-
 _tool_defs_cache_lock = threading.Lock()
+
+
+_tool_defs_cache: dict[tuple, list[dict[str, Any]]] = per_home({}, _tool_defs_cache_lock)
+
+
+_tool_defs_expiry: dict[tuple, float] = per_home({}, _tool_defs_cache_lock)  # cache key -> time.monotonic() deadline
 
 
 # FIFO cap: 8 covers a long-lived gateway's warm set of platform/toolset combos.

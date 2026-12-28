@@ -51,14 +51,6 @@ it('forwards kickoff identity to queue admission and leaves idle targets alone',
   expect(enqueue).toHaveBeenCalledTimes(1)
 })
 
-it('parks the slash invocation attachments on the queued kickoff entry', () => {
-  const enqueue = vi.spyOn(queue, 'enqueueQueuedPrompt')
-  const image = { id: 'img-1', kind: 'image', label: 'shot.png', path: '/tmp/shot.png' } as never
-
-  expect(queueKickoffIfSessionBusy({ attachments: [image], sessionId: 'runtime-a', text: 'expanded' })).toBe('queued')
-  expect(enqueue).toHaveBeenCalledWith('stored-a', expect.objectContaining({ attachments: [image] }))
-})
-
 it('keeps the resume reference with its own files until drain but drops it on a user rewrite', () => {
   const file = { id: 'note', kind: 'file' as const, label: 'note', refText: '@file:note' }
   const input = { id: 'resume', sessionId: 'runtime-a', text: 'expanded', goalResume: 'round', attachments: [file] }

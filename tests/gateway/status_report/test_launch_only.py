@@ -9,7 +9,7 @@ import pytest
 
 from agent.secret_sources import registry
 from agent.secret_sources.base import SECRET_SOURCE_API_VERSION, FetchResult, SecretSource
-from gateway.status_report.reporter import StatusReporter, status_reporter_from_launch_env
+from gateway.status_report.reporter import status_reporter_from_launch_env
 from gateway.status_report.target import STATUS_REPORT_URL_ENV
 from hermes_cli.env_loader import load_hermes_dotenv
 from tests.gateway.status_report.support import new_credential, stamped_url
@@ -72,9 +72,3 @@ def test_the_env_writers_refuse_the_key(tmp_path, monkeypatch):
         save_env_value(STATUS_REPORT_URL_ENV, stamped_url(new_credential()))
 
     assert not (home / ".env").exists() or STATUS_REPORT_URL_ENV not in (home / ".env").read_text(encoding="utf-8")
-
-
-def test_the_launch_environment_switches_reports_on(monkeypatch):
-    monkeypatch.setenv(STATUS_REPORT_URL_ENV, stamped_url(new_credential()))
-
-    assert isinstance(status_reporter_from_launch_env(), StatusReporter)

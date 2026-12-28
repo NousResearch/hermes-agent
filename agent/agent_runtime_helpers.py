@@ -17,12 +17,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
+from agent.served_model import install_llm_response_hook
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
+from agent.request_tool_rows import drop_results_without_ids
+from session_rules.plain_batches import plain_run_end
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
+from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
 from agent.agent_init_session import agent_interface
+from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
@@ -393,7 +398,7 @@ def repair_message_sequence_with_cursor(agent, messages: list[dict]) -> int:
     if repairs > 0:
         # A stamped survivor that lost its marker was mutated in place by a merge/prune pass; the
         # bounded flush scan would skip past it inside the identity-matched prefix, so force a
-        # full re-scan (same contract as the compressor's _flush_scan_cursor_invalidated).
+        # full re-scan.
         if stamped_ids and any(
             id(m) in stamped_ids and not m.get(_DB_PERSISTED_MARKER) for m in messages
         ):
@@ -445,7 +450,7 @@ def strip_think_blocks(agent, content: str) -> str:
     stray orphan tags (all case-insensitive variants), and standalone tool-call XML blocks some
     open models emit; ``<function>`` is boundary- and ``name=``-gated so prose mentions survive."""
     content = _flatten_content_text(content) if content else ""
-    for pattern in _THINK_STRIP_PATTERNS if content else ():
+    for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
     return content
 
@@ -712,15 +717,11 @@ def _build_anthropic_client_from_runtime(agent, rt: dict[str, Any]) -> None:
 
 def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
     """Rebuild the primary client from a ``_primary_runtime`` snapshot (MoA facade / native Anthropic / OpenAI wire)."""
+    old_client = getattr(agent, "client", None)
     if (agent.provider or "").strip().lower() == "moa":
-        # MoA has empty client_kwargs; rebuild via the shared facade factory so the
-        # reference_callback relay survives recovery.
         from agent.moa_loop import build_moa_facade
         agent.client = build_moa_facade(agent, agent.model)
-        # MoA is a virtual chat-completions provider. It never has real OpenAI client kwargs; restoring it
-        # after a fallback must recreate the facade, not call OpenAI() with an empty api_key. Use the shared
-        # factory so the restored facade keeps the reference_callback relay wired at init — a bare
-        # MoAClient() would silently stop emitting moa.reference/moa.aggregating display events (#53802).
+        # MoA is virtual (empty client_kwargs): recreate via build_moa_facade so the reference_callback relay survives (#53802).
         agent._anthropic_client = None
     elif agent.provider == "bedrock" and agent.api_mode in ("anthropic_messages", "bedrock_converse"):
         from agent.bedrock_adapter import bind_bedrock_runtime
@@ -729,6 +730,8 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
+    from agent.moa_accounting import retire_moa_facade
+    retire_moa_facade(agent, old_client, getattr(agent, "client", None))
 
 
 def try_recover_primary_transport(
@@ -817,12 +820,10 @@ def drop_thinking_only_and_merge_users(
         content = _UNMERGEABLE
         if prev is not None and prev.get("role") == "user" and m.get("role") == "user":
             content = _merge_user_content(prev.get("content", ""), m.get("content", ""))
-        if content is _UNMERGEABLE:
+        if prev is None or content is _UNMERGEABLE:
             merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
-            merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
-            if m.get("_delegated_brief"):  # prefill can end on a user row
-                merged[-1]["_delegated_brief"] = True
+            merged[-1] = merged_user_copy(prev, m, content)
             merges += 1
     if dropped == 0 and merges == 0:
         return messages
@@ -1040,15 +1041,8 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
     # Fall back to reasoning embedded in content only when no structured field was found.
     content = getattr(assistant_message, "content", None)
     if not parts and isinstance(content, list):
-        # DeepSeek V4 Pro returns typed content blocks ({"type": "thinking", ...}); dropping them
-        # makes the next turn fail with HTTP 400 "thinking must be passed back".
-        # Refs #21944.
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "thinking":
-                # Non-strict OpenAI-compatible backends (Mistral via custom provider)
-                # deliver the thinking value as a JSON array, not a string (#106006);
-                # flatten first so .strip() never sees a list.
-                _add(flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip())
+        from agent.reasoning_carriers import typed_block_reasoning
+        return typed_block_reasoning(content, include_signed=True) or None
     if not parts and isinstance(content, str) and content:
         for pattern in _INLINE_REASONING_PATTERNS:
             for block in pattern.findall(content):
@@ -1077,7 +1071,7 @@ def dump_api_request_debug(
 ) -> Optional[Path]:
     """Dump the request body from api_kwargs (minus transport keys) for debugging provider 4xx failures."""
     try:
-        body = {k: v for k, v in copy.deepcopy(api_kwargs).items() if v is not None and k != "timeout"}
+        body = {k: v for k, v in api_kwargs.items() if v is not None and k != "timeout"}  # omit_base64 below copies
         api_key = None
         # anthropic_messages keeps its SDK client on ``_anthropic_client`` (``client`` is None):
         # read the key from there so the dump does not say "Bearer None" (#24293).
@@ -1110,8 +1104,8 @@ def dump_api_request_debug(
         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
         # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
         # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
-        from agent.redact_structured import redact_structured
-        _redacted_payload = redact_structured(dump_payload)
+        from agent.redact_structured import omit_base64, redact_structured
+        _redacted_payload = redact_structured(omit_base64(dump_payload))
         atomic_json_write(dump_file, _redacted_payload, default=str)
         agent._vprint(f"{agent.log_prefix}🧾 Request debug dump written to: {dump_file}")
         if env_var_enabled("HERMES_DUMP_REQUEST_STDOUT"):
@@ -1483,12 +1477,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     from agent.ssl_verify import resolve_httpx_verify
     # Treat client_kwargs as read-only: callers pass agent._client_kwargs, and in-place mutation
     # leaks into later requests (a torn-down httpx transport got reused).
-    # Callers pass agent._client_kwargs (or shallow copies of it) in; any in-place mutation leaks back into
-    # the stored dict and is reused on subsequent requests. #10933 hit this by injecting an httpx.Client
-    # transport that was torn down after the first request, so the next request wrapped a closed transport
-    # and raised "Cannot send a request, as the client has been closed" on every retry. The revert resolved
-    # that specific path; this copy locks the contract so future transport/keepalive work can't reintroduce
-    # the same class of bug.
     client_kwargs = dict(client_kwargs)
     if client_kwargs.get("base_url"):
         client_kwargs["base_url"] = _to_openai_base_url(client_kwargs["base_url"])
@@ -1532,7 +1520,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
             "%s client created from provider profile (%s, shared=%s) %s",
             agent.provider, reason, shared, agent._client_log_context(),
         )
-        return provider_client
+        return install_llm_response_hook(provider_client)
     # TCP keepalives so dead provider connections are detected (~60s) instead of hanging in
     # CLOSE-WAIT. Injected into the local copy only, so each client gets its own httpx.Client;
     # pinned by tests/agent/test_create_openai_client_reuse.py. What IS shared across those per-client wrappers is the
@@ -1580,7 +1568,7 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     from agent.served_model import install_served_model_capture
     install_served_model_capture(agent, client)
     _ra().logger.info("OpenAI client created (%s, shared=%s) %s", reason, shared, agent._client_log_context())
-    return client
+    return install_llm_response_hook(client)
 
 
 def _apply_switched_provider_request_overrides(agent, new_provider):
@@ -1639,7 +1627,7 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
-    from agent.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
     # Pass model so dual-wire providers (Nous Portal anthropic/* -> Messages) resolve correctly.
     if not api_mode:
@@ -1684,7 +1672,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
         # MoA speaks only chat.completions via the MoAClient facade; the aggregator's real transport
         # is applied inside the fan-out. The binder pins api_mode so the loop never dispatches
         # client.responses.create against the facade (same pins as agent_init / fallback).
-        bind_moa_runtime(agent, agent.model, api_key)
+        bind_moa_runtime(agent, agent.model, api_key, retire_previous=False)
         return
     if new_provider == "bedrock" and api_mode in ("anthropic_messages", "bedrock_converse"):
         # Non-Mantle Bedrock wires authenticate through boto3, never through the generic
@@ -1729,11 +1717,7 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
             apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers,
             load_config_readonly,
         )
-        # Read live config, not agent._custom_providers, so mid-session ssl_ca_cert / ssl_verify
-        # edits are honored.
-        # Read custom_providers from live config (not the init-time snapshot on ``agent._custom_providers``)
-        # so ssl_ca_cert / ssl_verify edits are honored when switching mid-session, matching the
-        # context-length reload below (#15779).
+        # Read custom_providers from live config so mid-session ssl_ca_cert / ssl_verify edits are honored (#15779).
         apply_custom_provider_tls_to_client_kwargs(
             agent._client_kwargs, str(effective_base or ""),
             get_compatible_custom_providers(load_config_readonly()),
@@ -1797,7 +1781,7 @@ def _resolve_switch_context_length(agent, snapshot):
     custom_providers = None
     try:
         from hermes_cli.config import get_compatible_custom_providers, load_config
-        from agent.context_pin import configured_context_length_for_runtime
+        from agent.compaction.context_accounting import configured_context_length_for_runtime
         switch_cfg = load_config()
         custom_providers = get_compatible_custom_providers(switch_cfg)
         # The durable ``model.context_length`` pin is re-read from live config (never carried over
@@ -1858,14 +1842,14 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
         raise
     # Outside the rollback guard: a probe hiccup must not undo a good switch. Eager, so the aux
     # clamp lands before the first compaction on the new window, not after it (#114707).
-    from agent.conversation_compression_feasibility import revalidate_compression_feasibility
+    from agent.compaction._feasibility import revalidate_compression_feasibility
     revalidate_compression_feasibility(agent)
 
 
 def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
     agent._fallback_activated = False
-    agent._provider_fallback_active = False
+    agent._pre_agent_fallback = agent._provider_fallback_active = False
     agent._provider_fallback_route = agent._explicit_route_api_key = None
     agent._fallback_index = 0
     agent._credential_pool_revert_id = None
@@ -1939,6 +1923,9 @@ def switch_model(
     )
     if hasattr(agent, "context_compressor") and agent.context_compressor:
         _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
+    # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
+    from agent.moa_accounting import retire_moa_facade
+    retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)
     # Re-read the per-model reasoning_effort override so it applies immediately (per-model > global;
     # YAML False = disabled).
     try:
@@ -1992,18 +1979,22 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
+        InlineToolContext, apply_transform_tool_result, block_tool_call, emit_on_tool_start, emit_terminal_post_tool_call,
         resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
     hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
     _tool_middleware_trace = list(tool_request_middleware_trace or [])
+    from hermes_cli.middleware import SdkMiddlewareError, apply_tool_request_middleware
     try:
-        from hermes_cli.middleware import apply_tool_request_middleware
         if not skip_tool_request_middleware:
             _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
             function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
+    except SdkMiddlewareError as refusal:
+        return block_tool_call(
+            agent, str(refusal), "invalid_arguments", details={"error_type": "invalid_arguments"}, function_name=function_name,
+            function_args=function_args, effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
@@ -2014,13 +2005,9 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
         approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
     if block_message is not None:
-        result = json.dumps({"error": block_message}, ensure_ascii=False)
-        emit_terminal_post_tool_call(
-            agent, function_name=function_name, function_args=function_args, result=result,
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
-        )
-        return result
+        return block_tool_call(
+            agent, block_message, "plugin_block", function_name=function_name, function_args=function_args,
+            effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
@@ -2054,15 +2041,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if skip_tool_execution_middleware:
-                dispatch_kwargs["skip_tool_execution_middleware"] = True
+            # This path is already inside the execution wrapper or its caller explicitly skipped it.
+            dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    from hermes_cli.middleware import run_tool_execution_middleware
+    from hermes_cli.middleware import run_checked_tool_execution
     with enforcing(approved):
         if skip_tool_execution_middleware:
             return _execute(function_args)
-        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+        return run_checked_tool_execution(function_name, function_args, lambda next_args: _execute(
             next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
@@ -2378,22 +2365,6 @@ def _repair_invalid_tool_call_names(messages: list[dict[str, Any]]) -> None:
                 }
 
 
-def _drop_results_without_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop tool results with a missing/empty tool_call_id. Kept explicit (not left to the
-    positional walk) for its own log line and so the final-chokepoint guarantee holds for
-    callers skipping ``repair_message_sequence``."""
-    kept = [
-        m for m in messages
-        if not (m.get("role") == "tool" and not (m.get("tool_call_id") or "").strip())
-    ]
-    if len(kept) != len(messages):
-        _ra().logger.debug(
-            "Pre-call sanitizer: dropped %d tool result(s) with missing/empty tool_call_id",
-            len(messages) - len(kept),
-        )
-    return kept
-
-
 def _pair_tool_calls_positionally(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Positional tool_call <-> tool_result pairing: strict providers (DeepSeek v4, Kimi) require
     results IMMEDIATELY after their call. Drops positional orphans, stubs unanswered declared
@@ -2431,14 +2402,18 @@ def _pair_tool_calls_positionally(messages: list[dict[str, Any]]) -> list[dict[s
             stubs += 1
         declared_calls.clear()
 
-    for msg in messages:
+    plain_end = 0
+    for idx, msg in enumerate(messages):
         role = msg.get("role")
-        if role == "assistant":
+        if idx < plain_end:
+            pass  # a result of the plain batch in front of it
+        elif role == "assistant":
             # A new assistant turn closes the previous tool-result run: anything still pending was
             # never answered positionally.
             _flush_unanswered_stubs()
             declared_calls = {}
-            for tc in msg.get("tool_calls") or []:
+            plain_end = plain_run_end(messages, idx)
+            for tc in () if plain_end else msg.get("tool_calls") or ():
                 variants = tool_call_id_variants(tc)
                 if variants:
                     # Key on a stable representative of the alias group so a result matching ANY
@@ -2495,10 +2470,14 @@ def _dedupe_tool_call_ids(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     outstanding_groups: dict[int, frozenset] = {}
     next_group_id = 0
     deduped: list[dict[str, Any]] = []
-    removed = 0
-    for msg in messages:
+    removed = plain_end = 0
+    for idx, msg in enumerate(messages):
         role = msg.get("role")
-        if role == "assistant" and msg.get("tool_calls"):
+        if role == "assistant" and not outstanding:
+            plain_end = plain_run_end(messages, idx)  # leaves nothing outstanding either
+        if idx < plain_end:
+            pass
+        elif role == "assistant" and msg.get("tool_calls"):
             kept_tcs = []
             for tc in msg.get("tool_calls") or []:
                 variants = tool_call_id_variants(tc)
@@ -2590,28 +2569,12 @@ def _realign_tool_result_names(messages: list[dict[str, Any]]) -> list[dict[str,
 
 
 def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Fix orphaned tool_call / tool_result pairs before every LLM call; runs unconditionally (not
-    gated on the compressor). Order matters: empty non-final messages are healed first so the
-    substituted turn participates in the pairing and dedup passes."""
-    messages = _drop_invalid_roles(messages)
-    messages = repair_empty_non_final_messages(messages)
-    messages = _drop_empty_tool_calls_arrays(messages)
+    """Fix orphaned tool_call / tool_result pairs before every LLM call (unconditional)."""
+    from session_rules.recovery import alias_duplicate_occurrence_wire_ids
+    messages = _drop_empty_tool_calls_arrays(repair_empty_non_final_messages(_drop_invalid_roles(messages)))
     _repair_invalid_tool_call_names(messages)
-    messages = _drop_results_without_ids(messages)
-    messages = _pair_tool_calls_positionally(messages)
-    messages = _dedupe_tool_call_ids(messages)
-    return _realign_tool_result_names(messages)
-
-
-_ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")
-_ACK_ACTION_MARKERS = (
-    "look into", "look at", "inspect", "scan", "check", "analyz", "review", "explore", "read", "open",
-    "run", "test", "fix", "debug", "search", "find", "walkthrough", "report back", "summarize",
-)
-_ACK_WORKSPACE_MARKERS = (
-    "directory", "current directory", "current dir", "cwd", "repo", "repository", "codebase",
-    "project", "folder", "filesystem", "file tree", "files", "path",
-)
+    messages = alias_duplicate_occurrence_wire_ids(drop_results_without_ids(messages))
+    return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
 
 
 def looks_like_codex_intermediate_ack(
@@ -2628,6 +2591,8 @@ def looks_like_codex_intermediate_ack(
         return False
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:
+        return False
+    if waits_on_user(assistant_text):
         return False
     # Some tool-using providers narrate the next action in terse log style: "Brief written. Creating the
     # session now." Bare gerunds are too ambiguous ("Reading the traceback explains the failure" is a final
@@ -2750,11 +2715,9 @@ def looks_like_codex_intermediate_ack(
                 continue
             has_pronounless_action = True
             break
-    if not (_ACK_FUTURE_RE.search(assistant_text) or has_pronounless_action):
+    if not (FUTURE_RE.search(assistant_text) or has_pronounless_action):
         return False
-    if not has_pronounless_action and not any(
-        marker in assistant_text for marker in _ACK_ACTION_MARKERS
-    ):
+    if not has_pronounless_action and not ACTION_RE.search(assistant_text):
         return False
     # Opted-in (all-api_mode) path: future-ack + action verb + no prior tool call suffices.
     if not require_workspace:
@@ -2764,10 +2727,10 @@ def looks_like_codex_intermediate_ack(
     from agent.codex_responses_adapter import _summarize_user_message_for_log
     user_text = _summarize_user_message_for_log(user_message).strip().lower()
     return (
-        any(marker in user_text for marker in _ACK_WORKSPACE_MARKERS)
+        bool(WORKSPACE_RE.search(user_text))
         or "~/" in user_text
         or "/" in user_text
-        or any(marker in assistant_text for marker in _ACK_WORKSPACE_MARKERS)
+        or bool(WORKSPACE_RE.search(assistant_text))
     )
 
 
@@ -2840,7 +2803,7 @@ def trailing_continue_intent(text: str) -> bool:
     t = (text or "").strip()
     if not t or len(t) > _TRAILING_CONTINUE_INTENT_MAX_CHARS:
         return False
-    return bool(_TRAILING_CONTINUE_INTENT_RE.search(t[-160:]))
+    return bool(_TRAILING_CONTINUE_INTENT_RE.search(t[-160:])) and not waits_on_user(t)
 
 
 # Broader tail detector for PROMOTED REASONING only (reasoning-only clean stop with tools offered
@@ -3135,9 +3098,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
     tail = range(len(messages) - 1, max(len(messages) - num_tool_msgs - 1, -1), -1)
     target = next((messages[j] for j in tail if isinstance(messages[j], dict) and messages[j].get("role") == "tool"), None)
     if target is None:
-        # No tool result in this batch (e.g. all skipped by interrupt);
-        # requeue so the fallback path delivers it as a normal next-turn
-        # user message (which persists like any other user turn).
+        # Without a tool result, the next turn must still deliver the steer.
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(spoken_steer_row(agent, steer_text))
@@ -3145,6 +3106,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
     )
+    from agent.interrupt_control import notify_steer_drained
+    notify_steer_drained(agent, steer_text, "after_tools")
 
 
 def _shutdown_socket(sock: Any) -> None:

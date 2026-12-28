@@ -14,12 +14,17 @@ from pathlib import Path
 from typing import Optional
 
 from pm import paths
+from pm.artifact_mirror import resolve_artifacts
 from pm.downloader import DownloadPaused, ProgressFn
 from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
+from pm.lookup import shared
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
-from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
+from pm.package import (
+    InstallError, Package, Runner, StatePackage, application_control_remedy, compose_env,
+    denied_entry_remedy, denied_store_entry,
+)
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
 from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
@@ -116,7 +121,7 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
             binary = package.binary(store.entry(fact["entry"]), target)
             if binary is not None and not binary.is_file():
                 continue
-            if binary is not None and target == current_target() and not _heal_exec_bit(binary, heal=heal):
+            if binary is not None and target == shared("target", current_target) and not _heal_exec_bit(binary, heal=heal):
                 continue
             if verify and not _entry_verified(package, fact, store, target):
                 continue
@@ -178,7 +183,7 @@ def _identity(lockfile: Lockfile, name: str, target: str):
     """The identity the lock currently pins for `name` on `target`:
     (target, tuple(artifact sha256s)) — or None when the lock pins no
     artifacts (nothing digest-bound to compare)."""
-    artifacts = lockfile.artifacts(name, target)
+    artifacts = resolve_artifacts(lockfile.artifacts(name, target), target)
     if not artifacts:
         return None
     return (target, tuple(a["sha256"] for a in artifacts))
@@ -366,7 +371,8 @@ def _publish_entry(package, store, staged, entry, previous_entry, target):
             store.publish(staged, entry.name)
         reason = package.verify(entry, target)
         if reason:
-            raise InstallError(package.name, f"published entry failed verification: {reason}")
+            raise InstallError(package.name, f"published entry failed verification: {reason}",
+                               application_control_remedy(target, reason))
         yield
     except BaseException:
         if previous_entry.exists():
@@ -519,7 +525,7 @@ def _install(
     if getattr(package, "pin_only", False):
         return entry
     entry_component(entry_name)
-    artifacts = lockfile.artifacts(package.name, target)
+    artifacts = resolve_artifacts(lockfile.artifacts(package.name, target), target)
     pin = json.dumps({"target": target, "sha256": [a["sha256"] for a in artifacts]})
     commit_guard = _commit_lock if _commit_lock is not None else nullcontext()
 
@@ -579,7 +585,11 @@ def _install(
                     repaired = True
                     reason, remedy = package.repair_staged_verification(staged, target, reason)
                 if reason:
-                    raise InstallError(package.name, f"staged entry failed verification: {reason}", remedy)
+                    raise InstallError(
+                        package.name,
+                        f"staged entry failed verification: {reason}",
+                        remedy or application_control_remedy(target, reason),
+                    )
                 if facts is None:
                     (staged / ".pm-stage-pin.json").write_text(pin, encoding="utf-8")
                 with commit_guard:
@@ -715,18 +725,18 @@ def ensure(
 
 
 def _store_snapshot() -> tuple[tuple[Path, ...], dict[Path, Facts]]:
-    """Share installed facts within a single lookup, never across commands."""
+    """Share installed facts within a single lookup (and one ``one_store_lookup`` block), never across commands."""
     primary = paths.store_root()
     roots = tuple(dict.fromkeys((primary, paths.writable_store_root())))
     # Only consult the writable fallback when a package misses the primary.
-    return roots, {primary: _facts()}
+    return roots, {primary: shared("facts", _facts)}
 
 
 def env_for(*names: str, base_env: Optional[dict] = None) -> dict[str, str]:
     """Composed env of already-installed packages only. Never installs,
     never raises on missing packages — they contribute nothing."""
-    lockfile = _lockfile()
-    target = current_target()
+    lockfile = shared("lockfile", _lockfile)
+    target = shared("target", current_target)
     known = []
     for name in names:
         try:
@@ -1270,8 +1280,8 @@ def _store_path_dirs() -> list[str]:
     not fully installed contributes nothing: store npm over a missing store
     node would run the user's node, a partial toolchain. Never installs."""
 
-    lockfile = _lockfile()
-    target = current_target()
+    lockfile = shared("lockfile", _lockfile)
+    target = shared("target", current_target)
     # Resolved once per call, not once per package: each resolution walks the install stamp and
     # payload manifest from disk and re-reads facts.json, and every terminal command composes this
     # PATH (~11 ms -> <1 ms).

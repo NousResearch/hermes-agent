@@ -353,7 +353,7 @@ class CLIStatusBarMixin:
             # last_prompt_tokens parks at the -1 sentinel right after a compression until the
             # next real API call; clamp so the bar never renders "-1/200K".
             context_tokens = max(0, getattr(compressor, "last_prompt_tokens", 0) or 0)
-            from agent.context_breakdown import context_display_source
+            from agent.compaction.context_breakdown import context_display_source
             snapshot["context_estimated"] = context_display_source(compressor) != "provider_usage"
             # Display-only anchoring: on reasoning models a long tool loop replays the turn's
             # thinking on every request, so the LAST request's prompt_tokens can exceed the
@@ -361,20 +361,17 @@ class CLIStatusBarMixin:
             # Anchor on the turn's FIRST response plus a delta estimate of appended messages.
             # The compression trigger keeps using real last-request usage.
             try:
-                from agent.usage_anchor import anchored_context_tokens
+                from agent.compaction.context_accounting import anchored_context_tokens, unpriced_delta
 
                 _msgs = getattr(agent, "_session_messages", None)
+                _msgs = _msgs if isinstance(_msgs, list) else []
                 _anchored = anchored_context_tokens(
-                    _msgs if isinstance(_msgs, list) else [],
+                    _msgs,
                     getattr(agent, "_turn_base_usage_anchor", None),
                     charge_stale_thinking=False)
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
-                    anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
-                    if delta and delta[0].get("role") == "assistant":
-                        delta = delta[1:]
-                    snapshot["context_estimated"] = bool(delta)
+                    snapshot["context_estimated"] = bool(unpriced_delta(_msgs, agent._turn_base_usage_anchor))
             except Exception:
                 pass
             context_length = max(0, getattr(compressor, "context_length", 0) or 0)
@@ -382,7 +379,7 @@ class CLIStatusBarMixin:
                 context_tokens = min(context_tokens, context_length)
             snapshot["context_tokens"] = context_tokens
             snapshot["context_length"] = context_length or None
-            from agent.context_pin import agent_context_marker
+            from agent.compaction.context_accounting import agent_context_marker
             marker = agent_context_marker(agent)
             snapshot["context_pinned"] = marker == "pinned"
             snapshot["context_fallback"] = marker == "fallback"
@@ -464,6 +461,12 @@ class CLIStatusBarMixin:
         title = pending
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
+            reader_ready = getattr(db, "reader_ready", None)
+            if reader_ready is not None and not reader_ready(self._repaint_status_bar):
+                # Never wait for state.db in a paint (the first one draws the prompt). Only this session's
+                # own last title may stand in for it: a restored snapshot can replace the session.
+                same = getattr(self, "_status_bar_title_session_id", None) == session_id
+                return str(getattr(self, "_status_bar_title_cache", "") or "") if same else ""
             try:
                 title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
@@ -472,6 +475,11 @@ class CLIStatusBarMixin:
         self._status_bar_title_cache = title
         self._status_bar_title_checked_at = now
         return title
+
+    def _repaint_status_bar(self) -> None:
+        app = getattr(self, "_app", None)
+        if app is not None:
+            app.invalidate()
 
     @staticmethod
     def _status_bar_display_width(text: str) -> int:

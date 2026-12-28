@@ -190,19 +190,19 @@ def program_schema() -> dict[str, Any]:
         "action": {"type": "string", "enum": actions},
         "code": {"type": "string", "description": (
             "Synchronous JS, no I/O. state, var and functions persist. Read windows [{pid,window_id,app,title}], "
-            "target, elements (alias ax) [{index,role,label,bounds,center}], tree. find(text or /regex/i) returns "
+            "target, elements (alias ax) [{index,role,label,bounds,center}], tree. Skip rows with enabled===false; absence does not guarantee enabled. find(text or /regex/i) returns "
             "matching objects. Prefer var w=bindApp(); w.press('Save') for named controls. w persists; "
             "w.press(exactLabel, optionalRole) alone rechecks fresh AX on this same window; requires one match. "
-            "For pixels use click(...row.center); bounds may be native/absolute. "
+            "For pixels use click(...row.center) only if present; otherwise scroll and recapture. Bounds may be native/absolute. "
             "emit(value) prints; verify(/regex/i) checks after execution. "
             "bind(pid,window_id) alone selects a listed window. shot() or refresh() alone observes. "
             "Queue up to 16 inputs in order: press(index) first only, click(x,y), double(x,y), key(chord), "
             "type(text), drag(x,y,x2,y2), scroll(direction,n), wait(ms) <=1500, step({action,...}). "
             "Held drag([[x,y],...]) and virtual move(x,y) require foreground permission. "
-            "For dependent actions: live(function*(){click(80,210); wait(150); yield refresh(); "
-            "const rows=find(/Search/i); if(rows.length===1 && rows[0].center) click(...rows[0].center);}). "
-            "Each yield runs queued inputs after approval then updates ax/tree/find on the same window. "
-            "Use fresh rows only. Up to 4 yields, 16 inputs total. Earlier inputs stand if a later segment fails."
+            "live(function*(){click(80,210); yield refresh('Search'); const r=find(/^Search$/); "
+            "if(r.length===1) press(r[0].index)}). Each yield runs approved inputs then refreshes ax/tree/find "
+            "in-place. refresh() reads now; refresh(label) requires one exact label in a complete scan. Use fresh rows only. "
+            "Max 4 yields, 16 inputs total. Never replay earlier inputs."
         )},
         "delivery_mode": {**props["delivery_mode"], "description": "Foreground for programs, background otherwise."},
         "capture_after": {"type": "boolean", "description": "Defaults true for program; opt in for single actions."},

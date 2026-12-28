@@ -4,6 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
 
@@ -17,7 +18,7 @@ def _mark_unknown(authority, row):
         epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'], transfers=transfers)
 
 
-def _transfers(authority, live, row):
+def _transfers(authority, live, row) -> SteerTransfers | None:
     """The steers handed to this claim (``prompt.steer_queued``), read once its execution returned."""
     if live is None:
         return None
@@ -495,6 +496,7 @@ async def _collect_queued_media(authority, queue):
 async def run_claimed_admission(authority, ref, live, row, *, resume=None):
     """Execute and settle one claimed admission; False when the drain must stop after it."""
     from gateway.run_plugin_injection import admission_turn_scope
+    from gateway.session_claim_return import ClaimReturned, release_returned
     from gateway.session_managed_worker import ManagedExecutionUnknown, ManagedWorkerHandedOff
     from gateway.session_runtime_workers import track_mutation
     admission_id = row['admission_id']
@@ -513,8 +515,11 @@ async def run_claimed_admission(authority, ref, live, row, *, resume=None):
             raise  # The next owner will settle and deliver it.
         from gateway.session_ingress import fire_post_delivery
         await fire_post_delivery(authority, admission_id)  # cancelled mid-turn: as an adapter task's finally
-        if isinstance(exc, ManagedExecutionUnknown):
+        if isinstance(exc, ClaimReturned):
+            release_returned(authority, ref, live)
             return False
+        if isinstance(exc, ManagedExecutionUnknown):
+            return live.rescan  # a wake since the pause (a /discard) found this drain still running
         raise
     finally:
         authority.take_admission_raw(admission_id)  # also a claim that failed before execute_admission

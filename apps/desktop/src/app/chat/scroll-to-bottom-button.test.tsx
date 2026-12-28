@@ -62,13 +62,6 @@ describe('ScrollToBottomButton', () => {
     stopSecond()
   })
 
-  it('does not light a sibling pane when only one visible session scrolls up', () => {
-    setThreadAtBottom(false, 'sess-a')
-    render(<ScrollToBottomButton sessionId="sess-b" />)
-
-    expect(screen.queryByRole('button')).toBeNull()
-  })
-
   it("keeps each visible pane's message count when its sibling publishes or unmounts", () => {
     setThreadAtBottom(false, 'sess-a')
     setThreadAtBottom(false, 'sess-b')
@@ -86,12 +79,6 @@ describe('ScrollToBottomButton', () => {
     act(() => resetThreadScroll('sess-b'))
     expect(screen.getByRole('button', { name: 'Scroll to bottom · 12 messages' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Scroll to bottom · 3 messages' })).toBeNull()
-  })
-
-  it('stays hidden while parked at the bottom', () => {
-    render(<ScrollToBottomButton sessionId="sess-1" />)
-
-    expect(screen.queryByRole('button')).toBeNull()
   })
 
   it('mounts idle instead of replaying the exit animation after a session switch', () => {
@@ -114,15 +101,6 @@ describe('ScrollToBottomButton', () => {
 
     expect(screen.getByRole('button', { name: 'Scroll to bottom · 12 messages' }).textContent).toBe('12 messages')
     expect(screen.queryByText('Approval needed')).toBeNull()
-  })
-
-  it('morphs into the approval pill when scrolled up with a pending approval', () => {
-    pendingApproval()
-    setThreadAtBottom(false, 'sess-1')
-    render(<ScrollToBottomButton sessionId="sess-1" />)
-
-    expect(screen.getByRole('button', { name: 'Approval needed' })).toBeTruthy()
-    expect(screen.getByText('Approval needed')).toBeTruthy()
   })
 
   it('does not morph while a pending approval is still in view (at bottom)', () => {

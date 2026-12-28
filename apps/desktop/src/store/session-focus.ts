@@ -80,7 +80,9 @@ export const $focusedTreePaneId = computed(
 
     // Bot chats are tiles, never the primary selection. Sidebar roster focus
     // must not publish a null session and let the Bots home reclaim the chat.
-    if (workspaceMode === 'bots' && tree) {
+    // With no zone noted (a reload, or a chat-list click then a tab switch), the
+    // tab on screen in main's zone is the chat in front, not main's hidden one.
+    if ((workspaceMode === 'bots' || !groupId) && tree) {
       const mainActive = findGroupOfPane(tree, 'workspace')?.active
 
       if (mainActive?.startsWith(TILE_PANE_PREFIX)) {

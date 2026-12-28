@@ -101,7 +101,7 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     breakdown: list[str] = []
     if agent is not None:
         with contextlib.suppress(Exception):
-            from agent.context_breakdown import (
+            from agent.compaction.context_breakdown import (
                 compute_context_details, live_context_breakdown, render_context_breakdown_lines)
             payload = live_context_breakdown(agent, _model_history(authority_persistence(authority), stored),
                                              replay=_resident_replay(authority, live, agent))
@@ -121,7 +121,7 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
     if breakdown:
         return '\n'.join([*lines, '', *breakdown])
     compressor = getattr(agent, 'context_compressor', None) if agent is not None else None
-    from agent.context_breakdown import display_prompt_tokens
+    from agent.compaction.context_breakdown import display_prompt_tokens
     used, maximum = display_prompt_tokens(compressor), int(getattr(compressor, 'context_length', 0) or 0)
     if used and maximum:
         lines.append(f'Context usage: {used:,} / {maximum:,} tokens ({used / maximum * 100:.1f}%)')
@@ -129,6 +129,11 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
         lines.append(f'Context usage: {used:,} tokens')
     if count := int(getattr(compressor, 'compression_count', 0) or 0):
         lines.append(f'Compressions: {count:,}')
+    if agent is None:  # a resident agent's breakdown carries its own miss line
+        from agent.prompt_cache_lifecycle.miss import render_miss_line
+        from gateway.session_usage import held_cache_miss
+        if miss_line := render_miss_line(held_cache_miss(authority, ref, stored)):
+            lines.append(miss_line)
     return '\n'.join(lines)
 
 
@@ -154,6 +159,8 @@ async def context_breakdown(connection, ref, params) -> dict:
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     authorize(connection, ref, params, 'session:read')
     authority = connection.authority
     live = authority.sessions.get(ref.session_id)
@@ -169,7 +176,7 @@ async def context_breakdown(connection, ref, params) -> dict:
     from gateway.session_commands import _session_workspace
 
     def build():
-        from agent.context_breakdown import live_context_breakdown
+        from agent.compaction.context_breakdown import live_context_breakdown
         from agent.context_file_sources import context_file_sources_for_agent
         store = authority_persistence(authority)
         with owner_scope(authority), _session_workspace(authority.runner, live.source):
@@ -195,8 +202,15 @@ async def context_breakdown(connection, ref, params) -> dict:
                     payload = live_context_breakdown(agent, conversation, replay=replay)
                     payload['context_files'] = context_file_sources_for_agent(agent)
                 live.context_breakdown = (key, payload)
-            # A window edit alone doesn't change the categories. Apply it even on a cache hit.
-            return {**payload, **_idle_gauge(payload, window)} if agent is None else dict(payload)
+            if agent is not None:
+                return dict(payload)
+            # A window edit alone doesn't change the categories, and a worker publishes its miss ledger without
+            # moving the transcript: apply both on every read, never inside the cached categories.
+            result = {**payload, **_idle_gauge(payload, window)}
+            from gateway.session_usage import held_cache_miss
+            if (miss := held_cache_miss(authority, ref, tip)) is not None:
+                result['prompt_cache_miss'] = miss
+            return result
 
     return await asyncio.to_thread(build)
 
@@ -205,10 +219,10 @@ def _stored_breakdown(row, conversation, usage, *, tip, store, replay: NativeRep
     """``stored_context_breakdown`` over the session row's frozen system prompt and tools[] pin (*row*, a
     ``SessionRecord`` or None), beside its stored usage and saved prompt-cache clock. Tools are measured as
     the next agent restores them (``pinned_tool_defs``); a pin hash whose row was swept reads as no pin."""
-    from agent.context_breakdown import stored_context_breakdown
+    from agent.compaction.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
     from agent.tool_snapshot import pinned_tool_defs
-    from agent.usage_anchor import anchored_reading
+    from agent.compaction.context_accounting import anchored_reading
     from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.
@@ -298,8 +312,8 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
 
 def _policy_replay(authority, policy, route, config=None) -> NativeReplayRoute | None:
     """As on a local turn, refresh compression even when the session froze the model."""
-    from agent.context_breakdown import breakdown_replay_route
-    from agent.native_compaction import apply_live_compaction_settings
+    from agent.compaction.context_breakdown import breakdown_replay_route
+    from agent.compaction.native_compaction import apply_live_compaction_settings
     from gateway.session_policy import profile_config
     if policy is not None and policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
         config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)

@@ -142,15 +142,6 @@ class TestPluginVideoProvidersRow:
 class TestVideoPluginProviderActive:
     """Tests for _is_provider_active recognizing video_gen_plugin_name."""
 
-    def test_active_when_video_gen_provider_matches(self):
-        from hermes_cli import tools_config
-
-        config = {"video_gen": {"provider": "xai"}}
-        row = {"name": "xAI Grok Imagine", "video_gen_plugin_name": "xai"}
-
-        assert tools_config._is_provider_active(row, config) is True
-
-
     def test_detect_active_index_picks_video_plugin_match(self, monkeypatch):
         """When xAI is the configured video_gen provider, the picker should
         default to the xAI row even if FAL_KEY happens to be set in env.

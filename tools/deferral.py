@@ -30,10 +30,13 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from session_rules.tool_call_entries import (
+    BRIDGE_TOOL_NAMES, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME, normalize_tool_call_entries,
+)
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
-    BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
+    CHARS_PER_TOKEN,
     CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
     _registry_toolset, build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog)
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
@@ -205,61 +208,6 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
     except Exception:  # pragma: no cover — never block dispatch on validator bugs
         logger.debug("validate_deferred_call_args failed for %s", name, exc_info=True)
         return None
-
-
-def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
-    """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
-
-    Accepts the advertised batch shape ``{"calls": [{"name", "arguments"}, ...]}``
-    and, tolerantly, the legacy single shape ``{"name": ..., "arguments": ...}``
-    (a single call is a batch of one). Each entry's ``arguments`` is coerced to
-    a dict (JSON strings parsed, ``None`` → ``{}``). Returns ``(entries, None)``
-    or ``([], error_message)``.
-    """
-    raw_calls = args.get("calls")
-    if raw_calls is None:
-        # Legacy single shape.
-        if not str(args.get("name") or "").strip():
-            return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
-    if isinstance(raw_calls, str):
-        # Tolerate the model emitting the batch envelope as a JSON string —
-        # mirror the per-entry `arguments` handling below (#114484). strict=False at
-        # both sites: models leave literal newlines/tabs inside long string values.
-        try:
-            raw_calls = json.loads(raw_calls, strict=False)
-        except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
-    if isinstance(raw_calls, dict):
-        raw_calls = [raw_calls]
-    if not isinstance(raw_calls, list) or not raw_calls:
-        return [], "tool_call 'calls' must be a non-empty array of {name, arguments}"
-
-    entries: list[dict[str, Any]] = []
-    for position, raw in enumerate(raw_calls):
-        if not isinstance(raw, dict):
-            return [], f"tool_call calls[{position}] must be an object with 'name' and 'arguments'"
-        name = str(raw.get("name") or "").strip()
-        if not name:
-            return [], f"tool_call calls[{position}] requires a 'name'"
-        if name in BRIDGE_TOOL_NAMES:
-            return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
-        raw_args = raw.get("arguments")
-        if raw_args is None or (isinstance(raw_args, str) and not raw_args.strip()):
-            # "" / whitespace is how some OpenAI-compatible gateways spell "no arguments" for a
-            # parameterless tool (#83937); the loop already treats an empty outer arguments string
-            # as {} (turn_tool_validation), and a missing required param still surfaces below via
-            # validate_deferred_call_args instead of an opaque JSON parse error.
-            raw_args = {}
-        if isinstance(raw_args, str):
-            try:
-                raw_args = json.loads(raw_args, strict=False)
-            except json.JSONDecodeError as e:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
-        if not isinstance(raw_args, dict):
-            return [], f"tool_call calls[{position}].arguments must be an object"
-        entries.append({"name": name, "arguments": raw_args})
-    return entries, None
 
 
 _ECHO_ARGS_MAX_CHARS = 1500
@@ -833,8 +781,10 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
+    unreadable = not tools_map and any("connectors" in record.get("degraded", ()) for record in results)
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
-                          outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")
+                          outcome="connector_unavailable" if hosted_failure or unreadable
+                          else "hits" if tools_map else "no_hits")
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -994,7 +944,6 @@ __all__ = [
     "is_deferrable_tool_name",
     "listing_token_budget",
     "load_config",
-    "normalize_tool_call_entries",
     "out_of_scope_reason",
     "resolve_underlying_call",
     "scope_block_reason",

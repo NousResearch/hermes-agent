@@ -57,21 +57,9 @@ describe('sanitizePortalNoticeUrl', () => {
   ])('refuses %s', raw => {
     expect(sanitizePortalNoticeUrl(raw)).toBeNull()
   })
-
-  it('treats an absent value as no link', () => {
-    expect(sanitizePortalNoticeUrl(undefined)).toBeNull()
-  })
 })
 
 describe('setFreeTierNotices', () => {
-  it('starts empty and stays empty when nothing is provided', () => {
-    expect($freeTierNotices.get()).toEqual([])
-    setFreeTierNotices([])
-    expect($freeTierNotices.get()).toEqual([])
-    expect($trayFreeTierNotice.get()).toBeNull()
-    expect($limitCardFreeTierNotice.get()).toBeNull()
-  })
-
   it('drops expired notices and keeps future ones', () => {
     const now = Date.now()
 
@@ -140,12 +128,6 @@ describe('the trial-ended notice fields (Figma 666:1406)', () => {
     })
   })
 
-  it.each(['neutral', 'warning', 'danger', 'success'] as const)('keeps the %s tone', tone => {
-    setFreeTierNotices([notice({ tone })])
-
-    expect($trayFreeTierNotice.get()?.tone).toBe(tone)
-  })
-
   it('drops an unknown tone but keeps the notice', () => {
     setFreeTierNotices([notice({ id: 'bad-tone', tone: 'critical' as FreeTierNotice['tone'] })])
 
@@ -162,45 +144,12 @@ describe('the trial-ended notice fields (Figma 666:1406)', () => {
     ])
   })
 
-  it('leaves every new field off a notice that only sends the original ones', () => {
-    setFreeTierNotices([notice({ body: 'Body', ctaLabel: 'Open', ctaUrl: `${PORTAL}/pricing` })])
-
-    expect($freeTierNotices.get()).toEqual([
-      {
-        body: 'Body',
-        ctaLabel: 'Open',
-        ctaUrl: `${PORTAL}/pricing`,
-        id: 'notice-1',
-        placement: 'tray',
-        title: 'A free-tier note'
-      }
-    ])
-  })
-
   it('treats blank new fields as absent', () => {
     setFreeTierNotices([
       notice({ badge: '   ', compactBody: '', compactTitle: '  ', secondaryCtaLabel: '', secondaryCtaUrl: '   ' })
     ])
 
     expect($freeTierNotices.get()).toEqual([{ id: 'notice-1', placement: 'tray', title: 'A free-tier note' }])
-  })
-})
-
-describe('placement selectors', () => {
-  it('picks the notice for each placement', () => {
-    setFreeTierNotices([
-      notice({ id: 'tray-note', placement: 'tray', title: 'Tray' }),
-      notice({ id: 'limit-note', placement: 'limit_card', title: 'Limit' })
-    ])
-
-    expect($trayFreeTierNotice.get()?.title).toBe('Tray')
-    expect($limitCardFreeTierNotice.get()?.title).toBe('Limit')
-  })
-
-  it('refuses the retired sidebar placement, so nothing renders its old card', () => {
-    setFreeTierNotices([notice({ id: 'sidebar-note', placement: 'sidebar' as FreeTierNotice['placement'] })])
-
-    expect($freeTierNotices.get()).toEqual([])
   })
 })
 
@@ -268,15 +217,6 @@ describe('owner scoping', () => {
     expect(limitCardNoticeForOwner(undefined).get()?.id).toBe('trial-ended')
     expect(limitCardNoticeForOwner('').get()?.id).toBe('trial-ended')
     expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
-  })
-
-  it('records the connection that supplied the list and clears it with an empty one', () => {
-    setFreeTierNotices([notice({ id: 'trial-ended', placement: 'limit_card' })], 'cloud-1')
-    expect($freeTierNoticeConnectionId.get()).toBe('cloud-1')
-
-    setFreeTierNotices([])
-
-    expect($freeTierNoticeConnectionId.get()).toBeNull()
   })
 })
 

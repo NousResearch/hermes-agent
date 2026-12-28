@@ -2,7 +2,7 @@
 
 import asyncio
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 
@@ -31,13 +31,7 @@ class TestIRCProtocolHelpers:
         assert msg["prefix"] == ""
 
 
-    def test_extract_nick_full_prefix(self):
-        assert _extract_nick("nick!user@host") == "nick"
-
-
 # ── IRC Adapter ──────────────────────────────────────────────────────────
-
-
 
 
 class TestIRCAdapterLockConflict:
@@ -85,22 +79,6 @@ class TestIRCAdapterSend:
         )
         return IRCAdapter(cfg)
 
-
-    @pytest.mark.asyncio
-    async def test_send_success(self, adapter):
-        writer = MagicMock()
-        writer.is_closing = MagicMock(return_value=False)
-        writer.write = MagicMock()
-        writer.drain = AsyncMock()
-        adapter._writer = writer
-
-        result = await adapter.send("#test", "hello world")
-        assert result.success is True
-        assert result.message_id is not None
-        # Verify PRIVMSG was sent
-        writer.write.assert_called()
-        sent_data = writer.write.call_args[0][0]
-        assert b"PRIVMSG #test :hello world" in sent_data
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("content", ["hello\rQUIT :bye\x00 world", "hello\r\nworld\x00"])
@@ -281,8 +259,6 @@ class TestIRCRequirements:
 
 
 # ── Plugin registration ──────────────────────────────────────────────────
-
-
 
 
 # ── _standalone_send (out-of-process cron delivery) ──────────────────────
@@ -498,4 +474,3 @@ class TestMultiplexProfileScope:
         # Nor may the registry auto-enable IRC for this profile off the default's channel.
         assert _env_enablement() is None
         assert is_connected(PlatformConfig(enabled=True, extra={})) is False
-

@@ -11,6 +11,7 @@ from __future__ import annotations
 import heapq
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
@@ -18,10 +19,11 @@ from typing import Any, Literal
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
 from persistence.authority.admissions import (
-    check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
+    SteerEvidence, SteerTransfers, check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
 from ._runtime import (
@@ -44,6 +46,7 @@ from ._runtime import (
     replacement_binding,
     retry_terminal_admission,
     settle_steer_transfers,
+    steer_evidence_key,
     terminal_admission,
 )
 
@@ -152,6 +155,13 @@ def get_session_admission(holder, *, admission_id: str) -> dict | None:
         return _row(row if row is not None else terminal_admission(conn, admission_id))
 
 
+def steer_evidence(holder, *, admission_id: str) -> SteerEvidence | None:
+    """The delivery evidence an interrupted transfer settled with (``settle_steer_transfers``)."""
+    with holder._read_ctx() as conn:
+        saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (steer_evidence_key(admission_id),)).fetchone()
+    return json.loads(saved[0]) if saved is not None else None
+
+
 def find_session_admission(holder, *, principal_id: str, session_id: str, request_id: str) -> dict | None:
     """The admission at its exact durable identity: the UNIQUE (principal, target, request) key."""
     with holder._read_ctx() as conn:
@@ -171,17 +181,18 @@ def list_session_admissions(holder, *, session_id: str, pending_only: bool = Tru
 _ADMISSION_STATUSES = ('queued', 'started', 'unknown', 'terminal')  # the table's status CHECK
 
 
-def latest_session_admission(holder, *, session_id: str, payload_marker: str) -> dict | None:
-    """The newest admission whose decoded payload holds the top-level key ``payload_marker``, stopping at the first
-    match: a restored lane needs only its latest envelope, not the session's whole history. One newest-first stream
-    per status, merged by ``seq``, so each walks the (target, status, seq) index with no sort."""
+def latest_session_admission(holder, *, session_id: str, payload_marker: str, accept=None) -> dict | None:
+    """The newest admission whose decoded payload holds the top-level key ``payload_marker`` (and passes ``accept``),
+    stopping at the first match: a restored lane needs only its latest envelope, not the session's whole history. One
+    newest-first stream per status, merged by ``seq``, so each walks the (target, status, seq) index with no sort."""
     sql = "SELECT * FROM session_admissions WHERE target_session_id=? AND status=? ORDER BY seq DESC"
     with holder._read_ctx() as conn:
         cursors = [conn.execute(sql, (session_id, status)) for status in _ADMISSION_STATUSES]
         try:
             rows = heapq.merge(*cursors, key=lambda row: row['seq'], reverse=True)
             return next((row for row in map(_row, rows)
-                         if isinstance(row['payload'], dict) and payload_marker in row['payload']), None)
+                         if isinstance(row['payload'], dict) and payload_marker in row['payload']
+                         and (accept is None or accept(row['payload']))), None)
         finally:
             for cursor in cursors:  # before the connection goes back to the pool
                 cursor.close()
@@ -236,10 +247,11 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         # branch can stop the child strictly before the running turn's first row.
         mark = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         started = []
+        started_at = time.time()
         for member in (row, *siblings):
             changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,"
-                                   "transcript_mark=? WHERE admission_id=? AND status='queued'",
-                                   (epoch, generation, mark, member['admission_id']))
+                                   "transcript_mark=?,started_at=? WHERE admission_id=? AND status='queued'",
+                                   (epoch, generation, mark, started_at, member['admission_id']))
             if changed.rowcount != 1:
                 raise AuthorityRefusal('stale_generation')
             claimed = _row(_admission(conn, member['admission_id']))
@@ -248,6 +260,7 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             started.append(claimed)
         # A fresh claim starts with no wait: a returned claim's generation is reused, so its record must not read on.
         _drop_wait(conn, *(member['admission_id'] for member in started))
+        sync_turn_clock(conn, session_id)
         started[0]['batch'] = tuple(started[1:])
         return started[0]
     return holder._execute_write(write)
@@ -308,16 +321,17 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         epochs = {**(batch or {}), admission_id: queued_owner_epoch}
         for member_id in (admission_id, *(member['admission_id'] for member in others)):
             member_epoch = epochs[member_id]
-            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
-                         "WHERE admission_id=? AND status='started'", (member_epoch, member_id))
+            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL,"
+                         "started_at=NULL WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         _drop_wait(conn, admission_id, *(member['admission_id'] for member in others))
+        sync_turn_clock(conn, row['target_session_id'])
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
 
 
 def settle_session_input(holder, *, epoch: int, admission_id: str, generation: int, outcome: str,
-                         result: Mapping[str, Any] | None = None, _transfers=None, boundary=None) -> dict:
+                         result: Mapping[str, Any] | None = None, _transfers: SteerTransfers | None = None, boundary=None) -> dict:
     """``boundary`` (a ``TurnBoundary``) closes the turn on its current transcript in this same write, before the
     result and the terminal status are stored; raising rolls the settlement back."""
     if outcome not in ('completed', 'interrupted', 'rejected', 'failed'):
@@ -337,6 +351,7 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
+        sync_turn_clock(conn, row['target_session_id'])
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
@@ -542,11 +557,18 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
         transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
-        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
+        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status!='terminal' "
+                     "AND status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
-        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        lost = conn.execute("SELECT DISTINCT target_session_id FROM session_admissions "
+                            "WHERE status!='terminal' AND status='started' AND owner_epoch!=?", (epoch,)).fetchall()
+        marked = conn.execute("UPDATE session_admissions SET status='unknown' WHERE status!='terminal' "
+                              "AND status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        for (session_id,) in lost:
+            sync_turn_clock(conn, session_id)
+        return marked
     return holder._execute_write(write)
 
 
@@ -604,6 +626,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
+        sync_turn_clock(conn, row['target_session_id'])  # its worker may have stamped a clock while it was unknown
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

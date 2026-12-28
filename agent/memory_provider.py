@@ -76,11 +76,15 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class MemoryMessage:
+    """One user or assistant message from the session."""
+
     role: str
     text: str
 
 
 class MemoryStore(Protocol):
+    """Read-only history of the session a memory provider is bound to."""
+
     def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
         """Read recent user and assistant text from the current session, oldest first."""
         ...
@@ -183,7 +187,7 @@ class MemoryProvider(ABC):
         ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
 
-    def bind_store(self, store: SessionMemory) -> None:
+    def bind_store(self, store: MemoryStore) -> None:
         """Receive the session reader before initialization. It follows session changes and expires at shutdown."""
 
     def unavailable_reason(self) -> str:

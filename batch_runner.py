@@ -29,7 +29,7 @@ import fire
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
-from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent

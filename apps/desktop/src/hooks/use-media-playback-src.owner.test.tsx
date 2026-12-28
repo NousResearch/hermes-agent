@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from '@/api/client'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
-import { SessionViewProvider } from '@/app/chat/session-view'
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -107,7 +107,7 @@ it('routes an Electron local tile through its owner backend on an untagged remot
     profile: 'laptop',
     target: 'tile:local' as const
   }
-  const view = { $runtimeId: atom<null | string>(null), $storedId: atom<null | string>('sess-local') }
+  const view = { ...PRIMARY_SESSION_VIEW, $runtimeId: atom<null | string>(null), $storedId: atom<null | string>('sess-local') }
 
   const wrapper = ({ children }: { children: ReactNode }) => (
     <ComposerScopeProvider value={scope}>

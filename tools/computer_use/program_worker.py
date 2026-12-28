@@ -56,7 +56,7 @@ _BOOTSTRAP = r"""
     }
 
     const next = (function*(){})().next;
-    const checkpoint = Symbol();
+    const checkpoint = Symbol(), waitCheckpoint = Symbol();
     let cell, pending;
     const names = ['windows','target','elements','ax','tree','state','find','verify','emit',
                    'step','shot','refresh','live','bind','bindApp','click','double','move','press','key','type',
@@ -87,7 +87,7 @@ _BOOTSTRAP = r"""
             catch { throw Error('async programs are not supported'); }
         }
         const steps = [], output = [];
-        let verify = null, active = true, iterator;
+        let verify = null, active = true, iterator, waitLabel = null;
         function check() {
             if (!active) throw Error('inactive notebook helper');
         }
@@ -122,7 +122,17 @@ _BOOTSTRAP = r"""
                 verify = [re.source, re.flags];
             },
             emit: (...values) => { check(); output.push(...values); },
-            shot: () => {}, refresh: () => iterator ? checkpoint : undefined, step, drag,
+            shot: () => {}, step, drag,
+            refresh: label => {
+                if (waitLabel !== null) throw Error('yield each labeled refresh');
+                if (label === undefined) return iterator ? checkpoint : undefined;
+                check();
+                if (!iterator || typeof label !== 'string' || !label.trim())
+                    throw Error('use yield refresh("label") inside live()');
+                if ([...label].length > 120) throw Error('refresh label exceeds 120 characters');
+                waitLabel = label;
+                return waitCheckpoint;
+            },
             live: factory => {
                 check();
                 if (iterator) throw Error('use one live generator per cell');
@@ -160,10 +170,12 @@ _BOOTSTRAP = r"""
             }
             active = true;
             pending = undefined;
+            waitLabel = null;
             if (iterator) {
                 const part = next.call(iterator, rows);
+                if (part.done && waitLabel !== null) throw Error('use yield refresh("label") inside live()');
                 if (!part.done) {
-                    if (part.value !== checkpoint) throw Error('expected yield refresh()');
+                    if (part.value !== (waitLabel === null ? checkpoint : waitCheckpoint)) throw Error('expected yield refresh()');
                     pending = advance;
                 }
             }
@@ -172,7 +184,7 @@ _BOOTSTRAP = r"""
         }
         return advance();
         function encode() {
-            const encoded = JSON.stringify([steps, cell.state, output, verify, !!pending], jsonOnly);
+            const encoded = JSON.stringify([steps, cell.state, output, verify, !!pending, waitLabel], jsonOnly);
             // Ordinary vars/functions are data descriptors. A global getter or
             // inherited setter could instead run on the next variable lookup.
             if (Object.getPrototypeOf(globalThis) !== globalProto)

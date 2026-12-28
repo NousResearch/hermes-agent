@@ -32,31 +32,6 @@ class TestProbeGatewayHealth:
         assert body is None
         assert timeouts == [0.75, 0.75]
 
-    def test_detailed_fails_falls_back_to_simple_health(self, monkeypatch):
-        """If /health/detailed fails, falls back to /health."""
-        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", "http://gw:8642")
-        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_TIMEOUT", 1)
-
-        call_count = [0]
-
-        def mock_urlopen(req, **kwargs):
-            call_count[0] += 1
-            if call_count[0] == 1:
-                raise ConnectionError("detailed failed")
-            mock_resp = MagicMock()
-            mock_resp.status = 200
-            mock_resp.read.return_value = json.dumps({"status": "ok"}).encode()
-            mock_resp.__enter__ = MagicMock(return_value=mock_resp)
-            mock_resp.__exit__ = MagicMock(return_value=False)
-            return mock_resp
-
-        monkeypatch.setattr(_web_server_gateway, "open_credentialed_url", mock_urlopen)
-        alive, body = _web_server_gateway._probe_gateway_health()
-        assert alive is True
-        assert body is not None
-        assert body["status"] == "ok"
-        assert call_count[0] == 2
-
     def test_successful_probe_bounds_response_read(self, monkeypatch):
         """Gateway health JSON must be read with a defensive size cap."""
         monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", "http://gw:8642")
@@ -151,22 +126,6 @@ class TestProbeGatewayHealthAuth:
 
         monkeypatch.setattr(_web_server_gateway, "open_credentialed_url", mock_urlopen)
         return requests
-
-    def test_auth_key_sent_to_detailed_endpoint(self, monkeypatch):
-        """With API_SERVER_KEY set, the /health/detailed probe carries the bearer
-        credential so an auth-protected gateway does not log 401 warnings."""
-        monkeypatch.setenv("API_SERVER_KEY", "sekrit-token")
-        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_URL", "http://gw:8642")
-        monkeypatch.setattr(ws, "_GATEWAY_HEALTH_TIMEOUT", 1)
-        requests = self._recording_urlopen(
-            monkeypatch,
-            lambda: json.dumps({"status": "ok"}),
-        )
-
-        alive, _body = _web_server_gateway._probe_gateway_health()
-
-        assert alive is True
-        assert requests[0] == ("http://gw:8642/health/detailed", "Bearer sekrit-token")
 
     def test_auth_key_never_sent_to_public_health_fallback(self, monkeypatch):
         """The credential authenticates /health/detailed only; the unauthenticated

@@ -3,8 +3,8 @@
  * once per backend connection from the local-models status + catalog.
  *
  * Two surfaces read it: the "Run locally" row at the top of the model menu
- * (until setup is done) and the handoff tour's model-pill step. A machine with
- * a runtime and a staged model no longer qualifies, so both hide.
+ * (until setup is done) and the handoff tour's model-pill step. A staged
+ * model needs no recommendation, even if its runtime needs reinstalling.
  */
 
 import { atom, computed } from 'nanostores'
@@ -54,8 +54,8 @@ function pickLocalSetupFit(
     return { checkedAt: at, fit: null, reason: 'no local-models status or catalog' }
   }
 
-  if (status.runtime_installed && status.models.length > 0) {
-    return { checkedAt: at, fit: null, reason: 'local models already set up' }
+  if (status.models.length > 0) {
+    return { checkedAt: at, fit: null, reason: 'local models already downloaded' }
   }
 
   // The offer names the model the catalog recommends. A machine without a recommendation does not

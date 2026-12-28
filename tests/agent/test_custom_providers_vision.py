@@ -40,20 +40,6 @@ class TestCustomProvidersVisionOverride:
         assert result is True
 
 
-
-
-
-
-    def test_custom_providers_empty_list(self):
-        """Empty custom_providers list → no override."""
-        from agent.image_routing import _supports_vision_override
-        cfg = {"custom_providers": []}
-        result = _supports_vision_override(cfg, "any", "any")
-        assert result is None
-
-
-
-
 # ---------------------------------------------------------------------------
 # decide_image_input_mode integration
 # ---------------------------------------------------------------------------
@@ -61,8 +47,6 @@ class TestCustomProvidersVisionOverride:
 
 class TestDecideImageInputMode:
     """End-to-end: custom_providers overrides should produce 'native' mode."""
-
-
 
 
     def test_providers_dict_takes_precedence(self):

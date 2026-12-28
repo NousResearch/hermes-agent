@@ -10,7 +10,6 @@ import builderConfig from '../electron-builder.config.cjs'
 
 import {
   batchSignAppTree,
-  chunk,
   customSign,
   getBinaries,
   getUpdaterScripts
@@ -106,18 +105,6 @@ test('getBinaries skips symlinks and honors the skip predicate (product exe)', (
 
 test('getBinaries tolerates a missing directory', () => {
   assert.deepEqual(getBinaries(path.join(tmpTree(), 'nope')), [])
-})
-
-test('chunk splits into ~100-file batches with no leftovers', () => {
-  assert.deepEqual(chunk([], 100), [])
-  const two50 = Array.from({ length: 250 }, (_, i) => `f${i}.exe`)
-  const batches = chunk(two50)
-  assert.equal(batches.length, 3)
-  assert.deepEqual(batches.map(b => b.length), [100, 100, 50])
-  assert.deepEqual(batches.flat(), two50)
-
-  const exact = Array.from({ length: 200 }, (_, i) => `f${i}.exe`)
-  assert.deepEqual(chunk(exact).map(b => b.length), [100, 100])
 })
 
 test('customSign skips Store- submission packages (Partner Center signs)', async () => {

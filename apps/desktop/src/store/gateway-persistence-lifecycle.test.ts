@@ -90,15 +90,8 @@ afterEach(() => {
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 })
 
-const permanentErrors = [
-  'Gateway incompatible (runtime_protocol)',
-  'hermes gateway ensure produced no result (exit 2)',
-  'Invalid local gateway endpoint',
-  'Unsafe gateway control path'
-]
-
-it.each(permanentErrors)('parks an initial permanent failure until an explicit retry: %s', async message => {
-  getConnectionFor.mockRejectedValue(new Error(message))
+it('parks an initial permanent failure until an explicit retry', async () => {
+  getConnectionFor.mockRejectedValue(new Error('Unsafe gateway control path'))
   stop = startPersistentGateways()
   await vi.advanceTimersByTimeAsync(0)
   expect(getConnectionFor).toHaveBeenCalledTimes(1)

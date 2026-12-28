@@ -66,7 +66,7 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
     """Run ``/compress`` on the messaging chat *live* mounted on *owner* (caller authorized control
     and holds ``claim_gate``). Fences and receipts are keyed on *owner* (the mount ``session.resume``
     handed the viewer), matching ``apply_chat_pick``."""
-    from agent.conversation_compression_manual import MIN_MESSAGES
+    from agent.compaction.conversation_compression_manual import MIN_MESSAGES
     from agent.i18n import t
     from gateway.run import _async_profile_runtime_scope
     from gateway.session_mutation_compress import compress_preview_fields, compress_request

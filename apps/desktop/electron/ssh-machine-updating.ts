@@ -150,7 +150,11 @@ export function assertMachineNotUpdating(machine: string, assertCanDial: () => v
 export function updatingMachineStatus(request: { method?: string; path?: string } | null | undefined, error: any) {
   const progress: SshUpdateProgress | undefined = error?.sshUpdateProgress
 
-  if (!progress || (request?.method || 'GET').toUpperCase() !== 'GET' || !UPDATE_STATUS_PATH.test(request?.path ?? '')) {
+  if (
+    !progress ||
+    (request?.method || 'GET').toUpperCase() !== 'GET' ||
+    !UPDATE_STATUS_PATH.test(request?.path ?? '')
+  ) {
     return null
   }
 

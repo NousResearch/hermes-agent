@@ -206,7 +206,13 @@ describe('one socket per arm', () => {
           throw new Error('disconnected')
         }
 
-        return { capture: 'client', frame_length: 1280, phrase: 'hey slow', reason: 'owned', started: outcome !== 'refusal' }
+        return {
+          capture: 'client',
+          frame_length: 1280,
+          phrase: 'hey slow',
+          reason: 'owned',
+          started: outcome !== 'refusal'
+        }
       })
 
       vi.useFakeTimers()
@@ -345,7 +351,10 @@ describe('one socket per arm', () => {
     const requester = vi.fn(async (method: string) =>
       method === 'wake.start'
         ? new Promise(resolve =>
-            setTimeout(() => resolve({ capture: 'client', frame_length: 1280, phrase: 'hey slow', started: true }), 130_000)
+            setTimeout(
+              () => resolve({ capture: 'client', frame_length: 1280, phrase: 'hey slow', started: true }),
+              130_000
+            )
           )
         : { stopped: true }
     )
@@ -556,7 +565,10 @@ describe('a lost link is not a dead mic (#145749 review)', () => {
   }
 
   const refused = (reason: null | string = null) =>
-    new WakeFeedError('client wake capture deaf: wake.feed refused 5 consecutive frames — re-toggle the ear to re-arm', reason)
+    new WakeFeedError(
+      'client wake capture deaf: wake.feed refused 5 consecutive frames — re-toggle the ear to re-arm',
+      reason
+    )
 
   beforeEach(() => {
     sockets.connectionId = null
@@ -600,7 +612,7 @@ describe('a lost link is not a dead mic (#145749 review)', () => {
     expect(socket.request.mock.calls.map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
   })
 
-  it('failing feeds on an open socket release this ear\'s detector; a not_owner refusal leaves the owner\'s alone', async () => {
+  it("failing feeds on an open socket release this ear's detector; a not_owner refusal leaves the owner's alone", async () => {
     const socket = linkSocket()
     sockets.onScreen = socket
     await armWakeWord()
@@ -630,7 +642,11 @@ describe('a lost link is not a dead mic (#145749 review)', () => {
           : { fed: true, resumed: true, stopped: true }
     )
 
-    sockets.onScreen = { connectionState: 'open', onState: (h: (s: string) => void) => (h('open'), () => undefined), request }
+    sockets.onScreen = {
+      connectionState: 'open',
+      onState: (h: (s: string) => void) => (h('open'), () => undefined),
+      request
+    }
     await armWakeWord()
     await flush()
     capture.options?.onError?.(new Error('microphone track ended during client wake capture'))

@@ -248,7 +248,9 @@ const catalogResults = memoArgs(
     // is never paged behind the public feed. An explicit sort keeps its own order.
     const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
 
-    if (!query) { return ordered }
+    if (!query) {
+      return ordered
+    }
 
     const ranked = rankCatalogMatches(ordered, query, isInstalled)
 
@@ -427,12 +429,13 @@ function CatalogSearchHeader({
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const trailing = actions || viewToggle ? (
-    <>
-      {actions}
-      {viewToggle}
-    </>
-  ) : undefined
+  const trailing =
+    actions || viewToggle ? (
+      <>
+        {actions}
+        {viewToggle}
+      </>
+    ) : undefined
 
   return (
     <header className="catalog-search-header shrink-0" data-catalog-header>
@@ -725,9 +728,7 @@ const CatalogCards = memo(function CatalogCards({
   sources?: Record<string, string>
 }) {
   const selectedCategories =
-    kind === 'skills'
-      ? distinctCategoryCount(discoveryFacets.categories, grouping)
-      : discoveryFacets.categories.length
+    kind === 'skills' ? distinctCategoryCount(discoveryFacets.categories, grouping) : discoveryFacets.categories.length
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
@@ -795,8 +796,7 @@ const isDiscoverView = (
   sort: CatalogSort,
   grouping: SkillCategoryGrouping | null
 ) => {
-  const categories =
-    kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
+  const categories = kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
 
   return (
     sort === catalogDefaultSort(kind) &&
@@ -998,22 +998,22 @@ function AgentCatalog({
   return (
     <div className="agent-capability-list">
       {installedOnly ? null : (
-      <AgentCapabilityBanner
-        action={
-          <Button asChild variant="outline">
-            <Link to={browse}>{banner.browse}</Link>
-          </Button>
-        }
-        // The count line is held while the feed loads, so the sections below never move down.
-        description={
-          libraryCount ? (
-            banner.bannerBody(libraryCount.toLocaleString(locale))
-          ) : pending ? (
-            <Skeleton className="agent-capability-skeleton-line" />
-          ) : undefined
-        }
-        title={banner.bannerTitle}
-      />
+        <AgentCapabilityBanner
+          action={
+            <Button asChild variant="outline">
+              <Link to={browse}>{banner.browse}</Link>
+            </Button>
+          }
+          // The count line is held while the feed loads, so the sections below never move down.
+          description={
+            libraryCount ? (
+              banner.bannerBody(libraryCount.toLocaleString(locale))
+            ) : pending ? (
+              <Skeleton className="agent-capability-skeleton-line" />
+            ) : undefined
+          }
+          title={banner.bannerTitle}
+        />
       )}
       <CapabilitySearch
         actions={
@@ -1406,7 +1406,16 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
-  const { chooseCategory, facets, restore, setSort, setSortQuiet, sort: sortChoice, toggleCategory, toggleTag } = filters
+  const {
+    chooseCategory,
+    facets,
+    restore,
+    setSort,
+    setSortQuiet,
+    sort: sortChoice,
+    toggleCategory,
+    toggleTag
+  } = filters
   useSourceRetirement(sources, facets.sources, filters.dropSources)
 
   // `auto` follows the query: Relevance while searching, the kind's browse default otherwise. An
@@ -1451,7 +1460,13 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   // the shell's header hidden.
   useEffect(() => () => onDrilldownChange?.(false), [onDrilldownChange])
 
-  const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
+  const { entries, visible, updateCount } = catalogRows(
+    data ?? NO_ROWS,
+    installed,
+    matchInstalled,
+    isSuperseded,
+    sources
+  )
 
   const installedCount = useMemo(() => visible.filter(isInstalled).length, [visible, isInstalled])
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
@@ -1459,7 +1474,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
-  const { grouping, resolveCategoryValues, chooseCategoryValue } = useSkillCategoryGrouping(redesign, kind, categories, chooseCategory)
+  const { grouping, resolveCategoryValues, chooseCategoryValue } = useSkillCategoryGrouping(
+    redesign,
+    kind,
+    categories,
+    chooseCategory
+  )
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const pageOrder = filtered
@@ -1498,13 +1518,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     scroller: pageScroller,
     sort: sortChoice
   })
-  const { entries: discoveryEntries, facets: discoveryFacets, key: scrollKey, record } = drillShelf(
-    active,
-    closed,
-    facets,
-    filtered,
-    currentKey
-  )
+  const {
+    entries: discoveryEntries,
+    facets: discoveryFacets,
+    key: scrollKey,
+    record
+  } = drillShelf(active, closed, facets, filtered, currentKey)
   const head = (
     <CatalogDrilldownHead active={active} count={filtered.length} grouping={grouping} kind={kind} onBack={back} />
   )

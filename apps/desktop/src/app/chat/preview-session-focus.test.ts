@@ -234,7 +234,10 @@ it('keeps primaryVisible true when a preview covers workspace beside a split til
   // Focus workspace first so $lastContentPane remembers 'workspace', then stack
   // a preview over workspace while a split tile is visible beside it.
   $layoutTree.set(
-    split('row', [group(['workspace'], { active: 'workspace', id: 'main' }), group(['session-tile:tile-b'], { id: 'side' })])
+    split('row', [
+      group(['workspace'], { active: 'workspace', id: 'main' }),
+      group(['session-tile:tile-b'], { id: 'side' })
+    ])
   )
   noteActiveTreeGroup('main')
   $layoutTree.set(
@@ -346,10 +349,15 @@ it("fronts each split chat's own preview on focus change without remounting eith
     expect(findGroupOfPane($layoutTree.get()!, paneB)?.id).toBe(zone.id)
   }
 
-  expect($mountedPreviewTabs.get().map(tab => tab.id).sort()).toEqual([tabA, tabB].sort())
+  expect(
+    $mountedPreviewTabs
+      .get()
+      .map(tab => tab.id)
+      .sort()
+  ).toEqual([tabA, tabB].sort())
 })
 
-it("scopes $previewTabSources and closePreviewForSource to the focused split chat", () => {
+it('scopes $previewTabSources and closePreviewForSource to the focused split chat', () => {
   mountSplitChats()
   noteActiveTreeGroup('chat-a')
   openPreview(htmlTarget('/work/same.html'), 'tile-a')
@@ -402,7 +410,12 @@ it('remembering a tab picked from another split never overwrites the focused cha
   noteActiveTreeGroup('chat-b')
 
   // B comes back to the tab it was showing, not its first tab.
-  expect($visiblePreviewTabs.get().map(tab => tab.id).sort()).toEqual([b1, b2].sort())
+  expect(
+    $visiblePreviewTabs
+      .get()
+      .map(tab => tab.id)
+      .sort()
+  ).toEqual([b1, b2].sort())
   expect($rightRailActiveTabId.get()).toBe(b2)
 })
 
@@ -447,11 +460,7 @@ it('excludes a minimized chat but keeps a chat painted under a hidden tool', () 
     title: 'files'
   })
   $selectedStoredSessionId.set(null)
-  $sessionTiles.set([
-    { storedSessionId: 'tile-a' },
-    { storedSessionId: 'tile-b' },
-    { storedSessionId: 'tile-m' }
-  ])
+  $sessionTiles.set([{ storedSessionId: 'tile-a' }, { storedSessionId: 'tile-b' }, { storedSessionId: 'tile-m' }])
   // First open A's preview while A is focused so it is on screen, then stack
   // hidden Files as active over A and focus B: the zone still paints A under
   // hidden Files, so A's preview stays mounted (minimized tile-m never counts).

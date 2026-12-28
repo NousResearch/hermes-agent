@@ -839,7 +839,8 @@ def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
 # bare ``metadata`` and ``instance-data`` are left out: an intranet may use them for its own hosts.
 _INTERNAL_HOST_ALIASES = {
     **dict.fromkeys(("localhost", "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6",
-                     "localhost6.localdomain6", "ip6-localhost", "ip6-loopback"), "127.0.0.1"),
+                     "localhost6.localdomain6", "ip6-localhost", "ip6-loopback", "ipv6-localhost",
+                     "ipv6-loopback"), "127.0.0.1"),
     "instance-data.ec2.internal": "169.254.169.254",
 }
 

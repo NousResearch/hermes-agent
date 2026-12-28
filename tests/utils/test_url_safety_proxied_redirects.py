@@ -163,7 +163,7 @@ def no_local_lookup(monkeypatch, proxy):
     "localhost", "app.localhost", "127.1", "0x7f.1", "2130706433", "0", "10.1", "0xa9fea9fe",
     "0x7f.0x.0x.1", "0x.0x.0.1", "0x", "0XA.0X.1",  # a bare 0x is 0 to a WHATWG parser, not to glibc
     "localhost.localdomain", "localhost4", "localhost4.localdomain4", "localhost6", "localhost6.localdomain6",
-    "ip6-localhost", "ip6-loopback", "instance-data.ec2.internal",
+    "ip6-localhost", "ip6-loopback", "ipv6-localhost", "ipv6-loopback", "instance-data.ec2.internal",
 ])
 def test_another_spelling_of_an_internal_address_is_not_left_to_the_proxy(proxy, no_local_lookup, host):
     proxy.redirects = {START: (302, f"http://{host}/internal")}

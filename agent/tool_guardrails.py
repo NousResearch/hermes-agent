@@ -637,10 +637,12 @@ class ToolCallGuardrailController:
         return None
 
     def release_dropped_result(self, messages: list[dict[str, Any]] | None = None) -> None:
-        """After context reduction: when the result a stub would name is no longer whole in *messages*
-        (None: nothing earlier is replayed), the next identical one is delivered whole. A result saved to
-        a file keeps its stub, which names the file. Loop counters are kept, so repeating a call across
-        compactions is still steered."""
+        """After context reduction: repeat-read counts restart, because the read refusal says the result is
+        "already above" and that may no longer be true (#146217). When the result a stub would name is no longer whole
+        in *messages* (None: nothing earlier is replayed), the next identical one is delivered whole. A
+        result saved to a file keeps its stub, which names the file. Failure counts, per-turn caps and the
+        advisory streak of back-to-back identical calls are kept."""
+        self._no_progress.clear()
         first_id = self._identical_streak_first_call_id
         sig, size = self._identical_streak_sig, self._identical_streak_result_len
         if sig is None or size < IDENTICAL_RESULT_STUB_MIN_CHARS or first_id in self._persisted_result_paths:

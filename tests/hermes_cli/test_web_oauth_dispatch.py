@@ -379,11 +379,15 @@ def test_oauth_session_cannot_be_polled_or_cancelled_from_another_profile(
 
 
 
-@pytest.mark.parametrize("existing_model", [None, {"provider": "openrouter", "default": "anthropic/claude-test"}])
-def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch, existing_model):
+@pytest.mark.parametrize(("active_provider", "existing_model"), [
+    (None, None),
+    ("nous", None),
+    ("openrouter", {"provider": "openrouter", "default": "anthropic/claude-test"}),
+])
+def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch, active_provider, existing_model):
     import hermes_cli.web_routers.oauth as ws
     from hermes_cli.auth import get_active_provider, mark_provider_active_if_unset
-    from hermes_cli.config import atomic_config_write, get_config_path, load_config
+    from hermes_cli.config import atomic_config_write, get_config_path, load_config, read_raw_config_readonly
     from hermes_cli.models import get_default_model_for_provider
     from hermes_cli.runtime_provider import resolve_runtime_provider
 
@@ -428,11 +432,12 @@ def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch,
     monkeypatch.setattr(httpx, "Client", _Client)
     monkeypatch.setattr(ws.time, "sleep", lambda _: None)
 
-    if existing_model:
+    if active_provider:
         for profile in (None, "coder"):
             with ws._profile_scope(profile):
-                atomic_config_write(get_config_path(), {"model": existing_model})
-                mark_provider_active_if_unset(existing_model["provider"])
+                if existing_model:
+                    atomic_config_write(get_config_path(), {"model": existing_model})
+                mark_provider_active_if_unset(active_provider)
 
     # A -> B -> A exercises the real profile scope and detects leaked config/auth caches.
     for profile in (None, "coder", None):
@@ -441,14 +446,16 @@ def test_codex_dashboard_worker_persists_runtime_provider(tmp_path, monkeypatch,
             ws._codex_full_login_worker(sid)
             assert ws._oauth_sessions[sid]["status"] == "approved"
             with ws._profile_scope(profile):
-                assert get_active_provider() == (existing_model["provider"] if existing_model else "openai-codex")
+                assert get_active_provider() == (active_provider or "openai-codex")
                 config = load_config()
                 if existing_model:
                     assert config["model"] == existing_model
+                elif active_provider:
+                    assert read_raw_config_readonly().get("model") is None
                 else:
                     assert config["model"]["provider"] == "openai-codex"
                     assert config["model"]["default"] == get_default_model_for_provider("openai-codex")
-                runtime = resolve_runtime_provider(requested="openai-codex" if existing_model else None)
+                runtime = resolve_runtime_provider(requested="openai-codex" if active_provider else None)
                 assert runtime["provider"] == "openai-codex"
                 assert runtime["api_key"] == access_token
                 assert runtime["api_mode"] == "codex_responses"

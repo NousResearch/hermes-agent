@@ -258,9 +258,14 @@ def _init_codex_model_if_unassigned(session_id: str) -> None:
     from hermes_cli.config_backend import ConfigBackendUnavailable
 
     try:
-        from hermes_cli.auth import DEFAULT_CODEX_BASE_URL, _update_config_for_provider
+        from hermes_cli.auth import DEFAULT_CODEX_BASE_URL, _update_config_for_provider, get_active_provider
         from hermes_cli.config import read_raw_config_readonly
         from hermes_cli.models import get_default_model_for_provider
+
+        # The worker already activated Codex if unset. A different active
+        # provider is a user choice even when config.yaml has no model yet.
+        if get_active_provider() != "openai-codex":
+            return
 
         model = read_raw_config_readonly().get("model")
         assigned = (

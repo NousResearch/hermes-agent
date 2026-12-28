@@ -2,8 +2,10 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
+import * as hermes from '@/hermes'
 import { en } from '@/i18n/en'
 import { resetGatewayAutostartOffer } from '@/store/gateway-autostart'
+import * as onboarding from '@/store/onboarding'
 import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
 import { $connection } from '@/store/session'
 import { makeOAuthProvider } from '@/test/oauth-provider'
@@ -52,6 +54,29 @@ afterEach(() => {
 })
 
 describe('onboarding Picker', () => {
+  it.each([
+    ['OpenAI', 'OPENAI_API_KEY', 'openai-api'],
+    ['Z.ai', 'GLM_API_KEY', 'zai']
+  ])('passes the backend slug for %s from the key picker to the store', async (name, envKey, slug) => {
+    using catalog = vi.spyOn(hermes, 'getGlobalModelOptions').mockResolvedValue({
+      providers: [{ name: 'Z.ai', slug: 'zai', key_env: 'GLM_API_KEY', auth_type: 'api_key' }]
+    })
+    using save = vi.spyOn(onboarding, 'saveOnboardingApiKey').mockResolvedValue({ ok: true })
+
+    setProviders([])
+    $desktopOnboarding.set({ ...$desktopOnboarding.get(), mode: 'apikey' })
+    render(<Picker ctx={ctx} />)
+
+    await screen.findByText('Z.ai')
+    fireEvent.click(screen.getByText(name))
+    const input = screen.getByPlaceholderText(en.onboarding.pasteApiKey)
+
+    fireEvent.change(input, { target: { value: 'test-key' } })
+    await act(async () => fireEvent.keyDown(input, { key: 'Enter' }))
+
+    expect(save).toHaveBeenCalledWith(envKey, 'test-key', name, ctx, undefined, undefined, slug)
+  })
+
   it('features Nous Portal and hides other providers behind a disclosure', () => {
     setProviders([makeOAuthProvider('anthropic', 'Anthropic Claude'), makeOAuthProvider('nous', 'Nous Portal')])
     render(<Picker ctx={ctx} />)

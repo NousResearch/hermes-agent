@@ -63,7 +63,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | Raft (Labs plugin) | — | — | — | — | — | — | — |
 | IRC | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
-| SimpleX | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| SimpleX (Labs plugin) | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | A2A (agent-to-agent) | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
@@ -1206,7 +1206,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [Microsoft Graph Webhook Listener](msgraph-webhook.md)
 - [LINE Setup](line.md)
 - [ntfy Setup](ntfy.md)
-- [SimpleX Chat Setup](simplex.md)
+- [SimpleX Chat](simplex.md) (Hermes Labs plugin)
 - [Open WebUI + API Server](open-webui.md)
 - [Raft](raft.md) (Hermes Labs plugin)
 - [IRC Setup](irc.md)

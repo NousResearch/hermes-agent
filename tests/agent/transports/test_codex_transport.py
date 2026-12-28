@@ -4,7 +4,6 @@ import json
 import pytest
 from types import SimpleNamespace
 
-from agent.action_stall import build_action_stall_continuation
 from agent.transports import get_transport
 from agent.transports.types import NormalizedResponse
 
@@ -805,6 +804,30 @@ class TestCodexBuildKwargs:
         item_types = [item.get("type") for item in kw["input"] if isinstance(item, dict)]
         assert "reasoning" in item_types
         assert kw.get("include") == ["reasoning.encrypted_content"]
+
+    @pytest.mark.parametrize("model, params, expected", [
+        ("grok-4.3", {"is_xai_responses": True}, "required"),
+        # A Grok-named model on another Responses route is not xAI.
+        ("x-ai/grok-4.3", {"is_xai_responses": False}, "auto"),
+        ("gpt-5.5", {"is_xai_responses": False}, "auto"),
+        ("grok-4.3", {"is_xai_responses": True, "request_overrides": {"tool_choice": "auto"}}, "auto"),
+    ])
+    def test_action_stall_retry_forces_a_tool_on_xai_only(self, transport, model, params, expected):
+        from session_rules.turns import _CODEX_ACK_CONTINUATION_NUDGE
+
+        kw = transport.build_kwargs(
+            model=model,
+            messages=[
+                {"role": "user", "content": "Inspect the repo."},
+                {"role": "assistant", "content": "I'll inspect the repo now."},
+                {"role": "user", "content": _CODEX_ACK_CONTINUATION_NUDGE},
+            ],
+            tools=[{"type": "function", "function": {
+                "name": "terminal", "description": "Run a command", "parameters": {"type": "object", "properties": {}},
+            }}],
+            **params,
+        )
+        assert kw["tool_choice"] == expected
 
     def test_xai_top_level_override_also_governs_extra_body(self, transport):
         """A caller's top-level request_overrides={"prompt_cache_key": ...}

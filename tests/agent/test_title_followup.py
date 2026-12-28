@@ -78,8 +78,19 @@ def test_the_answer_names_a_chat_opened_with_a_link(chat, fake_llm):
     assert "QR code login" not in asked
 
 
-def test_a_progress_update_names_it_early_and_the_answer_can_still_correct_it(chat, fake_llm):
-    fake_llm.push_aux(reply("Discord thread link", True), reply("Discord archive lookup", True),
+def test_a_greeting_from_the_answer_leaves_the_next_turn_free_to_name_the_chat(chat, fake_llm):
+    fake_llm.push_aux(reply("Message link", True), reply("Friendly greeting"), reply("Duplicate listing alerts"))
+    chat.user(OPENER)
+    chat.answer("The message just says hello.")
+    assert chat.stored() == ("Message link", TitleSource.DERIVED)
+
+    chat.user("Why did the same listing alert arrive twice?")
+    assert chat.stored() == ("Duplicate listing alerts", TitleSource.LLM)
+
+
+@pytest.mark.parametrize("first_update", [reply("Discord archive lookup", True), reply("Friendly greeting in chat")])
+def test_a_progress_update_names_it_early_and_the_answer_can_still_correct_it(chat, fake_llm, first_update):
+    fake_llm.push_aux(reply("Discord thread link", True), first_update,
                       reply("Gateway restart"), reply("Gateway restart without dropping sessions"))
     chat.user(OPENER)
     chat.progress("The link only shows a login page, so I'll use the archive.")

@@ -1082,7 +1082,8 @@ class TitleFollowup:
             self._progress_left -= 1
             _bind_title_accounting(session_db, session_id, persistence=persistence)
             reply = request_title(self._user_message, found=found, **self._request_kwargs)
-            if not reply.title or reply.needs_context:
+            # As on the opening pass, a greeting cannot settle the topic. Keep any useful progress title.
+            if not reply.title or reply.needs_context or _is_provisional_greeting_title(reply.title):
                 return
             source = "llm" if final else "derived"
             # The chat's own numbered name, when the answer repeats an update's title: numbering it again would

@@ -6,19 +6,26 @@ Moved verbatim from :mod:`approval.detection.patterns` (size ratchet); see `_quo
 import re
 
 from approval.detection.parser_budget import _scan_shell
+from hermes_platform.host import facts
 
 # Wholly single-quoted operand, allowing \' / "'" apostrophe joins (as expand_ansi_c_quotes emits).
 _INERT_SINGLE_QUOTED_RE = re.compile(r"(?:'[^']*'|\\'|\"'\")+")
 # cmd and PowerShell take a backslash literally, and ssh hands its text to a remote shell that may be
 # either. Matched with quotes removed and backslashes both dropped and turned into `/`, so `c\md`,
 # `"cmd"` and `C:\Windows\System32\cmd.exe` count.
-_LITERAL_BACKSLASH_SHELL_RE = re.compile(r"(?i)(?<![\w-])(?:cmd|comspec|pwsh|powershell|ssh|winrs)(?![\w-])")
+_LITERAL_BACKSLASH_SHELL_RE = re.compile(r"(?i)(?<![\w-])(?:cmd|comspec|pwsh(?:-preview)?|powershell|(?:auto)?ssh|plink|mosh|psexec(?:64)?|winrs)(?![\w-])")
 
 
 def _names_literal_backslash_shell(text: str) -> bool:
     """True when *text* names cmd, PowerShell or ssh, which may run it with backslashes literal."""
     unquoted = re.sub(r"""['"]""", "", text)
     return any(_LITERAL_BACKSLASH_SHELL_RE.search(unquoted.replace("\\", sep)) for sep in ("", "/"))
+
+
+def _backslash_may_be_literal(text: str) -> bool:
+    """True when a backslash of *text* may be a plain character to the shell that reads it. On Windows a typed
+    `!cmd` line runs in cmd, and no word of the text says so."""
+    return facts.os_family() == "win32" or _names_literal_backslash_shell(text)
 
 
 # A command word expanded at run time (`${C}md`, `$SHELL_BIN`, `[c]md`, `c{m..m}d`), not a `[` / `[[` test

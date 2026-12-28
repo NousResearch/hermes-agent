@@ -26,9 +26,6 @@ def _strip_continuations_and_unquoted_ifs(text: str, start: int = 0, end: int | 
             nxt = text[i + 1]
             if nxt == "\n":
                 continue
-            if nxt == "\r" and j < limit and text[j] == "\n":
-                skip_until = j + 1
-                continue
             out.append(text[i:j])
         elif kind == "subst" and j > limit:  # mis-nested quotes: the caller copies what follows *end*
             out.append(text[i:limit])
@@ -52,6 +49,6 @@ def normalize_preserving_quotes(command: str) -> str:
     cleaned = strip_ansi(command).replace("\x00", "")
     if not cleaned.isascii():
         cleaned = _NON_QUOTE_NFKC_RUN_RE.sub(lambda match: unicodedata.normalize("NFKC", match.group(0)), cleaned)
-    if "\\\n" in cleaned or "\\\r\n" in cleaned or "$IFS" in cleaned or "${IFS" in cleaned:
+    if "\\\n" in cleaned or "$IFS" in cleaned or "${IFS" in cleaned:
         cleaned = _strip_continuations_and_unquoted_ifs(cleaned)
     return cleaned

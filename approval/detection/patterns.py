@@ -31,7 +31,9 @@ from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FIL
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
 from approval.detection.output_options import OUTPUT_OPTION_TOOLS, output_operands
 from approval.detection.quote_preserving import normalize_preserving_quotes
-from approval.detection.shell_tokens import _built_program_commands, _names_literal_backslash_shell, _shell_tokens_with_spans, unescape_quoted_expansions
+from approval.detection.shell_tokens import (
+    _backslash_may_be_literal, _built_program_commands, _shell_tokens_with_spans, unescape_quoted_expansions,
+)
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
 from approval.detection.quoted_args import unquoted_word_variant
@@ -485,14 +487,11 @@ def _detect_hardline_command(command: str) -> tuple:
     # The malformed-quoting verdict needs the author's quote state. Normalization strips escapes
     # (`\"` -> `"`), so a shell-valid pattern like `grep -o "[^\"]*"` lexed as unterminated and was
     # reported as a hardline block (118 of 125 hardline blocks in one week of real use, every one a
-    # benign grep). Only quote-preserving normalization and quoted-newline masking run here, keeping
-    # quoting intact.
+    # benign grep). Only quoted newlines are masked: they are data, and masking keeps quoting intact.
     # Read the floors' sources: the raw command (a body may be a script something runs later) and the
     # body-dropped copies (a body quote can hide a grep after the terminator from the raw read).
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True):
-        if _grep_safe_detection_variant(
-            _mask_quoted_newlines(normalize_preserving_quotes(expand_ansi_c_quotes(source)))
-        )[1]:
+        if _grep_safe_detection_variant(_mask_quoted_newlines(expand_ansi_c_quotes(source)))[1]:
             return (True, _MALFORMED_EXEC_DESCRIPTION)
     from approval.detection.wrappers import hardline_detection_variants
 
@@ -1462,8 +1461,7 @@ def _replace_simple_shell_expansions(word: str) -> str:
 
 def _strip_shell_word_syntax(word: str) -> str:
     return "".join(
-        "" if kind == "esc" and word[i + 1] == "\n"
-        else (word[i + 1] if kind == "esc" else word[i])
+        word[i + 1] if kind == "esc" else word[i]
         for kind, i, _, _ in _scan_shell(word) if kind != "quote"
     )
 
@@ -1700,7 +1698,7 @@ def _single_command_detection_variants(
         yield from filter(fresh, payload_variants(win_variant, eval_depth, capped))
     command_words = functools.cache(lambda: list(_iter_shell_command_word_spans(preserved)))
     # The payload of `pwsh -c "…"` no longer names pwsh, so the literal reading is passed on to it.
-    literal_backslash = literal_backslash or _names_literal_backslash_shell(preserved)
+    literal_backslash = literal_backslash or _backslash_may_be_literal(preserved)
     if literal_backslash:
         yield from filter(fresh, escape_stripped_variants(normalized, eval_depth, capped))
     elif not capped:

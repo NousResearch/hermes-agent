@@ -189,3 +189,39 @@ def test_the_script_a_launcher_hands_to_a_shell_is_read(command):
 ])
 def test_a_launcher_with_a_harmless_script_is_not_refused(command):
     assert detect_hardline_command(command) == (False, None)
+
+
+# `!cmd` text runs in the host's own shell: on Windows that is cmd, and nothing in the text names it.
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("command", [
+    r'cd "C:\build\" & shutdown /s /t 0',
+    r'cd "logs\" & shutdown /s /t 0 & dir "x\"',
+    r'cd "%ProgramFiles(x86)%\App\" & shutdown /s /t 0 & dir "%ProgramFiles(x86)%\App\"',
+    r'cd "C:\x\"; Restart-Computer -Force',
+])
+def test_a_quoted_directory_does_not_hide_the_next_command_on_windows(command):
+    assert detect_hardline_command(command)[0] is True
+
+
+@pytest.mark.parametrize("command", [
+    r'plink win "dir \"logs\\\" & shutdown /s /t 0"',
+    r'pwsh-preview -c "dir \"logs\\\"; Stop-Computer"',
+])
+def test_other_programs_that_take_a_backslash_literally_are_known(command):
+    assert detect_hardline_command(command)[0] is True
+
+
+@pytest.mark.parametrize("command", [
+    r'su -c "grep -E \"\\\"STARTED|SHUTDOWN\\\"\" log"',
+    r'curl -d "{\"q\": \"\\\"a; reboot\\\"\"}" http://h',
+    r"""x="$(echo "it's")"; grep -E "\"STARTED|SHUTDOWN\"" log""",
+    "git commit -F - <<'EOF'\ndon't\nEOF\ngrep -E \"\\\"a|reboot\\\"\" log",
+])
+@pytest.mark.platforms("posix")
+def test_nested_escaped_quotes_are_data_beside_an_odd_apostrophe(command):
+    assert detect_hardline_command(command) == (False, None)
+
+
+def test_a_backslash_before_crlf_does_not_join_the_next_line():
+    # The backslash escapes the CR; the LF still ends the command.
+    assert detect_hardline_command("cd /srv \\\r\nreboot") == (True, "system shutdown/reboot")

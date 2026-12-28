@@ -238,10 +238,8 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
     """Strip image parts from the per-call ``api_messages`` copy; True if anything was removed.
 
     Shared by the corrupt-image recoveries: a bad payload says nothing about the model, so it
-    is stripped for this attempt only and the model is never recorded as image-rejecting.
-
-    Narrowest cut first: damaged bytes, then formats many providers refuse, then every image. Each
-    pass removes at least one part or falls through, so repeated rejections end at text-only."""
+    is stripped for this attempt only and the model is never recorded as image-rejecting. Narrowest cut
+    first: damaged bytes, then formats many providers refuse, then every image, ending at text-only."""
     if strip_request_images(agent, api_messages, only=_undecodable_inline_image):
         _vlines(agent, "⚠️  Retrying without damaged image data; other attachments are unchanged.")
         return True

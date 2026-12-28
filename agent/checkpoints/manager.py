@@ -65,7 +65,7 @@ from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
 from typing import Optional
 
-from utils import env_int
+from utils import env_int, is_truthy_value
 
 logger = logging.getLogger(__name__)
 
@@ -584,6 +584,32 @@ def _run_git(
         return False, "", str(exc)
 
 
+def _reseed_index(store: Path, working_dir: str, index_file: Path, tree: str, *, keep_stat: bool) -> bool:
+    """Reset ``index_file`` to ``tree``, keeping its stat cache only when ``keep_stat``.
+    Returns whether the index now holds exactly ``tree``.
+
+    A plain ``read-tree`` (the default) writes every entry with zeroed stat
+    data, so the next ``add -A`` re-reads and re-hashes every tracked file: a
+    checkpoint costs the project's total size, but it sees every content change.
+
+    Single-tree ``read-tree -m`` keeps the cached stat of entries whose content
+    matches ``tree``, so ``add -A`` only hashes files whose stat moved. That is
+    much faster on large trees, but a same-size rewrite that restores the old
+    mtime (``cp -p``, archive extraction, re-stamping build steps) within the
+    ctime granularity git compares -- or at any time on Windows, where the
+    indexed ctime is the creation time -- looks unchanged, so the next
+    checkpoint misses it. Hence opt-in (``checkpoints.trust_stat_cache``).
+    ``-m`` has to read the old index, so an unreadable one (truncated,
+    unmerged) falls back to the plain reset.
+    """
+    attempts = (["read-tree", "-m", tree], ["read-tree", tree]) if keep_stat else (["read-tree", tree],)
+    for args in attempts:
+        ok, _, _ = _run_git(args, store, working_dir, index_file=index_file, allowed_returncodes={128})
+        if ok:
+            return True
+    return False
+
+
 def _git_out(args: list[str], store: Path, working_dir: str, rc: Optional[set[int]] = None) -> str:
     """stdout of a successful git call, else ``""``."""
     ok, out, _ = _run_git(args, store, working_dir, allowed_returncodes=rc)
@@ -971,6 +997,10 @@ class CheckpointManager:
     max_file_size_mb : int
         Skip adding any single file larger than this to a checkpoint.
         (Implemented via pre-stage pathspec excludes + a post-stage size check.)
+    trust_stat_cache : bool
+        Keep git's index stat cache between checkpoints so staging only hashes
+        files whose size/mtime/ctime moved. Off by default: a same-size rewrite
+        that restores the old mtime can then be missed (see ``_reseed_index``).
     """
 
     def __init__(
@@ -979,11 +1009,14 @@ class CheckpointManager:
         max_snapshots: int = 20,
         max_total_size_mb: int = 500,
         max_file_size_mb: int = 10,
+        trust_stat_cache: bool = False,
     ):
         self.enabled = enabled
         self.max_snapshots = max(1, int(max_snapshots))
         self.max_total_size_mb = max(0, int(max_total_size_mb))
         self.max_file_size_mb = max(0, int(max_file_size_mb))
+        # Not bool(): a quoted "false" in config.yaml is a truthy string.
+        self.trust_stat_cache = is_truthy_value(trust_stat_cache)
         self._checkpointed_dirs: set[str] = set()
 
     # ------------------------------------------------------------------
@@ -1070,8 +1103,7 @@ class CheckpointManager:
             store, abs_dir, index_file=index_file,
         )
         # Reset the index back to the project ref so it doesn't drift.
-        _run_git(["read-tree", _ref_name(dir_hash)], store, abs_dir,
-                 index_file=index_file, allowed_returncodes={128})
+        _reseed_index(store, abs_dir, index_file, _ref_name(dir_hash), keep_stat=self.trust_stat_cache)
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
@@ -1266,10 +1298,7 @@ class CheckpointManager:
 
         # Reset staged tree back to the project's last checkpoint so the
         # index doesn't drift out of sync with the ref.
-        ref = _ref_name(dir_hash)
-        _run_git(["read-tree", ref], store, abs_dir,
-                 index_file=index_file,
-                 allowed_returncodes={128})
+        _reseed_index(store, abs_dir, index_file, _ref_name(dir_hash), keep_stat=self.trust_stat_cache)
 
         if not ok_stat and not ok_diff:
             return {"success": False, "error": "Could not generate diff"}
@@ -1780,8 +1809,7 @@ class CheckpointManager:
         root = str(_normalize_path(working_dir))
         return [rel for rel in paths if _size_exceeds(os.path.join(root, rel), cap)]
 
-    @staticmethod
-    def _seed_index(store: Path, working_dir: str, index_file: Path, ref_commit: Optional[str]) -> bool:
+    def _seed_index(self, store: Path, working_dir: str, index_file: Path, ref_commit: Optional[str]) -> bool:
         """Seed the per-project index from the last checkpoint so the diff/commit machinery
         sees only changes since then; on first call start from an empty index so ``git add -A``
         produces a clean tree. Returns whether the index now holds exactly ``ref_commit``'s tree."""
@@ -1792,13 +1820,7 @@ class CheckpointManager:
             _unlink_quiet(index_file)
             return False
         # Reset index to current ref tip to avoid accumulating stale paths.
-        ok, _, _ = _run_git(
-            ["read-tree", ref_commit],
-            store, working_dir,
-            index_file=index_file,
-            allowed_returncodes={128},
-        )
-        return ok
+        return _reseed_index(store, working_dir, index_file, ref_commit, keep_stat=self.trust_stat_cache)
 
     def _exceeds_size_cap(self, path: Path) -> bool:
         """Whether *path* is larger than ``max_file_size_mb``.

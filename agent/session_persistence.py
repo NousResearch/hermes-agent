@@ -383,15 +383,28 @@ def _reloaded_row(agent, msg: dict) -> bool:
             and not (token is not None and msg.get(TURN_TOKEN) == token))
 
 
-def stamp_loaded_history(agent, messages: list[dict], conversation_history: Optional[list[dict]]) -> None:
-    """Mark the loaded history rows in *messages* durable ahead of the turn-start flush, by its rule, for a step
-    that replaces the dicts first: the flush knows an unmarked history row only by object identity."""
-    if (getattr(agent, "_persist_disabled", False)
-            or getattr(agent, "_session_row_replay_pending", None) == getattr(agent, "session_id", None)):
+def stamp_stored_history(agent, messages: list[dict]) -> None:
+    """Mark the unmarked rows in *messages* that the chat already stores, for a step that replaces the dicts before the
+    turn-start flush (it knows them only by object identity). Being in the loaded history is no proof: an API client
+    appends new messages there. A row counts when the chat loads the same message under the same id."""
+    from agent.agent_init_session import agent_interface
+    from persistence.conversation.messages import ConversationRequest
+    from persistence.core.errors import PersistenceError
+    loose = [msg for msg in messages if not msg.get(_DB_PERSISTED_MARKER) and msg.get("_row_id") is None
+             and message_uid_or_none(msg) and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)]
+    if (not loose or (store := agent_interface(agent)) is None or getattr(agent, "_persist_disabled", False)
+            or getattr(agent, "_session_row_replay_pending", None) == agent.session_id):
         return
-    history_ids = {id(item) for item in conversation_history or [] if isinstance(item, dict)}
-    for msg in messages:
-        if id(msg) in history_ids and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT):
+    try:
+        # Merged like the history was: a reply and a message delivered after it load as one row.
+        loaded = store.messages.read_conversation(agent.session_id, ConversationRequest(repair_alternation=True))
+    except PersistenceError as exc:
+        logger.info("Stored history not checked before the turn-start trim: %s", exc)
+        return
+    stored = {message_uid_or_none(row): row for row in (item.as_openai_message() for item in loaded)}
+    for msg in loose:
+        row = stored.get(message_uid_or_none(msg)) or {}
+        if all(row.get(key) == msg.get(key) for key in ("role", "content", "tool_calls")):
             msg[_DB_PERSISTED_MARKER] = True
 
 

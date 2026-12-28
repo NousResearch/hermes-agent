@@ -773,21 +773,23 @@ def test_a_failed_watermark_read_leaves_history_unchanged(store) -> None:
     assert [m["content"] for m in conversation(store, session_id)] == before
 
 
-@pytest.mark.parametrize("private_fields", [True, False], ids=["as-loaded", "wire-stripped"])
-def test_turn_start_trim_after_a_restart_adds_no_second_copy(store, private_fields) -> None:
-    """The cold-cache trim replaces the loaded dicts before the turn-start flush sees them. History that lost its
-    durability marker (a reply and a message delivered after it, merged on load; a wire handoff) was then saved again."""
+@pytest.mark.parametrize("api_chat", [False, True], ids=["reopened", "api-appended"])
+def test_turn_start_trim_saves_each_message_once(store, api_chat) -> None:
+    """The cold-cache trim replaces the loaded dicts before the turn-start flush sees them. A reply and a message
+    delivered after it, merged on load, stay single; messages an API client appended behind the history (no private
+    fields on any row) are saved, not taken for loaded ones."""
     from agent.compaction.stubs import turn_start_cold_prune
     from agent.compaction.turn.preflight_flow import CompactionOutcome
 
     session_id = "COLD_TRIM_RESTART"
     seed_session(store, session_id, "telegram")
-    seed_messages(store, session_id, *_history(), {"role": "assistant", "content": "the answer"},
-                  {"role": "assistant", "content": "a delivered notice"})
-    before = [(r["role"], r["message_uid"]) for r in transcript_rows(store, session_id)]
+    notice = [] if api_chat else [{"role": "assistant", "content": "a delivered notice"}]
+    seed_messages(store, session_id, *_history(), {"role": "assistant", "content": "the answer"}, *notice)
+    seeded = transcript_rows(store, session_id)
     history = conversation(store, session_id, ConversationRequest(repair_alternation=True))
-    if not private_fields:
-        history = [{k: v for k, v in m.items() if not k.startswith("_")} for m in history]
+    appended = [{"role": "user", "content": "unsaved"}, {"role": "assistant", "content": "reply"}] if api_chat else []
+    if api_chat:
+        history = [{k: v for k, v in m.items() if not k.startswith("_")} for m in history] + appended
     agent = _build_agent(store, session_id)
     _configure_pruning(agent)
     out = CompactionOutcome(messages=[*history, {"role": "user", "content": "next"}], active_system_prompt="",
@@ -798,5 +800,6 @@ def test_turn_start_trim_after_a_restart_adds_no_second_copy(store, private_fiel
     assert agent._flush_messages_to_session_db(out.messages, out.conversation_history) is True
 
     rows = transcript_rows(store, session_id)
-    assert [(r["role"], r["message_uid"]) for r in rows[:-1]] == before
-    assert [r["content"] for r in rows[-3:]] == ["the answer", "a delivered notice", "next"]
+    assert [r["message_uid"] for r in rows[:len(seeded)]] == [r["message_uid"] for r in seeded]
+    assert [r["content"] for r in rows if r["role"] != "tool"] == [
+        m["content"] for m in [*seeded, *appended, out.messages[-1]] if m["role"] != "tool"]

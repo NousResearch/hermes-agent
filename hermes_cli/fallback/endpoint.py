@@ -53,16 +53,15 @@ def _judge(entry: dict[str, Any]) -> str:
     provider, url = str(entry.get("provider") or "").strip().lower(), str(entry.get("base_url") or "").strip()
     stock, aliases = _stock_hosts(), _plugin_aliases()
     owners = _serving(url, stock)
-    if not owners or aliases.get(provider, provider) == "custom":
-        return ""
     bare = provider.removeprefix("custom:")  # as the client resolver reads it when no named entry matches
     name = aliases.get(bare, bare)
-    lookups = (_get_named_custom_provider(n, resolve_credentials=False) for n in (provider, name) if n != "custom")
-    if named := next(filter(None, lookups), None):
-        names, hosts = _serving(named["base_url"], stock), set()
+    if not owners or name == "custom":
+        return ""
+    if named := _get_named_custom_provider(provider, resolve_credentials=False):
+        names, hosts = _serving(named["base_url"], stock), {base_url_hostname(named["base_url"])}
     else:
         names, hosts = {name}, {stock_host for stock_name, stock_host in stock if stock_name == name}
-        if name == "custom" or not hosts:
+        if not hosts:
             return ""
     host = base_url_hostname(url)
     return "" if _same_vendor(names, hosts, owners, host) or resolve_entry_api_key(entry) else host

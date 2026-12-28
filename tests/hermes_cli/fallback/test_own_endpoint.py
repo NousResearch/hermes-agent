@@ -31,7 +31,9 @@ KEYS = {
 NAMED = {
     "relay": {"base_url": RELAY, "api_key": "tok-TEST-relay", "name": "Team Gateway"},
     "work-kimi": {"base_url": "https://api.moonshot.ai/v1", "api_key": "tok-TEST-work-kimi"},
+    "work-qwen": {"base_url": "https://dashscope-us.aliyuncs.com/compatible-mode/v1", "api_key": "tok-TEST-work-qwen"},
     "ollama": {"base_url": "http://127.0.0.1:11434/v1"},
+    "local": {"base_url": "http://127.0.0.1:11434/v1"},
     "zai": {"base_url": RELAY, "api_key": "tok-TEST-zai-relay"},
     "broken": {"base_url": 8080, "api_key": "tok-TEST-broken"},
 }
@@ -46,7 +48,7 @@ LEFTOVER = [
     ("custom:team-gateway", OPENROUTER, "tok-TEST-relay", RELAY),  # the slug of the entry's display name
     ("or", DEEPSEEK, "tok-TEST-openrouter", OPENROUTER),
     ("openai-api", OPENROUTER, "tok-TEST-openai", "https://api.openai.com/v1"),
-    ("zai", DEEPSEEK, "tok-TEST-zai-relay", RELAY),  # a ``providers:`` entry that replaces the built-in
+    ("zai", "https://api.z.ai/api/paas/v4", "tok-TEST-zai-relay", RELAY),  # a ``providers:`` entry that replaces the built-in
 ]
 # Endpoints the entry's provider may be used on: its own regions and plans, a proxy, a local server.
 KEPT = [
@@ -68,6 +70,9 @@ KEPT = [
     ("custom", OPENROUTER),
     ("openai", DEEPSEEK),
     ("custom:vllm", OPENROUTER),
+    ("custom:local", OPENROUTER),
+    ("work-qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+    ("glm", "https://open.bigmodel.cn/api/paas/v4"),  # an alias of a built-in that an entry replaces
     ("ollama", "https://ollama.com/v1"),  # although the test config has an entry of that name
 ]
 
@@ -143,10 +148,6 @@ def test_a_built_in_named_with_the_custom_prefix_is_judged_as_the_built_in(_home
     entry = _entry("custom:deepseek", OPENROUTER)  # session start refuses this spelling, the client resolver takes it
     assert _mid_turn(entry) == ("tok-TEST-deepseek", DEEPSEEK)
     assert _auxiliary(_home, entry) == ("tok-TEST-deepseek", DEEPSEEK)
-
-
-def test_an_alias_of_a_replaced_built_in_keeps_the_entrys_key_on_its_own_url():
-    assert _mid_turn(_entry("glm", "https://api.z.ai/api/paas/v4")) == ("tok-TEST-zai-relay", RELAY)
 
 
 def test_the_wire_saved_for_the_other_endpoint_goes_with_it():

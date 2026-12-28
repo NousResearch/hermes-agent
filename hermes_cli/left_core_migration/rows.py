@@ -12,9 +12,9 @@ from typing import Callable
 
 from hermes_cli.left_core_migration.homes import _isolation_notice
 from hermes_cli.left_core_migration.platform_use import (
-    FEISHU_PRIVATE_ENV, _core_platforms_except, _dingtalk_notice, _feishu_notice, _feishu_override_notice,
-    _qqbot_notice, _wecom_notice, _weixin_notice, _yuanbao_notice, dingtalk_in_use, feishu_in_use,
-    homeassistant_in_use, qqbot_in_use, wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
+    FEISHU_PRIVATE_ENV, _core_platforms_except, _feishu_notice, _feishu_override_notice, _qqbot_notice, _weixin_notice,
+    dingtalk_in_use, feishu_in_use, homeassistant_in_use, labs_notice, platform_in_use, qqbot_in_use,
+    wecom_callback_in_use, wecom_in_use, weixin_in_use, yuanbao_in_use,
 )
 from hermes_cli.left_core_migration.feature_use import (
     agent_imports_in_use, camofox_in_use, google_meet_in_use, langfuse_in_use, singularity_in_use, spotify_in_use,
@@ -139,6 +139,17 @@ class LeftCoreFeature:
     converted_notice: Callable[..., str] = _no_notice
 
 
+def _labs_platform(platform: str, label: str, *, cred_sets: tuple, **fields) -> LeftCoreFeature:
+    """The row of a bundled gateway platform that left core for a Hermes Labs plugin of the same name at config
+    v62. Core ran it for a home whose block is on or that has one of *cred_sets* (:func:`platform_in_use`), and
+    its ``hermes-<platform>`` toolset carried only core tools."""
+    keys = (f"platforms/{platform}", f"{platform}-platform")
+    return LeftCoreFeature(
+        plugin=platform, label=label, platform=platform, plugin_key=keys[0], plugin_names=keys[1:],
+        in_use=platform_in_use(platform, plugin_keys=keys, cred_sets=cred_sets, toolsets=(f"hermes-{platform}",)),
+        notice=labs_notice(label), left_at=62, labs=True, **fields)
+
+
 LEFT_CORE: tuple[LeftCoreFeature, ...] = (
     LeftCoreFeature(
         plugin="homeassistant", label="Home Assistant", in_use=homeassistant_in_use,
@@ -249,7 +260,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
                      "YUANBAO_HOME_CHANNEL_NAME"),
         toolsets=("yuanbao",), own_platform_only=True,
         legacy_toolsets=("hermes-yuanbao", "hermes-gateway"),
-        platform="yuanbao", enable_env=("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"), notice=_yuanbao_notice,
+        platform="yuanbao", enable_env=("YUANBAO_APP_ID", "YUANBAO_APP_SECRET"), notice=labs_notice("Yuanbao"),
     ),
     LeftCoreFeature(
         # The strip set is core's: CLIENT_SECRET as a secret, the rest as provider env (Tier 2), as on main.
@@ -259,7 +270,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         secret_env=("DINGTALK_CLIENT_SECRET",),
         private_env=("DINGTALK_CLIENT_ID", "DINGTALK_ALLOWED_USERS", "DINGTALK_HOME_CHANNEL",
                      "DINGTALK_HOME_CHANNEL_NAME", "DINGTALK_WEBHOOK_URL"),
-        platform="dingtalk", enable_env=("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"), notice=_dingtalk_notice,
+        platform="dingtalk", enable_env=("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"), notice=labs_notice("DingTalk"),
         left_at=55, labs=True,  # a home that cannot prove it ran core's DingTalk is told the install command
     ),
     # One plugin ships both WeCom platforms, so two rows share ``plugin``: whichever a home uses installs
@@ -271,7 +282,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         unchanged="WECOM_* settings, platforms.wecom and WECOM_HOME_CHANNEL are unchanged",
         secret_env=("WECOM_SECRET",),
         private_env=("WECOM_BOT_ID", "WECOM_WEBSOCKET_URL", "WECOM_ALLOWED_USERS", "WECOM_HOME_CHANNEL"),
-        platform="wecom", enable_env=("WECOM_BOT_ID", "WECOM_SECRET"), notice=_wecom_notice,
+        platform="wecom", enable_env=("WECOM_BOT_ID", "WECOM_SECRET"), notice=labs_notice("WeCom"),
         left_at=55, labs=True,  # as DingTalk: a home that cannot prove it ran core's WeCom is told the command
     ),
     LeftCoreFeature(
@@ -281,7 +292,7 @@ LEFT_CORE: tuple[LeftCoreFeature, ...] = (
         secret_env=("WECOM_CALLBACK_CORP_SECRET", "WECOM_CALLBACK_TOKEN", "WECOM_CALLBACK_ENCODING_AES_KEY"),
         private_env=("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_AGENT_ID"),
         platform="wecom_callback", enable_env=("WECOM_CALLBACK_CORP_ID", "WECOM_CALLBACK_CORP_SECRET"),
-        notice=_wecom_notice, left_at=55, labs=True,
+        notice=labs_notice("WeCom"), left_at=55, labs=True,
     ),
     LeftCoreFeature(
         plugin="weixin", label="Weixin", in_use=weixin_in_use, plugin_key="platforms/weixin",

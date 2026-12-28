@@ -379,7 +379,7 @@ def test_the_plugins_section_outranks_the_legacy_one(tmp_path: Path, monkeypatch
     ("model", "model", False), ("mcp_servers", "mcp_servers", False), ("telegram", "telegram", False),
     *((name, name, False) for name in (
         "a2a", "a2a_agents", "a2a_served_agents", "bot_peers", "provider_routing", "file_tools", "worktree_sync",
-        "buzz", "google_chat", "irc", "line", "ntfy", "photon", "raft", "simplex", "teams", "whatsapp_cloud",
+        "buzz", "google_chat", "irc", "line", "ntfy", "photon", "teams", "whatsapp_cloud",
         "disk-cleanup", "dashboard_auth")),
 ])
 def test_the_manifest_may_name_only_the_plugins_own_unreserved_section(

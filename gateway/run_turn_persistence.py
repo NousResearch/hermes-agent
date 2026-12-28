@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, cast
 import asyncio
 import dataclasses
@@ -412,8 +413,8 @@ class GatewayTurnPersistenceMixin:
         }
         if result:
             from agent.conversation_loop import _failed_turn_display_metadata
-            if failure := _failed_turn_display_metadata(
-                    result, str(result.get("provider") or ""), str(result.get("model") or "")):
+            route = SimpleNamespace(provider=str(result.get("provider") or ""), model=str(result.get("model") or ""))
+            if failure := _failed_turn_display_metadata(route, result):
                 row["display_metadata"] = failure
         store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         await store.append_to_transcript(session_id, row)

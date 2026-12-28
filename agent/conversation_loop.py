@@ -1893,7 +1893,7 @@ def run_conversation(
 _FAILED_TURN_ERROR_MAX_CHARS = 2000
 
 
-def _failed_turn_display_metadata(result: dict, provider: str, model: str) -> dict:
+def _failed_turn_display_metadata(agent, result: dict) -> dict:
     """The error text and ``error_surface`` a client needs to redraw the failed turn's error
     card from the transcript, after the live ``message.complete`` frame is gone. Every
     string is redacted with ``force=True``: the error came from a provider/tool, so a
@@ -1901,7 +1901,9 @@ def _failed_turn_display_metadata(result: dict, provider: str, model: str) -> di
     from agent.error_surface import build_error_surface_from_result
 
     try:
-        surface = build_error_surface_from_result(result, provider=provider, model=model)
+        surface = build_error_surface_from_result(
+            result, provider=agent.provider or "", model=agent.model or ""
+        )
     except Exception:
         logger.debug("failed-turn error surface unavailable", exc_info=True)
         surface = None
@@ -1981,8 +1983,7 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         boundary = {
             "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
         }
-        provider, model = getattr(agent, "provider", None) or "", getattr(agent, "model", None) or ""
-        if failure := _failed_turn_display_metadata(result, provider, model):
+        if failure := _failed_turn_display_metadata(agent, result):
             boundary["display_metadata"] = failure
         append_message(messages, boundary)
         agent._flush_messages_to_session_db(messages)

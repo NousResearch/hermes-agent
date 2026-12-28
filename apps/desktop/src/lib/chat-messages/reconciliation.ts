@@ -409,7 +409,33 @@ export function reconcileLocalAssistantTimeline(
     }
   }
 
-  return nextMessages.map((message, messageIndex) => {
+  const recalledByAssistant = new Map<ChatMessage, ChatMessage[]>()
+
+  if (currentMessages.some(message => message.role === 'system' && message.id.startsWith('memory-recall-'))) {
+    const nextIds = new Set(nextMessages.map(message => message.id))
+    let pending: ChatMessage[] = []
+
+    for (const message of currentMessages) {
+      if (message.role === 'user') {
+        pending = []
+      }
+
+      if (message.hidden) {
+        continue
+      }
+
+      if (message.role === 'assistant') {
+        if (pending.length) {
+          recalledByAssistant.set(message, pending)
+          pending = []
+        }
+      } else if (message.role === 'system' && message.id.startsWith('memory-recall-') && !nextIds.has(message.id)) {
+        pending.push(message)
+      }
+    }
+  }
+
+  const reconciled = nextMessages.map((message, messageIndex) => {
     const local = matches.get(messageIndex)
 
     // A self-match (the view already holds this exact row) still folds: a
@@ -515,6 +541,12 @@ export function reconcileLocalAssistantTimeline(
 
     return result
   })
+
+  // The generic local system notice graft uses row ids, but a newly
+  // hydrated assistant may have a different id from its live row.
+  return recalledByAssistant.size
+    ? reconciled.flatMap((message, index) => [...(recalledByAssistant.get(matches.get(index) ?? message) ?? []), message])
+    : reconciled
 }
 
 interface PreservedRun {

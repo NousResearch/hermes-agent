@@ -218,6 +218,13 @@ function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
       id: noticeId('fallback-switch', event, '', occurredAt),
       text
     })
+  } else if (
+    typeof payload?.text === 'string' &&
+    text &&
+    (payload.kind === 'memory_recall' ||
+      (payload.kind === 'lifecycle' && /^.+ — recalled (?:[1-9]\d* memor(?:y|ies)|relevant memory)$/u.test(text)))
+  ) {
+    appendNoticeOnce(deps, sessionId, { at: occurredAt, id: noticeId('memory-recall', event, '', occurredAt), text })
   }
 }
 

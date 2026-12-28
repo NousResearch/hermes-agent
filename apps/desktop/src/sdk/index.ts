@@ -1868,6 +1868,8 @@ export {
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
 export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
+/** Reports a mounted view of a gateway-run group chat, so its bots' preview requests find this window. */
+export { trackRoomView } from '@/store/room-views'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
  *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
  *  resolves its owner through this scope (or the roster's `canonical_session`),

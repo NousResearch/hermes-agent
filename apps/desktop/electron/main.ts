@@ -5,7 +5,7 @@ import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc }
 import { cloudSelectionChanges, cloudSelectionFailure, prepareCloudSelection } from './light-cloud-selection'
 import { lightToolsDir } from './light-tools'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_RESTART_CLIENT_TIMEOUT_MS, gatewayOwnerProfile, gatewayRestartReason, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { attachRunningLocalGateway, profileBeforeConnect } from './local-gateway-attach'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
@@ -535,7 +535,6 @@ import {
   isAllProfilesSessionListRequest,
   isNotFoundApiError,
   isRemoteSessionRequestPath,
-  mergeRegistrySessionRows,
   ownerSessionScope,
   type RegistrySessionSource,
   remoteOwnerRoutePath,
@@ -583,6 +582,7 @@ import {
   rememberConnectionInstallId
 } from './registry-backend-identity'
 import { ensureRegistryLocalBackend, type RegistryLocalBackendDeps, registryLocalDescriptorKeys } from './registry-local-backend'
+import { mergeRegistrySessionRows, primaryRowsPerConnection } from './registry-session-merge'
 import { collectRegistrySessionSources } from './registry-session-sources'
 import { releaseHolderRetry } from './release-holder-consent'
 import { resolveRemoteLaunchTarget, waitForRemoteBackendWithCloudCascade } from './remote-launch-target'
@@ -10353,11 +10353,9 @@ async function dialPoolBackend(profile, entry, opts: { forceLocal?: boolean; poo
   return { ...connection, profile, logs: hermesLog.slice(-80), ...getWindowState() }
 }
 
-// Supervised restart of the per-host gateway Desktop attaches to (it never owns that process): the
-// `gateway ensure` resolver, spawn helper and quoting, against the profile owning the process, with
-// `--detach` (runGatewayOwnerRestart). A non-zero exit is logged, not thrown: the re-ensure reports
-// what answers.
-async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
+// Supervised restart of the per-host gateway Desktop attaches to (it never owns that process), run as
+// `runGatewayOwnerRestart` against the profile owning it. False (logged, not thrown) when it failed.
+async function restartLocalGatewayOwner(ownerProfile: string): Promise<boolean> {
   const preflightOnce = { ran: false }
 
   const result = await runGatewayOwnerRestart(async args => {
@@ -10366,8 +10364,10 @@ async function restartLocalGatewayOwner(ownerProfile: string): Promise<void> {
     return preflightGateway.run(backend, ownerProfile, { once: preflightOnce, recheck: true, ensureOptions: { timeoutMs: GATEWAY_RESTART_CLIENT_TIMEOUT_MS, label: 'hermes gateway restart' } })
   }, ownerProfile)
 
-  const reason = `${result.stdout}\n${result.stderr}`.trim().split(/\r?\n/).filter(Boolean).pop()
+  const reason = gatewayRestartReason(result)
   rememberLog(`[gateway] hermes --profile ${ownerProfile} gateway restart exited ${result.code}${reason ? `: ${reason}` : ''}`)
+
+  return result.code === 0
 }
 
 // A ready gateway whose boot commit differs from this Hermes (it outlived `hermes update`) is
@@ -14632,7 +14632,7 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
-    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals)
+    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals, await primaryRowsPerConnection(searchParams, rowsOf(base), globalRemoteSessions.aggregateBackend))
   }
 
   const recency = s => s?.[order] ?? s?.started_at ?? 0

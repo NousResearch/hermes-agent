@@ -41,6 +41,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
+import { distinctChatCount } from '@/store/session-messaging-pages'
 import { $unconfirmedPinWrites, isUnconfirmedPinWriteForRow } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
@@ -156,11 +157,13 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const pageableMessaging = useMemo(
     () =>
       allMessagingSessionSourceIds().filter(platform => {
-        const loaded = messaging.filter(
-          row =>
-            normalizeSessionSource(row.source) === platform &&
-            (messagingProfile === 'all' || (row.profile || 'default') === messagingProfile)
-        ).length
+        const loaded = distinctChatCount(
+          messaging.filter(
+            row =>
+              normalizeSessionSource(row.source) === platform &&
+              (messagingProfile === 'all' || (row.profile || 'default') === messagingProfile)
+          )
+        )
 
         const total = messagingTotals[messagingTotalsKey(messagingProfile, platform)]
 

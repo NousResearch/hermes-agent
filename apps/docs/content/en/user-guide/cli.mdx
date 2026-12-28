@@ -456,7 +456,7 @@ display:
 ```
 
 :::info
-Pasting multi-line text is supported — use any of the newline keys above, or simply paste content directly.
+Pasting multi-line text is supported — use any of the newline keys above, or simply paste content directly. A paste stays as ordinary text you can edit until it reaches 50 lines or 10,000 characters; a larger one is saved to a file and shown as a placeholder, and its full text is still sent. A paste that Enter would run as a command (it starts with `/` or `!`, or in the TUI contains `{!…}`) becomes a placeholder from 5 lines or 2,000 characters. Change the limits with [`paste_collapse_threshold` and `paste_collapse_char_threshold`](../reference/advanced-settings.md).
 
 In terminals using the Kitty keyboard protocol, `Alt+Enter` on the numeric keypad also inserts a newline, including next to a collapsed paste. Modified keypad navigation keys follow their non-keypad equivalents.
 :::

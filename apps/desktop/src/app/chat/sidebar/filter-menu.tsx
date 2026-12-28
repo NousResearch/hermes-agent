@@ -54,6 +54,7 @@ import {
   toggleSidebarRowMeta,
   toggleSidebarStatusFilter
 } from '@/store/layout'
+import { $hasUnreadChats, markAllChatsRead } from '@/store/mark-all-read'
 import {
   $profiles,
   $showAllProfiles,
@@ -65,7 +66,6 @@ import { $profileRailVisible, toggleProfileRailVisible } from '@/store/profile-r
 import { runImportProfileFlow } from '@/store/profile-share'
 import { $projectTree } from '@/store/projects'
 import type { PullRequestBucket } from '@/store/pull-requests'
-import { $unreadFinishedSessionIds, markAllSessionsRead } from '@/store/session'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
 import { $sessionsHaveCost } from '@/store/sidebar-archive'
 import {
@@ -234,7 +234,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   const listGroupIds = useStore($sidebarListGroupIds)
   const projects = useStore($projectTree)
   const hasCost = useStore($sessionsHaveCost)
-  const unreadIds = useStore($unreadFinishedSessionIds)
+  const hasUnread = useStore($hasUnreadChats)
   // PR state comes from `gh` on whichever machine holds the checkout — Electron
   // locally, the gateway's REST mirror remotely. Resolved per render, not once
   // at module load: switching to a remote profile swaps the bridge underneath.
@@ -510,7 +510,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
             {foldCollapsed ? f.expandAll : f.collapseAll}
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem disabled={unreadIds.length === 0} onSelect={markAllSessionsRead}>
+        <DropdownMenuItem disabled={!hasUnread} onSelect={() => void markAllChatsRead()}>
           {t.sidebar.markAllRead}
         </DropdownMenuItem>
       </DropdownMenuContent>

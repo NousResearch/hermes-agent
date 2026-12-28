@@ -10,7 +10,7 @@ import {
 } from '@hermes/shared/plan-usage'
 import { REASONING_EFFORTS } from '@hermes/shared/reasoning-effort'
 import { TUI_SESSION_MODEL_FLAG } from '@hermes/shared/slash-input'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
@@ -122,6 +122,8 @@ export function ModelPicker({
   const [providerIdx, setProviderIdx] = useState(0)
   const [modelIdx, setModelIdx] = useState(0)
   const [reasoningIdx, setReasoningIdx] = useState(0)
+  // Bumped when the key step is left, so a save that answers later cannot move the picker.
+  const keyVisit = useRef(0)
   // Model chosen on step 2, awaiting the effort pick on step 3.
   const [pendingModel, setPendingModel] = useState('')
   const [stage, setStage] = useState<Stage>('provider')
@@ -257,6 +259,7 @@ export function ModelPicker({
     }
 
     if (stage === 'model' || stage === 'key' || stage === 'disconnect') {
+      keyVisit.current++
       setStage('provider')
       setModelIdx(0)
       setKeyInput('')
@@ -270,9 +273,8 @@ export function ModelPicker({
     onCancel()
   }
 
-  // Stages that capture text (list filters, API key entry) or own their Esc/q
-  // handling yield the shared overlay handler; only the disconnect confirmation
-  // still uses it, so 'q' is never a quit shortcut where it is also text (#157542).
+  // Only the disconnect confirmation uses the shared q/Esc handler: every other stage takes
+  // text or handles Esc itself, so 'q' is never a quit shortcut where it is also text (#157542).
   useOverlayKeys({ disabled: stage !== 'disconnect', onBack: back, onClose: onCancel })
 
   // health: allow CC -- usage-window plans: the cursor starts on the current model inside its section; this key handler was over target on main
@@ -297,6 +299,15 @@ export function ModelPicker({
 
         setKeySaving(true)
         setKeyError('')
+        const visit = keyVisit.current
+
+        const failSave = (message: string) => {
+          if (visit === keyVisit.current) {
+            setKeyError(message)
+            setKeySaving(false)
+          }
+        }
+
         gw.request<{ provider?: ModelOptionProvider }>('model.save_key', {
           slug: provider?.slug,
           api_key: keyInput.trim(),
@@ -306,24 +317,23 @@ export function ModelPicker({
             const r = asRpcResult<{ provider?: ModelOptionProvider }>(raw)
 
             if (!r?.provider) {
-              setKeyError(M.failedToSaveKey)
-              setKeySaving(false)
-
-              return
+              return failSave(M.failedToSaveKey)
             }
 
             supersedeCatalogReplies()
             // Update the provider in our list with fresh data
             setProviders(prev => prev.map(p => (p.slug === r.provider!.slug ? r.provider! : p)))
+
+            if (visit !== keyVisit.current) {
+              return
+            }
+
             setKeyInput('')
             setKeySaving(false)
             setStage('model')
             setModelIdx(0)
           })
-          .catch((e: unknown) => {
-            setKeyError(rpcErrorMessage(e))
-            setKeySaving(false)
-          })
+          .catch((e: unknown) => failSave(rpcErrorMessage(e)))
 
         return
       }
